@@ -372,9 +372,22 @@ export function WorkspacePage() {
                       title="The sources behind the state"
                       count={checkpoint.artifacts.length}
                       action={
-                        <TextLink onClick={() => selectParam('tab', 'checkpoints')}>
-                          All source details
-                        </TextLink>
+                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                          {checkpoint.artifacts.length > 0 && (
+                            <a
+                              className="button button-secondary button-small"
+                              href={`/v1/checkpoints/${checkpoint.id}/download.zip`}
+                              download
+                              title="Download all checkpoint files as zip archive"
+                            >
+                              <Download size={13} />
+                              Download zip
+                            </a>
+                          )}
+                          <TextLink onClick={() => selectParam('tab', 'checkpoints')}>
+                            All source details
+                          </TextLink>
+                        </div>
                       }
                     />
                     <SourceFiles checkpoint={checkpoint} onArtifact={openArtifact} />
@@ -1022,7 +1035,23 @@ function CheckpointsView({
           </div>
         </section>
         <section className="panel sources-panel">
-          <SectionHeading title="Selected source files" count={selected.artifacts.length} />
+          <SectionHeading
+            title="Selected source files"
+            count={selected.artifacts.length}
+            action={
+              selected.artifacts.length > 0 ? (
+                <a
+                  className="button button-secondary button-small"
+                  href={`/v1/checkpoints/${selected.id}/download.zip`}
+                  download
+                  title="Download all selected files as a zip archive"
+                >
+                  <Download size={13} />
+                  Download archive (.zip)
+                </a>
+              ) : undefined
+            }
+          />
           <SourceFiles checkpoint={selected} onArtifact={onArtifact} />
           {!!selected.manifest.deleted_paths.length && (
             <div className="deleted-paths">

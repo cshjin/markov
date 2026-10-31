@@ -1,5 +1,7 @@
+import io
 import json
 import time
+import zipfile
 from typing import cast
 
 from fastapi import APIRouter, Query, Request, Response
@@ -250,6 +252,36 @@ def artifact_download(artifact_id: str, user: Human, db: DB) -> Response:
         media_type="text/plain",
         headers={
             "Content-Disposition": f'attachment; filename="artifact-{artifact.id[:8]}.txt"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/checkpoints/{checkpoint_id}/download.zip")
+def checkpoint_download_zip(checkpoint_id: str, user: Human, db: DB) -> Response:
+    checkpoint = db.get(Checkpoint, checkpoint_id)
+    if not checkpoint:
+        raise not_found()
+    workspace_access(db, user.id, checkpoint.workspace_id)
+    artifacts = list(
+        db.scalars(
+            select(ArtifactVersion)
+            .where(ArtifactVersion.checkpoint_id == checkpoint.id)
+            .order_by(ArtifactVersion.path)
+        )
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for a in artifacts:
+            clean_path = a.path.lstrip("/\\")
+            archive.writestr(clean_path, a.content)
+    buffer.seek(0)
+    filename = f"checkpoint-c{checkpoint.sequence}-{checkpoint.id[:8]}.zip"
+    return Response(
+        buffer.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
             "X-Content-Type-Options": "nosniff",
         },
     )
