@@ -11,7 +11,7 @@ and browser binaries were installed in user space, without sudo.
 
 | Check | Observed result |
 | --- | --- |
-| Python/API/connector suite | **40 passed** |
+| Python/API/connector suite | **45 passed** |
 | Playwright browser suite | **7 passed** |
 | Ruff lint and formatting | Passed |
 | mypy | Passed |
@@ -27,6 +27,8 @@ expired leases and reconciliation; replay-resistant invitations; capture races a
 unsafe paths; byte limits; bounded real subprocesses; actual outbound HTTP execution;
 MCP stdio discovery/read/handoff; human-response continuation; prompt budgets; complete
 history export; and SQLite backup/restore.
+Malformed/non-finite connector metrics are rejected before they can make shared
+results unrenderable or incompatible with PostgreSQL.
 
 The browser suite covers two-person participation, actual UI request/result/checkpoint
 handoffs, approval from the inbox, new-account onboarding, search, all exploration

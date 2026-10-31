@@ -1,6 +1,7 @@
+import json
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, field_validator
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
@@ -203,10 +204,38 @@ class LeaseInput(Input):
 
 
 class ResultPayload(Input):
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
     summary: str = Field(min_length=1, max_length=100000)
     citations: list[str] = Field(default_factory=list, max_length=100)
     unknowns: list[str] = Field(default_factory=list, max_length=40)
     evidence: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("evidence")
+    @classmethod
+    def finite_json_evidence(cls, value: dict[str, Any]) -> dict[str, Any]:
+        # NaN/Infinity are not JSON values and must not poison a shared workspace
+        # with a record that cannot later be serialized or stored in PostgreSQL.
+        json.dumps(value, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        for key in ("duration_seconds", "cost_usd"):
+            metric = value.get(key)
+            if metric is not None and (type(metric) not in {int, float} or metric < 0):
+                raise ValueError(f"{key} must be a non-negative number or null")
+        for key in ("input_tokens", "output_tokens", "rounds", "exit_code"):
+            metric = value.get(key)
+            if metric is not None and (
+                type(metric) is not int or (key != "exit_code" and metric < 0)
+            ):
+                raise ValueError(f"{key} must be an integer or null")
+        for key in ("model", "provider", "response_id", "stdout", "stderr"):
+            if value.get(key) is not None and not isinstance(value[key], str):
+                raise ValueError(f"{key} must be text or null")
+        if "argv" in value and (
+            not isinstance(value["argv"], list)
+            or not all(isinstance(arg, str) for arg in value["argv"])
+        ):
+            raise ValueError("argv must be an array of strings")
+        return value
 
 
 class AttemptResult(LeaseInput):
