@@ -94,6 +94,24 @@ and Windows, the same API contract on PostgreSQL 16, and the browser suite on Li
 Live model calls are never part of CI. Current run status is available in
 [GitHub Actions](https://github.com/cshjin/markov/actions/workflows/ci.yml).
 
+**All five jobs passed** in [run 41164465300](https://github.com/cshjin/markov/actions/runs/41164465300),
+verifying code commit `c25688fa80f4e3244477f1455cda0bd99799b3ee`:
+
+| CI environment | Observed result |
+| --- | --- |
+| Linux / Python | 45 passed; lint, formatting, typing, and CLI version passed |
+| macOS / Python | 45 passed; lint, formatting, typing, and CLI version passed |
+| Windows / Python | 44 passed, 1 explicitly skipped; lint, formatting, typing, and CLI version passed |
+| PostgreSQL 16 | 44 passed, 1 explicitly skipped |
+| Linux / web | Build, lint, formatting, and all 7 browser/accessibility tests passed |
+
+Windows skips the POSIX symlink-creation case; PostgreSQL skips the SQLite-specific
+native backup command. The relevant supported paths still run actual HTTP, MCP
+stdio, and local subprocess tests. Python tests report an upstream Starlette/httpx
+deprecation warning; it does not affect their results.
+
+Source and wheel distributions were also built successfully with `uv build`.
+
 ## Scope of the evidence
 
 - The real-model/real-runner end-to-end record above is from Linux.

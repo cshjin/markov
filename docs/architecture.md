@@ -38,7 +38,8 @@ identity objects, and current memberships determine resource access.
   Rollback journaling avoids relying on WAL shared-memory semantics on the initial
   parallel filesystem. Use one API process for the local profile.
 - PostgreSQL uses row locking for task claims, approval consumption, and version
-  updates. The integration contract is exercised by a dedicated CI job.
+  updates. Read-only requests use repeatable-read snapshots. The integration
+  contract is exercised by a dedicated CI job.
 - HTTP database dependencies close at function scope, before transmitting response
   bodies. Worker database operations run on threads; lock waits never block the
   ASGI event loop.
