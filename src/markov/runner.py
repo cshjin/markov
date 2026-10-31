@@ -5,6 +5,7 @@ import contextlib
 import os
 import platform
 import signal
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -43,10 +44,10 @@ def load_recipes(path: Path) -> list[dict[str, Any]]:
 
 
 async def stop_process(process: asyncio.subprocess.Process) -> None:
-    if process.returncode is not None and os.name != "posix":
+    if process.returncode is not None and sys.platform == "win32":
         return
     with contextlib.suppress(ProcessLookupError):
-        if os.name == "posix":
+        if sys.platform != "win32":
             os.killpg(process.pid, signal.SIGTERM)
         else:
             process.terminate()
@@ -54,7 +55,7 @@ async def stop_process(process: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(process.wait(), timeout=3)
     except TimeoutError:
         with contextlib.suppress(ProcessLookupError):
-            if os.name == "posix":
+            if sys.platform != "win32":
                 os.killpg(process.pid, signal.SIGKILL)
             else:
                 process.kill()
