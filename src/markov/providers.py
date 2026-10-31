@@ -203,9 +203,25 @@ async def analyze(
                 json=payload,
             )
         if response.status_code >= 400:
-            raise ModelError(
-                f"Model endpoint returned HTTP {response.status_code}. Check the configured endpoint, model, and server logs."
-            )
+            error_detail = ""
+            try:
+                err_data = response.json()
+                if isinstance(err_data, dict):
+                    err_obj = err_data.get("error")
+                    if isinstance(err_obj, dict) and err_obj.get("message"):
+                        error_detail = str(err_obj["message"]).strip()
+                    elif isinstance(err_obj, str):
+                        error_detail = err_obj.strip()
+                    elif err_data.get("message"):
+                        error_detail = str(err_data["message"]).strip()
+            except Exception:
+                error_detail = response.text.strip()
+            if error_detail:
+                clean_detail = error_detail.replace("\n", " ")[:300]
+                message = f"Model endpoint returned HTTP {response.status_code}: {clean_detail}"
+            else:
+                message = f"Model endpoint returned HTTP {response.status_code}. Check the configured endpoint, model, and server logs."
+            raise ModelError(message)
         body = response.json()
         choice = body["choices"][0]
         content = choice["message"].get("content")

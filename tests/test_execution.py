@@ -2,6 +2,7 @@ import asyncio
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
 from sqlalchemy import select
 from test_collaboration import create_request
 
@@ -292,3 +293,52 @@ def test_expired_approval_cannot_be_claimed(client, team, database):
     with database.session() as db:
         assert db.get(Task, created["id"]).status == "approval_required"
         assert list(db.scalars(select(Attempt).where(Attempt.task_id == created["id"]))) == []
+
+
+async def test_provider_surfaces_upstream_error_details():
+    from unittest.mock import patch
+
+    import httpx
+
+    from markov.config import Settings
+    from markov.providers import ModelError, analyze
+
+    settings = Settings(
+        model_provider="openai",
+        model_base_url="http://mock-upstream/v1",
+        model_name="test-model",
+    )
+    package = {
+        "manifest": {
+            "goal": "Test goal",
+            "workspace": {"id": "w1", "title": "Test", "goal": "Goal"},
+            "checkpoint": {"id": "c1", "sequence": 1, "title": "C1", "summary": "S", "sha256": "h"},
+            "decisions": [],
+            "constraints": [],
+            "output_contract": [],
+            "agent": {"id": "a1", "name": "Agent", "handle": "agent", "instructions": ""},
+            "limits": {"context_max_chars": 10000, "max_output_tokens": 1000},
+        },
+        "sources": [],
+        "omitted": [],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json={"error": {"message": "Model 'test-model' context length exceeded."}},
+        )
+
+    transport = httpx.MockTransport(handler)
+
+    class MockClient(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = transport
+            super().__init__(*args, **kwargs)
+
+    with (
+        patch("httpx.AsyncClient", MockClient),
+        pytest.raises(ModelError, match="Model 'test-model' context length exceeded"),
+    ):
+        await analyze(settings, package)
+
