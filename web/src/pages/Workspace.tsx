@@ -50,6 +50,7 @@ import { DecisionModal, NewCheckpointModal, NewRequestModal } from '../forms'
 import { Discussion, MessageCard } from '../Discussion'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { EventList } from './Dashboard'
+import { DiffViewer } from '../DiffViewer'
 import type { Artifact, Checkpoint, Task, WorkspaceState } from '../types'
 
 const tabs = [
@@ -1122,20 +1123,12 @@ function ArtifactDialog({
               ) : old.error ? (
                 <ErrorState error={old.error} />
               ) : (
-                <div className="source-compare">
-                  <div>
-                    <h4>c{previous?.sequence} · earlier</h4>
-                    <pre>
-                      {earlier
-                        ? old.data?.content
-                        : 'This path was not included in the earlier checkpoint.'}
-                    </pre>
-                  </div>
-                  <div>
-                    <h4>c{cp?.sequence} · selected</h4>
-                    <pre>{artifact.data.content}</pre>
-                  </div>
-                </div>
+                <DiffViewer
+                  oldText={earlier ? old.data?.content : ''}
+                  newText={artifact.data.content ?? ''}
+                  oldTitle={`c${previous?.sequence} · earlier`}
+                  newTitle={`c${cp?.sequence} · selected`}
+                />
               )
             ) : view === 'source' ||
               artifact.data.kind === 'code' ||

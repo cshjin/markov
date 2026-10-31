@@ -3423,6 +3423,104 @@ pre {
   overflow-wrap: anywhere;
   font-size: 9px;
 }
+.diff-container {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.diff-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: #f8fbf0;
+  border: 1px solid #e2edcf;
+  border-radius: 6px;
+  font-size: 11px;
+}
+.diff-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+.diff-stat-add {
+  color: #2da44e;
+  font-weight: 600;
+}
+.diff-stat-del {
+  color: #cf222e;
+  font-weight: 600;
+}
+.diff-content {
+  border: 1px solid #e2edcf;
+  border-radius: 6px;
+  background: #ffffff;
+  overflow: auto;
+  max-height: 520px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.diff-unified-line {
+  display: flex;
+  width: 100%;
+}
+.diff-unified-line.add {
+  background-color: #e6ffec;
+  color: #1f2328;
+}
+.diff-unified-line.del {
+  background-color: #ffebe9;
+  color: #1f2328;
+}
+.diff-unified-line.same {
+  background-color: transparent;
+  color: #1f2328;
+}
+.diff-line-num {
+  width: 36px;
+  min-width: 36px;
+  text-align: right;
+  padding-right: 8px;
+  user-select: none;
+  color: #8c959f;
+  background: rgba(0, 0, 0, 0.02);
+}
+.diff-line-marker {
+  width: 20px;
+  min-width: 20px;
+  text-align: center;
+  user-select: none;
+  font-weight: 600;
+}
+.diff-unified-line.add .diff-line-marker {
+  color: #1a7f37;
+}
+.diff-unified-line.del .diff-line-marker {
+  color: #cf222e;
+}
+.diff-line-text {
+  flex: 1;
+  padding-right: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.diff-split-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.diff-split-pane:first-child {
+  border-right: 1px solid #e2edcf;
+}
+.diff-split-pane h4 {
+  padding: 6px 12px;
+  margin: 0;
+  font-size: 10px;
+  background: #f8fbf0;
+  border-bottom: 1px solid #e2edcf;
+  color: #9cbb7c;
+}
 .member-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
