@@ -1,0 +1,162 @@
+"""One authenticated client used by the CLI and stdio MCP adapter."""
+
+import json
+import os
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+import httpx
+from dotenv import load_dotenv
+from platformdirs import user_config_path
+
+
+class ClientError(Exception):
+    def __init__(self, message: str, status: int = 0, code: str = "CLIENT_ERROR") -> None:
+        self.status = status
+        self.code = code
+        super().__init__(message)
+
+
+def config_dir() -> Path:
+    override = os.environ.get("MARKOV_CLIENT_CONFIG_DIR")
+    return Path(override).expanduser() if override else user_config_path("markov", appauthor=False)
+
+
+def read_private_json(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_private_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False
+    ) as file:
+        temporary = Path(file.name)
+        os.chmod(temporary, 0o600)
+        json.dump(data, file, indent=2, ensure_ascii=False)
+        file.write("\n")
+    try:
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+class MarkovClient:
+    def __init__(
+        self, url: str | None = None, token: str | None = None, *, source: str = "cli"
+    ) -> None:
+        load_dotenv(override=False)
+        saved = read_private_json(config_dir() / "client.json")
+        self.url = (
+            url or os.environ.get("MARKOV_URL") or saved.get("url") or "http://localhost:8000"
+        ).rstrip("/")
+        self.token = token or os.environ.get("MARKOV_TOKEN") or saved.get("token") or ""
+        if not self.url.startswith(("http://", "https://")):
+            raise ClientError("MARKOV_URL must be an HTTP(S) server URL.")
+        self.http = httpx.Client(
+            base_url=self.url,
+            timeout=30,
+            trust_env=False,
+            follow_redirects=False,
+            headers={"Authorization": f"Bearer {self.token}", "X-Markov-Client": source},
+        )
+
+    def call(
+        self,
+        method: str,
+        path: str,
+        data: Any = None,
+        *,
+        key: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        request_headers = headers or {}
+        if key:
+            request_headers = {**request_headers, "Idempotency-Key": key}
+        try:
+            response = self.http.request(method, "/v1" + path, json=data, headers=request_headers)
+        except httpx.HTTPError as error:
+            raise ClientError(
+                f"Cannot reach Markov at {self.url}. Check the server or SSH tunnel."
+            ) from error
+        try:
+            result = response.json()
+        except ValueError as error:
+            raise ClientError(
+                f"Markov returned an invalid response (HTTP {response.status_code}).",
+                response.status_code,
+            ) from error
+        if response.is_error:
+            detail = result.get("error", {})
+            raise ClientError(
+                detail.get("message", f"Request failed ({response.status_code})"),
+                response.status_code,
+                detail.get("code", "REQUEST_FAILED"),
+            )
+        return result
+
+    def get(self, path: str) -> Any:
+        return self.call("GET", path)
+
+    def post(self, path: str, data: Any = None, *, key: str | None = None) -> Any:
+        return self.call("POST", path, data or {}, key=key)
+
+    def close(self) -> None:
+        self.http.close()
+
+    def __enter__(self) -> "MarkovClient":
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
+
+    def ask(
+        self,
+        workspace_id: str,
+        agent: str,
+        question: str,
+        *,
+        checkpoint_id: str | None = None,
+        title: str | None = None,
+        peer: str | None = None,
+        key: str | None = None,
+    ) -> dict[str, Any]:
+        workspace = self.get(f"/workspaces/{workspace_id}")
+        target = next(
+            (
+                p
+                for p in workspace["principals"]
+                if p["kind"] == "agent" and (p["id"] == agent or p["handle"] == agent.lstrip("@"))
+            ),
+            None,
+        )
+        if not target:
+            raise ClientError("This agent is not a participant in the exploration.")
+        checkpoint = checkpoint_id or workspace["workspace"]["current_checkpoint_id"]
+        if not checkpoint:
+            raise ClientError("Publish a checkpoint before asking an agent to analyze it.")
+        data = {
+            "title": title or question.splitlines()[0][:160],
+            "body": question,
+            "checkpoint_id": checkpoint,
+            "target_kind": "agent",
+            "target_id": target["id"],
+            "kind": "analysis",
+        }
+        if peer:
+            peer_principal = next(
+                (
+                    p
+                    for p in workspace["principals"]
+                    if p["kind"] == "agent" and (p["id"] == peer or p["handle"] == peer.lstrip("@"))
+                ),
+                None,
+            )
+            if not peer_principal:
+                raise ClientError("The peer agent is not a participant in the exploration.")
+            data["peer_agent_id"] = peer_principal["id"]
+        return self.post(f"/workspaces/{workspace_id}/requests", data, key=key or str(uuid.uuid4()))

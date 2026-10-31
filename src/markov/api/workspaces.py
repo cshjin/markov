@@ -1,0 +1,396 @@
+import json
+import time
+from typing import cast
+
+from fastapi import APIRouter, Query, Response
+from sqlalchemy import select
+
+from markov.api.dependencies import DB, Config, Human, IdempotencyKey
+from markov.collaboration import principals, resolve_request, send_message, submit_request
+from markov.db import persist
+from markov.errors import Problem, conflict, not_found
+from markov.events import emit
+from markov.models import (
+    Agent,
+    ArtifactVersion,
+    Checkpoint,
+    CheckpointDraft,
+    Decision,
+    Event,
+    Evidence,
+    InboxItem,
+    Message,
+    Task,
+    WorkRequest,
+)
+from markov.policy import (
+    can_see_workspace,
+    project_access,
+    visible_projects,
+    visible_workspaces,
+    workspace_access,
+)
+from markov.schemas import (
+    DecisionCreate,
+    MessageCreate,
+    PublishDraft,
+    RequestCreate,
+    RequestResolve,
+    Snapshot,
+)
+from markov.snapshots import create_draft, prepare_snapshot, publish_draft
+from markov.tasks import scope_fields
+from markov.views import artifact_view, checkpoint_view, record, task_view
+
+router = APIRouter(prefix="/v1", tags=["shared work"])
+
+
+@router.get("/workspaces/{workspace_id}")
+def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
+    workspace = workspace_access(db, user.id, workspace_id)
+    checkpoints = list(
+        db.scalars(
+            select(Checkpoint)
+            .where(Checkpoint.workspace_id == workspace.id)
+            .order_by(Checkpoint.sequence.desc())
+        )
+    )
+    messages = list(
+        db.scalars(
+            select(Message)
+            .where(Message.workspace_id == workspace.id)
+            .order_by(Message.created_at.desc())
+            .limit(300)
+        )
+    )
+    tasks = list(
+        db.scalars(
+            select(Task)
+            .where(Task.workspace_id == workspace.id)
+            .order_by(Task.created_at.desc())
+            .limit(200)
+        )
+    )
+    return {
+        "workspace": record(workspace),
+        "checkpoints": [checkpoint_view(db, cp) for cp in checkpoints],
+        "messages": [record(m) for m in reversed(messages)],
+        "tasks": [task_view(db, task) for task in tasks],
+        "requests": [
+            record(r)
+            for r in db.scalars(
+                select(WorkRequest)
+                .where(WorkRequest.workspace_id == workspace.id)
+                .order_by(WorkRequest.created_at.desc())
+                .limit(200)
+            )
+        ],
+        "decisions": [
+            record(d)
+            for d in db.scalars(
+                select(Decision)
+                .where(Decision.workspace_id == workspace.id)
+                .order_by(Decision.created_at.desc())
+            )
+        ],
+        "evidence": [
+            record(e)
+            for e in db.scalars(
+                select(Evidence)
+                .where(Evidence.workspace_id == workspace.id)
+                .order_by(Evidence.created_at.desc())
+                .limit(100)
+            )
+        ],
+        "events": [
+            record(e)
+            for e in db.scalars(
+                select(Event)
+                .where(Event.workspace_id == workspace.id)
+                .order_by(Event.created_at.desc())
+                .limit(200)
+            )
+        ],
+        "principals": principals(db, workspace),
+    }
+
+
+@router.post("/workspaces/{workspace_id}/messages", status_code=201)
+def post_message(
+    workspace_id: str, data: MessageCreate, user: Human, db: DB, key: IdempotencyKey
+) -> dict:
+    return record(send_message(db, user.id, workspace_id, data, key))
+
+
+@router.get("/workspaces/{workspace_id}/messages")
+def get_messages(
+    workspace_id: str,
+    user: Human,
+    db: DB,
+    before: float | None = None,
+    limit: int = Query(default=100, ge=1, le=300),
+) -> list[dict]:
+    workspace_access(db, user.id, workspace_id)
+    query = select(Message).where(Message.workspace_id == workspace_id)
+    if before is not None:
+        query = query.where(Message.created_at < before)
+    return [
+        record(message)
+        for message in reversed(
+            list(db.scalars(query.order_by(Message.created_at.desc()).limit(limit)))
+        )
+    ]
+
+
+@router.post("/workspaces/{workspace_id}/requests", status_code=201)
+def post_request(
+    workspace_id: str, data: RequestCreate, user: Human, db: DB, config: Config, key: IdempotencyKey
+) -> dict:
+    request = submit_request(db, user.id, workspace_id, data, key, config)
+    task = db.get(Task, request.task_id) if request.task_id else None
+    return {"request": record(request), "task": task_view(db, task, detail=True) if task else None}
+
+
+@router.post("/requests/{request_id}/resolve")
+def answer_request(request_id: str, data: RequestResolve, user: Human, db: DB) -> dict:
+    return record(resolve_request(db, user.id, request_id, data.response, data.outcome))
+
+
+@router.post("/workspaces/{workspace_id}/checkpoint-drafts", status_code=201)
+def preview_checkpoint(
+    workspace_id: str, data: Snapshot, user: Human, db: DB, config: Config
+) -> dict:
+    draft, warnings = create_draft(db, user.id, workspace_id, data, config)
+    _, manifest, _ = prepare_snapshot(data, config)
+    return {"draft": record(draft), "manifest": manifest, "warnings": warnings}
+
+
+@router.get("/checkpoint-drafts/{draft_id}")
+def get_draft(draft_id: str, user: Human, db: DB, config: Config) -> dict:
+    draft = db.get(CheckpointDraft, draft_id)
+    if not draft or draft.author_id != user.id:
+        raise not_found()
+    workspace_access(db, user.id, draft.workspace_id)
+    _, manifest, warnings = prepare_snapshot(Snapshot.model_validate(draft.snapshot), config)
+    return {"draft": record(draft), "manifest": manifest, "warnings": warnings}
+
+
+@router.post("/checkpoint-drafts/{draft_id}/publish")
+def publish_checkpoint(
+    draft_id: str, data: PublishDraft, user: Human, db: DB, config: Config
+) -> dict:
+    checkpoint = publish_draft(
+        db, user.id, draft_id, data.manifest_sha256, data.acknowledge_warnings, config
+    )
+    return checkpoint_view(db, checkpoint)
+
+
+@router.get("/checkpoints/{checkpoint_id}")
+def checkpoint_detail(checkpoint_id: str, user: Human, db: DB) -> dict:
+    checkpoint = db.get(Checkpoint, checkpoint_id)
+    if not checkpoint:
+        raise not_found()
+    workspace_access(db, user.id, checkpoint.workspace_id)
+    return checkpoint_view(db, checkpoint)
+
+
+@router.get("/artifacts/{artifact_id}")
+def artifact_detail(artifact_id: str, user: Human, db: DB) -> dict:
+    artifact = db.get(ArtifactVersion, artifact_id)
+    if not artifact:
+        raise not_found()
+    workspace_access(db, user.id, artifact.workspace_id)
+    return artifact_view(artifact, content=True)
+
+
+@router.get("/artifacts/{artifact_id}/download")
+def artifact_download(artifact_id: str, user: Human, db: DB) -> Response:
+    artifact = db.get(ArtifactVersion, artifact_id)
+    if not artifact:
+        raise not_found()
+    workspace_access(db, user.id, artifact.workspace_id)
+    return Response(
+        artifact.content,
+        media_type="text/plain",
+        headers={
+            "Content-Disposition": f'attachment; filename="artifact-{artifact.id[:8]}.txt"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/workspaces/{workspace_id}/decisions", status_code=201)
+def create_decision(workspace_id: str, data: DecisionCreate, user: Human, db: DB) -> dict:
+    workspace = workspace_access(db, user.id, workspace_id)
+    db.refresh(workspace, with_for_update=True)
+    checkpoint = db.get(Checkpoint, data.checkpoint_id)
+    if not checkpoint or checkpoint.workspace_id != workspace.id:
+        raise not_found()
+    if data.accepts_checkpoint and workspace.owner_id != user.id:
+        raise Problem(
+            403, "FORBIDDEN", "Only the exploration owner can accept a checkpoint for the team."
+        )
+    if data.supersedes_id:
+        previous = db.get(Decision, data.supersedes_id)
+        if not previous or previous.workspace_id != workspace.id:
+            raise not_found()
+        if previous.author_id != user.id and workspace.owner_id != user.id:
+            raise Problem(
+                403, "FORBIDDEN", "Only the author or exploration owner can supersede a decision."
+            )
+        if db.scalar(select(Decision.id).where(Decision.supersedes_id == previous.id)):
+            raise conflict("This decision was already superseded.")
+    decision = persist(
+        db, Decision(**scope_fields(workspace), **data.model_dump(), author_id=user.id)
+    )
+    if data.accepts_checkpoint:
+        workspace.accepted_checkpoint_id = checkpoint.id
+        workspace.status = "accepted"
+        workspace.version += 1
+    workspace.updated_at = time.time()
+    emit(
+        db,
+        workspace,
+        "decision.recorded",
+        f"Decision: {data.title}",
+        user.id,
+        refs={
+            "decision_id": decision.id,
+            "checkpoint_id": checkpoint.id,
+            "accepts_checkpoint": data.accepts_checkpoint,
+        },
+    )
+    return record(decision)
+
+
+def accessible_inbox(user_id: str, db: DB) -> list[InboxItem]:
+    owned_agents = list(db.scalars(select(Agent.id).where(Agent.owner_id == user_id)))
+    query = (
+        select(InboxItem)
+        .where(
+            ((InboxItem.recipient_kind == "human") & (InboxItem.recipient_id == user_id))
+            | ((InboxItem.recipient_kind == "agent") & (InboxItem.recipient_id.in_(owned_agents)))
+        )
+        .order_by(InboxItem.created_at.desc())
+    )
+    result = []
+    for item in db.scalars(query):
+        try:
+            project_access(db, user_id, item.project_id)
+            if item.workspace_id:
+                workspace_access(db, user_id, item.workspace_id)
+        except Problem:
+            continue
+        result.append(item)
+    return result
+
+
+@router.get("/inbox")
+def inbox(user: Human, db: DB) -> list[dict]:
+    return [record(item) for item in accessible_inbox(user.id, db)[:300]]
+
+
+@router.post("/inbox/read-all")
+def read_all(user: Human, db: DB) -> dict:
+    for item in accessible_inbox(user.id, db):
+        if not item.read_at:
+            item.read_at = time.time()
+    return {"ok": True}
+
+
+@router.post("/inbox/{item_id}/read")
+def read_item(item_id: str, user: Human, db: DB) -> dict:
+    item = next((item for item in accessible_inbox(user.id, db) if item.id == item_id), None)
+    if not item:
+        raise not_found()
+    item.read_at = item.read_at or time.time()
+    return record(item)
+
+
+@router.get("/activity")
+def activity(
+    user: Human,
+    db: DB,
+    project_id: str | None = None,
+    before: float | None = None,
+    limit: int = Query(default=100, ge=1, le=300),
+) -> list[dict]:
+    project_ids = (
+        [project_id] if project_id else [project.id for project in visible_projects(db, user.id)]
+    )
+    if project_id:
+        project_access(db, user.id, project_id)
+    query = select(Event).where(Event.project_id.in_(project_ids))
+    if before:
+        query = query.where(Event.created_at < before)
+    output = []
+    for event in db.scalars(query.order_by(Event.created_at.desc())):
+        if not event.workspace_id or can_see_workspace(db, user.id, event.workspace_id):
+            output.append(record(event))
+        if len(output) == limit:
+            break
+    return output
+
+
+@router.get("/search")
+def search(
+    user: Human, db: DB, project_id: str, q: str = Query(min_length=2, max_length=100)
+) -> list[dict]:
+    workspaces = visible_workspaces(db, user.id, project_id)
+    ws_ids = [w.id for w in workspaces]
+    needle = q.lower()
+    results = [
+        {
+            "kind": "exploration",
+            "id": w.id,
+            "workspace_id": w.id,
+            "title": w.title,
+            "excerpt": w.goal[:200],
+        }
+        for w in workspaces
+        if needle in (w.title + " " + w.goal).lower()
+    ]
+    search_models: list[
+        tuple[type[Checkpoint] | type[ArtifactVersion] | type[Decision], str, str, str]
+    ] = [
+        (Checkpoint, "title", "summary", "checkpoint"),
+        (ArtifactVersion, "path", "content", "artifact"),
+        (Decision, "title", "rationale", "decision"),
+    ]
+    for model, title_field, content_field, kind in search_models:
+        query = select(model).where(model.workspace_id.in_(ws_ids))
+        for raw in db.scalars(query):
+            obj = cast(Checkpoint | ArtifactVersion | Decision, raw)
+            text = str(getattr(obj, content_field))
+            if needle in (str(getattr(obj, title_field)) + " " + text).lower():
+                index = max(0, text.lower().find(needle) - 60)
+                results.append(
+                    {
+                        "kind": kind,
+                        "id": obj.id,
+                        "workspace_id": obj.workspace_id,
+                        "title": getattr(obj, title_field),
+                        "excerpt": text[index : index + 200],
+                    }
+                )
+            if len(results) >= 50:
+                return results[:50]
+    return results[:50]
+
+
+@router.get("/workspaces/{workspace_id}/export")
+def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
+    data = workspace_detail(workspace_id, user, db)
+    data["artifact_contents"] = [
+        artifact_view(a, content=True)
+        for a in db.scalars(
+            select(ArtifactVersion).where(ArtifactVersion.workspace_id == workspace_id)
+        )
+    ]
+    data["exported_at"] = time.time()
+    data["schema_version"] = "1.0"
+    return Response(
+        json.dumps(data, indent=2, ensure_ascii=False),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="markov-{workspace_id[:8]}.json"'},
+    )

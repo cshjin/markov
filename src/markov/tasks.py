@@ -1,0 +1,847 @@
+"""Frozen delegation, atomic claims, lease fencing, and explicit reconciliation."""
+
+import time
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from markov.config import Settings
+from markov.db import persist
+from markov.errors import Problem, conflict, not_found
+from markov.events import emit
+from markov.models import (
+    Agent,
+    Approval,
+    ArtifactVersion,
+    Attempt,
+    Checkpoint,
+    Decision,
+    Evidence,
+    InboxItem,
+    Message,
+    Runner,
+    Task,
+    WorkRequest,
+    Workspace,
+    new_id,
+)
+from markov.policy import active_runner, agent_access, can_see_workspace, workspace_access
+from markov.schemas import RequestCreate, ResultPayload
+from markov.security import canonical_hash, sha256
+from markov.snapshots import redact_secrets
+
+TERMINAL = {"succeeded", "failed", "cancelled"}
+ACTIVE = {"queued", "running", "approval_required", "cancellation_requested", "reconciling"}
+
+
+def scope_fields(workspace: Workspace) -> dict[str, str]:
+    return {
+        "tenant_id": workspace.tenant_id,
+        "project_id": workspace.project_id,
+        "workspace_id": workspace.id,
+    }
+
+
+def make_task(
+    db: Session,
+    workspace: Workspace,
+    request: WorkRequest,
+    data: RequestCreate,
+    settings: Settings,
+) -> Task:
+    agent = agent_access(db, request.requester_id, data.target_id)
+    if agent.project_id != workspace.project_id:
+        raise not_found()
+    workspace_access(db, agent.owner_id, workspace.id)
+    db.refresh(agent, with_for_update=True)
+    if agent.paused:
+        raise Problem(409, "AGENT_PAUSED", "This agent is paused. Its owner can resume it.")
+    pending = list(
+        db.scalars(select(Task.id).where(Task.agent_id == agent.id, Task.status.in_(ACTIVE)))
+    )
+    if len(pending) >= settings.max_queued_tasks:
+        raise Problem(
+            429,
+            "BUDGET_EXCEEDED",
+            "This agent's task queue is full. Finish or cancel existing work first.",
+        )
+    checkpoint = db.get(Checkpoint, data.checkpoint_id)
+    if not checkpoint or checkpoint.workspace_id != workspace.id:
+        raise not_found()
+    operation: dict[str, Any] = {"kind": "analyze"}
+    max_runtime = settings.model_timeout_seconds + 30
+    peer = None
+    if data.kind == "experiment":
+        runner = db.get(Runner, data.runner_id or "")
+        if not runner or runner.agent_id != agent.id or runner.status != "active":
+            raise Problem(
+                422,
+                "CAPABILITY_UNAVAILABLE",
+                "Select an active runner and one of its enrolled recipes.",
+            )
+        recipe = next((r for r in runner.recipes if r["id"] == data.recipe_id), None)
+        if not recipe:
+            raise Problem(
+                422,
+                "CAPABILITY_UNAVAILABLE",
+                "This recipe is not registered on the selected runner.",
+            )
+        operation = {
+            "kind": "recipe",
+            "runner_id": runner.id,
+            "recipe": recipe,
+            "profile": "owner_managed",
+        }
+        max_runtime = recipe["timeout_seconds"] + 30
+    elif data.runner_id or data.recipe_id:
+        raise Problem(
+            422,
+            "INVALID_REQUEST",
+            "Runner recipes are only valid for explicit experiment requests.",
+        )
+    if data.peer_agent_id:
+        peer = agent_access(db, request.requester_id, data.peer_agent_id)
+        workspace_access(db, peer.owner_id, workspace.id)
+        if peer.id == agent.id or peer.project_id != workspace.project_id:
+            raise Problem(422, "INVALID_PEER", "Choose a different agent in this project.")
+        if (
+            operation["kind"] != "analyze"
+            or agent.execution_mode != "hosted"
+            or peer.execution_mode != "hosted"
+            or peer.policy != "auto"
+            or peer.paused
+        ):
+            raise Problem(
+                422,
+                "CAPABILITY_UNAVAILABLE",
+                "Peer review needs an available hosted agent with shared-analysis delegation enabled.",
+            )
+        max_runtime = 3 * settings.model_timeout_seconds + 30
+    files = list(
+        db.scalars(
+            select(ArtifactVersion)
+            .where(ArtifactVersion.checkpoint_id == checkpoint.id)
+            .order_by(ArtifactVersion.path)
+        )
+    )
+    decisions = list(
+        db.scalars(
+            select(Decision)
+            .where(Decision.workspace_id == workspace.id, Decision.checkpoint_id == checkpoint.id)
+            .order_by(Decision.created_at)
+            .limit(20)
+        )
+    )
+    task_id = new_id()
+    manifest = {
+        "schema_version": "1.0",
+        "task_id": task_id,
+        "workspace": {"id": workspace.id, "title": workspace.title, "goal": workspace.goal},
+        "checkpoint": {
+            "id": checkpoint.id,
+            "sequence": checkpoint.sequence,
+            "title": checkpoint.title,
+            "summary": checkpoint.summary,
+            "sha256": checkpoint.manifest_sha256,
+        },
+        "goal": data.body,
+        "agent": {
+            "id": agent.id,
+            "name": agent.name,
+            "handle": agent.handle,
+            "instructions": agent.instructions,
+        },
+        "peer": {
+            "id": peer.id,
+            "name": peer.name,
+            "handle": peer.handle,
+            "instructions": peer.instructions,
+        }
+        if peer
+        else None,
+        "inputs": [
+            {"artifact_id": a.id, "path": a.path, "sha256": a.sha256, "size": a.size} for a in files
+        ],
+        "decisions": [
+            {
+                "id": d.id,
+                "title": d.title,
+                "rationale": d.rationale,
+                "checkpoint_id": d.checkpoint_id,
+            }
+            for d in decisions
+        ],
+        "operation": operation,
+        "constraints": [
+            "authorized_shared_inputs_only",
+            "no_implicit_delegation",
+            "publish_result_to_same_audience",
+        ],
+        "output_contract": ["summary", "citations", "unknowns"],
+        "limits": {
+            "max_runtime_seconds": min(max_runtime, 1800),
+            "max_agent_rounds": 3 if peer else 1,
+            "max_output_tokens": settings.model_max_tokens,
+            "context_max_chars": settings.context_max_chars,
+        },
+    }
+    needs_approval = operation["kind"] == "recipe" or agent.policy == "manual"
+    task = persist(
+        db,
+        Task(
+            id=task_id,
+            **scope_fields(workspace),
+            request_id=request.id,
+            checkpoint_id=checkpoint.id,
+            requester_id=request.requester_id,
+            agent_id=agent.id,
+            peer_agent_id=peer.id if peer else None,
+            title=data.title,
+            goal=data.body,
+            operation=operation["kind"],
+            status="approval_required" if needs_approval else "queued",
+            manifest=manifest,
+            manifest_sha256=canonical_hash(manifest),
+        ),
+    )
+    request.task_id = task.id
+    request.status = "approval_required" if needs_approval else "accepted"
+    if needs_approval:
+        create_approval(db, workspace, task, agent.owner_id)
+    return task
+
+
+def create_approval(db: Session, workspace: Workspace, task: Task, owner_id: str) -> Approval:
+    approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
+    if approval:
+        approval.status = "pending"
+        approval.expires_at = time.time() + 86400
+        approval.decided_at = None
+        approval.consumed_at = None
+    else:
+        approval = persist(
+            db,
+            Approval(
+                **scope_fields(workspace),
+                task_id=task.id,
+                approver_id=owner_id,
+                manifest_sha256=task.manifest_sha256,
+                expires_at=time.time() + 86400,
+            ),
+        )
+    task.status = "approval_required"
+    task.version += 1
+    emit(
+        db,
+        workspace,
+        "approval.requested",
+        f"Approval needed: {task.title}",
+        task.agent_id,
+        actor_kind="agent",
+        on_behalf_of=owner_id,
+        refs={
+            "task_id": task.id,
+            "approval_id": approval.id,
+            "manifest_sha256": task.manifest_sha256,
+        },
+        notify=[("human", owner_id)],
+        inbox_kind="approval",
+    )
+    return approval
+
+
+def close_inbox(db: Session, task_id: str) -> None:
+    for item in db.scalars(select(InboxItem).where(InboxItem.resolved_at.is_(None))):
+        if item.refs.get("task_id") == task_id and item.kind in {"approval", "agent_task"}:
+            item.resolved_at = time.time()
+
+
+def approve_task(
+    db: Session, user_id: str, approval_id: str, expected_hash: str, approved: bool, note: str
+) -> Task:
+    approval = db.get(Approval, approval_id)
+    if not approval:
+        raise not_found()
+    workspace = workspace_access(db, user_id, approval.workspace_id)
+    if approval.approver_id != user_id:
+        raise Problem(403, "FORBIDDEN", "Only the named agent owner can approve this action.")
+    task = db.scalar(select(Task).where(Task.id == approval.task_id).with_for_update())
+    assert task is not None
+    db.refresh(approval, with_for_update=True)
+    agent_access(db, user_id, task.agent_id, owner=True)
+    if (
+        expected_hash != approval.manifest_sha256
+        or expected_hash != task.manifest_sha256
+        or canonical_hash(task.manifest) != expected_hash
+    ):
+        raise conflict("Approval must match the exact frozen action and input manifest.")
+    if approval.status != "pending" or task.status != "approval_required":
+        raise conflict("This approval has already been handled.")
+    if approval.expires_at <= time.time():
+        raise Problem(
+            409, "APPROVAL_EXPIRED", "This request has expired. Create a fresh work request."
+        )
+    approval.status = "approved" if approved else "declined"
+    approval.note = note
+    approval.decided_at = time.time()
+    task.status = "queued" if approved else "cancelled"
+    task.version += 1
+    request = db.get(WorkRequest, task.request_id)
+    assert request is not None
+    request.status = "accepted" if approved else "declined"
+    if not approved:
+        task.finished_at = time.time()
+    close_inbox(db, task.id)
+    notify = (
+        [("human", task.requester_id)]
+        if can_see_workspace(db, task.requester_id, workspace.id)
+        else []
+    )
+    emit(
+        db,
+        workspace,
+        "approval.approved" if approved else "approval.declined",
+        f"{'Approved' if approved else 'Declined'}: {task.title}",
+        user_id,
+        refs={"task_id": task.id, "approval_id": approval.id, "manifest_sha256": expected_hash},
+        notify=notify,
+    )
+    return task
+
+
+def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
+    workspace_access(db, user_id, task.workspace_id)
+    workspace_access(db, task.requester_id, task.workspace_id)
+    if canonical_hash(task.manifest) != task.manifest_sha256:
+        raise Problem(
+            409, "INPUT_INTEGRITY_ERROR", "The frozen task manifest failed its integrity check."
+        )
+    remaining = task.manifest["limits"]["context_max_chars"]
+    sources, omitted = [], []
+    for ref in task.manifest["inputs"]:
+        artifact = db.get(ArtifactVersion, ref["artifact_id"])
+        if (
+            not artifact
+            or artifact.workspace_id != task.workspace_id
+            or artifact.checkpoint_id != task.checkpoint_id
+            or sha256(artifact.content) != ref["sha256"]
+        ):
+            raise Problem(
+                409,
+                "INPUT_INTEGRITY_ERROR",
+                "A referenced artifact is missing or its hash changed.",
+            )
+        if remaining <= 0:
+            omitted.append(
+                {"path": artifact.path, "reason": "context_budget", "sha256": artifact.sha256}
+            )
+            continue
+        content = artifact.content[:remaining]
+        truncated = len(content) < len(artifact.content)
+        sources.append({**ref, "content": content, "truncated": truncated})
+        remaining -= len(content)
+        if truncated:
+            omitted.append(
+                {"path": artifact.path, "reason": "partial_excerpt", "sha256": artifact.sha256}
+            )
+    return {
+        "manifest": task.manifest,
+        "manifest_sha256": task.manifest_sha256,
+        "sources": sources,
+        "omitted": omitted,
+    }
+
+
+def claim_task(
+    db: Session, runner: Runner, settings: Settings
+) -> tuple[Task, Attempt, dict[str, Any]] | None:
+    active_runner(db, runner.owner_id, runner.id)
+    db.refresh(runner, with_for_update=True)
+    agent = db.scalar(select(Agent).where(Agent.id == runner.agent_id).with_for_update())
+    assert agent is not None
+    now = time.time()
+    runner.last_seen = now
+    occupied = db.scalar(
+        select(Task.id)
+        .where(
+            Task.agent_id == agent.id,
+            Task.status.in_(["running", "cancellation_requested", "reconciling"]),
+        )
+        .limit(1)
+    )
+    if occupied:
+        return None
+    candidates = db.scalars(
+        select(Task)
+        .where(Task.agent_id == agent.id, Task.status == "queued")
+        .order_by(Task.created_at)
+        .with_for_update(skip_locked=True)
+        .limit(50)
+    )
+    for task in candidates:
+        if not can_see_workspace(db, runner.owner_id, task.workspace_id) or not can_see_workspace(
+            db, task.requester_id, task.workspace_id
+        ):
+            continue
+        workspace = db.get(Workspace, task.workspace_id)
+        assert workspace is not None
+        if workspace.status == "archived":
+            continue
+        if task.operation == "recipe":
+            operation = task.manifest["operation"]
+            if "recipe" not in runner.capabilities or operation["runner_id"] != runner.id:
+                continue
+            recipe = next((r for r in runner.recipes if r["id"] == operation["recipe"]["id"]), None)
+            if recipe != operation["recipe"]:
+                continue
+            db.refresh(workspace, with_for_update=True)
+            busy = db.scalar(
+                select(Task.id)
+                .where(
+                    Task.workspace_id == workspace.id,
+                    Task.operation == "recipe",
+                    Task.status.in_(["running", "cancellation_requested", "reconciling"]),
+                )
+                .limit(1)
+            )
+            if busy:
+                continue
+        elif "analyze" not in runner.capabilities or (
+            task.peer_agent_id and runner.adapter != "hosted"
+        ):
+            continue
+        approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
+        if agent.policy == "manual" and not approval:
+            create_approval(db, workspace, task, agent.owner_id)
+            continue
+        if approval and (
+            approval.status != "approved" or approval.expires_at <= now or approval.consumed_at
+        ):
+            create_approval(db, workspace, task, agent.owner_id)
+            continue
+        if task.peer_agent_id:
+            peer = db.get(Agent, task.peer_agent_id)
+            if (
+                not peer
+                or peer.paused
+                or peer.policy != "auto"
+                or not can_see_workspace(db, peer.owner_id, workspace.id)
+            ):
+                continue
+        package = context_package(db, task, runner.owner_id)
+        task.epoch += 1
+        task.status = "running"
+        task.started_at = now
+        task.version += 1
+        attempt = persist(
+            db,
+            Attempt(
+                tenant_id=task.tenant_id,
+                project_id=task.project_id,
+                task_id=task.id,
+                runner_id=runner.id,
+                epoch=task.epoch,
+                expires_at=now + settings.lease_seconds,
+            ),
+        )
+        task.current_attempt_id = attempt.id
+        if approval:
+            approval.consumed_at = now
+        emit(
+            db,
+            workspace,
+            "task.claimed",
+            f"{runner.name} claimed: {task.title}",
+            agent.id,
+            actor_kind="agent",
+            on_behalf_of=agent.owner_id,
+            refs={
+                "task_id": task.id,
+                "attempt_id": attempt.id,
+                "runner_id": runner.id,
+                "epoch": task.epoch,
+            },
+        )
+        return task, attempt, package
+    return None
+
+
+def check_lease(
+    db: Session,
+    runner: Runner,
+    task_id: str,
+    attempt_id: str,
+    epoch: int,
+    *,
+    allow_completed: bool = False,
+) -> tuple[Task, Attempt, Workspace]:
+    active_runner(db, runner.owner_id, runner.id)
+    task = db.scalar(select(Task).where(Task.id == task_id).with_for_update())
+    attempt = db.get(Attempt, attempt_id)
+    if (
+        not task
+        or not attempt
+        or attempt.task_id != task.id
+        or attempt.runner_id != runner.id
+        or task.agent_id != runner.agent_id
+    ):
+        raise not_found()
+    workspace = workspace_access(db, runner.owner_id, task.workspace_id)
+    workspace_access(db, task.requester_id, task.workspace_id)
+    if task.epoch != epoch or attempt.epoch != epoch or task.current_attempt_id != attempt.id:
+        raise Problem(
+            409, "LEASE_EXPIRED", "This attempt was fenced out; it cannot change the current task."
+        )
+    if allow_completed and attempt.status == "completed" and task.status == "succeeded":
+        return task, attempt, workspace
+    if (
+        task.status not in {"running", "cancellation_requested"}
+        or attempt.status not in {"leased", "running"}
+        or attempt.expires_at <= time.time()
+    ):
+        raise Problem(
+            409,
+            "LEASE_EXPIRED",
+            "This lease expired. Its outcome must be reconciled before more work is scheduled.",
+        )
+    return task, attempt, workspace
+
+
+def renew_lease(
+    db: Session,
+    runner: Runner,
+    task_id: str,
+    attempt_id: str,
+    epoch: int,
+    settings: Settings,
+    *,
+    acknowledge: bool = False,
+) -> dict[str, Any]:
+    task, attempt, workspace = check_lease(db, runner, task_id, attempt_id, epoch)
+    now = time.time()
+    deadline = attempt.created_at + task.manifest["limits"]["max_runtime_seconds"]
+    if deadline <= now:
+        raise Problem(409, "BUDGET_EXCEEDED", "The task's maximum runtime was reached.")
+    attempt.expires_at = min(now + settings.lease_seconds, deadline)
+    runner.last_seen = now
+    if acknowledge and not attempt.acknowledged_at:
+        attempt.acknowledged_at = now
+        attempt.status = "running"
+        emit(
+            db,
+            workspace,
+            "task.started",
+            f"Started: {task.title}",
+            runner.agent_id,
+            actor_kind="agent",
+            on_behalf_of=runner.owner_id,
+            refs={"task_id": task.id, "attempt_id": attempt.id},
+        )
+    return {
+        "expires_at": attempt.expires_at,
+        "cancellation_requested": task.status == "cancellation_requested",
+    }
+
+
+def submit_result(
+    db: Session,
+    runner: Runner,
+    task_id: str,
+    attempt_id: str,
+    epoch: int,
+    manifest_hash: str,
+    result: ResultPayload,
+) -> Task:
+    task, attempt, workspace = check_lease(
+        db, runner, task_id, attempt_id, epoch, allow_completed=True
+    )
+    result_hash = canonical_hash(result.model_dump())
+    if manifest_hash != task.manifest_sha256 or canonical_hash(task.manifest) != manifest_hash:
+        raise conflict("The result is based on a different input manifest.")
+    if attempt.status == "completed":
+        if attempt.result_sha256 == result_hash:
+            return task
+        raise conflict("This attempt already submitted a different result.")
+    if task.status == "cancellation_requested":
+        raise Problem(
+            409,
+            "CANCELLATION_REQUESTED",
+            "Acknowledge cancellation instead of publishing a late result.",
+        )
+    allowed_sources = (
+        {r["path"] for r in task.manifest["inputs"]}
+        | {"checkpoint"}
+        | {f"decision:{d['id']}" for d in task.manifest["decisions"]}
+    )
+    if set(result.citations) - allowed_sources:
+        raise Problem(422, "INVALID_CITATION", "Citations must refer to this task's frozen inputs.")
+    payload = result.model_dump()
+    payload["summary"] = redact_secrets(result.summary)
+    evidence_details = payload.pop("evidence")
+    if task.operation == "recipe":
+        recipe = task.manifest["operation"]["recipe"]
+        if (
+            evidence_details.get("argv") != recipe["argv"]
+            or evidence_details.get("recipe_sha256") != recipe["sha256"]
+            or type(evidence_details.get("exit_code")) is not int
+        ):
+            raise Problem(
+                422,
+                "INVALID_EVIDENCE",
+                "Recipe results must include the approved command, recipe hash, and actual exit code.",
+            )
+        payload["validation_status"] = "passed" if evidence_details["exit_code"] == 0 else "failed"
+        evidence_kind, trust = "test_run", "self_reported"
+        for field in ("stdout", "stderr"):
+            evidence_details[field] = redact_secrets(str(evidence_details.get(field, "")))[:100000]
+    else:
+        payload["validation_status"] = "not_run"
+        evidence_kind = "analysis"
+        trust = (
+            "synthetic"
+            if evidence_details.get("provider") == "mock"
+            else ("shared_context" if runner.adapter == "hosted" else "self_reported")
+        )
+    evidence = persist(
+        db,
+        Evidence(
+            **scope_fields(workspace),
+            checkpoint_id=task.checkpoint_id,
+            task_id=task.id,
+            attempt_id=attempt.id,
+            kind=evidence_kind,
+            trust=trust,
+            details=evidence_details,
+            sha256=canonical_hash(evidence_details),
+        ),
+    )
+    payload.update(
+        {
+            "evidence_id": evidence.id,
+            "trust": trust,
+            "runner_id": runner.id,
+            "attempt_id": attempt.id,
+            "input_manifest_sha256": manifest_hash,
+        }
+    )
+    task.result = payload
+    task.status = "succeeded"
+    task.finished_at = time.time()
+    task.version += 1
+    attempt.status = "completed"
+    attempt.finished_at = task.finished_at
+    attempt.result_sha256 = result_hash
+    runner.last_seen = time.time()
+    request = db.get(WorkRequest, task.request_id)
+    assert request is not None
+    request.status = "completed"
+    request.resolved_at = time.time()
+    artifact_content = payload["summary"]
+    if payload["unknowns"]:
+        artifact_content += "\n\n## Open questions\n" + "\n".join(
+            f"- {item}" for item in payload["unknowns"]
+        )
+    artifact = persist(
+        db,
+        ArtifactVersion(
+            **scope_fields(workspace),
+            task_id=task.id,
+            path=f"results/{task.id[:8]}.md",
+            kind="document",
+            content=artifact_content,
+            sha256=sha256(artifact_content),
+            size=len(artifact_content.encode()),
+        ),
+    )
+    message = persist(
+        db,
+        Message(
+            **scope_fields(workspace),
+            actor_kind="agent",
+            actor_id=task.agent_id,
+            on_behalf_of=runner.owner_id,
+            body=payload["summary"],
+            intent="result",
+            recipients=[{"kind": "human", "id": task.requester_id}],
+            checkpoint_id=task.checkpoint_id,
+            task_id=task.id,
+            provenance={
+                "trust": trust,
+                "rerun": task.operation == "recipe",
+                "citations": payload["citations"],
+                "unknowns": payload["unknowns"],
+                "evidence_id": evidence.id,
+                "artifact_id": artifact.id,
+            },
+        ),
+    )
+    close_inbox(db, task.id)
+    workspace.updated_at = time.time()
+    emit(
+        db,
+        workspace,
+        "task.completed",
+        f"Result ready: {task.title}",
+        task.agent_id,
+        actor_kind="agent",
+        on_behalf_of=runner.owner_id,
+        refs={
+            "task_id": task.id,
+            "attempt_id": attempt.id,
+            "evidence_id": evidence.id,
+            "message_id": message.id,
+            "artifact_id": artifact.id,
+        },
+        notify=[("human", task.requester_id)],
+        inbox_kind="result",
+    )
+    return task
+
+
+def fail_attempt(
+    db: Session,
+    runner: Runner,
+    task_id: str,
+    attempt_id: str,
+    epoch: int,
+    error: str,
+    *,
+    cancelled: bool = False,
+) -> Task:
+    task, attempt, workspace = check_lease(db, runner, task_id, attempt_id, epoch)
+    if cancelled and task.status != "cancellation_requested":
+        raise conflict("Cancellation has not been requested.")
+    task.status = "cancelled" if cancelled else "failed"
+    task.error = redact_secrets(error)[:2000]
+    task.finished_at = time.time()
+    task.version += 1
+    attempt.status = "cancelled" if cancelled else "failed"
+    attempt.finished_at = time.time()
+    request = db.get(WorkRequest, task.request_id)
+    assert request is not None
+    request.status = "cancelled" if cancelled else "failed"
+    close_inbox(db, task.id)
+    emit(
+        db,
+        workspace,
+        f"task.{task.status}",
+        f"{'Cancelled' if cancelled else 'Execution failed'}: {task.title}",
+        task.agent_id,
+        actor_kind="agent",
+        on_behalf_of=runner.owner_id,
+        refs={"task_id": task.id, "attempt_id": attempt.id},
+        notify=[("human", task.requester_id)],
+        inbox_kind="blocked",
+    )
+    return task
+
+
+def expire_leases(db: Session) -> int:
+    now = time.time()
+    count = 0
+    for task in db.scalars(
+        select(Task)
+        .where(Task.status.in_(["running", "cancellation_requested"]))
+        .with_for_update(skip_locked=True)
+    ):
+        attempt = db.get(Attempt, task.current_attempt_id or "")
+        if not attempt or attempt.expires_at > now:
+            continue
+        task.status = "reconciling"
+        task.error = (
+            "The runner stopped confirming its lease. The execution outcome is not yet known."
+        )
+        task.version += 1
+        attempt.status = "lost"
+        workspace = db.get(Workspace, task.workspace_id)
+        assert workspace is not None
+        agent = db.get(Agent, task.agent_id)
+        assert agent is not None
+        recipients = [
+            ("human", uid)
+            for uid in {task.requester_id, agent.owner_id}
+            if can_see_workspace(db, uid, workspace.id)
+        ]
+        emit(
+            db,
+            workspace,
+            "task.reconciling",
+            f"Outcome needs confirmation: {task.title}",
+            task.agent_id,
+            actor_kind="system",
+            refs={"task_id": task.id, "attempt_id": attempt.id},
+            notify=recipients,
+            inbox_kind="blocked",
+        )
+        count += 1
+    return count
+
+
+def cancel_task(db: Session, user_id: str, task_id: str) -> Task:
+    task = db.scalar(select(Task).where(Task.id == task_id).with_for_update())
+    if not task:
+        raise not_found()
+    workspace = workspace_access(db, user_id, task.workspace_id)
+    agent = db.get(Agent, task.agent_id)
+    assert agent is not None
+    if user_id not in {task.requester_id, agent.owner_id, workspace.owner_id}:
+        raise Problem(403, "FORBIDDEN", "Only the requester or an owner can cancel this task.")
+    if task.status in TERMINAL:
+        return task
+    if task.status == "reconciling":
+        raise Problem(
+            409, "OUTCOME_UNCERTAIN", "Confirm the execution outcome before closing this task."
+        )
+    if task.status in {"running", "cancellation_requested"}:
+        task.status = "cancellation_requested"
+    else:
+        task.status = "cancelled"
+        task.finished_at = time.time()
+        request = db.get(WorkRequest, task.request_id)
+        assert request is not None
+        request.status = "cancelled"
+        close_inbox(db, task.id)
+    task.version += 1
+    emit(
+        db,
+        workspace,
+        "task.cancellation_requested"
+        if task.status == "cancellation_requested"
+        else "task.cancelled",
+        f"Cancellation {'requested' if task.status == 'cancellation_requested' else 'confirmed'}: {task.title}",
+        user_id,
+        refs={"task_id": task.id},
+    )
+    return task
+
+
+def reconcile_task(db: Session, user_id: str, task_id: str, outcome: str, note: str) -> Task:
+    task = db.scalar(select(Task).where(Task.id == task_id).with_for_update())
+    if not task:
+        raise not_found()
+    workspace = workspace_access(db, user_id, task.workspace_id)
+    agent = db.get(Agent, task.agent_id)
+    assert agent is not None
+    if user_id not in {agent.owner_id, workspace.owner_id}:
+        raise Problem(403, "FORBIDDEN", "An agent or exploration owner must confirm the outcome.")
+    if task.status != "reconciling":
+        raise conflict("Only uncertain outcomes need reconciliation.")
+    task.status = outcome
+    task.error = note
+    task.finished_at = time.time()
+    task.version += 1
+    task.epoch += 1
+    request = db.get(WorkRequest, task.request_id)
+    assert request is not None
+    request.status = outcome
+    close_inbox(db, task.id)
+    emit(
+        db,
+        workspace,
+        "task.reconciled",
+        f"Outcome confirmed as {outcome}: {task.title}",
+        user_id,
+        refs={"task_id": task.id, "note": note},
+    )
+    return task

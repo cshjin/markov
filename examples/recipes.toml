@@ -1,0 +1,10 @@
+# Copy and edit this file on the runner machine before enrolling.
+# The owner's exact command/working-directory approval is required for each task.
+# This is owner-managed execution, not an operating-system sandbox.
+
+[recipes.environment]
+name = "Describe the Python execution environment"
+description = "A minimal real execution example with no network or external side effects."
+workspace = "."
+argv = ["python3", "environment_report.py"]
+timeout_seconds = 15

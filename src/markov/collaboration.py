@@ -1,0 +1,278 @@
+import re
+import time
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from markov.config import Settings
+from markov.db import persist
+from markov.errors import Problem, conflict, not_found
+from markov.events import emit
+from markov.models import (
+    Agent,
+    Checkpoint,
+    InboxItem,
+    Message,
+    ProjectMember,
+    User,
+    WorkRequest,
+    Workspace,
+)
+from markov.policy import recipient_access, workspace_access
+from markov.schemas import MessageCreate, RequestCreate
+from markov.security import canonical_hash
+from markov.tasks import make_task, scope_fields
+
+MENTION = re.compile(r"(?<![\w@])@([a-z][a-z0-9_-]{1,31})\b")
+
+
+def principals(db: Session, workspace: Workspace) -> list[dict[str, Any]]:
+    people = list(
+        db.scalars(
+            select(User)
+            .join(ProjectMember, ProjectMember.user_id == User.id)
+            .where(
+                ProjectMember.project_id == workspace.project_id,
+                ProjectMember.active.is_(True),
+                User.active.is_(True),
+            )
+        )
+    )
+    result: list[dict[str, Any]] = []
+    for user in people:
+        try:
+            workspace_access(db, user.id, workspace.id)
+        except Problem:
+            continue
+        result.append({"id": user.id, "kind": "human", "name": user.name, "handle": user.handle})
+        for agent in db.scalars(
+            select(Agent).where(Agent.project_id == workspace.project_id, Agent.owner_id == user.id)
+        ):
+            result.append(
+                {
+                    "id": agent.id,
+                    "kind": "agent",
+                    "name": agent.name,
+                    "handle": agent.handle,
+                    "owner_id": user.id,
+                    "paused": agent.paused,
+                }
+            )
+    return result
+
+
+def check_checkpoint(db: Session, workspace: Workspace, checkpoint_id: str | None) -> None:
+    if checkpoint_id:
+        cp = db.get(Checkpoint, checkpoint_id)
+        if not cp or cp.workspace_id != workspace.id:
+            raise not_found()
+
+
+def send_message(
+    db: Session, user_id: str, workspace_id: str, data: MessageCreate, idempotency_key: str
+) -> Message:
+    workspace = workspace_access(db, user_id, workspace_id)
+    digest = canonical_hash({"workspace_id": workspace_id, **data.model_dump()})
+    previous = db.scalar(
+        select(Message).where(
+            Message.actor_id == user_id, Message.idempotency_key == idempotency_key
+        )
+    )
+    if previous:
+        if previous.payload_sha256 != digest:
+            raise conflict("An idempotency key cannot be reused for a different message.")
+        return previous
+    check_checkpoint(db, workspace, data.checkpoint_id)
+    if data.reply_to:
+        parent = db.get(Message, data.reply_to)
+        if not parent or parent.workspace_id != workspace.id:
+            raise not_found()
+    recipients = {(recipient.kind, recipient.id) for recipient in data.recipients}
+    handles = {p["handle"]: p for p in principals(db, workspace)}
+    for handle in MENTION.findall(data.body):
+        principal = handles.get(handle)
+        if not principal:
+            raise Problem(
+                422,
+                "UNKNOWN_MENTION",
+                f"@{handle} is not available in this exploration's audience.",
+            )
+        recipients.add((principal["kind"], principal["id"]))
+    for kind, recipient_id in recipients:
+        recipient_access(db, workspace, kind, recipient_id)
+    message = persist(
+        db,
+        Message(
+            **scope_fields(workspace),
+            actor_kind="human",
+            actor_id=user_id,
+            on_behalf_of=user_id,
+            body=data.body,
+            recipients=[
+                {"kind": kind, "id": recipient_id} for kind, recipient_id in sorted(recipients)
+            ],
+            checkpoint_id=data.checkpoint_id,
+            reply_to=data.reply_to,
+            idempotency_key=idempotency_key,
+            payload_sha256=digest,
+        ),
+    )
+    workspace.updated_at = time.time()
+    emit(
+        db,
+        workspace,
+        "message.created",
+        "New message in " + workspace.title,
+        user_id,
+        refs={"message_id": message.id, "checkpoint_id": data.checkpoint_id},
+        notify=list(recipients),
+        inbox_kind="mention",
+    )
+    return message
+
+
+def submit_request(
+    db: Session,
+    user_id: str,
+    workspace_id: str,
+    data: RequestCreate,
+    idempotency_key: str,
+    settings: Settings,
+) -> WorkRequest:
+    workspace = workspace_access(db, user_id, workspace_id)
+    if workspace.status == "archived":
+        raise conflict("Reopen this exploration before requesting new work.")
+    digest = canonical_hash({"workspace_id": workspace_id, **data.model_dump()})
+    previous = db.scalar(
+        select(WorkRequest).where(
+            WorkRequest.requester_id == user_id, WorkRequest.idempotency_key == idempotency_key
+        )
+    )
+    if previous:
+        if previous.payload_sha256 != digest:
+            raise conflict("An idempotency key cannot be reused for different work.")
+        return previous
+    check_checkpoint(db, workspace, data.checkpoint_id)
+    recipient_access(db, workspace, data.target_kind, data.target_id)
+    if data.target_kind == "human" and (
+        data.kind in {"analysis", "experiment"}
+        or data.peer_agent_id
+        or data.recipe_id
+        or data.runner_id
+    ):
+        raise Problem(
+            422,
+            "INVALID_REQUEST",
+            "Address clarification, review, or decision requests to a person.",
+        )
+    if data.target_kind == "agent" and data.kind not in {"analysis", "experiment"}:
+        raise Problem(
+            422,
+            "INVALID_REQUEST",
+            "Address human judgments to a person; agent requests are analysis or experiments.",
+        )
+    request = persist(
+        db,
+        WorkRequest(
+            **scope_fields(workspace),
+            checkpoint_id=data.checkpoint_id,
+            requester_id=user_id,
+            actor_id=user_id,
+            target_kind=data.target_kind,
+            target_id=data.target_id,
+            kind=data.kind,
+            title=data.title,
+            body=data.body,
+            idempotency_key=idempotency_key,
+            payload_sha256=digest,
+        ),
+    )
+    if data.target_kind == "agent":
+        make_task(db, workspace, request, data, settings)
+    message = persist(
+        db,
+        Message(
+            **scope_fields(workspace),
+            actor_kind="human",
+            actor_id=user_id,
+            on_behalf_of=user_id,
+            body=data.body,
+            intent="question" if data.kind == "analysis" else data.kind,
+            recipients=[{"kind": data.target_kind, "id": data.target_id}],
+            checkpoint_id=data.checkpoint_id,
+            request_id=request.id,
+            task_id=request.task_id,
+        ),
+    )
+    workspace.updated_at = time.time()
+    emit(
+        db,
+        workspace,
+        "request.created",
+        data.title,
+        user_id,
+        refs={
+            "request_id": request.id,
+            "task_id": request.task_id,
+            "message_id": message.id,
+            "checkpoint_id": data.checkpoint_id,
+        },
+        notify=[(data.target_kind, data.target_id)],
+        inbox_kind="agent_task" if data.target_kind == "agent" else "human_request",
+    )
+    return request
+
+
+def resolve_request(
+    db: Session, user_id: str, request_id: str, response: str, outcome: str
+) -> WorkRequest:
+    request = db.scalar(select(WorkRequest).where(WorkRequest.id == request_id).with_for_update())
+    if not request:
+        raise not_found()
+    workspace = workspace_access(db, user_id, request.workspace_id)
+    if request.target_kind != "human" or request.target_id != user_id:
+        raise Problem(403, "FORBIDDEN", "Only the addressed person can answer this request.")
+    if request.status != "pending":
+        raise conflict("This request has already been answered.")
+    request.status = "completed" if outcome == "answered" else "declined"
+    request.response = response
+    request.resolved_by = user_id
+    request.resolved_at = time.time()
+    message = persist(
+        db,
+        Message(
+            **scope_fields(workspace),
+            actor_kind="human",
+            actor_id=user_id,
+            on_behalf_of=user_id,
+            body=response,
+            intent="human_response",
+            recipients=[{"kind": request.actor_kind, "id": request.actor_id}],
+            checkpoint_id=request.checkpoint_id,
+            request_id=request.id,
+        ),
+    )
+    for item in db.scalars(
+        select(InboxItem).where(InboxItem.recipient_id == user_id, InboxItem.resolved_at.is_(None))
+    ):
+        if item.refs.get("request_id") == request.id:
+            item.resolved_at = time.time()
+    notify = []
+    try:
+        recipient_access(db, workspace, request.actor_kind, request.actor_id)
+        notify.append((request.actor_kind, request.actor_id))
+    except Problem:
+        pass
+    emit(
+        db,
+        workspace,
+        "request.answered",
+        f"{'Answered' if outcome == 'answered' else 'Declined'}: {request.title}",
+        user_id,
+        refs={"request_id": request.id, "message_id": message.id},
+        notify=notify,
+        inbox_kind="reply",
+    )
+    workspace.updated_at = time.time()
+    return request

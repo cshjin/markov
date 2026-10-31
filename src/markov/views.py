@@ -1,0 +1,111 @@
+import time
+from typing import Any
+
+from sqlalchemy import inspect, select
+from sqlalchemy.orm import Session
+
+from markov.config import Settings
+from markov.models import (
+    Agent,
+    Approval,
+    ArtifactVersion,
+    Attempt,
+    Base,
+    Checkpoint,
+    Evidence,
+    Runner,
+    Task,
+    User,
+    Workspace,
+)
+
+
+def record(obj: Base, *, exclude: set[str] | None = None) -> dict[str, Any]:
+    return {
+        column.key: getattr(obj, column.key)
+        for column in inspect(type(obj)).columns
+        if column.key not in (exclude or set())
+    }
+
+
+def user_view(user: User) -> dict[str, Any]:
+    return record(user, exclude={"password_hash"})
+
+
+def artifact_view(artifact: ArtifactVersion, *, content: bool = False) -> dict[str, Any]:
+    return record(artifact, exclude=set() if content else {"content"})
+
+
+def checkpoint_view(db: Session, checkpoint: Checkpoint) -> dict[str, Any]:
+    return {
+        **record(checkpoint),
+        "artifacts": [
+            artifact_view(a)
+            for a in db.scalars(
+                select(ArtifactVersion)
+                .where(ArtifactVersion.checkpoint_id == checkpoint.id)
+                .order_by(ArtifactVersion.path)
+            )
+        ],
+    }
+
+
+def runner_view(runner: Runner, settings: Settings) -> dict[str, Any]:
+    online = (
+        runner.status == "active"
+        and time.time() - runner.last_seen <= settings.runner_offline_seconds
+    )
+    return {
+        **record(runner),
+        "online": online,
+        "profile": "shared_only"
+        if runner.adapter == "hosted" or runner.adapter == "openai"
+        else "owner_managed",
+    }
+
+
+def agent_view(db: Session, agent: Agent, user_id: str, settings: Settings) -> dict[str, Any]:
+    runners = list(
+        db.scalars(select(Runner).where(Runner.agent_id == agent.id).order_by(Runner.created_at))
+    )
+    public = record(agent, exclude=set() if agent.owner_id == user_id else {"instructions"})
+    return {
+        **public,
+        "runners": [runner_view(r, settings) for r in runners],
+        "model": settings.model_name if agent.execution_mode == "hosted" else None,
+        "model_provider": settings.model_provider if agent.execution_mode == "hosted" else None,
+    }
+
+
+def task_view(db: Session, task: Task, *, detail: bool = False) -> dict[str, Any]:
+    checkpoint = db.get(Checkpoint, task.checkpoint_id)
+    workspace = db.get(Workspace, task.workspace_id)
+    approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
+    result = {
+        **record(task, exclude=set() if detail else {"manifest"}),
+        "checkpoint_sequence": checkpoint.sequence if checkpoint else None,
+        "stale": bool(workspace and workspace.current_checkpoint_id != task.checkpoint_id),
+        "approval": record(approval) if approval else None,
+    }
+    if detail:
+        result.update(
+            {
+                "attempts": [
+                    record(a)
+                    for a in db.scalars(
+                        select(Attempt).where(Attempt.task_id == task.id).order_by(Attempt.epoch)
+                    )
+                ],
+                "evidence": [
+                    record(e)
+                    for e in db.scalars(select(Evidence).where(Evidence.task_id == task.id))
+                ],
+                "artifacts": [
+                    artifact_view(a)
+                    for a in db.scalars(
+                        select(ArtifactVersion).where(ArtifactVersion.task_id == task.id)
+                    )
+                ],
+            }
+        )
+    return result
