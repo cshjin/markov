@@ -96,13 +96,17 @@ def project_detail(project_id: str, user: Human, db: DB, config: Config) -> dict
         )
         if a.owner_id in active_ids
     ]
-    tasks = list(
-        db.scalars(
-            select(Task)
-            .where(Task.workspace_id.in_(ws_ids))
-            .order_by(Task.created_at.desc())
-            .limit(200)
+    tasks = (
+        list(
+            db.scalars(
+                select(Task)
+                .where(Task.workspace_id.in_(ws_ids))
+                .order_by(Task.created_at.desc())
+                .limit(200)
+            )
         )
+        if ws_ids
+        else []
     )
     team = db.get(Team, project.tenant_id)
     assert team is not None

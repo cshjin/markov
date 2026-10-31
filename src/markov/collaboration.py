@@ -270,11 +270,17 @@ def resolve_request(
             request_id=request.id,
         ),
     )
+    now = time.time()
     for item in db.scalars(
-        select(InboxItem).where(InboxItem.recipient_id == user_id, InboxItem.resolved_at.is_(None))
+        select(InboxItem).where(
+            InboxItem.workspace_id == workspace.id,
+            InboxItem.recipient_id == user_id,
+            InboxItem.resolved_at.is_(None),
+            InboxItem.kind == "human_request",
+        )
     ):
         if item.refs.get("request_id") == request.id:
-            item.resolved_at = time.time()
+            item.resolved_at = now
     notify = []
     try:
         recipient_access(db, workspace, request.actor_kind, request.actor_id)
