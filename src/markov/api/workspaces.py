@@ -1,9 +1,9 @@
 import json
 import time
-from typing import cast
+from typing import Any, cast
 
 from fastapi import APIRouter, Query, Request, Response
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from markov.api.dependencies import DB, Config, Human, IdempotencyKey
 from markov.collaboration import principals, resolve_request, send_message, submit_request
@@ -374,6 +374,8 @@ def search(
 ) -> list[dict]:
     workspaces = visible_workspaces(db, user.id, project_id)
     ws_ids = [w.id for w in workspaces]
+    if not ws_ids:
+        return []
     needle = q.lower()
     results = [
         {
@@ -386,29 +388,58 @@ def search(
         for w in workspaces
         if needle in (w.title + " " + w.goal).lower()
     ]
+    if len(results) >= 50:
+        return results[:50]
     search_models: list[
-        tuple[type[Checkpoint] | type[ArtifactVersion] | type[Decision], str, str, str]
+        tuple[
+            type[Checkpoint]
+            | type[Decision]
+            | type[Task]
+            | type[Message]
+            | type[ArtifactVersion],
+            str,
+            str,
+            str,
+        ]
     ] = [
         (Checkpoint, "title", "summary", "checkpoint"),
-        (ArtifactVersion, "path", "content", "artifact"),
         (Decision, "title", "rationale", "decision"),
+        (Task, "title", "goal", "task"),
+        (Message, "intent", "body", "message"),
+        (ArtifactVersion, "path", "content", "artifact"),
     ]
     for model, title_field, content_field, kind in search_models:
-        query = select(model).where(model.workspace_id.in_(ws_ids))
+        title_col = getattr(model, title_field)
+        content_col = getattr(model, content_field)
+        query = (
+            select(model)
+            .where(
+                model.workspace_id.in_(ws_ids),
+                or_(
+                    title_col.ilike(f"%{needle}%"),
+                    content_col.ilike(f"%{needle}%"),
+                ),
+            )
+            .limit(50 - len(results))
+        )
         for raw in db.scalars(query):
-            obj = cast(Checkpoint | ArtifactVersion | Decision, raw)
+            obj = cast(Any, raw)
             text = str(getattr(obj, content_field))
-            if needle in (str(getattr(obj, title_field)) + " " + text).lower():
-                index = max(0, text.lower().find(needle) - 60)
-                results.append(
-                    {
-                        "kind": kind,
-                        "id": obj.id,
-                        "workspace_id": obj.workspace_id,
-                        "title": getattr(obj, title_field),
-                        "excerpt": text[index : index + 200],
-                    }
-                )
+            title = (
+                f"Discussion ({obj.intent})"
+                if kind == "message" and getattr(obj, "intent", None)
+                else str(getattr(obj, title_field))
+            )
+            index = max(0, text.lower().find(needle) - 60)
+            results.append(
+                {
+                    "kind": kind,
+                    "id": obj.id,
+                    "workspace_id": obj.workspace_id,
+                    "title": title,
+                    "excerpt": text[index : index + 200],
+                }
+            )
             if len(results) >= 50:
                 return results[:50]
     return results[:50]

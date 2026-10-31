@@ -630,7 +630,17 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
               key={`${result.kind}-${result.id}`}
               onClick={() => {
                 navigate(
-                  `/explorations/${result.workspace_id}${result.kind === 'artifact' ? `?artifact=${result.id}&tab=checkpoints` : result.kind === 'decision' ? '?tab=decisions' : ''}`,
+                  `/explorations/${result.workspace_id}${
+                    result.kind === 'artifact'
+                      ? `?artifact=${result.id}&tab=checkpoints`
+                      : result.kind === 'decision'
+                        ? '?tab=decisions'
+                        : result.kind === 'task'
+                          ? `?task=${result.id}&tab=tasks`
+                          : result.kind === 'message'
+                            ? '?tab=discussion'
+                            : ''
+                  }`,
                 )
                 onClose()
               }}
