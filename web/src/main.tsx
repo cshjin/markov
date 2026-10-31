@@ -6,12 +6,21 @@ import { ToastProvider } from './components'
 import { App } from './App'
 import './styles.css'
 
-const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 1500, refetchOnWindowFocus: true }, mutations: { retry: false } } })
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: { retry: 1, staleTime: 1500, refetchOnWindowFocus: true },
+    mutations: { retry: false },
+  },
+})
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter><ToastProvider><App /></ToastProvider></BrowserRouter>
+      <BrowserRouter>
+        <ToastProvider>
+          <App />
+        </ToastProvider>
+      </BrowserRouter>
     </QueryClientProvider>
   </React.StrictMode>,
 )

@@ -1,18 +1,28 @@
+import os
+import socket
+import threading
+import time
 from collections.abc import Iterator
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
 
 from markov.config import Settings
 from markov.db import Database
 from markov.main import create_app
+from markov.models import Base
 
 
 @pytest.fixture
 def config(tmp_path) -> Settings:
     return Settings(
         _env_file=None,
-        database_url=f"sqlite:///{tmp_path / 'test.db'}",
+        database_url=os.environ.get(
+            "MARKOV_TEST_DATABASE_URL", f"sqlite:///{tmp_path / 'test.db'}"
+        ),
         data_dir=tmp_path,
         model_provider="mock",
         embedded_worker=False,
@@ -23,8 +33,38 @@ def config(tmp_path) -> Settings:
 @pytest.fixture
 def database(config: Settings) -> Iterator[Database]:
     db = Database(config.database_url)
+    if not db.sqlite:
+        name = make_url(config.database_url).database or ""
+        if not name.startswith("markov_test"):
+            raise RuntimeError("Database tests only reset a dedicated database named markov_test*.")
+        Base.metadata.drop_all(db.engine)
+        with db.engine.begin() as connection:
+            connection.execute(text("DROP TABLE IF EXISTS alembic_version"))
     yield db
     db.close()
+
+
+@pytest.fixture
+def http_server(client, config: Settings, database: Database) -> Iterator[str]:
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(config, database, migrate=False), log_level="error")
+    )
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started and thread.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    if not server.started:
+        raise RuntimeError("Integration HTTP server did not start.")
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+        sock.close()
 
 
 @pytest.fixture

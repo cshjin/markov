@@ -52,7 +52,11 @@ class MarkovClient:
         load_dotenv(override=False)
         saved = read_private_json(config_dir() / "client.json")
         self.url = (
-            url or os.environ.get("MARKOV_URL") or saved.get("url") or "http://localhost:8000"
+            url
+            or os.environ.get("MARKOV_URL")
+            or saved.get("url")
+            or os.environ.get("MARKOV_APP_URL")
+            or "http://localhost:8000"
         ).rstrip("/")
         self.token = token or os.environ.get("MARKOV_TOKEN") or saved.get("token") or ""
         if not self.url.startswith(("http://", "https://")):

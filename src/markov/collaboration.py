@@ -12,9 +12,11 @@ from markov.events import emit
 from markov.models import (
     Agent,
     Checkpoint,
+    Decision,
     InboxItem,
     Message,
     ProjectMember,
+    Task,
     User,
     WorkRequest,
     Workspace,
@@ -70,7 +72,12 @@ def check_checkpoint(db: Session, workspace: Workspace, checkpoint_id: str | Non
 
 
 def send_message(
-    db: Session, user_id: str, workspace_id: str, data: MessageCreate, idempotency_key: str
+    db: Session,
+    user_id: str,
+    workspace_id: str,
+    data: MessageCreate,
+    idempotency_key: str,
+    client_source: str = "web",
 ) -> Message:
     workspace = workspace_access(db, user_id, workspace_id)
     digest = canonical_hash({"workspace_id": workspace_id, **data.model_dump()})
@@ -116,6 +123,7 @@ def send_message(
             reply_to=data.reply_to,
             idempotency_key=idempotency_key,
             payload_sha256=digest,
+            provenance={"client": client_source},
         ),
     )
     workspace.updated_at = time.time()
@@ -139,6 +147,7 @@ def submit_request(
     data: RequestCreate,
     idempotency_key: str,
     settings: Settings,
+    client_source: str = "web",
 ) -> WorkRequest:
     workspace = workspace_access(db, user_id, workspace_id)
     if workspace.status == "archived":
@@ -160,6 +169,7 @@ def submit_request(
         or data.peer_agent_id
         or data.recipe_id
         or data.runner_id
+        or data.source_task_id
     ):
         raise Problem(
             422,
@@ -203,6 +213,7 @@ def submit_request(
             checkpoint_id=data.checkpoint_id,
             request_id=request.id,
             task_id=request.task_id,
+            provenance={"client": client_source},
         ),
     )
     workspace.updated_at = time.time()
@@ -225,7 +236,13 @@ def submit_request(
 
 
 def resolve_request(
-    db: Session, user_id: str, request_id: str, response: str, outcome: str
+    db: Session,
+    user_id: str,
+    request_id: str,
+    response: str,
+    outcome: str,
+    settings: Settings | None = None,
+    continue_agent: bool = True,
 ) -> WorkRequest:
     request = db.scalar(select(WorkRequest).where(WorkRequest.id == request_id).with_for_update())
     if not request:
@@ -275,4 +292,67 @@ def resolve_request(
         inbox_kind="reply",
     )
     workspace.updated_at = time.time()
+    if outcome == "answered" and request.kind == "decision":
+        decision = persist(
+            db,
+            Decision(
+                **scope_fields(workspace),
+                checkpoint_id=request.checkpoint_id,
+                author_id=user_id,
+                title=request.title,
+                rationale=response,
+            ),
+        )
+        emit(
+            db,
+            workspace,
+            "decision.recorded",
+            f"Decision: {request.title}",
+            user_id,
+            refs={
+                "request_id": request.id,
+                "decision_id": decision.id,
+                "checkpoint_id": request.checkpoint_id,
+            },
+        )
+    if (
+        outcome == "answered"
+        and continue_agent
+        and settings
+        and request.actor_kind == "agent"
+        and request.task_id
+    ):
+        prior = db.get(Task, request.task_id)
+        agent = db.get(Agent, request.actor_id)
+        if prior and prior.status == "succeeded" and agent and not agent.paused:
+            # This is a new, bounded task initiated by the person's reply. Its
+            # manifest freezes both the prior result and this exact human answer.
+            follow_up = submit_request(
+                db,
+                user_id,
+                workspace.id,
+                RequestCreate(
+                    title=f"Continue: {prior.title}"[:180],
+                    body=prior.goal,
+                    checkpoint_id=request.checkpoint_id,
+                    target_kind="agent",
+                    target_id=agent.id,
+                    kind="analysis",
+                    source_task_id=prior.id,
+                ),
+                f"human-reply:{request.id}",
+                settings,
+            )
+            emit(
+                db,
+                workspace,
+                "task.continued_from_response",
+                f"Human input returned to @{agent.handle}",
+                user_id,
+                refs={
+                    "request_id": request.id,
+                    "source_task_id": prior.id,
+                    "task_id": follow_up.task_id,
+                },
+            )
     return request

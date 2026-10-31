@@ -153,6 +153,11 @@ def accept_invitation(data: InviteAccept, user: Human, db: DB) -> dict:
         raise not_found()
     project = db.get(Project, invitation.project_id)
     assert project is not None
+    if invitation.used_by == user.id:
+        # Retry is idempotent only while the original membership still exists.
+        # A removed member cannot replay an old invitation to restore access.
+        project_access(db, user.id, project.id)
+        return {"project": record(project)}
     if db.scalar(
         select(Agent.id).where(Agent.project_id == project.id, Agent.handle == user.handle)
     ):

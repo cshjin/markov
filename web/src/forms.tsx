@@ -1,10 +1,38 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, Bot, Check, CheckCircle2, FileCode2, FileText, GitCommitHorizontal, LockKeyhole, Plus, ShieldCheck, Terminal, Upload, Users, X } from 'lucide-react'
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bot,
+  Check,
+  CheckCircle2,
+  FileCode2,
+  FileText,
+  GitCommitHorizontal,
+  LockKeyhole,
+  Plus,
+  ShieldCheck,
+  Terminal,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react'
 import { api, bytes, idempotency, post } from './api'
-import { Badge, Button, CopyButton, Dialog, Field, Form, Loading, Markdown, useAction, useToast } from './components'
+import { Badge, Button, CopyButton, Dialog, Field, Form, Loading, Markdown } from './components'
+import { useAction, useToast } from './hooks'
 import { useApp } from './context'
-import type { Artifact, Checkpoint, DraftPreview, Project, RequestInput, Snapshot, SnapshotFile, Task, Workspace, WorkspaceState } from './types'
+import type {
+  Artifact,
+  Checkpoint,
+  DraftPreview,
+  Project,
+  RequestInput,
+  Snapshot,
+  SnapshotFile,
+  Task,
+  Workspace,
+  WorkspaceState,
+} from './types'
 
 export function NewProjectModal({ onClose }: { onClose: () => void }) {
   const { me, setProjectId } = useApp()
@@ -12,9 +40,79 @@ export function NewProjectModal({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [repository, setRepository] = useState('')
-  const [team, setTeam] = useState(me.teams.find(t => t.owner_id === me.user.id)?.id ?? '')
-  const action = useAction(() => post<Project>('/projects', { tenant_id: team, name, description, repository }), result => { setProjectId(result.id); onClose(); navigate('/') }, 'Your project has a shared home.')
-  return <Dialog title="A shared home for the work." description="Bring your people and their agents together around a project." onClose={onClose}><Form onSubmit={e => { e.preventDefault(); action.mutate() }}><Field label="Project name"><input autoFocus required maxLength={100} placeholder="e.g. Workflow engine" value={name} onChange={e => setName(e.target.value)} /></Field><Field label="What are you working toward?"><textarea rows={3} placeholder="A little context for everyone joining in…" value={description} onChange={e => setDescription(e.target.value)} maxLength={4000} /></Field><Field label="GitHub repository (optional)" hint="A reference for your project. Sharing an exploration doesn't push code."><input placeholder="https://github.com/your-team/project" value={repository} onChange={e => setRepository(e.target.value)} /></Field><Field label="Team"><select value={team} onChange={e => setTeam(e.target.value)} required>{me.teams.filter(t => t.owner_id === me.user.id).map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select></Field><div className="dialog-actions"><Button variant="secondary" type="button" onClick={onClose}>Cancel</Button><Button type="submit" loading={action.isPending} icon={Plus}>Create project</Button></div></Form></Dialog>
+  const [team, setTeam] = useState(me.teams.find((t) => t.owner_id === me.user.id)?.id ?? '')
+  const action = useAction(
+    () => post<Project>('/projects', { tenant_id: team, name, description, repository }),
+    (result) => {
+      setProjectId(result.id)
+      onClose()
+      navigate('/')
+    },
+    'Your project has a shared home.',
+  )
+  return (
+    <Dialog
+      title="A shared home for the work."
+      description="Bring your people and their agents together around a project."
+      onClose={onClose}
+    >
+      <Form
+        onSubmit={(e) => {
+          e.preventDefault()
+          action.mutate()
+        }}
+      >
+        <Field label="Project name">
+          <input
+            autoFocus
+            required
+            maxLength={100}
+            placeholder="e.g. Workflow engine"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+        <Field label="What are you working toward?">
+          <textarea
+            rows={3}
+            placeholder="A little context for everyone joining in…"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            maxLength={4000}
+          />
+        </Field>
+        <Field
+          label="GitHub repository (optional)"
+          hint="A reference for your project. Sharing an exploration doesn't push code."
+        >
+          <input
+            placeholder="https://github.com/your-team/project"
+            value={repository}
+            onChange={(e) => setRepository(e.target.value)}
+          />
+        </Field>
+        <Field label="Team">
+          <select value={team} onChange={(e) => setTeam(e.target.value)} required>
+            {me.teams
+              .filter((t) => t.owner_id === me.user.id)
+              .map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+          </select>
+        </Field>
+        <div className="dialog-actions">
+          <Button variant="secondary" type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={action.isPending} icon={Plus}>
+            Create project
+          </Button>
+        </div>
+      </Form>
+    </Dialog>
+  )
 }
 
 export function NewExplorationModal({ onClose }: { onClose: () => void }) {
@@ -25,16 +123,155 @@ export function NewExplorationModal({ onClose }: { onClose: () => void }) {
   const [members, setMembers] = useState<string[]>([])
   const [tags, setTags] = useState('')
   const navigate = useNavigate()
-  const action = useAction(() => post<Workspace>(`/projects/${projectId}/workspaces`, { title, goal, visibility: restricted ? 'restricted' : 'project', member_ids: members, tags: tags.split(',').map(t => t.trim()).filter(Boolean).slice(0, 6) }), result => { onClose(); navigate(`/explorations/${result.id}`) }, 'Your exploration is ready.')
-  return <Dialog title="Give an idea room to grow." description={`Start a focused exploration in ${project?.project.name ?? 'your project'}.`} onClose={onClose}><Form onSubmit={e => { e.preventDefault(); action.mutate() }}><Field label="Exploration title"><input autoFocus required maxLength={180} placeholder="e.g. Rethinking the task scheduler" value={title} onChange={e => setTitle(e.target.value)} /></Field><Field label="What does progress look like?" hint="A clear goal helps people and agents pick up the work."><textarea required rows={4} maxLength={16000} placeholder="What are we exploring, and how will we know it helped?" value={goal} onChange={e => setGoal(e.target.value)} /></Field><Field label="Labels (optional)"><input placeholder="Architecture, Reliability" value={tags} onChange={e => setTags(e.target.value)} /></Field><div className="audience-options"><button type="button" className={!restricted ? 'selected' : ''} onClick={() => setRestricted(false)}><Users size={19} /><span><b>Project members</b><small>Everyone in this project can participate.</small></span>{!restricted && <Check size={16} />}</button><button type="button" className={restricted ? 'selected' : ''} onClick={() => setRestricted(true)}><LockKeyhole size={19} /><span><b>Selected people</b><small>Start privately, or invite a smaller group.</small></span>{restricted && <Check size={16} />}</button></div>{restricted && <div className="member-checks">{project?.members.filter(m => m.id !== me.user.id).map(member => <label key={member.id}><input type="checkbox" checked={members.includes(member.id)} onChange={e => setMembers(current => e.target.checked ? [...current, member.id] : current.filter(id => id !== member.id))} />{member.name}<span className="muted">@{member.handle}</span></label>)}</div>}<div className="dialog-actions"><Button type="button" variant="secondary" onClick={onClose}>Cancel</Button><Button type="submit" loading={action.isPending} icon={Plus}>Start exploration</Button></div></Form></Dialog>
+  const action = useAction(
+    () =>
+      post<Workspace>(`/projects/${projectId}/workspaces`, {
+        title,
+        goal,
+        visibility: restricted ? 'restricted' : 'project',
+        member_ids: members,
+        tags: tags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+          .slice(0, 6),
+      }),
+    (result) => {
+      onClose()
+      navigate(`/explorations/${result.id}`)
+    },
+    'Your exploration is ready.',
+  )
+  return (
+    <Dialog
+      title="Give an idea room to grow."
+      description={`Start a focused exploration in ${project?.project.name ?? 'your project'}.`}
+      onClose={onClose}
+    >
+      <Form
+        onSubmit={(e) => {
+          e.preventDefault()
+          action.mutate()
+        }}
+      >
+        <Field label="Exploration title">
+          <input
+            autoFocus
+            required
+            maxLength={180}
+            placeholder="e.g. Rethinking the task scheduler"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+        </Field>
+        <Field
+          label="What does progress look like?"
+          hint="A clear goal helps people and agents pick up the work."
+        >
+          <textarea
+            required
+            rows={4}
+            maxLength={16000}
+            placeholder="What are we exploring, and how will we know it helped?"
+            value={goal}
+            onChange={(e) => setGoal(e.target.value)}
+          />
+        </Field>
+        <Field label="Labels (optional)">
+          <input
+            placeholder="Architecture, Reliability"
+            value={tags}
+            onChange={(e) => setTags(e.target.value)}
+          />
+        </Field>
+        <div className="audience-options">
+          <button
+            type="button"
+            className={!restricted ? 'selected' : ''}
+            onClick={() => setRestricted(false)}
+          >
+            <Users size={19} />
+            <span>
+              <b>Project members</b>
+              <small>Everyone in this project can participate.</small>
+            </span>
+            {!restricted && <Check size={16} />}
+          </button>
+          <button
+            type="button"
+            className={restricted ? 'selected' : ''}
+            onClick={() => setRestricted(true)}
+          >
+            <LockKeyhole size={19} />
+            <span>
+              <b>Selected people</b>
+              <small>Start privately, or invite a smaller group.</small>
+            </span>
+            {restricted && <Check size={16} />}
+          </button>
+        </div>
+        {restricted && (
+          <div className="member-checks">
+            {project?.members
+              .filter((m) => m.id !== me.user.id)
+              .map((member) => (
+                <label key={member.id}>
+                  <input
+                    type="checkbox"
+                    checked={members.includes(member.id)}
+                    onChange={(e) =>
+                      setMembers((current) =>
+                        e.target.checked
+                          ? [...current, member.id]
+                          : current.filter((id) => id !== member.id),
+                      )
+                    }
+                  />
+                  {member.name}
+                  <span className="muted">@{member.handle}</span>
+                </label>
+              ))}
+          </div>
+        )}
+        <div className="dialog-actions">
+          <Button type="button" variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={action.isPending} icon={Plus}>
+            Start exploration
+          </Button>
+        </div>
+      </Form>
+    </Dialog>
+  )
 }
 
-export function NewRequestModal({ state, checkpoint, onClose, initialBody = '', targetId, initialKind = 'analysis' }: { state: WorkspaceState; checkpoint?: Checkpoint; onClose: () => void; initialBody?: string; targetId?: string; initialKind?: string }) {
+export function NewRequestModal({
+  state,
+  checkpoint,
+  onClose,
+  initialBody = '',
+  targetId,
+  initialKind = 'analysis',
+}: {
+  state: WorkspaceState
+  checkpoint?: Checkpoint
+  onClose: () => void
+  initialBody?: string
+  targetId?: string
+  initialKind?: string
+}) {
   const { project, me } = useApp()
   const navigate = useNavigate()
-  const agents = (project?.agents ?? []).filter(a => state.principals.some(p => p.id === a.id))
+  const agents = (project?.agents ?? []).filter((a) => state.principals.some((p) => p.id === a.id))
   const [kind, setKind] = useState(initialKind)
-  const [target, setTarget] = useState(targetId ?? (initialKind === 'analysis' || initialKind === 'experiment' ? agents.find(a => !a.paused)?.id : state.principals.find(p => p.kind === 'human' && p.id !== me.user.id)?.id) ?? '')
+  const [target, setTarget] = useState(
+    targetId ??
+      (initialKind === 'analysis' || initialKind === 'experiment'
+        ? agents.find((a) => !a.paused)?.id
+        : state.principals.find((p) => p.kind === 'human' && p.id !== me.user.id)?.id) ??
+      '',
+  )
   const [title, setTitle] = useState(initialBody ? initialBody.split('\n')[0].slice(0, 100) : '')
   const [body, setBody] = useState(initialBody)
   const [peer, setPeer] = useState('')
@@ -42,30 +279,256 @@ export function NewRequestModal({ state, checkpoint, onClose, initialBody = '', 
   const [cpId, setCpId] = useState(checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '')
   const key = useRef(idempotency())
   const human = ['clarification', 'review', 'decision'].includes(kind)
-  const agent = agents.find(a => a.id === target)
-  const targetOptions = state.principals.filter(p => p.kind === (human ? 'human' : 'agent') && !p.paused)
-  const recipes = agent?.runners.filter(r => r.status === 'active').flatMap(r => r.recipes.map(recipe => ({ key: `${r.id}:${recipe.id}`, runner: r, recipe }))) ?? []
-  const selectedRecipe = recipes.find(r => r.key === recipeKey)
+  const agent = agents.find((a) => a.id === target)
+  const targetOptions = state.principals.filter(
+    (p) => p.kind === (human ? 'human' : 'agent') && !p.paused,
+  )
+  const recipes =
+    agent?.runners
+      .filter((r) => r.status === 'active')
+      .flatMap((r) =>
+        r.recipes.map((recipe) => ({ key: `${r.id}:${recipe.id}`, runner: r, recipe })),
+      ) ?? []
+  const selectedRecipe = recipes.find((r) => r.key === recipeKey)
   const changeKind = (next: string) => {
-    setKind(next); setPeer(''); setRecipeKey('')
+    setKind(next)
+    setPeer('')
+    setRecipeKey('')
     const targetKind = ['clarification', 'review', 'decision'].includes(next) ? 'human' : 'agent'
-    setTarget(state.principals.find(p => p.kind === targetKind && !p.paused && (targetKind !== 'human' || p.id !== me.user.id))?.id ?? '')
+    setTarget(
+      state.principals.find(
+        (p) =>
+          p.kind === targetKind && !p.paused && (targetKind !== 'human' || p.id !== me.user.id),
+      )?.id ?? '',
+    )
   }
-  const action = useAction(() => {
-    const data: RequestInput = { title, body, checkpoint_id: cpId, target_kind: human ? 'human' : 'agent', target_id: target, kind }
-    if (peer && kind === 'analysis') data.peer_agent_id = peer
-    if (selectedRecipe && kind === 'experiment') { data.runner_id = selectedRecipe.runner.id; data.recipe_id = selectedRecipe.recipe.id }
-    return post<{ task: Task | null }>(`/workspaces/${state.workspace.id}/requests`, data, key.current)
-  }, result => { onClose(); navigate(`/explorations/${state.workspace.id}?tab=discussion${result.task ? `&task=${result.task.id}` : ''}`) }, human ? 'Request delivered to their inbox.' : 'Work handed off. Follow its progress here.')
-  return <Dialog title="Make the next handoff clear." description="A specific request. A fixed starting point. The right participant." onClose={onClose} wide><Form onSubmit={e => { e.preventDefault(); action.mutate() }}><div className="form-row"><Field label="What do you need?"><select value={kind} onChange={e => changeKind(e.target.value)}><option value="analysis">Agent · shared-context analysis</option><option value="experiment">Runner · a named experiment</option><option value="clarification">Person · clarification</option><option value="review">Person · review</option><option value="decision">Person · decision</option></select></Field><Field label={human ? 'Ask a person' : 'Ask an agent'}><select required value={target} onChange={e => { setTarget(e.target.value); setPeer(''); setRecipeKey('') }}><option value="" disabled>Choose a participant</option>{targetOptions.map(p => <option key={p.id} value={p.id}>@{p.handle} · {p.name}</option>)}</select></Field></div><Field label="Request title"><input autoFocus required maxLength={180} placeholder="e.g. Review the worker-failure recovery plan" value={title} onChange={e => setTitle(e.target.value)} /></Field><Field label="Goal & expected outcome"><textarea required rows={5} maxLength={16000} placeholder="What should they look at? What would a useful result include?" value={body} onChange={e => setBody(e.target.value)} /></Field><div className="form-row"><Field label="Based on checkpoint"><select required value={cpId} onChange={e => setCpId(e.target.value)}><option value="" disabled>Publish a checkpoint first</option>{state.checkpoints.map(cp => <option key={cp.id} value={cp.id}>c{cp.sequence} · {cp.title}{cp.id === state.workspace.current_checkpoint_id ? ' (current)' : ''}</option>)}</select></Field>{kind === 'analysis' && agent?.execution_mode === 'hosted' && <Field label="Invite an agent peer review (optional)"><select value={peer} onChange={e => setPeer(e.target.value)}><option value="">Just this agent</option>{agents.filter(a => a.id !== target && a.execution_mode === 'hosted' && a.policy === 'auto' && !a.paused).map(a => <option key={a.id} value={a.id}>@{a.handle}</option>)}</select></Field>}</div>
-    {kind === 'experiment' && <><Field label="Enrolled recipe"><select required value={recipeKey} onChange={e => setRecipeKey(e.target.value)}><option value="" disabled>{recipes.length ? 'Choose an approved local recipe' : 'This agent has no recipe runner yet'}</option>{recipes.map(r => <option key={r.key} value={r.key}>{r.recipe.name} · {r.runner.name}{r.runner.online ? '' : ' (offline)'}</option>)}</select></Field>{!recipes.length && <div className="info-callout"><Terminal size={18} /><p>The agent owner can enroll a runner with named recipes from People & agents. Requests never turn arbitrary chat into shell commands.</p></div>}{selectedRecipe && <div className="operation-preview"><span className="eyebrow">EXACT ACTION TO BE APPROVED</span><pre>{JSON.stringify(selectedRecipe.recipe.argv, null, 2)}</pre><dl><dt>Working directory</dt><dd>{selectedRecipe.recipe.workspace}</dd><dt>Time limit</dt><dd>{selectedRecipe.recipe.timeout_seconds}s</dd><dt>Execution profile</dt><dd>Owner-managed · self-reported evidence</dd></dl><p className="muted">The owner's approval covers this command, these inputs, and sharing its output back to this exploration.</p></div>}</>}
-    <div className="request-contract"><ShieldCheck size={19} /><div><b>{human ? 'A human response, with clear ownership.' : kind === 'experiment' ? 'Exact approval before execution.' : 'Shared sources. Bounded analysis.'}</b><p>{human ? 'This request goes to the person’s inbox. Their agent cannot silently answer on their behalf.' : kind === 'experiment' ? 'This task waits for its agent owner to approve the frozen action manifest.' : `The agent receives the selected checkpoint and relevant decisions. ${peer ? 'Draft → peer review → synthesis, in at most three calls.' : 'One model call, with sources and unknowns attached.'}`}</p></div></div><div className="dialog-actions"><Button type="button" variant="secondary" onClick={onClose}>Cancel</Button><Button type="submit" loading={action.isPending} disabled={!target || !cpId || (kind === 'experiment' && !selectedRecipe)} icon={ArrowRight}>{human ? 'Send request' : 'Hand off work'}</Button></div></Form></Dialog>
+  const action = useAction(
+    () => {
+      const data: RequestInput = {
+        title,
+        body,
+        checkpoint_id: cpId,
+        target_kind: human ? 'human' : 'agent',
+        target_id: target,
+        kind,
+      }
+      if (peer && kind === 'analysis') data.peer_agent_id = peer
+      if (selectedRecipe && kind === 'experiment') {
+        data.runner_id = selectedRecipe.runner.id
+        data.recipe_id = selectedRecipe.recipe.id
+      }
+      return post<{ task: Task | null }>(
+        `/workspaces/${state.workspace.id}/requests`,
+        data,
+        key.current,
+      )
+    },
+    (result) => {
+      onClose()
+      navigate(
+        `/explorations/${state.workspace.id}?tab=discussion${result.task ? `&task=${result.task.id}` : ''}`,
+      )
+    },
+    human ? 'Request delivered to their inbox.' : 'Work handed off. Follow its progress here.',
+  )
+  return (
+    <Dialog
+      title="Make the next handoff clear."
+      description="A specific request. A fixed starting point. The right participant."
+      onClose={onClose}
+      wide
+    >
+      <Form
+        onSubmit={(e) => {
+          e.preventDefault()
+          action.mutate()
+        }}
+      >
+        <div className="form-row">
+          <Field label="What do you need?">
+            <select value={kind} onChange={(e) => changeKind(e.target.value)}>
+              <option value="analysis">Agent · shared-context analysis</option>
+              <option value="experiment">Runner · a named experiment</option>
+              <option value="clarification">Person · clarification</option>
+              <option value="review">Person · review</option>
+              <option value="decision">Person · decision</option>
+            </select>
+          </Field>
+          <Field label={human ? 'Ask a person' : 'Ask an agent'}>
+            <select
+              required
+              value={target}
+              onChange={(e) => {
+                setTarget(e.target.value)
+                setPeer('')
+                setRecipeKey('')
+              }}
+            >
+              <option value="" disabled>
+                Choose a participant
+              </option>
+              {targetOptions.map((p) => (
+                <option key={p.id} value={p.id}>
+                  @{p.handle} · {p.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        <Field label="Request title">
+          <input
+            autoFocus
+            required
+            maxLength={180}
+            placeholder="e.g. Review the worker-failure recovery plan"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+        </Field>
+        <Field label="Goal & expected outcome">
+          <textarea
+            required
+            rows={5}
+            maxLength={16000}
+            placeholder="What should they look at? What would a useful result include?"
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+          />
+        </Field>
+        <div className="form-row">
+          <Field label="Based on checkpoint">
+            <select required value={cpId} onChange={(e) => setCpId(e.target.value)}>
+              <option value="" disabled>
+                Publish a checkpoint first
+              </option>
+              {state.checkpoints.map((cp) => (
+                <option key={cp.id} value={cp.id}>
+                  c{cp.sequence} · {cp.title}
+                  {cp.id === state.workspace.current_checkpoint_id ? ' (current)' : ''}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {kind === 'analysis' && agent?.execution_mode === 'hosted' && (
+            <Field label="Invite an agent peer review (optional)">
+              <select value={peer} onChange={(e) => setPeer(e.target.value)}>
+                <option value="">Just this agent</option>
+                {agents
+                  .filter(
+                    (a) =>
+                      a.id !== target &&
+                      a.execution_mode === 'hosted' &&
+                      a.policy === 'auto' &&
+                      !a.paused,
+                  )
+                  .map((a) => (
+                    <option key={a.id} value={a.id}>
+                      @{a.handle}
+                    </option>
+                  ))}
+              </select>
+            </Field>
+          )}
+        </div>
+        {kind === 'experiment' && (
+          <>
+            <Field label="Enrolled recipe">
+              <select required value={recipeKey} onChange={(e) => setRecipeKey(e.target.value)}>
+                <option value="" disabled>
+                  {recipes.length
+                    ? 'Choose an approved local recipe'
+                    : 'This agent has no recipe runner yet'}
+                </option>
+                {recipes.map((r) => (
+                  <option key={r.key} value={r.key}>
+                    {r.recipe.name} · {r.runner.name}
+                    {r.runner.online ? '' : ' (offline)'}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {!recipes.length && (
+              <div className="info-callout">
+                <Terminal size={18} />
+                <p>
+                  The agent owner can enroll a runner with named recipes from People & agents.
+                  Requests never turn arbitrary chat into shell commands.
+                </p>
+              </div>
+            )}
+            {selectedRecipe && (
+              <div className="operation-preview">
+                <span className="eyebrow">EXACT ACTION TO BE APPROVED</span>
+                <pre>{JSON.stringify(selectedRecipe.recipe.argv, null, 2)}</pre>
+                <dl>
+                  <dt>Working directory</dt>
+                  <dd>{selectedRecipe.recipe.workspace}</dd>
+                  <dt>Time limit</dt>
+                  <dd>{selectedRecipe.recipe.timeout_seconds}s</dd>
+                  <dt>Execution profile</dt>
+                  <dd>Owner-managed · self-reported evidence</dd>
+                </dl>
+                <p className="muted">
+                  The owner's approval covers this command, these inputs, and sharing its output
+                  back to this exploration.
+                </p>
+              </div>
+            )}
+          </>
+        )}
+        <div className="request-contract">
+          <ShieldCheck size={19} />
+          <div>
+            <b>
+              {human
+                ? 'A human response, with clear ownership.'
+                : kind === 'experiment'
+                  ? 'Exact approval before execution.'
+                  : 'Shared sources. Bounded analysis.'}
+            </b>
+            <p>
+              {human
+                ? 'This request goes to the person’s inbox. Their agent cannot silently answer on their behalf.'
+                : kind === 'experiment'
+                  ? 'This task waits for its agent owner to approve the frozen action manifest.'
+                  : `The agent receives the selected checkpoint and relevant decisions. ${peer ? 'Draft → peer review → synthesis, in at most three calls.' : 'One model call, with sources and unknowns attached.'}`}
+            </p>
+          </div>
+        </div>
+        <div className="dialog-actions">
+          <Button type="button" variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            loading={action.isPending}
+            disabled={!target || !cpId || (kind === 'experiment' && !selectedRecipe)}
+            icon={ArrowRight}
+          >
+            {human ? 'Send request' : 'Hand off work'}
+          </Button>
+        </div>
+      </Form>
+    </Dialog>
+  )
 }
 
-export function NewCheckpointModal({ state, baseline, sourceTask, onClose }: { state: WorkspaceState; baseline?: Checkpoint; sourceTask?: Task; onClose: () => void }) {
+export function NewCheckpointModal({
+  state,
+  baseline,
+  sourceTask,
+  onClose,
+}: {
+  state: WorkspaceState
+  baseline?: Checkpoint
+  sourceTask?: Task
+  onClose: () => void
+}) {
   const { project, me } = useApp()
   const [startingCheckpoint] = useState(baseline)
-  const [title, setTitle] = useState(sourceTask ? `Follow-up: ${sourceTask.title}`.slice(0, 180) : '')
+  const [title, setTitle] = useState(
+    sourceTask ? `Follow-up: ${sourceTask.title}`.slice(0, 180) : '',
+  )
   const [summary, setSummary] = useState(sourceTask?.result?.summary ?? '')
   const [findings, setFindings] = useState('')
   const [risks, setRisks] = useState(sourceTask?.result?.unknowns.join('\n') ?? '')
@@ -81,40 +544,418 @@ export function NewCheckpointModal({ state, baseline, sourceTask, onClose }: { s
   useEffect(() => {
     let active = true
     if (startingCheckpoint?.artifacts.length) {
-      void Promise.all(startingCheckpoint.artifacts.map(artifact => api<Artifact>(`/artifacts/${artifact.id}`))).then(artifacts => {
-        if (active) { setFiles(artifacts.map(a => ({ path: a.path, content: a.content ?? '', kind: a.kind, mode: a.mode }))); setLoading(false) }
-      }).catch(error => { if (active) { setLoadError(error.message); setLoading(false) } })
+      void Promise.all(
+        startingCheckpoint.artifacts.map((artifact) => api<Artifact>(`/artifacts/${artifact.id}`)),
+      )
+        .then((artifacts) => {
+          if (active) {
+            setFiles(
+              artifacts.map((a) => ({
+                path: a.path,
+                content: a.content ?? '',
+                kind: a.kind,
+                mode: a.mode,
+              })),
+            )
+            setLoading(false)
+          }
+        })
+        .catch((error) => {
+          if (active) {
+            setLoadError(error.message)
+            setLoading(false)
+          }
+        })
     }
-    return () => { active = false }
+    return () => {
+      active = false
+    }
   }, [startingCheckpoint])
-  const snapshot = (): Snapshot & { base_checkpoint_id?: string } => ({ title, summary, files, findings: findings.split('\n').filter(Boolean), risks: risks.split('\n').filter(Boolean), repository: project?.project.repository ?? '', base_commit: baseCommit, coverage: files.length ? 'selected_files' : 'document_only', deleted_paths: [], ...(sourceTask ? { source_task_id: sourceTask.id } : {}), ...(startingCheckpoint ? { base_checkpoint_id: startingCheckpoint.id } : {}) })
-  const createPreview = useAction(() => post<DraftPreview>(`/workspaces/${state.workspace.id}/checkpoint-drafts`, snapshot()), setPreview)
-  const publish = useAction(() => post<Checkpoint>(`/checkpoint-drafts/${preview!.draft.id}/publish`, { manifest_sha256: preview!.draft.manifest_sha256, acknowledge_warnings: acknowledge }), checkpoint => { onClose(); navigate(`/explorations/${state.workspace.id}?tab=overview&checkpoint=${checkpoint.id}`) }, 'Checkpoint published. Your team can pick up from here.')
+  const snapshot = (): Snapshot & { base_checkpoint_id?: string } => ({
+    title,
+    summary,
+    files,
+    findings: findings.split('\n').filter(Boolean),
+    risks: risks.split('\n').filter(Boolean),
+    repository: project?.project.repository ?? '',
+    base_commit: baseCommit,
+    coverage: files.length ? 'selected_files' : 'document_only',
+    deleted_paths: [],
+    ...(sourceTask ? { source_task_id: sourceTask.id } : {}),
+    ...(startingCheckpoint ? { base_checkpoint_id: startingCheckpoint.id } : {}),
+  })
+  const createPreview = useAction(
+    () => post<DraftPreview>(`/workspaces/${state.workspace.id}/checkpoint-drafts`, snapshot()),
+    setPreview,
+  )
+  const publish = useAction(
+    () =>
+      post<Checkpoint>(`/checkpoint-drafts/${preview!.draft.id}/publish`, {
+        manifest_sha256: preview!.draft.manifest_sha256,
+        acknowledge_warnings: acknowledge,
+      }),
+    (checkpoint) => {
+      onClose()
+      navigate(`/explorations/${state.workspace.id}?tab=overview&checkpoint=${checkpoint.id}`)
+    },
+    'Checkpoint published. Your team can pick up from here.',
+  )
   const addFiles = async (selected: FileList | null) => {
     if (!selected) return
     try {
       const added: SnapshotFile[] = []
       for (const file of Array.from(selected)) {
-        if (file.size > me.limits.max_file_bytes) throw new Error(`${file.name} exceeds the ${bytes(me.limits.max_file_bytes)} file limit.`)
+        if (file.size > me.limits.max_file_bytes)
+          throw new Error(`${file.name} exceeds the ${bytes(me.limits.max_file_bytes)} file limit.`)
         const content = await file.text()
-        if (content.includes('\0') || content.includes('\uFFFD')) throw new Error(`${file.name} is not a supported UTF-8 text file.`)
-        added.push({ path: file.name, content, kind: /\.(py|js|ts|tsx|go|rs|c|cpp|sh)$/.test(file.name) ? 'code' : 'document', mode: '100644' })
+        if (content.includes('\0') || content.includes('\uFFFD'))
+          throw new Error(`${file.name} is not a supported UTF-8 text file.`)
+        added.push({
+          path: file.name,
+          content,
+          kind: /\.(py|js|ts|tsx|go|rs|c|cpp|sh)$/.test(file.name) ? 'code' : 'document',
+          mode: '100644',
+        })
       }
-      setFiles(current => [...current.filter(f => !added.some(a => a.path === f.path)), ...added])
-    } catch (error) { toast(error instanceof Error ? error.message : 'Unable to read this file.', true) }
+      setFiles((current) => [
+        ...current.filter((f) => !added.some((a) => a.path === f.path)),
+        ...added,
+      ])
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Unable to read this file.', true)
+    }
     if (fileInput.current) fileInput.current.value = ''
   }
-  return <Dialog title={preview ? 'A checkpoint, ready to share.' : 'Share where the work stands.'} description={preview ? 'Review the exact contents and audience before publishing.' : 'A useful snapshot of findings, sources, and what still needs a closer look.'} onClose={onClose} wide>
-    {preview ? <div className="form-stack"><div className="publish-preview-head"><span className="checkpoint-icon"><GitCommitHorizontal size={25} /></span><div><span className="eyebrow">CHECKPOINT c{preview.draft.base_sequence + 1}</span><h3>{preview.draft.snapshot.title}</h3></div><Badge tone="sage">Ready to publish</Badge></div><div className="preview-summary"><Markdown>{preview.draft.snapshot.summary}</Markdown></div><div className="preview-facts"><div><Users size={17} /><span>Audience</span><strong>{state.workspace.visibility === 'project' ? `Project members · ${project?.members.length ?? ''} people` : 'Selected exploration participants'}</strong></div><div><Bot size={17} /><span>Model processing</span><strong>{me.model.name}</strong></div><div><FileText size={17} /><span>Shared material</span><strong>{preview.draft.snapshot.files.length} selected files · {bytes(preview.manifest.total_bytes)}</strong></div></div><div className="preview-files">{preview.draft.snapshot.files.map(file => <details key={file.path}><summary><FileCode2 size={15} />{file.path}<span>{bytes(new TextEncoder().encode(file.content).length)}</span></summary><pre>{file.content}</pre></details>)}</div><div className="hash-box"><span>IMMUTABLE MANIFEST · SHA-256</span><code>{preview.draft.manifest_sha256}</code><CopyButton value={preview.draft.manifest_sha256} /></div>{preview.warnings.length > 0 && <div className="warning-callout">{preview.warnings.map(warning => <p key={warning}>{warning}</p>)}<label className="checkbox-line"><input type="checkbox" checked={acknowledge} onChange={e => setAcknowledge(e.target.checked)} />I reviewed the flagged content and intend to share it.</label></div>}<div className="muted text-small">Selected files are a partial snapshot. A publication records what was shared; it does not claim independent reproduction.</div><div className="dialog-actions"><Button variant="secondary" icon={ArrowLeft} onClick={() => setPreview(null)}>Back to editing</Button><Button loading={publish.isPending} disabled={!!preview.warnings.length && !acknowledge} icon={CheckCircle2} onClick={() => publish.mutate()}>Publish checkpoint</Button></div></div> : <Form onSubmit={e => { e.preventDefault(); createPreview.mutate() }}><Field label="Checkpoint title"><input autoFocus required maxLength={180} placeholder="e.g. Make uncertainty an explicit state" value={title} onChange={e => setTitle(e.target.value)} /></Field><Field label="Where does the work stand?" hint="Markdown supported. Keep observations, interpretations, and untested ideas distinct."><textarea required rows={5} maxLength={16000} placeholder="What changed, what did we learn, and what comes next?" value={summary} onChange={e => setSummary(e.target.value)} /></Field><div className="form-row"><Field label="Current findings (one per line)"><textarea rows={3} value={findings} onChange={e => setFindings(e.target.value)} placeholder="What do your sources support?" /></Field><Field label="Open questions & risks (one per line)"><textarea rows={3} value={risks} onChange={e => setRisks(e.target.value)} placeholder="What is still unverified?" /></Field></div><div className="field"><div className="field-label field-label-row"><span>Selected source files</span><span className="muted">UTF-8 text · {bytes(me.limits.max_file_bytes)} per file</span></div>{loading ? <Loading text="Loading the previous snapshot…" /> : loadError ? <p className="inline-error">{loadError}</p> : <div className="selected-files">{files.map((file, i) => <div key={file.path}><FileText size={16} /><span>{file.path}</span><small>{bytes(new TextEncoder().encode(file.content).length)}</small><button type="button" aria-label={`Remove ${file.path}`} onClick={() => setFiles(current => current.filter((_, index) => index !== i))}><X size={15} /></button></div>)}</div>}<input type="file" multiple ref={fileInput} className="visually-hidden" onChange={e => void addFiles(e.target.files)} /><button type="button" className="upload-zone" onClick={() => fileInput.current?.click()}><Upload size={20} /><span><b>Select files to share</b><small>Only the files you choose. Private conversations stay private.</small></span><Plus size={18} /></button></div><details className="advanced-options"><summary>Repository context <ArrowRight size={13} /></summary><Field label="Base commit (optional)"><input pattern="([0-9a-fA-F]{7,64})?" value={baseCommit} onChange={e => setBaseCommit(e.target.value)} placeholder="Commit hash for this experiment's baseline" /></Field><p className="field-hint">For reproducible capture of uncommitted files, use <code>markov checkpoint preview</code> in your repository.</p></details><div className="dialog-actions"><Button type="button" variant="secondary" onClick={onClose}>Cancel</Button><Button type="submit" icon={ArrowRight} loading={createPreview.isPending} disabled={loading || !!loadError}>Review checkpoint</Button></div></Form>}
-  </Dialog>
+  return (
+    <Dialog
+      title={preview ? 'A checkpoint, ready to share.' : 'Share where the work stands.'}
+      description={
+        preview
+          ? 'Review the exact contents and audience before publishing.'
+          : 'A useful snapshot of findings, sources, and what still needs a closer look.'
+      }
+      onClose={onClose}
+      wide
+    >
+      {preview ? (
+        <div className="form-stack">
+          <div className="publish-preview-head">
+            <span className="checkpoint-icon">
+              <GitCommitHorizontal size={25} />
+            </span>
+            <div>
+              <span className="eyebrow">CHECKPOINT c{preview.draft.base_sequence + 1}</span>
+              <h3>{preview.draft.snapshot.title}</h3>
+            </div>
+            <Badge tone="sage">Ready to publish</Badge>
+          </div>
+          <div className="preview-summary">
+            <Markdown>{preview.draft.snapshot.summary}</Markdown>
+          </div>
+          <div className="preview-facts">
+            <div>
+              <Users size={17} />
+              <span>Audience</span>
+              <strong>
+                {state.workspace.visibility === 'project'
+                  ? `Project members · ${project?.members.length ?? ''} people`
+                  : 'Selected exploration participants'}
+              </strong>
+            </div>
+            <div>
+              <Bot size={17} />
+              <span>Model processing</span>
+              <strong>{me.model.name}</strong>
+            </div>
+            <div>
+              <FileText size={17} />
+              <span>Shared material</span>
+              <strong>
+                {preview.draft.snapshot.files.length} selected files ·{' '}
+                {bytes(preview.manifest.total_bytes)}
+              </strong>
+            </div>
+          </div>
+          <div className="preview-files">
+            {preview.draft.snapshot.files.map((file) => (
+              <details key={file.path}>
+                <summary>
+                  <FileCode2 size={15} />
+                  {file.path}
+                  <span>{bytes(new TextEncoder().encode(file.content).length)}</span>
+                </summary>
+                <pre>{file.content}</pre>
+              </details>
+            ))}
+          </div>
+          <div className="hash-box">
+            <span>IMMUTABLE MANIFEST · SHA-256</span>
+            <code>{preview.draft.manifest_sha256}</code>
+            <CopyButton value={preview.draft.manifest_sha256} />
+          </div>
+          {preview.warnings.length > 0 && (
+            <div className="warning-callout">
+              {preview.warnings.map((warning) => (
+                <p key={warning}>{warning}</p>
+              ))}
+              <label className="checkbox-line">
+                <input
+                  type="checkbox"
+                  checked={acknowledge}
+                  onChange={(e) => setAcknowledge(e.target.checked)}
+                />
+                I reviewed the flagged content and intend to share it.
+              </label>
+            </div>
+          )}
+          <div className="muted text-small">
+            Selected files are a partial snapshot. A publication records what was shared; it does
+            not claim independent reproduction.
+          </div>
+          <div className="dialog-actions">
+            <Button variant="secondary" icon={ArrowLeft} onClick={() => setPreview(null)}>
+              Back to editing
+            </Button>
+            <Button
+              loading={publish.isPending}
+              disabled={!!preview.warnings.length && !acknowledge}
+              icon={CheckCircle2}
+              onClick={() => publish.mutate()}
+            >
+              Publish checkpoint
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            createPreview.mutate()
+          }}
+        >
+          <Field label="Checkpoint title">
+            <input
+              autoFocus
+              required
+              maxLength={180}
+              placeholder="e.g. Make uncertainty an explicit state"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </Field>
+          <Field
+            label="Where does the work stand?"
+            hint="Markdown supported. Keep observations, interpretations, and untested ideas distinct."
+          >
+            <textarea
+              required
+              rows={5}
+              maxLength={16000}
+              placeholder="What changed, what did we learn, and what comes next?"
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+            />
+          </Field>
+          <div className="form-row">
+            <Field label="Current findings (one per line)">
+              <textarea
+                rows={3}
+                value={findings}
+                onChange={(e) => setFindings(e.target.value)}
+                placeholder="What do your sources support?"
+              />
+            </Field>
+            <Field label="Open questions & risks (one per line)">
+              <textarea
+                rows={3}
+                value={risks}
+                onChange={(e) => setRisks(e.target.value)}
+                placeholder="What is still unverified?"
+              />
+            </Field>
+          </div>
+          <div className="field">
+            <div className="field-label field-label-row">
+              <span>Selected source files</span>
+              <span className="muted">UTF-8 text · {bytes(me.limits.max_file_bytes)} per file</span>
+            </div>
+            {loading ? (
+              <Loading text="Loading the previous snapshot…" />
+            ) : loadError ? (
+              <p className="inline-error">{loadError}</p>
+            ) : (
+              <div className="selected-files">
+                {files.map((file, i) => (
+                  <div key={file.path}>
+                    <FileText size={16} />
+                    <span>{file.path}</span>
+                    <small>{bytes(new TextEncoder().encode(file.content).length)}</small>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${file.path}`}
+                      onClick={() =>
+                        setFiles((current) => current.filter((_, index) => index !== i))
+                      }
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <input
+              type="file"
+              multiple
+              ref={fileInput}
+              className="visually-hidden"
+              onChange={(e) => void addFiles(e.target.files)}
+            />
+            <button
+              type="button"
+              className="upload-zone"
+              onClick={() => fileInput.current?.click()}
+            >
+              <Upload size={20} />
+              <span>
+                <b>Select files to share</b>
+                <small>Only the files you choose. Private conversations stay private.</small>
+              </span>
+              <Plus size={18} />
+            </button>
+          </div>
+          <details className="advanced-options">
+            <summary>
+              Repository context <ArrowRight size={13} />
+            </summary>
+            <Field label="Base commit (optional)">
+              <input
+                pattern="([0-9a-fA-F]{7,64})?"
+                value={baseCommit}
+                onChange={(e) => setBaseCommit(e.target.value)}
+                placeholder="Commit hash for this experiment's baseline"
+              />
+            </Field>
+            <p className="field-hint">
+              For reproducible capture of uncommitted files, use{' '}
+              <code>markov checkpoint preview</code> in your repository.
+            </p>
+          </details>
+          <div className="dialog-actions">
+            <Button type="button" variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              icon={ArrowRight}
+              loading={createPreview.isPending}
+              disabled={loading || !!loadError}
+            >
+              Review checkpoint
+            </Button>
+          </div>
+        </Form>
+      )}
+    </Dialog>
+  )
 }
 
-export function DecisionModal({ state, checkpoint, onClose, supersedesId }: { state: WorkspaceState; checkpoint?: Checkpoint; onClose: () => void; supersedesId?: string }) {
+export function DecisionModal({
+  state,
+  checkpoint,
+  onClose,
+  supersedesId,
+}: {
+  state: WorkspaceState
+  checkpoint?: Checkpoint
+  onClose: () => void
+  supersedesId?: string
+}) {
   const { me } = useApp()
   const [title, setTitle] = useState('')
   const [rationale, setRationale] = useState('')
   const [accepts, setAccepts] = useState(false)
   const [cpId, setCpId] = useState(checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '')
-  const action = useAction(() => post(`/workspaces/${state.workspace.id}/decisions`, { title, rationale, checkpoint_id: cpId, accepts_checkpoint: accepts, ...(supersedesId ? { supersedes_id: supersedesId } : {}) }), onClose, 'Decision recorded, with its context attached.')
-  return <Dialog title="Make a decision worth keeping." description="A human judgment, its rationale, and the exact version it applies to." onClose={onClose}><Form onSubmit={e => { e.preventDefault(); action.mutate() }}><Field label="The decision"><input autoFocus required maxLength={180} value={title} onChange={e => setTitle(e.target.value)} placeholder="e.g. Preserve the public enqueue interface" /></Field><Field label="Why this direction?"><textarea required rows={5} value={rationale} onChange={e => setRationale(e.target.value)} placeholder="Capture the options, supporting evidence, and accepted trade-offs." /></Field><Field label="Applies to"><select required value={cpId} onChange={e => setCpId(e.target.value)}><option disabled value="">Select a checkpoint</option>{state.checkpoints.map(cp => <option key={cp.id} value={cp.id}>c{cp.sequence} · {cp.title}</option>)}</select></Field>{state.workspace.owner_id === me.user.id && <label className="checkbox-line"><input type="checkbox" checked={accepts} onChange={e => setAccepts(e.target.checked)} /><span>Accept this specific checkpoint for the team.</span></label>}<div className="info-callout"><ShieldCheck size={19} /><p>A recorded decision establishes ownership and direction. It does not turn a proposal into a verified technical result.</p></div><div className="dialog-actions"><Button variant="secondary" type="button" onClick={onClose}>Cancel</Button><Button type="submit" disabled={!cpId} loading={action.isPending} icon={Check}>Record decision</Button></div></Form></Dialog>
+  const action = useAction(
+    () =>
+      post(`/workspaces/${state.workspace.id}/decisions`, {
+        title,
+        rationale,
+        checkpoint_id: cpId,
+        accepts_checkpoint: accepts,
+        ...(supersedesId ? { supersedes_id: supersedesId } : {}),
+      }),
+    onClose,
+    'Decision recorded, with its context attached.',
+  )
+  return (
+    <Dialog
+      title="Make a decision worth keeping."
+      description="A human judgment, its rationale, and the exact version it applies to."
+      onClose={onClose}
+    >
+      <Form
+        onSubmit={(e) => {
+          e.preventDefault()
+          action.mutate()
+        }}
+      >
+        <Field label="The decision">
+          <input
+            autoFocus
+            required
+            maxLength={180}
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="e.g. Preserve the public enqueue interface"
+          />
+        </Field>
+        <Field label="Why this direction?">
+          <textarea
+            required
+            rows={5}
+            value={rationale}
+            onChange={(e) => setRationale(e.target.value)}
+            placeholder="Capture the options, supporting evidence, and accepted trade-offs."
+          />
+        </Field>
+        <Field label="Applies to">
+          <select required value={cpId} onChange={(e) => setCpId(e.target.value)}>
+            <option disabled value="">
+              Select a checkpoint
+            </option>
+            {state.checkpoints.map((cp) => (
+              <option key={cp.id} value={cp.id}>
+                c{cp.sequence} · {cp.title}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {state.workspace.owner_id === me.user.id && (
+          <label className="checkbox-line">
+            <input
+              type="checkbox"
+              checked={accepts}
+              onChange={(e) => setAccepts(e.target.checked)}
+            />
+            <span>Accept this specific checkpoint for the team.</span>
+          </label>
+        )}
+        <div className="info-callout">
+          <ShieldCheck size={19} />
+          <p>
+            A recorded decision establishes ownership and direction. It does not turn a proposal
+            into a verified technical result.
+          </p>
+        </div>
+        <div className="dialog-actions">
+          <Button variant="secondary" type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={!cpId} loading={action.isPending} icon={Check}>
+            Record decision
+          </Button>
+        </div>
+      </Form>
+    </Dialog>
+  )
 }

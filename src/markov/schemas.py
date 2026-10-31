@@ -146,11 +146,13 @@ class RequestCreate(Input):
     runner_id: str | None = None
     recipe_id: str | None = None
     peer_agent_id: str | None = None
+    source_task_id: str | None = None
 
 
 class RequestResolve(Input):
     response: Body
     outcome: Literal["answered", "declined"] = "answered"
+    continue_agent: bool = True
 
 
 class ApprovalResolve(Input):

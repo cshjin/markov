@@ -22,7 +22,7 @@ def session(request: Request) -> Iterator[Session]:
         yield db
 
 
-DB = Annotated[Session, Depends(session)]
+DB = Annotated[Session, Depends(session, scope="function")]
 Config = Annotated[Settings, Depends(settings)]
 
 

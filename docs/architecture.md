@@ -1,0 +1,179 @@
+# Architecture
+
+Markov is a **collaboration control plane**. It stores shared work, identities,
+delegation, and observable evidence. Personal runtime conversations are not part of
+the data model. The [glossary](../GLOSSARY.md) defines the domain language.
+
+```text
+Browser                 CLI                   MCP-compatible client
+   \                     |                         /
+    +--------------------+------------------------+
+                         |
+                  FastAPI /v1 API
+                         |
+       identity + project / exploration authorization
+                         |
+   checkpoints ─ messages ─ requests ─ approvals ─ decisions
+                         |
+          frozen task manifests + durable event/inbox state
+                         |
+          SQLAlchemy / Alembic / SQLite or PostgreSQL
+                         |
+            +------------+--------------------+
+            |                                 |
+     Hosted shared-only worker        Outbound connector
+       OpenAI-compatible model        OpenAI model / named recipe
+       no local tools                 independent local workspace
+```
+
+## Persistence and consistency
+
+The initial deployment is a modular monolith. Text artifact contents are stored
+transactionally alongside their metadata, so one database backup captures a
+consistent collaboration state. Every tenant-owned resource carries `tenant_id`;
+project resources additionally carry `project_id`. Account credentials are global
+identity objects, and current memberships determine resource access.
+
+- SQLite uses explicit read transactions and `BEGIN IMMEDIATE` for mutations.
+  Rollback journaling avoids relying on WAL shared-memory semantics on the initial
+  parallel filesystem. Use one API process for the local profile.
+- PostgreSQL uses row locking for task claims, approval consumption, and version
+  updates. The integration contract is exercised by a dedicated CI job.
+- HTTP database dependencies close at function scope, before transmitting response
+  bodies. Worker database operations run on threads; lock waits never block the
+  ASGI event loop.
+- A mutation, its event, and its inbox entries commit in the same transaction.
+  The current inbox is a database projection, so no external message broker or
+  notification outbox is needed for this release.
+- This is a transactional state model with an append-only observable event trail,
+  not a promise of full event-sourced reconstruction or deterministic model replay.
+
+See [ADR 0001](adr/0001-self-hosted-control-plane.md) for the stack choice.
+
+## Identity and authorization
+
+An authenticated person owns an agent identity. That identity can have several
+runners. A task is addressed to the identity; one eligible runner claims it.
+
+| Operation | Authority |
+| --- | --- |
+| Read a project | Active team membership and project membership |
+| Read an exploration, artifact, message, or event | Project access, plus its current audience |
+| Publish a checkpoint, ask an agent, request a review | Authorized exploration participant |
+| Change an exploration's audience/status | Exploration owner; optimistic version check |
+| Invite or remove project members | Project owner |
+| Configure/enroll/pause/revoke an agent's runner | Agent owner |
+| Approve a delegated action | Named agent owner; exact manifest hash |
+| Answer a human request | Addressed person |
+| Accept a checkpoint for the team | Exploration owner |
+| Submit a runner result | Bound runner credential and current unexpired attempt/epoch |
+| Reconcile an uncertain task | Agent or exploration owner |
+
+Mention resolution is restricted to the exploration audience. It cannot add people
+to that audience. Removed members cannot replay consumed invitation links to regain
+access. Search, downloads, exports, and inbox views use the same current checks.
+
+CLI/MCP messages are attributed to the authenticated person's **delegated client**
+and labeled `via CLI` or `via MCP`. Native runner/model responses have the actual
+agent identity. A desktop tool invocation is not represented as a manually authored
+human decision. Approval and decision tools are not exposed by the MCP adapter.
+
+## Checkpoints and context
+
+Three states remain distinct: a person's unobserved local workspace, the current
+published checkpoint, and a specifically accepted checkpoint.
+
+Publication is two-phase: create an author-only draft, inspect its manifest and
+warnings, then publish the exact hash. The draft's base sequence and an optional
+client-supplied base checkpoint reject stale publication. A subsequent change
+creates a new checkpoint and immutable artifact versions.
+
+The connector captures **selected final file contents**, modes, explicit deletions,
+and a Git baseline when available. Untracked files require explicit selection.
+Two read/hash passes detect observed changes during capture; this is not an atomic
+filesystem snapshot. Pause writers for stronger capture consistency. Binary files,
+LFS pointers, symlinks/junctions, and unsafe paths are rejected in this release.
+
+A task freezes:
+
+- Goal and expected output.
+- Checkpoint ID, content hash, and exact artifact references.
+- Relevant version-bound decisions and supersession references.
+- Completed human responses against that checkpoint.
+- An explicitly referenced prior task result for follow-ups.
+- Working role, peer identity if requested, execution operation, and budgets.
+
+Sources are assembled under current authorization. Model context is bounded in
+serialized characters, including goals, constraints, human responses, and peer
+drafts. Excerpts and omissions are declared. Mandatory context that cannot fit
+causes a visible failure rather than silent omission.
+
+## Work and execution
+
+```text
+explicit request
+   ├── addressed to a person → pending → answered / declined
+   └── addressed to an agent
+           ├── manual or recipe → approval_required
+           └── permitted shared analysis → queued
+                                          ↓
+                                       running
+                                 ┌────────┼─────────┐
+                              succeeded failed   reconciling
+                                 │                  │
+                            human review       human confirmation
+```
+
+Cancellation of queued work is immediate. Cancellation of running work remains
+`cancellation_requested` until the runner acknowledges a stop; loss of the lease
+leads to `reconciling`. Uncertain work is not automatically repeated.
+
+Each attempt has an incrementing epoch, expiring lease, and maximum runtime. A
+runner cannot claim two active tasks for the same identity. Recipe work is also
+serialized within an exploration. Identical result retries return the stored
+result; a changed result or stale epoch is rejected.
+
+A hosted peer review is an explicitly requested, bounded three-call exchange:
+draft → peer review → synthesis. The intermediate messages retain each agent's
+attribution. The agents may use the same configured model; role separation is not
+independent experimental verification.
+
+If a hosted agent requests human clarification, the owner gets a first-class inbox
+item. Responding can initiate a **new** bounded analysis with the exact answer and
+prior result frozen into its context. The person can turn this continuation off;
+the owner's current acceptance policy still applies. Answering a decision request
+also creates a citable human decision record.
+
+## Execution profiles and evidence
+
+| Profile | Actual capability | Evidence label |
+| --- | --- | --- |
+| Hosted shared-only | Configured model sees published task context; no local tools | `shared_context` |
+| Outbound OpenAI connector | Same task contract, model credentials stay on runner | `self_reported` |
+| Named recipe connector | Exact enrolled argv/cwd; owner approval; minimal environment | `self_reported` |
+| Deterministic test adapter | Synthetic fixture output | `synthetic` |
+
+Recipe commands never come from chat text. The connector checks its local recipe
+against the approved hash, validates matching shared local inputs, executes without
+a shell, and records command, environment, exit code, bounded output, and duration.
+Selected paths absent from the local environment are disclosed. Unshared dependencies
+are not claimed to be frozen.
+
+A completed recipe can report failing tests: task execution status and validation
+outcome are separate. Likewise, human acceptance never upgrades evidence trust.
+No current adapter claims OS-level isolation or independent reproduction.
+
+See [ADR 0002](adr/0002-explicit-execution-boundaries.md) for this boundary.
+
+## Delivery profile and limits
+
+The browser refreshes shared state every 3–5 seconds. View payloads show recent
+messages/tasks/events; message and activity APIs support pagination. Explicit
+exploration exports contain the complete stored observable history and artifact
+contents. Backups preserve the whole database.
+
+The first release supports text artifacts, local password accounts, browser device
+pairing, personal API tokens, and one instance-level hosted model configuration.
+SSO/OIDC, verified email, remote HTTP MCP authorization, A2A interoperability,
+OS-isolated execution, large binary/S3 storage, automatic GitHub writes, and arbitrary
+private-session resumption are extension points, not shipped claims.

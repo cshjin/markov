@@ -193,7 +193,7 @@ def worker() -> None:
 
 @app.command()
 def login(
-    url: str = "http://localhost:8000",
+    url: str | None = None,
     token: Annotated[
         str | None,
         typer.Option(
@@ -223,7 +223,7 @@ def login(
                 raise ClientError("Device authorization expired. Run login again.")
             client.http.headers["Authorization"] = f"Bearer {token}"
             me = client.get("/me")
-        write_private_json(config_dir() / "client.json", {"url": url.rstrip("/"), "token": token})
+        write_private_json(config_dir() / "client.json", {"url": client.url, "token": token})
         console.print(
             f"[green]Connected[/green] as @{me['user']['handle']}. Credentials stored privately in {config_dir()}."
         )

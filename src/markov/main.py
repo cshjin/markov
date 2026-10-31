@@ -21,6 +21,7 @@ from markov.api import agents, auth, projects, work, workspaces
 from markov.config import Settings, get_settings
 from markov.db import Database
 from markov.errors import Problem
+from markov.middleware import BodyLimitMiddleware
 from markov.migration import upgrade_database
 from markov.models import new_id
 from markov.security import RateLimiter
@@ -199,6 +200,7 @@ def create_app(
         urlsplit(config.app_url).hostname,
         "testserver",
     }
+    app.add_middleware(BodyLimitMiddleware, max_bytes=config.max_checkpoint_bytes * 3)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[host for host in hosts if host])
     app.add_middleware(GZipMiddleware, minimum_size=1000)
     for router in [auth.router, projects.router, workspaces.router, agents.router, work.router]:

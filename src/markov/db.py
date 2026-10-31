@@ -41,8 +41,10 @@ class Database:
     def session(self, *, write: bool = False) -> Iterator[Session]:
         with self.factory() as session:
             try:
-                if write and self.sqlite:
-                    session.execute(text("BEGIN IMMEDIATE"))
+                if self.sqlite:
+                    session.execute(text("BEGIN IMMEDIATE" if write else "BEGIN"))
+                elif not write:
+                    session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
                 yield session
                 if write:
                     session.commit()

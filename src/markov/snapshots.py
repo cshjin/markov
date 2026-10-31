@@ -18,6 +18,7 @@ from markov.schemas import Snapshot
 from markov.security import canonical_hash, sha256
 
 SECRET_PATTERNS = [
+    re.compile(r"\bmk_[A-Za-z0-9_-]{40,}\b"),
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
     re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{32,}\b"),
@@ -34,7 +35,7 @@ def safe_path(path: str) -> str:
         or any(part in {"", ".", ".."} for part in normalized.split("/"))
         or any(char in normalized for char in ("\x00", ":", "\n", "\r"))
         or any(
-            part in {".git", ".ssh", ".aws", ".azure", "node_modules", ".venv"}
+            part in {".git", ".ssh", ".aws", ".azure", ".markov", "node_modules", ".venv"}
             for part in parsed.parts
         )
         or any(

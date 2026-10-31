@@ -2,7 +2,7 @@ import json
 import time
 from typing import cast
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Query, Request, Response
 from sqlalchemy import select
 
 from markov.api.dependencies import DB, Config, Human, IdempotencyKey
@@ -117,9 +117,24 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
 
 @router.post("/workspaces/{workspace_id}/messages", status_code=201)
 def post_message(
-    workspace_id: str, data: MessageCreate, user: Human, db: DB, key: IdempotencyKey
+    workspace_id: str,
+    data: MessageCreate,
+    user: Human,
+    db: DB,
+    key: IdempotencyKey,
+    request: Request,
 ) -> dict:
-    return record(send_message(db, user.id, workspace_id, data, key))
+    source = request.headers.get("x-markov-client", "api")
+    return record(
+        send_message(
+            db,
+            user.id,
+            workspace_id,
+            data,
+            key,
+            source if source in {"web", "cli", "mcp"} else "api",
+        )
+    )
 
 
 @router.get("/workspaces/{workspace_id}/messages")
@@ -144,16 +159,37 @@ def get_messages(
 
 @router.post("/workspaces/{workspace_id}/requests", status_code=201)
 def post_request(
-    workspace_id: str, data: RequestCreate, user: Human, db: DB, config: Config, key: IdempotencyKey
+    workspace_id: str,
+    data: RequestCreate,
+    user: Human,
+    db: DB,
+    config: Config,
+    key: IdempotencyKey,
+    http_request: Request,
 ) -> dict:
-    request = submit_request(db, user.id, workspace_id, data, key, config)
+    source = http_request.headers.get("x-markov-client", "api")
+    request = submit_request(
+        db,
+        user.id,
+        workspace_id,
+        data,
+        key,
+        config,
+        source if source in {"web", "cli", "mcp"} else "api",
+    )
     task = db.get(Task, request.task_id) if request.task_id else None
     return {"request": record(request), "task": task_view(db, task, detail=True) if task else None}
 
 
 @router.post("/requests/{request_id}/resolve")
-def answer_request(request_id: str, data: RequestResolve, user: Human, db: DB) -> dict:
-    return record(resolve_request(db, user.id, request_id, data.response, data.outcome))
+def answer_request(
+    request_id: str, data: RequestResolve, user: Human, db: DB, config: Config
+) -> dict:
+    return record(
+        resolve_request(
+            db, user.id, request_id, data.response, data.outcome, config, data.continue_agent
+        )
+    )
 
 
 @router.post("/workspaces/{workspace_id}/checkpoint-drafts", status_code=201)
@@ -381,6 +417,42 @@ def search(
 @router.get("/workspaces/{workspace_id}/export")
 def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
     data = workspace_detail(workspace_id, user, db)
+    # UI payloads are deliberately bounded. An explicit export includes the
+    # complete observable history, not just the most recent screenful.
+    data["messages"] = [
+        record(message)
+        for message in db.scalars(
+            select(Message).where(Message.workspace_id == workspace_id).order_by(Message.created_at)
+        )
+    ]
+    data["tasks"] = [
+        task_view(db, task, detail=True)
+        for task in db.scalars(
+            select(Task).where(Task.workspace_id == workspace_id).order_by(Task.created_at)
+        )
+    ]
+    data["requests"] = [
+        record(request)
+        for request in db.scalars(
+            select(WorkRequest)
+            .where(WorkRequest.workspace_id == workspace_id)
+            .order_by(WorkRequest.created_at)
+        )
+    ]
+    data["events"] = [
+        record(event)
+        for event in db.scalars(
+            select(Event).where(Event.workspace_id == workspace_id).order_by(Event.created_at)
+        )
+    ]
+    data["evidence"] = [
+        record(evidence)
+        for evidence in db.scalars(
+            select(Evidence)
+            .where(Evidence.workspace_id == workspace_id)
+            .order_by(Evidence.created_at)
+        )
+    ]
     data["artifact_contents"] = [
         artifact_view(a, content=True)
         for a in db.scalars(

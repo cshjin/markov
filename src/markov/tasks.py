@@ -26,7 +26,13 @@ from markov.models import (
     Workspace,
     new_id,
 )
-from markov.policy import active_runner, agent_access, can_see_workspace, workspace_access
+from markov.policy import (
+    active_runner,
+    agent_access,
+    can_see_workspace,
+    lock_runner_identity,
+    workspace_access,
+)
 from markov.schemas import RequestCreate, ResultPayload
 from markov.security import canonical_hash, sha256
 from markov.snapshots import redact_secrets
@@ -125,12 +131,42 @@ def make_task(
             .order_by(ArtifactVersion.path)
         )
     )
+    if data.source_task_id:
+        previous_task = db.get(Task, data.source_task_id)
+        if (
+            not previous_task
+            or previous_task.workspace_id != workspace.id
+            or previous_task.status != "succeeded"
+        ):
+            raise not_found()
+        files.extend(
+            db.scalars(select(ArtifactVersion).where(ArtifactVersion.task_id == previous_task.id))
+        )
     decisions = list(
         db.scalars(
             select(Decision)
             .where(Decision.workspace_id == workspace.id, Decision.checkpoint_id == checkpoint.id)
             .order_by(Decision.created_at)
-            .limit(20)
+        )
+    )
+    superseded = {
+        d.supersedes_id: d.id
+        for d in db.scalars(
+            select(Decision).where(
+                Decision.workspace_id == workspace.id, Decision.supersedes_id.is_not(None)
+            )
+        )
+    }
+    human_responses = list(
+        db.scalars(
+            select(WorkRequest)
+            .where(
+                WorkRequest.workspace_id == workspace.id,
+                WorkRequest.checkpoint_id == checkpoint.id,
+                WorkRequest.target_kind == "human",
+                WorkRequest.status == "completed",
+            )
+            .order_by(WorkRequest.created_at)
         )
     )
     task_id = new_id()
@@ -146,6 +182,7 @@ def make_task(
             "sha256": checkpoint.manifest_sha256,
         },
         "goal": data.body,
+        "source_task_id": data.source_task_id,
         "agent": {
             "id": agent.id,
             "name": agent.name,
@@ -161,7 +198,14 @@ def make_task(
         if peer
         else None,
         "inputs": [
-            {"artifact_id": a.id, "path": a.path, "sha256": a.sha256, "size": a.size} for a in files
+            {
+                "artifact_id": a.id,
+                "path": a.path,
+                "sha256": a.sha256,
+                "size": a.size,
+                "source_task_id": a.task_id,
+            }
+            for a in files
         ],
         "decisions": [
             {
@@ -169,8 +213,20 @@ def make_task(
                 "title": d.title,
                 "rationale": d.rationale,
                 "checkpoint_id": d.checkpoint_id,
+                "supersedes_id": d.supersedes_id,
+                "superseded_by": superseded.get(d.id),
             }
             for d in decisions
+        ],
+        "human_responses": [
+            {
+                "request_id": r.id,
+                "question": r.body,
+                "response": r.response,
+                "kind": r.kind,
+                "responded_by": r.resolved_by,
+            }
+            for r in human_responses
         ],
         "operation": operation,
         "constraints": [
@@ -324,7 +380,15 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
         if (
             not artifact
             or artifact.workspace_id != task.workspace_id
-            or artifact.checkpoint_id != task.checkpoint_id
+            or (
+                artifact.checkpoint_id != task.checkpoint_id
+                and not (
+                    ref.get("source_task_id")
+                    and artifact.task_id
+                    == ref["source_task_id"]
+                    == task.manifest.get("source_task_id")
+                )
+            )
             or sha256(artifact.content) != ref["sha256"]
         ):
             raise Problem(
@@ -356,8 +420,7 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
 def claim_task(
     db: Session, runner: Runner, settings: Settings
 ) -> tuple[Task, Attempt, dict[str, Any]] | None:
-    active_runner(db, runner.owner_id, runner.id)
-    db.refresh(runner, with_for_update=True)
+    lock_runner_identity(db, runner)
     agent = db.scalar(select(Agent).where(Agent.id == runner.agent_id).with_for_update())
     assert agent is not None
     now = time.time()
@@ -475,9 +538,14 @@ def check_lease(
     epoch: int,
     *,
     allow_completed: bool = False,
+    lock: bool = True,
 ) -> tuple[Task, Attempt, Workspace]:
-    active_runner(db, runner.owner_id, runner.id)
-    task = db.scalar(select(Task).where(Task.id == task_id).with_for_update())
+    if lock:
+        lock_runner_identity(db, runner)
+    else:
+        active_runner(db, runner.owner_id, runner.id)
+    query = select(Task).where(Task.id == task_id).execution_options(populate_existing=True)
+    task = db.scalar(query.with_for_update() if lock else query)
     attempt = db.get(Attempt, attempt_id)
     if (
         not task
@@ -574,6 +642,9 @@ def submit_result(
         | {"checkpoint"}
         | {f"decision:{d['id']}" for d in task.manifest["decisions"]}
     )
+    allowed_sources |= {
+        f"response:{r['request_id']}" for r in task.manifest.get("human_responses", [])
+    }
     if set(result.citations) - allowed_sources:
         raise Problem(422, "INVALID_CITATION", "Citations must refer to this task's frozen inputs.")
     payload = result.model_dump()

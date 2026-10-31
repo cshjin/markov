@@ -1,55 +1,229 @@
-import { cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useRef, useState } from 'react'
+import {
+  cloneElement,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react'
 import type { ButtonHTMLAttributes, FormEvent, ReactNode } from 'react'
-import { AlertCircle, ArrowRight, Bot, Check, CheckCircle2, ChevronRight, Copy, Inbox, LoaderCircle, X } from 'lucide-react'
+import {
+  AlertCircle,
+  ArrowRight,
+  Bot,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Copy,
+  Inbox,
+  LoaderCircle,
+  X,
+} from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useToast } from './hooks'
+import { ToastContext } from './notifications'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
 export function Logo({ compact = false }: { compact?: boolean }) {
-  return <span className="brand"><img src="/markov.svg" alt="" width={31} height={31} />{!compact && <span>markov<span className="brand-dot">.</span></span>}</span>
+  return (
+    <span className="brand">
+      <img src="/markov.svg" alt="" width={31} height={31} />
+      {!compact && (
+        <span>
+          markov<span className="brand-dot">.</span>
+        </span>
+      )}
+    </span>
+  )
 }
 
-export function Avatar({ name = '?', agent = false, size = 'normal', tone }: { name?: string; agent?: boolean; size?: 'small' | 'normal' | 'large'; tone?: string }) {
-  const initials = name.split(/[\s'-]+/).filter(Boolean).slice(0, 2).map(n => n[0]).join('').toUpperCase()
+export function Avatar({
+  name = '?',
+  agent = false,
+  size = 'normal',
+  tone,
+}: {
+  name?: string
+  agent?: boolean
+  size?: 'small' | 'normal' | 'large'
+  tone?: string
+}) {
+  const initials = name
+    .split(/[\s'-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((n) => n[0])
+    .join('')
+    .toUpperCase()
   const color = tone ?? (agent ? 'sage' : name.charCodeAt(0) % 2 ? 'peach' : 'lavender')
-  return <span className={`avatar avatar-${size} avatar-${color} ${agent ? 'avatar-agent' : ''}`} aria-label={name}>{agent ? <Bot size={size === 'small' ? 14 : size === 'large' ? 24 : 18} strokeWidth={1.7} /> : initials}</span>
+  return (
+    <span
+      className={`avatar avatar-${size} avatar-${color} ${agent ? 'avatar-agent' : ''}`}
+      role="img"
+      aria-label={name}
+    >
+      {agent ? (
+        <Bot size={size === 'small' ? 14 : size === 'large' ? 24 : 18} strokeWidth={1.7} />
+      ) : (
+        initials
+      )}
+    </span>
+  )
 }
 
-const statusLabels: Record<string, string> = { exploring: 'Exploring', review: 'In review', accepted: 'Accepted', archived: 'Archived', queued: 'Queued', approval_required: 'Needs approval', running: 'Working', succeeded: 'Completed', failed: 'Failed', cancelled: 'Cancelled', cancellation_requested: 'Stopping', reconciling: 'Outcome uncertain', pending: 'Needs response', changes_requested: 'Changes requested', unreviewed: 'Awaiting review', completed: 'Answered', declined: 'Declined' }
+const statusLabels: Record<string, string> = {
+  exploring: 'Exploring',
+  review: 'In review',
+  accepted: 'Accepted',
+  archived: 'Archived',
+  queued: 'Queued',
+  approval_required: 'Needs approval',
+  running: 'Working',
+  succeeded: 'Completed',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+  cancellation_requested: 'Stopping',
+  reconciling: 'Outcome uncertain',
+  pending: 'Needs response',
+  changes_requested: 'Changes requested',
+  unreviewed: 'Awaiting review',
+  completed: 'Answered',
+  declined: 'Declined',
+}
 export function Status({ value, dot = true }: { value: string; dot?: boolean }) {
-  return <span className={`status status-${value}`}>{dot && <span className={value === 'running' ? 'status-dot pulse' : 'status-dot'} />}{statusLabels[value] ?? value.replaceAll('_', ' ')}</span>
+  return (
+    <span className={`status status-${value}`}>
+      {dot && <span className={value === 'running' ? 'status-dot pulse' : 'status-dot'} />}
+      {statusLabels[value] ?? value.replaceAll('_', ' ')}
+    </span>
+  )
 }
 
 export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: string }) {
   return <span className={`badge badge-${tone}`}>{children}</span>
 }
 
-export function Button({ children, variant = 'primary', loading, icon: Icon, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'ghost' | 'danger'; loading?: boolean; icon?: LucideIcon }) {
-  return <button {...props} className={`button button-${variant} ${className}`} disabled={loading || props.disabled}>{loading ? <LoaderCircle size={16} className="spin" /> : Icon ? <Icon size={16} /> : null}{children}</button>
+export function Button({
+  children,
+  variant = 'primary',
+  loading,
+  icon: Icon,
+  className = '',
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger'
+  loading?: boolean
+  icon?: LucideIcon
+}) {
+  return (
+    <button
+      {...props}
+      className={`button button-${variant} ${className}`}
+      disabled={loading || props.disabled}
+    >
+      {loading ? <LoaderCircle size={16} className="spin" /> : Icon ? <Icon size={16} /> : null}
+      {children}
+    </button>
+  )
 }
 
-export function IconButton({ label, icon: Icon, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; icon: LucideIcon }) {
-  return <button className="icon-button" aria-label={label} title={label} {...props}><Icon size={18} /></button>
+export function IconButton({
+  label,
+  icon: Icon,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; icon: LucideIcon }) {
+  return (
+    <button className="icon-button" aria-label={label} title={label} {...props}>
+      <Icon size={18} />
+    </button>
+  )
 }
 
 export function Markdown({ children, compact = false }: { children: string; compact?: boolean }) {
-  return <div className={`markdown ${compact ? 'markdown-compact' : ''}`}><ReactMarkdown skipHtml remarkPlugins={[remarkGfm]} components={{ a: ({ children, href }) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>, img: ({ alt }) => <span className="muted">[Image: {alt || 'attachment'}]</span> }}>{children}</ReactMarkdown></div>
+  return (
+    <div className={`markdown ${compact ? 'markdown-compact' : ''}`}>
+      <ReactMarkdown
+        skipHtml
+        remarkPlugins={[remarkGfm]}
+        components={{
+          a: ({ children, href }) => (
+            <a href={href} target="_blank" rel="noopener noreferrer">
+              {children}
+            </a>
+          ),
+          img: ({ alt }) => <span className="muted">[Image: {alt || 'attachment'}]</span>,
+        }}
+      >
+        {children}
+      </ReactMarkdown>
+    </div>
+  )
 }
 
-export function Empty({ icon: Icon = Inbox, title, children, action }: { icon?: LucideIcon; title: string; children?: ReactNode; action?: ReactNode }) {
-  return <div className="empty-state"><span className="empty-icon"><Icon size={27} strokeWidth={1.5} /></span><h3>{title}</h3>{children && <p>{children}</p>}{action}</div>
+export function Empty({
+  icon: Icon = Inbox,
+  title,
+  children,
+  action,
+}: {
+  icon?: LucideIcon
+  title: string
+  children?: ReactNode
+  action?: ReactNode
+}) {
+  return (
+    <div className="empty-state">
+      <span className="empty-icon">
+        <Icon size={27} strokeWidth={1.5} />
+      </span>
+      <h3>{title}</h3>
+      {children && <p>{children}</p>}
+      {action}
+    </div>
+  )
 }
 
 export function Loading({ text = 'Getting things ready…' }: { text?: string }) {
-  return <div className="loading-state" role="status"><LoaderCircle size={23} className="spin" /><span>{text}</span></div>
+  return (
+    <div className="loading-state" role="status">
+      <LoaderCircle size={23} className="spin" />
+      <span>{text}</span>
+    </div>
+  )
 }
 
 export function ErrorState({ error, retry }: { error: unknown; retry?: () => void }) {
-  return <div className="error-state" role="alert"><AlertCircle size={24} /><h3>Something needs another look</h3><p>{error instanceof Error ? error.message : 'Unable to load this view.'}</p>{retry && <Button variant="secondary" onClick={retry}>Try again</Button>}</div>
+  return (
+    <div className="error-state" role="alert">
+      <AlertCircle size={24} />
+      <h3>Something needs another look</h3>
+      <p>{error instanceof Error ? error.message : 'Unable to load this view.'}</p>
+      {retry && (
+        <Button variant="secondary" onClick={retry}>
+          Try again
+        </Button>
+      )}
+    </div>
+  )
 }
 
-export function Dialog({ title, description, children, onClose, wide = false, drawer = false }: { title: string; description?: string; children: ReactNode; onClose: () => void; wide?: boolean; drawer?: boolean }) {
+export function Dialog({
+  title,
+  description,
+  children,
+  onClose,
+  wide = false,
+  drawer = false,
+}: {
+  title: string
+  description?: string
+  children: ReactNode
+  onClose: () => void
+  wide?: boolean
+  drawer?: boolean
+}) {
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   useEffect(() => {
@@ -57,62 +231,179 @@ export function Dialog({ title, description, children, onClose, wide = false, dr
     node?.showModal()
     return () => node?.close()
   }, [])
-  return <dialog ref={ref} className={`dialog ${wide ? 'dialog-wide' : ''} ${drawer ? 'dialog-drawer' : ''}`} aria-labelledby={titleId} onCancel={e => { e.preventDefault(); onClose() }} onClick={e => { if (e.target === e.currentTarget) onClose() }}>
-    <div className="dialog-inner"><header className="dialog-header"><div><h2 id={titleId}>{title}</h2>{description && <p>{description}</p>}</div><IconButton icon={X} label="Close dialog" onClick={onClose} /></header><div className="dialog-body">{children}</div></div>
-  </dialog>
+  return (
+    <dialog
+      ref={ref}
+      className={`dialog ${wide ? 'dialog-wide' : ''} ${drawer ? 'dialog-drawer' : ''}`}
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault()
+        onClose()
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div className="dialog-inner">
+        <header className="dialog-header">
+          <div>
+            <h2 id={titleId}>{title}</h2>
+            {description && <p>{description}</p>}
+          </div>
+          <IconButton icon={X} label="Close dialog" onClick={onClose} />
+        </header>
+        <div className="dialog-body">{children}</div>
+      </div>
+    </dialog>
+  )
 }
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string
+  hint?: string
+  children: ReactNode
+}) {
   const id = useId()
-  const control = isValidElement<{ 'aria-labelledby'?: string; 'aria-describedby'?: string }>(children) && typeof children.type === 'string' && ['input', 'textarea', 'select'].includes(children.type)
-    ? cloneElement(children, { 'aria-labelledby': `${id}-label`, ...(hint ? { 'aria-describedby': `${id}-hint` } : {}) })
-    : children
-  return <label className="field"><span id={`${id}-label`} className="field-label">{label}</span>{control}{hint && <span id={`${id}-hint`} className="field-hint">{hint}</span>}</label>
+  const control =
+    isValidElement<{ 'aria-labelledby'?: string; 'aria-describedby'?: string }>(children) &&
+    typeof children.type === 'string' &&
+    ['input', 'textarea', 'select'].includes(children.type)
+      ? cloneElement(children, {
+          'aria-labelledby': `${id}-label`,
+          ...(hint ? { 'aria-describedby': `${id}-hint` } : {}),
+        })
+      : children
+  return (
+    <label className="field">
+      <span id={`${id}-label`} className="field-label">
+        {label}
+      </span>
+      {control}
+      {hint && (
+        <span id={`${id}-hint`} className="field-hint">
+          {hint}
+        </span>
+      )}
+    </label>
+  )
 }
 
-export function Form({ children, onSubmit }: { children: ReactNode; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
-  return <form className="form-stack" onSubmit={onSubmit}>{children}</form>
+export function Form({
+  children,
+  onSubmit,
+}: {
+  children: ReactNode
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void
+}) {
+  return (
+    <form className="form-stack" onSubmit={onSubmit}>
+      {children}
+    </form>
+  )
 }
 
-export function SectionHeading({ title, eyebrow, action, count }: { title: string; eyebrow?: string; action?: ReactNode; count?: number }) {
-  return <div className="section-heading"><div>{eyebrow && <span className="eyebrow">{eyebrow}</span>}<h2>{title}{count !== undefined && <span className="heading-count">{count}</span>}</h2></div>{action}</div>
+export function SectionHeading({
+  title,
+  eyebrow,
+  action,
+  count,
+}: {
+  title: string
+  eyebrow?: string
+  action?: ReactNode
+  count?: number
+}) {
+  return (
+    <div className="section-heading">
+      <div>
+        {eyebrow && <span className="eyebrow">{eyebrow}</span>}
+        <h2>
+          {title}
+          {count !== undefined && <span className="heading-count">{count}</span>}
+        </h2>
+      </div>
+      {action}
+    </div>
+  )
 }
 
 export function TextLink({ children, onClick }: { children: ReactNode; onClick: () => void }) {
-  return <button className="text-link" onClick={onClick}>{children}<ArrowRight size={14} /></button>
+  return (
+    <button className="text-link" onClick={onClick}>
+      {children}
+      <ArrowRight size={14} />
+    </button>
+  )
 }
 
 type Toast = { id: number; message: string; error?: boolean }
-const ToastContext = createContext<(message: string, error?: boolean) => void>(() => {})
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
   const notify = useCallback((message: string, error = false) => {
     const id = Date.now() + Math.random()
-    setToasts(current => [...current.slice(-3), { id, message, error }])
-    window.setTimeout(() => setToasts(current => current.filter(t => t.id !== id)), error ? 8000 : 4500)
+    setToasts((current) => [...current.slice(-3), { id, message, error }])
+    window.setTimeout(
+      () => setToasts((current) => current.filter((t) => t.id !== id)),
+      error ? 8000 : 4500,
+    )
   }, [])
-  return <ToastContext.Provider value={notify}>{children}<div className="toasts" aria-live="polite">{toasts.map(toast => <div className={`toast ${toast.error ? 'toast-error' : ''}`} key={toast.id}>{toast.error ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}<span>{toast.message}</span><button aria-label="Dismiss notification" onClick={() => setToasts(current => current.filter(t => t.id !== toast.id))}><X size={15} /></button></div>)}</div></ToastContext.Provider>
+  return (
+    <ToastContext.Provider value={notify}>
+      {children}
+      <div className="toasts" aria-live="polite">
+        {toasts.map((toast) => (
+          <div className={`toast ${toast.error ? 'toast-error' : ''}`} key={toast.id}>
+            {toast.error ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
+            <span>{toast.message}</span>
+            <button
+              aria-label="Dismiss notification"
+              onClick={() => setToasts((current) => current.filter((t) => t.id !== toast.id))}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  )
 }
-export const useToast = () => useContext(ToastContext)
-
-export function useAction<T, V = void>(fn: (variables: V) => Promise<T>, onSuccess?: (result: T) => void, message?: string) {
-  const queryClient = useQueryClient()
-  const toast = useToast()
-  return useMutation({
-    mutationFn: fn,
-    onSuccess: result => { void queryClient.invalidateQueries(); if (message) toast(message); onSuccess?.(result) },
-    onError: error => toast(error instanceof Error ? error.message : 'Unable to complete that action.', true),
-  })
-}
-
 export function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false)
   const toast = useToast()
-  return <button className="copy-button" title={label} aria-label={label} onClick={() => {
-    void navigator.clipboard.writeText(value).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 2000) }).catch(() => toast('Clipboard unavailable. Select and copy the text manually.', true))
-  }}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? 'Copied' : label}</button>
+  return (
+    <button
+      className="copy-button"
+      title={label}
+      aria-label={label}
+      onClick={() => {
+        void navigator.clipboard
+          .writeText(value)
+          .then(() => {
+            setCopied(true)
+            window.setTimeout(() => setCopied(false), 2000)
+          })
+          .catch(() => toast('Clipboard unavailable. Select and copy the text manually.', true))
+      }}
+    >
+      {copied ? <Check size={14} /> : <Copy size={14} />}
+      {copied ? 'Copied' : label}
+    </button>
+  )
 }
 
 export function Breadcrumb({ items }: { items: string[] }) {
-  return <div className="breadcrumb">{items.map((item, i) => <span key={`${item}-${i}`}>{i > 0 && <ChevronRight size={13} />}{item}</span>)}</div>
+  return (
+    <div className="breadcrumb">
+      {items.map((item, i) => (
+        <span key={`${item}-${i}`}>
+          {i > 0 && <ChevronRight size={13} />}
+          {item}
+        </span>
+      ))}
+    </div>
+  )
 }

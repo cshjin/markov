@@ -1,5 +1,10 @@
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string, public requestId?: string) {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public requestId?: string,
+  ) {
     super(message)
     this.name = 'ApiError'
   }
@@ -14,21 +19,38 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
       headers: { 'Content-Type': 'application/json', 'X-Markov-Client': 'web', ...options.headers },
     })
   } catch {
-    throw new ApiError(0, 'NETWORK_ERROR', 'Cannot reach Markov. Check your connection and try again.')
+    throw new ApiError(
+      0,
+      'NETWORK_ERROR',
+      'Cannot reach Markov. Check your connection and try again.',
+    )
   }
   const data = await response.json().catch(() => null)
   if (!response.ok) {
-    throw new ApiError(response.status, data?.error?.code ?? 'REQUEST_FAILED', data?.error?.message ?? `Request failed (${response.status}).`, data?.error?.request_id)
+    throw new ApiError(
+      response.status,
+      data?.error?.code ?? 'REQUEST_FAILED',
+      data?.error?.message ?? `Request failed (${response.status}).`,
+      data?.error?.request_id,
+    )
   }
   return data as T
 }
 
-export function post<T>(path: string, body: unknown = {}, headers: Record<string, string> = {}): Promise<T> {
+export function post<T>(
+  path: string,
+  body: unknown = {},
+  headers: Record<string, string> = {},
+): Promise<T> {
   return api<T>(path, { method: 'POST', body: JSON.stringify(body), headers })
 }
 
 export function patch<T>(path: string, body: unknown, version?: number): Promise<T> {
-  return api<T>(path, { method: 'PATCH', body: JSON.stringify(body), headers: version === undefined ? {} : { 'If-Match': String(version) } })
+  return api<T>(path, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+    headers: version === undefined ? {} : { 'If-Match': String(version) },
+  })
 }
 
 export const idempotency = () => ({ 'Idempotency-Key': crypto.randomUUID() })
@@ -39,12 +61,20 @@ export function timeAgo(timestamp: number): string {
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
   if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`
   if (seconds < 86400 * 7) return `${Math.floor(seconds / 86400)}d ago`
-  return new Date(timestamp * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  return new Date(timestamp * 1000).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+  })
 }
 
 export const fullDate = (timestamp: number) => new Date(timestamp * 1000).toLocaleString()
-export const bytes = (size: number) => size < 1024 ? `${size} B` : size < 1024 ** 2 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 ** 2).toFixed(1)} MB`
+export const bytes = (size: number) =>
+  size < 1024
+    ? `${size} B`
+    : size < 1024 ** 2
+      ? `${(size / 1024).toFixed(1)} KB`
+      : `${(size / 1024 ** 2).toFixed(1)} MB`
 
 export function personName(id: string, people: { id: string; name: string }[]): string {
-  return people.find(person => person.id === id)?.name ?? 'Team member'
+  return people.find((person) => person.id === id)?.name ?? 'Team member'
 }

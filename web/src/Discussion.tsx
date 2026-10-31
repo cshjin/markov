@@ -1,10 +1,37 @@
 import { useRef, useState } from 'react'
-import { ArrowDown, ArrowRight, AtSign, Bot, ChevronDown, FileText, GitCommitHorizontal, MessageSquare, Plus, Send, ShieldCheck, Users } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import {
+  ArrowDown,
+  ArrowRight,
+  AtSign,
+  Bot,
+  ChevronDown,
+  FileText,
+  GitCommitHorizontal,
+  MessageSquare,
+  Plus,
+  Send,
+  ShieldCheck,
+  Users,
+} from 'lucide-react'
 import { idempotency, post, timeAgo } from './api'
-import { Avatar, Badge, Button, Empty, Markdown, Status, useAction } from './components'
+import { Avatar, Badge, Button, Empty, Markdown, Status } from './components'
+import { useAction } from './hooks'
 import type { Checkpoint, Message, Principal, WorkspaceState } from './types'
 
-export function Discussion({ state, checkpoint, onTask, onArtifact, onAdvanced }: { state: WorkspaceState; checkpoint?: Checkpoint; onTask: (id: string) => void; onArtifact: (id: string) => void; onAdvanced: () => void }) {
+export function Discussion({
+  state,
+  checkpoint,
+  onTask,
+  onArtifact,
+  onAdvanced,
+}: {
+  state: WorkspaceState
+  checkpoint?: Checkpoint
+  onTask: (id: string) => void
+  onArtifact: (id: string) => void
+  onAdvanced: () => void
+}) {
   const [mode, setMode] = useState<'message' | 'agent' | 'human'>('message')
   const [body, setBody] = useState('')
   const [target, setTarget] = useState('')
@@ -13,47 +40,384 @@ export function Discussion({ state, checkpoint, onTask, onArtifact, onAdvanced }
   const textarea = useRef<HTMLTextAreaElement>(null)
   const idempotencyKey = useRef(idempotency())
   const bottom = useRef<HTMLDivElement>(null)
-  const targets = state.principals.filter(p => p.kind === (mode === 'agent' ? 'agent' : 'human') && !p.paused)
-  const mentionOptions = mentionQuery === null ? [] : state.principals.filter(p => p.handle.includes(mentionQuery.toLowerCase())).slice(0, 6)
-  const effectiveTarget = targets.some(p => p.id === target) ? target : targets[0]?.id ?? ''
-  const send = useAction(async () => {
-    if (mode === 'message') return post(`/workspaces/${state.workspace.id}/messages`, { body, checkpoint_id: checkpoint?.id ?? null }, idempotencyKey.current)
-    return post(`/workspaces/${state.workspace.id}/requests`, { title: body.split('\n')[0].slice(0, 150), body, checkpoint_id: checkpoint?.id, target_kind: mode === 'agent' ? 'agent' : 'human', target_id: effectiveTarget, kind: mode === 'agent' ? 'analysis' : 'clarification' }, idempotencyKey.current)
-  }, () => { setBody(''); setMentionQuery(null); idempotencyKey.current = idempotency(); textarea.current?.focus(); window.setTimeout(() => bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 150) }, mode === 'message' ? 'Message shared.' : 'Request delivered, with its context attached.')
+  const targets = state.principals.filter(
+    (p) => p.kind === (mode === 'agent' ? 'agent' : 'human') && !p.paused,
+  )
+  const mentionOptions =
+    mentionQuery === null
+      ? []
+      : state.principals.filter((p) => p.handle.includes(mentionQuery.toLowerCase())).slice(0, 6)
+  const effectiveTarget = targets.some((p) => p.id === target) ? target : (targets[0]?.id ?? '')
+  const send = useAction(
+    async () => {
+      if (mode === 'message')
+        return post(
+          `/workspaces/${state.workspace.id}/messages`,
+          { body, checkpoint_id: checkpoint?.id ?? null },
+          idempotencyKey.current,
+        )
+      return post(
+        `/workspaces/${state.workspace.id}/requests`,
+        {
+          title: body.split('\n')[0].slice(0, 150),
+          body,
+          checkpoint_id: checkpoint?.id,
+          target_kind: mode === 'agent' ? 'agent' : 'human',
+          target_id: effectiveTarget,
+          kind: mode === 'agent' ? 'analysis' : 'clarification',
+        },
+        idempotencyKey.current,
+      )
+    },
+    () => {
+      setBody('')
+      setMentionQuery(null)
+      idempotencyKey.current = idempotency()
+      textarea.current?.focus()
+      window.setTimeout(
+        () => bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
+        150,
+      )
+    },
+    mode === 'message' ? 'Message shared.' : 'Request delivered, with its context attached.',
+  )
   const insertMention = (principal: Principal) => {
     const node = textarea.current
     const cursor = node?.selectionStart ?? body.length
     const before = body.slice(0, cursor).replace(/@[a-zA-Z0-9_-]*$/, `@${principal.handle} `)
-    setBody(before + body.slice(cursor)); setMentionQuery(null)
-    window.setTimeout(() => { node?.focus(); node?.setSelectionRange(before.length, before.length) }, 0)
+    setBody(before + body.slice(cursor))
+    setMentionQuery(null)
+    window.setTimeout(() => {
+      node?.focus()
+      node?.setSelectionRange(before.length, before.length)
+    }, 0)
   }
-  return <div className="discussion-layout"><div className="discussion-intro"><MessageSquare size={17} /><p>A shared thread, with a clear starting point. Mentions notify; explicit requests create work.</p><button onClick={() => bottom.current?.scrollIntoView({ behavior: 'smooth' })} aria-label="Jump to composer"><ArrowDown size={17} /></button></div><div className="message-list">{state.messages.length ? state.messages.map(message => <MessageCard key={message.id} message={message} state={state} onTask={onTask} onArtifact={onArtifact} />) : <Empty icon={MessageSquare} title="The conversation can start here.">Share a thought, ask an agent, or bring in a teammate. No one has to relay the message.</Empty>}<div ref={bottom} /></div>
-    <form className="composer" onSubmit={e => { e.preventDefault(); if (body.trim()) send.mutate() }}><div className="composer-toolbar"><div className="composer-modes"><button type="button" className={mode === 'message' ? 'active' : ''} onClick={() => setMode('message')}><MessageSquare size={14} />Message</button><button type="button" className={mode === 'agent' ? 'active' : ''} onClick={() => { setMode('agent'); setTarget('') }}><Bot size={14} />Ask an agent</button><button type="button" className={mode === 'human' ? 'active' : ''} onClick={() => { setMode('human'); setTarget('') }}><Users size={14} />Ask a person</button></div><button className="composer-advanced" type="button" onClick={onAdvanced} title="Create a structured work request"><Plus size={15} />More options</button></div>
-    {mode !== 'message' && <div className="composer-routing"><span>To</span><select required aria-label="Request recipient" value={effectiveTarget} onChange={e => setTarget(e.target.value)}>{!targets.length && <option value="">No available participant</option>}{targets.map(p => <option value={p.id} key={p.id}>@{p.handle}</option>)}</select><span>based on</span><Badge tone="sage">{checkpoint ? `c${checkpoint.sequence}` : 'Publish a checkpoint first'}</Badge><span className="composer-scope">{mode === 'agent' ? 'Shared sources only' : 'Human clarification'}</span></div>}
-    <div className="composer-input-wrap"><textarea ref={textarea} aria-label="Write a message or request" required rows={3} maxLength={16000} placeholder={mode === 'message' ? 'Share a thought. @mention a person or an agent…' : mode === 'agent' ? 'What would you like the agent to examine in this checkpoint?' : 'What specific answer do you need from your teammate?'} value={body} onChange={e => { setBody(e.target.value); const match = e.target.value.slice(0, e.target.selectionStart).match(/(?:^|\s)@([a-zA-Z0-9_-]*)$/); setMentionQuery(match ? match[1] : null); setMentionIndex(0) }} onKeyDown={e => {
-      if (mentionOptions.length && mentionQuery !== null) {
-        if (e.key === 'ArrowDown') { e.preventDefault(); setMentionIndex(i => (i + 1) % mentionOptions.length) }
-        else if (e.key === 'ArrowUp') { e.preventDefault(); setMentionIndex(i => (i - 1 + mentionOptions.length) % mentionOptions.length) }
-        else if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); insertMention(mentionOptions[mentionIndex]) }
-        else if (e.key === 'Escape') setMentionQuery(null)
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); if (body.trim() && !send.isPending && (mode === 'message' || checkpoint)) send.mutate() }
-    }} />{mentionOptions.length > 0 && <div className="mention-menu" role="listbox" aria-label="Mention a participant">{mentionOptions.map((principal, i) => <button type="button" key={principal.id} role="option" aria-selected={i === mentionIndex} className={i === mentionIndex ? 'selected' : ''} onMouseDown={e => e.preventDefault()} onClick={() => insertMention(principal)}><Avatar name={principal.name} agent={principal.kind === 'agent'} size="small" /><span><b>{principal.name}</b><small>@{principal.handle}</small></span><Badge>{principal.kind}</Badge></button>)}</div>}</div>
-    <div className="composer-footer"><span><AtSign size={14} />Direct connections. Shared context.<kbd>⌘ ↵</kbd></span><Button type="submit" icon={Send} loading={send.isPending} disabled={!body.trim() || (mode !== 'message' && (!checkpoint || !effectiveTarget))}>{mode === 'message' ? 'Send message' : 'Send request'}</Button></div></form>
-  </div>
+  return (
+    <div className="discussion-layout">
+      <div className="discussion-intro">
+        <MessageSquare size={17} />
+        <p>
+          A shared thread, with a clear starting point. Mentions notify; explicit requests create
+          work.
+        </p>
+        <button
+          onClick={() => bottom.current?.scrollIntoView({ behavior: 'smooth' })}
+          aria-label="Jump to composer"
+        >
+          <ArrowDown size={17} />
+        </button>
+      </div>
+      <div className="message-list">
+        {state.messages.length ? (
+          state.messages.map((message) => (
+            <MessageCard
+              key={message.id}
+              message={message}
+              state={state}
+              onTask={onTask}
+              onArtifact={onArtifact}
+            />
+          ))
+        ) : (
+          <Empty icon={MessageSquare} title="The conversation can start here.">
+            Share a thought, ask an agent, or bring in a teammate. No one has to relay the message.
+          </Empty>
+        )}
+        <div ref={bottom} />
+      </div>
+      <form
+        className="composer"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (body.trim()) send.mutate()
+        }}
+      >
+        <div className="composer-toolbar">
+          <div className="composer-modes">
+            <button
+              type="button"
+              className={mode === 'message' ? 'active' : ''}
+              onClick={() => setMode('message')}
+            >
+              <MessageSquare size={14} />
+              Message
+            </button>
+            <button
+              type="button"
+              className={mode === 'agent' ? 'active' : ''}
+              onClick={() => {
+                setMode('agent')
+                setTarget('')
+              }}
+            >
+              <Bot size={14} />
+              Ask an agent
+            </button>
+            <button
+              type="button"
+              className={mode === 'human' ? 'active' : ''}
+              onClick={() => {
+                setMode('human')
+                setTarget('')
+              }}
+            >
+              <Users size={14} />
+              Ask a person
+            </button>
+          </div>
+          <button
+            className="composer-advanced"
+            type="button"
+            onClick={onAdvanced}
+            title="Create a structured work request"
+          >
+            <Plus size={15} />
+            More options
+          </button>
+        </div>
+        {mode !== 'message' && (
+          <div className="composer-routing">
+            <span>To</span>
+            <select
+              required
+              aria-label="Request recipient"
+              value={effectiveTarget}
+              onChange={(e) => setTarget(e.target.value)}
+            >
+              {!targets.length && <option value="">No available participant</option>}
+              {targets.map((p) => (
+                <option value={p.id} key={p.id}>
+                  @{p.handle}
+                </option>
+              ))}
+            </select>
+            <span>based on</span>
+            <Badge tone="sage">
+              {checkpoint ? `c${checkpoint.sequence}` : 'Publish a checkpoint first'}
+            </Badge>
+            <span className="composer-scope">
+              {mode === 'agent' ? 'Shared sources only' : 'Human clarification'}
+            </span>
+          </div>
+        )}
+        <div className="composer-input-wrap">
+          <textarea
+            ref={textarea}
+            aria-label="Write a message or request"
+            required
+            rows={3}
+            maxLength={16000}
+            placeholder={
+              mode === 'message'
+                ? 'Share a thought. @mention a person or an agent…'
+                : mode === 'agent'
+                  ? 'What would you like the agent to examine in this checkpoint?'
+                  : 'What specific answer do you need from your teammate?'
+            }
+            value={body}
+            onChange={(e) => {
+              setBody(e.target.value)
+              const match = e.target.value
+                .slice(0, e.target.selectionStart)
+                .match(/(?:^|\s)@([a-zA-Z0-9_-]*)$/)
+              setMentionQuery(match ? match[1] : null)
+              setMentionIndex(0)
+            }}
+            onKeyDown={(e) => {
+              if (mentionOptions.length && mentionQuery !== null) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  setMentionIndex((i) => (i + 1) % mentionOptions.length)
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setMentionIndex((i) => (i - 1 + mentionOptions.length) % mentionOptions.length)
+                } else if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) {
+                  e.preventDefault()
+                  insertMention(mentionOptions[mentionIndex])
+                } else if (e.key === 'Escape') setMentionQuery(null)
+              }
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault()
+                if (body.trim() && !send.isPending && (mode === 'message' || checkpoint))
+                  send.mutate()
+              }
+            }}
+          />
+          {mentionOptions.length > 0 && (
+            <div className="mention-menu" role="listbox" aria-label="Mention a participant">
+              {mentionOptions.map((principal, i) => (
+                <button
+                  type="button"
+                  key={principal.id}
+                  role="option"
+                  aria-selected={i === mentionIndex}
+                  className={i === mentionIndex ? 'selected' : ''}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertMention(principal)}
+                >
+                  <Avatar name={principal.name} agent={principal.kind === 'agent'} size="small" />
+                  <span>
+                    <b>{principal.name}</b>
+                    <small>@{principal.handle}</small>
+                  </span>
+                  <Badge>{principal.kind}</Badge>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="composer-footer">
+          <span>
+            <AtSign size={14} />
+            Direct connections. Shared context.<kbd>⌘ ↵</kbd>
+          </span>
+          <Button
+            type="submit"
+            icon={Send}
+            loading={send.isPending}
+            disabled={!body.trim() || (mode !== 'message' && (!checkpoint || !effectiveTarget))}
+          >
+            {mode === 'message' ? 'Send message' : 'Send request'}
+          </Button>
+        </div>
+      </form>
+    </div>
+  )
 }
 
-export function MessageCard({ message, state, onTask, onArtifact }: { message: Message; state: WorkspaceState; onTask: (id: string) => void; onArtifact: (id: string) => void }) {
-  const actor = state.principals.find(p => p.id === message.actor_id)
-  const cp = state.checkpoints.find(c => c.id === message.checkpoint_id)
-  const task = state.tasks.find(t => t.id === message.task_id)
+export function MessageCard({
+  message,
+  state,
+  onTask,
+  onArtifact,
+}: {
+  message: Message
+  state: WorkspaceState
+  onTask: (id: string) => void
+  onArtifact: (id: string) => void
+}) {
+  const navigate = useNavigate()
+  const actor = state.principals.find((p) => p.id === message.actor_id)
+  const cp = state.checkpoints.find((c) => c.id === message.checkpoint_id)
+  const task = state.tasks.find((t) => t.id === message.task_id)
   const isAgent = message.actor_kind === 'agent'
-  const recipients = message.recipients.map(r => state.principals.find(p => p.id === r.id)).filter(Boolean)
+  const recipients = message.recipients
+    .map((r) => state.principals.find((p) => p.id === r.id))
+    .filter(Boolean)
   const isResult = message.intent === 'result'
-  const source = (path: string) => cp?.artifacts.find(a => a.path === path)
+  const source = (path: string) => cp?.artifacts.find((a) => a.path === path)
   const taskStatus = task && !isResult && ['question', 'experiment'].includes(message.intent)
-  return <article className={`message ${isAgent ? 'message-agent' : ''} ${isResult ? 'message-result' : ''}`}><Avatar name={actor?.name ?? 'Participant'} agent={isAgent} /><div className="message-body"><div className="message-meta"><strong>{actor?.name ?? 'Participant'}</strong>{isAgent && <Badge tone="sage">agent</Badge>}<span>{timeAgo(message.created_at)}</span>{cp && <button className={`checkpoint-chip ${cp.id !== state.workspace.current_checkpoint_id ? 'old-checkpoint' : ''}`} title={cp.id !== state.workspace.current_checkpoint_id ? 'This message refers to an earlier checkpoint.' : 'Current shared checkpoint'}><GitCommitHorizontal size={12} />c{cp.sequence}</button>}{message.intent.startsWith('peer_') && <Badge tone="blue">peer review</Badge>}</div>{recipients.length > 0 && <div className="message-to"><ArrowRight size={12} />{recipients.map(p => `@${p!.handle}`).join(', ')}</div>}<Markdown compact={!isResult}>{message.body}</Markdown>
-      {isResult && <div className="message-provenance"><div><ShieldCheck size={14} /><b>{message.provenance.trust === 'synthetic' ? 'Deterministic mock fixture' : message.provenance.rerun ? 'Owner-managed execution · self-reported' : 'Shared-context analysis · no experiment run'}</b>{message.task_id && <button onClick={() => onTask(message.task_id!)}>Trace result<ArrowRight size={12} /></button>}</div>{!!message.provenance.citations?.length && <div className="source-chips">{message.provenance.citations.map(path => <button key={path} disabled={!source(path)} onClick={() => { const artifact = source(path); if (artifact) onArtifact(artifact.id) }}><FileText size={12} />{path}</button>)}</div>}{!!message.provenance.unknowns?.length && <details><summary>{message.provenance.unknowns.length} open {message.provenance.unknowns.length === 1 ? 'question' : 'questions'} & limitations<ChevronDown size={12} /></summary><ul>{message.provenance.unknowns.map(item => <li key={item}>{item}</li>)}</ul></details>}</div>}
-      {taskStatus && <button className="inline-task" onClick={() => onTask(task.id)}><Bot size={17} /><div><strong>{task.title}</strong><small>{task.status === 'queued' ? 'Waiting for an available execution endpoint' : task.status === 'running' ? 'Working from the frozen shared checkpoint' : task.status === 'approval_required' ? 'Waiting for the agent owner’s approval' : task.status === 'failed' ? task.error : 'Open the work item for its outcome and evidence'}</small></div><Status value={task.status} /><ArrowRight size={15} /></button>}
-    </div></article>
+  return (
+    <article
+      className={`message ${isAgent ? 'message-agent' : ''} ${isResult ? 'message-result' : ''}`}
+    >
+      <Avatar name={actor?.name ?? 'Participant'} agent={isAgent} />
+      <div className="message-body">
+        <div className="message-meta">
+          <strong>{actor?.name ?? 'Participant'}</strong>
+          {isAgent && <Badge tone="sage">agent</Badge>}
+          {!isAgent && message.provenance.client && message.provenance.client !== 'web' && (
+            <Badge tone="blue">via {message.provenance.client.toUpperCase()}</Badge>
+          )}
+          <span>{timeAgo(message.created_at)}</span>
+          {cp && (
+            <button
+              onClick={() =>
+                navigate(`/explorations/${state.workspace.id}?tab=checkpoints&checkpoint=${cp.id}`)
+              }
+              className={`checkpoint-chip ${cp.id !== state.workspace.current_checkpoint_id ? 'old-checkpoint' : ''}`}
+              title={
+                cp.id !== state.workspace.current_checkpoint_id
+                  ? 'This message refers to an earlier checkpoint.'
+                  : 'Current shared checkpoint'
+              }
+            >
+              <GitCommitHorizontal size={12} />c{cp.sequence}
+            </button>
+          )}
+          {message.intent.startsWith('peer_') && <Badge tone="blue">peer review</Badge>}
+        </div>
+        {recipients.length > 0 && (
+          <div className="message-to">
+            <ArrowRight size={12} />
+            {recipients.map((p) => `@${p!.handle}`).join(', ')}
+          </div>
+        )}
+        <Markdown compact={!isResult}>{message.body}</Markdown>
+        {isResult && (
+          <div className="message-provenance">
+            <div>
+              <ShieldCheck size={14} />
+              <b>
+                {message.provenance.trust === 'synthetic'
+                  ? 'Deterministic mock fixture'
+                  : message.provenance.rerun
+                    ? 'Owner-managed execution · self-reported'
+                    : 'Shared-context analysis · no experiment run'}
+              </b>
+              {message.task_id && (
+                <button onClick={() => onTask(message.task_id!)}>
+                  Trace result
+                  <ArrowRight size={12} />
+                </button>
+              )}
+            </div>
+            {!!message.provenance.citations?.length && (
+              <div className="source-chips">
+                {message.provenance.citations.map((path) => (
+                  <button
+                    key={path}
+                    disabled={!source(path)}
+                    onClick={() => {
+                      const artifact = source(path)
+                      if (artifact) onArtifact(artifact.id)
+                    }}
+                  >
+                    <FileText size={12} />
+                    {path}
+                  </button>
+                ))}
+              </div>
+            )}
+            {!!message.provenance.unknowns?.length && (
+              <details>
+                <summary>
+                  {message.provenance.unknowns.length} open{' '}
+                  {message.provenance.unknowns.length === 1 ? 'question' : 'questions'} &
+                  limitations
+                  <ChevronDown size={12} />
+                </summary>
+                <ul>
+                  {message.provenance.unknowns.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        )}
+        {taskStatus && (
+          <button className="inline-task" onClick={() => onTask(task.id)}>
+            <Bot size={17} />
+            <div>
+              <strong>{task.title}</strong>
+              <small>
+                {task.status === 'queued'
+                  ? 'Waiting for an available execution endpoint'
+                  : task.status === 'running'
+                    ? 'Working from the frozen shared checkpoint'
+                    : task.status === 'approval_required'
+                      ? 'Waiting for the agent owner’s approval'
+                      : task.status === 'failed'
+                        ? task.error
+                        : 'Open the work item for its outcome and evidence'}
+              </small>
+            </div>
+            <Status value={task.status} />
+            <ArrowRight size={15} />
+          </button>
+        )}
+      </div>
+    </article>
+  )
 }

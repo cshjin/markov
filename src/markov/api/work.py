@@ -136,7 +136,7 @@ def renew(
 
 @router.get("/tasks/{task_id}/attempts/{attempt_id}/context")
 def get_context(task_id: str, attempt_id: str, epoch: int, endpoint: Endpoint, db: DB) -> dict:
-    task, _, _ = check_lease(db, endpoint, task_id, attempt_id, epoch)
+    task, _, _ = check_lease(db, endpoint, task_id, attempt_id, epoch, lock=False)
     return context_package(db, task, endpoint.owner_id)
 
 

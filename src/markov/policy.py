@@ -116,12 +116,29 @@ def recipient_access(db: Session, workspace: Workspace, kind: str, principal_id:
 
 
 def active_runner(db: Session, user_id: str, runner_id: str) -> Runner:
-    runner = db.get(Runner, runner_id)
+    runner = db.get(Runner, runner_id, populate_existing=True)
     if not runner or runner.owner_id != user_id:
         raise not_found()
     agent = agent_access(db, user_id, runner.agent_id, owner=True)
+    db.refresh(agent)
     if runner.status == "revoked":
         raise Problem(403, "RUNNER_REVOKED", "This runner has been revoked.")
     if agent.paused or runner.status == "paused":
         raise Problem(409, "AGENT_PAUSED", "This agent or runner is paused.")
     return runner
+
+
+def lock_runner_identity(db: Session, runner: Runner) -> None:
+    """One lock order for execution writes: agent, runner, then task.
+
+    Refresh after acquiring locks so an ORM object loaded during authentication
+    cannot preserve a pre-revocation or pre-pause authorization decision.
+    """
+    db.scalar(
+        select(Agent)
+        .where(Agent.id == runner.agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    db.refresh(runner, with_for_update=True)
+    active_runner(db, runner.owner_id, runner.id)

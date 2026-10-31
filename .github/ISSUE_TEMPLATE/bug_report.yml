@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible problem in a Markov collaboration flow.
+body:
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Describe expected and observed behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Include the client, action, and task state. Use a minimal shared fixture.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: |
+        Markov version / commit:
+        OS / Python / Node:
+        Browser / CLI / MCP:
+        SQLite / PostgreSQL:
+        Hosted / OpenAI runner / recipe runner:
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Relevant evidence
+      description: Request or task IDs and redacted errors are useful. Keep tokens and private source contents out of the report.

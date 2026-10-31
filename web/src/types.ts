@@ -1,30 +1,327 @@
-export interface RecordBase { id: string; created_at: number }
-export interface User extends RecordBase { name: string; handle: string; email: string }
-export interface Team extends RecordBase { name: string; owner_id: string }
-export interface Project extends RecordBase { name: string; tenant_id: string; description: string; repository: string; owner_id: string; color: string }
-export interface Member { id: string; name: string; handle: string; role: string }
-export interface Recipe { id: string; name: string; argv: string[]; workspace: string; timeout_seconds: number; description: string; sha256: string }
-export interface Runner extends RecordBase { agent_id: string; owner_id: string; name: string; platform: string; adapter: string; status: string; online: boolean; profile: string; last_seen: number; recipes: Recipe[]; capabilities: string[] }
-export interface Agent extends RecordBase { project_id: string; owner_id: string; name: string; handle: string; description: string; instructions?: string; execution_mode: 'hosted' | 'connector'; policy: 'auto' | 'manual'; paused: boolean; runners: Runner[]; model?: string; model_provider?: string }
-export interface Workspace extends RecordBase { project_id: string; title: string; goal: string; owner_id: string; status: string; visibility: 'project' | 'restricted'; member_ids: string[]; tags: string[]; version: number; checkpoint_seq: number; current_checkpoint_id: string | null; accepted_checkpoint_id: string | null; updated_at: number }
-export interface Artifact extends RecordBase { workspace_id: string; checkpoint_id: string | null; task_id: string | null; path: string; kind: string; sha256: string; size: number; mode: string; content?: string }
-export interface SnapshotFile { path: string; content: string; mode?: string; kind?: string }
-export interface Snapshot { title: string; summary: string; files: SnapshotFile[]; findings: string[]; risks: string[]; repository: string; base_commit: string; coverage: 'selected_files' | 'document_only'; deleted_paths: string[]; source_task_id?: string }
-export interface Checkpoint extends RecordBase { workspace_id: string; sequence: number; title: string; summary: string; author_id: string; parent_id: string | null; manifest_sha256: string; artifacts: Artifact[]; manifest: { findings: string[]; risks: string[]; repository: string; base_commit: string; coverage: string; total_bytes: number; deleted_paths: string[]; files: { path: string; sha256: string; size: number }[] } }
-export interface DraftPreview { draft: { id: string; manifest_sha256: string; base_sequence: number; snapshot: Snapshot }; manifest: Checkpoint['manifest']; warnings: string[] }
-export interface Principal { id: string; kind: 'human' | 'agent'; name: string; handle: string; owner_id?: string; paused?: boolean }
-export interface Provenance { trust?: string; rerun?: boolean; citations?: string[]; unknowns?: string[]; evidence_id?: string; artifact_id?: string; mode?: string }
-export interface Message extends RecordBase { actor_kind: string; actor_id: string; on_behalf_of: string; body: string; intent: string; recipients: { kind: string; id: string }[]; checkpoint_id: string | null; task_id: string | null; request_id: string | null; reply_to: string | null; provenance: Provenance }
-export interface WorkRequest extends RecordBase { workspace_id: string; checkpoint_id: string; requester_id: string; actor_kind: string; actor_id: string; target_kind: string; target_id: string; kind: string; title: string; body: string; status: string; response: string | null; task_id: string | null }
-export interface Approval extends RecordBase { id: string; approver_id: string; task_id: string; status: string; manifest_sha256: string; expires_at: number; note: string }
-export interface TaskResult { summary: string; citations: string[]; unknowns: string[]; trust: string; validation_status: string; evidence_id: string; attempt_id: string; input_manifest_sha256: string }
-export interface Task extends RecordBase { workspace_id: string; request_id: string; requester_id: string; checkpoint_id: string; agent_id: string; peer_agent_id: string | null; title: string; goal: string; operation: string; status: string; version: number; manifest_sha256: string; result: TaskResult | null; error: string | null; review_status: string; review_note: string | null; started_at: number | null; finished_at: number | null; approval: Approval | null; checkpoint_sequence: number; stale: boolean; manifest?: { checkpoint: { id: string; sequence: number }; inputs: { artifact_id: string; path: string; sha256: string; size: number }[]; operation: { kind: string; runner_id?: string; recipe?: Recipe }; constraints: string[]; output_contract: string[]; limits: { max_runtime_seconds: number; max_agent_rounds: number; max_output_tokens: number }; agent: { id: string; name: string } }; attempts?: Attempt[]; evidence?: Evidence[]; artifacts?: Artifact[] }
-export interface Attempt extends RecordBase { task_id: string; runner_id: string; epoch: number; status: string; expires_at: number; acknowledged_at: number | null }
-export interface Evidence extends RecordBase { task_id: string; checkpoint_id: string; attempt_id: string; kind: string; trust: string; sha256: string; details: { provider?: string; model?: string; duration_seconds?: number; input_tokens?: number; output_tokens?: number; cost_usd?: number | null; rounds?: number; argv?: string[]; exit_code?: number; stdout?: string; stderr?: string; environment?: Record<string, string>; [key: string]: unknown } }
-export interface Decision extends RecordBase { checkpoint_id: string; author_id: string; title: string; rationale: string; accepts_checkpoint: boolean; supersedes_id: string | null }
-export interface Event extends RecordBase { project_id: string; workspace_id: string | null; actor_kind: string; actor_id: string; kind: string; summary: string; refs: Record<string, unknown> }
-export interface InboxItem extends RecordBase { project_id: string; workspace_id: string | null; recipient_kind: string; recipient_id: string; kind: string; title: string; read_at: number | null; resolved_at: number | null; refs: { task_id?: string; request_id?: string; message_id?: string; approval_id?: string } }
-export interface Me { user: User; teams: Team[]; model: { name: string; provider: string }; limits: { max_file_bytes: number; max_checkpoint_bytes: number } }
-export interface ProjectState { project: Project; team: Team; members: Member[]; agents: Agent[]; workspaces: Workspace[]; tasks: Task[] }
-export interface WorkspaceState { workspace: Workspace; checkpoints: Checkpoint[]; messages: Message[]; tasks: Task[]; requests: WorkRequest[]; decisions: Decision[]; evidence: Evidence[]; events: Event[]; principals: Principal[] }
-export interface RequestInput { title: string; body: string; checkpoint_id: string; target_kind: 'human' | 'agent'; target_id: string; kind: string; peer_agent_id?: string; runner_id?: string; recipe_id?: string }
+export interface RecordBase {
+  id: string
+  created_at: number
+}
+export interface User extends RecordBase {
+  name: string
+  handle: string
+  email: string
+}
+export interface Team extends RecordBase {
+  name: string
+  owner_id: string
+}
+export interface Project extends RecordBase {
+  name: string
+  tenant_id: string
+  description: string
+  repository: string
+  owner_id: string
+  color: string
+}
+export interface Member {
+  id: string
+  name: string
+  handle: string
+  role: string
+}
+export interface Recipe {
+  id: string
+  name: string
+  argv: string[]
+  workspace: string
+  timeout_seconds: number
+  description: string
+  sha256: string
+}
+export interface Runner extends RecordBase {
+  agent_id: string
+  owner_id: string
+  name: string
+  platform: string
+  adapter: string
+  status: string
+  online: boolean
+  profile: string
+  last_seen: number
+  recipes: Recipe[]
+  capabilities: string[]
+}
+export interface Agent extends RecordBase {
+  project_id: string
+  owner_id: string
+  name: string
+  handle: string
+  description: string
+  instructions?: string
+  execution_mode: 'hosted' | 'connector'
+  policy: 'auto' | 'manual'
+  paused: boolean
+  runners: Runner[]
+  model?: string
+  model_provider?: string
+}
+export interface Workspace extends RecordBase {
+  project_id: string
+  title: string
+  goal: string
+  owner_id: string
+  status: string
+  visibility: 'project' | 'restricted'
+  member_ids: string[]
+  tags: string[]
+  version: number
+  checkpoint_seq: number
+  current_checkpoint_id: string | null
+  accepted_checkpoint_id: string | null
+  updated_at: number
+}
+export interface Artifact extends RecordBase {
+  workspace_id: string
+  checkpoint_id: string | null
+  task_id: string | null
+  path: string
+  kind: string
+  sha256: string
+  size: number
+  mode: string
+  content?: string
+}
+export interface SnapshotFile {
+  path: string
+  content: string
+  mode?: string
+  kind?: string
+}
+export interface Snapshot {
+  title: string
+  summary: string
+  files: SnapshotFile[]
+  findings: string[]
+  risks: string[]
+  repository: string
+  base_commit: string
+  coverage: 'selected_files' | 'document_only'
+  deleted_paths: string[]
+  source_task_id?: string
+}
+export interface Checkpoint extends RecordBase {
+  workspace_id: string
+  sequence: number
+  title: string
+  summary: string
+  author_id: string
+  parent_id: string | null
+  manifest_sha256: string
+  artifacts: Artifact[]
+  manifest: {
+    findings: string[]
+    risks: string[]
+    repository: string
+    base_commit: string
+    coverage: string
+    total_bytes: number
+    deleted_paths: string[]
+    files: { path: string; sha256: string; size: number }[]
+  }
+}
+export interface DraftPreview {
+  draft: { id: string; manifest_sha256: string; base_sequence: number; snapshot: Snapshot }
+  manifest: Checkpoint['manifest']
+  warnings: string[]
+}
+export interface Principal {
+  id: string
+  kind: 'human' | 'agent'
+  name: string
+  handle: string
+  owner_id?: string
+  paused?: boolean
+}
+export interface Provenance {
+  trust?: string
+  rerun?: boolean
+  citations?: string[]
+  unknowns?: string[]
+  evidence_id?: string
+  artifact_id?: string
+  mode?: string
+  client?: string
+}
+export interface Message extends RecordBase {
+  actor_kind: string
+  actor_id: string
+  on_behalf_of: string
+  body: string
+  intent: string
+  recipients: { kind: string; id: string }[]
+  checkpoint_id: string | null
+  task_id: string | null
+  request_id: string | null
+  reply_to: string | null
+  provenance: Provenance
+}
+export interface WorkRequest extends RecordBase {
+  workspace_id: string
+  checkpoint_id: string
+  requester_id: string
+  actor_kind: string
+  actor_id: string
+  target_kind: string
+  target_id: string
+  kind: string
+  title: string
+  body: string
+  status: string
+  response: string | null
+  task_id: string | null
+}
+export interface Approval extends RecordBase {
+  id: string
+  approver_id: string
+  task_id: string
+  status: string
+  manifest_sha256: string
+  expires_at: number
+  note: string
+}
+export interface TaskResult {
+  summary: string
+  citations: string[]
+  unknowns: string[]
+  trust: string
+  validation_status: string
+  evidence_id: string
+  attempt_id: string
+  input_manifest_sha256: string
+}
+export interface Task extends RecordBase {
+  workspace_id: string
+  request_id: string
+  requester_id: string
+  checkpoint_id: string
+  agent_id: string
+  peer_agent_id: string | null
+  title: string
+  goal: string
+  operation: string
+  status: string
+  version: number
+  manifest_sha256: string
+  result: TaskResult | null
+  error: string | null
+  review_status: string
+  review_note: string | null
+  started_at: number | null
+  finished_at: number | null
+  approval: Approval | null
+  checkpoint_sequence: number
+  stale: boolean
+  manifest?: {
+    checkpoint: { id: string; sequence: number }
+    inputs: { artifact_id: string; path: string; sha256: string; size: number }[]
+    operation: { kind: string; runner_id?: string; recipe?: Recipe }
+    constraints: string[]
+    output_contract: string[]
+    limits: { max_runtime_seconds: number; max_agent_rounds: number; max_output_tokens: number }
+    agent: { id: string; name: string }
+  }
+  attempts?: Attempt[]
+  evidence?: Evidence[]
+  artifacts?: Artifact[]
+}
+export interface Attempt extends RecordBase {
+  task_id: string
+  runner_id: string
+  epoch: number
+  status: string
+  expires_at: number
+  acknowledged_at: number | null
+}
+export interface Evidence extends RecordBase {
+  task_id: string
+  checkpoint_id: string
+  attempt_id: string
+  kind: string
+  trust: string
+  sha256: string
+  details: {
+    provider?: string
+    model?: string
+    duration_seconds?: number
+    input_tokens?: number
+    output_tokens?: number
+    cost_usd?: number | null
+    rounds?: number
+    argv?: string[]
+    exit_code?: number
+    stdout?: string
+    stderr?: string
+    environment?: Record<string, string>
+    [key: string]: unknown
+  }
+}
+export interface Decision extends RecordBase {
+  checkpoint_id: string
+  author_id: string
+  title: string
+  rationale: string
+  accepts_checkpoint: boolean
+  supersedes_id: string | null
+}
+export interface Event extends RecordBase {
+  project_id: string
+  workspace_id: string | null
+  actor_kind: string
+  actor_id: string
+  kind: string
+  summary: string
+  refs: Record<string, unknown>
+}
+export interface InboxItem extends RecordBase {
+  project_id: string
+  workspace_id: string | null
+  recipient_kind: string
+  recipient_id: string
+  kind: string
+  title: string
+  read_at: number | null
+  resolved_at: number | null
+  refs: { task_id?: string; request_id?: string; message_id?: string; approval_id?: string }
+}
+export interface Me {
+  user: User
+  teams: Team[]
+  model: { name: string; provider: string }
+  limits: { max_file_bytes: number; max_checkpoint_bytes: number }
+}
+export interface ProjectState {
+  project: Project
+  team: Team
+  members: Member[]
+  agents: Agent[]
+  workspaces: Workspace[]
+  tasks: Task[]
+}
+export interface WorkspaceState {
+  workspace: Workspace
+  checkpoints: Checkpoint[]
+  messages: Message[]
+  tasks: Task[]
+  requests: WorkRequest[]
+  decisions: Decision[]
+  evidence: Evidence[]
+  events: Event[]
+  principals: Principal[]
+}
+export interface RequestInput {
+  title: string
+  body: string
+  checkpoint_id: string
+  target_kind: 'human' | 'agent'
+  target_id: string
+  kind: string
+  peer_agent_id?: string
+  runner_id?: string
+  recipe_id?: string
+}

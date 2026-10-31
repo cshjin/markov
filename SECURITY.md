@@ -1,0 +1,25 @@
+# Security boundaries
+
+Markov authorizes every resource read and mutation at the server. Project membership
+and the exploration audience are checked independently. Mentions, source references,
+and a runner's capability declaration never grant access by themselves.
+
+- Browser credentials are HttpOnly, same-site, revocable opaque sessions.
+- CLI/MCP tokens are independently revocable; runner tokens are scoped to one runner.
+- Passwords use Argon2. Token values are stored only as SHA-256 digests on the server.
+- Approvals bind an immutable action manifest. Old lease epochs cannot publish results.
+- Hosted agents receive shared context and have no local tool-execution interface.
+- Recipe runners invoke only enrolled argument arrays, with `shell=False`, a minimal
+  environment, finite runtime/output limits, and explicit owner approval.
+- Owner-managed execution is **not an OS sandbox**; its evidence is labeled self-reported.
+- Shared Markdown cannot execute raw HTML or load arbitrary remote images.
+- Upload limits apply to chunked requests as well as Content-Length requests.
+
+The self-hosting operator is trusted with the database and configured model endpoint.
+Authentication does not isolate an operator from their own data files. See
+[architecture](docs/architecture.md) and [operations](docs/operations.md) for the
+deployment profile and explicit limits.
+
+Report a suspected vulnerability privately to the repository owner. Include a
+minimal reproduction, affected commit, and relevant request IDs; avoid publishing
+credentials or private project contents.

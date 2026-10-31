@@ -38,6 +38,8 @@ class HostedWorker:
         claimed: list[tuple[str, str, str, int, dict[str, Any]]] = []
         with self.database.session(write=True) as db:
             expire_leases(db)
+        # Recovery locks tasks; commit it before taking agent/runner claim locks.
+        with self.database.session(write=True) as db:
             for agent in db.scalars(
                 select(Agent)
                 .where(Agent.execution_mode == "hosted", Agent.paused.is_(False))
@@ -225,19 +227,65 @@ class HostedWorker:
             assert runner is not None
             state = renew_lease(db, runner, task_id, attempt_id, epoch, self.settings)
             if state["cancellation_requested"]:
-                fail_attempt(db, runner, task_id, attempt_id, epoch, "Hosted model request cancelled.", cancelled=True)
+                fail_attempt(
+                    db,
+                    runner,
+                    task_id,
+                    attempt_id,
+                    epoch,
+                    "Hosted model request cancelled.",
+                    cancelled=True,
+                )
                 return False
         return True
 
-    def _finish(self, runner_id: str, task_id: str, attempt_id: str, epoch: int, manifest_hash: str, reply: ModelReply) -> None:
+    def _finish(
+        self,
+        runner_id: str,
+        task_id: str,
+        attempt_id: str,
+        epoch: int,
+        manifest_hash: str,
+        reply: ModelReply,
+    ) -> None:
         with self.database.session(write=True) as db:
             runner = db.get(Runner, runner_id)
             assert runner is not None
-            task = submit_result(db, runner, task_id, attempt_id, epoch, manifest_hash, reply.result)
+            task = submit_result(
+                db, runner, task_id, attempt_id, epoch, manifest_hash, reply.result
+            )
             if reply.human_question:
                 workspace = workspace_access(db, runner.owner_id, task.workspace_id)
-                question = persist(db, WorkRequest(**scope_fields(workspace), checkpoint_id=task.checkpoint_id, requester_id=runner.owner_id, actor_kind="agent", actor_id=task.agent_id, target_kind="human", target_id=runner.owner_id, kind="clarification", title=f"Clarification: {task.title}"[:180], body=reply.human_question, idempotency_key=f"{attempt_id}:human-question", payload_sha256=canonical_hash(reply.human_question)))
-                emit(db, workspace, "agent.clarification_requested", question.title, task.agent_id, actor_kind="agent", on_behalf_of=runner.owner_id, refs={"request_id": question.id, "task_id": task.id}, notify=[("human", runner.owner_id)], inbox_kind="human_request")
+                question = persist(
+                    db,
+                    WorkRequest(
+                        **scope_fields(workspace),
+                        checkpoint_id=task.checkpoint_id,
+                        task_id=task.id,
+                        requester_id=runner.owner_id,
+                        actor_kind="agent",
+                        actor_id=task.agent_id,
+                        target_kind="human",
+                        target_id=runner.owner_id,
+                        kind="clarification",
+                        title=f"Clarification: {task.title}"[:180],
+                        body=reply.human_question,
+                        idempotency_key=f"{attempt_id}:human-question",
+                        payload_sha256=canonical_hash(reply.human_question),
+                    ),
+                )
+                emit(
+                    db,
+                    workspace,
+                    "agent.clarification_requested",
+                    question.title,
+                    task.agent_id,
+                    actor_kind="agent",
+                    on_behalf_of=runner.owner_id,
+                    refs={"request_id": question.id, "task_id": task.id},
+                    notify=[("human", runner.owner_id)],
+                    inbox_kind="human_request",
+                )
 
     def _fail(self, runner_id: str, task_id: str, attempt_id: str, epoch: int, error: str) -> None:
         with self.database.session(write=True) as db:
@@ -263,7 +311,15 @@ class HostedWorker:
                     execution.cancel()
                     return
             reply = execution.result()
-            await asyncio.to_thread(self._finish, runner_id, task_id, attempt_id, epoch, package["manifest_sha256"], reply)
+            await asyncio.to_thread(
+                self._finish,
+                runner_id,
+                task_id,
+                attempt_id,
+                epoch,
+                package["manifest_sha256"],
+                reply,
+            )
         except (ModelError, Problem) as error:
             logger.warning(
                 "task_id=%s attempt_id=%s outcome=failed error_type=%s",
@@ -278,7 +334,14 @@ class HostedWorker:
             logger.exception(
                 "task_id=%s attempt_id=%s unexpected worker error", task_id, attempt_id
             )
-            await asyncio.to_thread(self._fail, runner_id, task_id, attempt_id, epoch, "An internal worker error occurred. See server logs using this task ID.")
+            await asyncio.to_thread(
+                self._fail,
+                runner_id,
+                task_id,
+                attempt_id,
+                epoch,
+                "An internal worker error occurred. See server logs using this task ID.",
+            )
         finally:
             if not execution.done():
                 execution.cancel()

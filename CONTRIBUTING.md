@@ -1,0 +1,69 @@
+# Contributing to Markov
+
+## Development
+
+```bash
+uv sync --all-extras
+uv run markov init --demo
+npm --prefix web ci
+```
+
+Use two terminals for hot-reloaded development:
+
+```bash
+uv run markov serve --reload
+```
+
+```bash
+npm --prefix web run dev
+```
+
+The Vite development server on `127.0.0.1:5173` proxies `/v1` to the API on
+`127.0.0.1:8000`. Set the corresponding allowed origins if you change these addresses.
+The built deployment serves everything from one origin.
+
+## Checks
+
+```bash
+uv run ruff check src tests scripts examples
+uv run ruff format --check src tests scripts examples
+uv run mypy src/markov
+uv run pytest
+npm --prefix web run lint
+npm --prefix web run format:check
+npm --prefix web run build
+```
+
+For browser verification, install Chromium from `web/` with
+`npx playwright install chromium --only-shell`, then run `npm run test:e2e`.
+Playwright starts an isolated, temporary database and a deterministic model adapter.
+It never reads a developer's `.env` or sends real model requests.
+
+The Python suite exercises permission boundaries, immutable publication, concurrent
+claims, revocation, cancellation, lease recovery, actual local subprocess execution,
+and MCP stdio transport. Add tests for changed contracts and meaningful failure paths;
+avoid tests that merely restate presentation details.
+
+## Structure
+
+- `src/markov/api/`: authenticated HTTP entry points.
+- `policy.py`: project, exploration, agent, and runner access.
+- `snapshots.py`, `capture.py`: explicit publications and local file capture.
+- `tasks.py`: delegation, input manifests, approvals, claims, and outcomes.
+- `providers.py`, `worker.py`, `runner.py`: actual execution boundaries.
+- `client.py`, `cli.py`, `mcp_server.py`: independent client entrances.
+- `web/src/`: React UI; `web/e2e/`: browser journeys.
+- `src/markov/migrations/`: explicit Alembic migration history.
+
+## Changes to persistence or contracts
+
+Create an Alembic migration, exercise upgrade from the prior revision, and describe
+recovery in the runbook. Regenerate `docs/openapi.json` with
+`uv run markov export-api`. Keep public TypeScript types and browser flows aligned.
+
+The optional PostgreSQL suite accepts `MARKOV_TEST_DATABASE_URL`, **only for a
+dedicated database whose name starts with `markov_test`**. The fixture resets known
+Markov tables in that database. Normal tests create temporary SQLite files.
+
+Use fictional fixtures. Real private context, API credentials, model keys, local
+runner profiles, and generated databases are not source artifacts.

@@ -1,0 +1,171 @@
+# CLI, MCP, and independent runners
+
+## CLI login
+
+From a clone, prefix commands with `uv run`. To install the CLI for general use:
+
+```bash
+uv tool install .
+markov login --url http://localhost:8000
+```
+
+The terminal displays a one-use code. Sign in to the browser, open **Connect a
+device**, verify the device name, and approve the code. A headless host can use
+`--no-browser`. This is Markov's first-party browser pairing flow, not an advertised
+OAuth authorization server.
+
+Alternatively, create a personal API token in **Settings & connections** and
+supply `MARKOV_TOKEN`. `MARKOV_URL` selects the server. Saved credentials live in
+the per-user `markov` configuration directory; `MARKOV_CLIENT_CONFIG_DIR` can select
+an explicit private directory.
+
+## Share an unpushed exploration
+
+Create a project and exploration in the browser, then find their IDs:
+
+```bash
+markov projects
+markov workspace list --project PROJECT_ID
+```
+
+Pause writers in the selected experiment/worktree. Preview exact file contents:
+
+```bash
+markov checkpoint preview \
+  --root /path/to/experiment \
+  --file design.md --file src/scheduler.py --file experiments/report.txt \
+  --title "Crash recovery: initial findings" \
+  --summary "Describe observations, interpretations, and untested assumptions."
+```
+
+This command only writes a private local preview at `.markov/snapshot.json`.
+Inspect it, then publish:
+
+```bash
+markov checkpoint publish --workspace WORKSPACE_ID
+```
+
+Use repeated `--delete relative/path` for selected deletions. Unselected/untracked
+files are not swept up automatically. Binary/LFS/submodule capture is not supported.
+GitHub is not written by these operations.
+
+## Address people and agents directly
+
+```bash
+markov say "@maya I shared the new recovery plan." --workspace WORKSPACE_ID
+markov ask @hongwei-agent "Which failure cases are still untested?" \
+  --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID --wait
+markov ask @hongwei-agent "Review compatibility and challenge the assumptions." \
+  --peer @maya-agent --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID
+markov request "Who should own reconciliation after a disconnect?" \
+  --to @maya --kind decision --workspace WORKSPACE_ID
+markov inbox
+markov task status TASK_ID
+```
+
+`say` mentions only notify. `ask` creates a bounded shared-analysis task. Work is
+bound to the checkpoint ID resolved at submission, even if a new checkpoint later
+appears. Approval and result review are separate operations.
+
+## Connect an OpenAI-compatible runner
+
+Create an agent with **My own environment** in the browser, or:
+
+```bash
+markov agent create --project PROJECT_ID --name "My agent" \
+  --handle my-agent --connector
+markov runner enroll --agent AGENT_ID --name "My Linux runner"
+markov runner start
+```
+
+The runner receives only shared task inputs. Configure its own model independently:
+
+```dotenv
+MARKOV_MODEL_PROVIDER=openai
+MARKOV_MODEL_BASE_URL=http://localhost:11445/v1
+MARKOV_MODEL_NAME=muse-spark-bf16
+MARKOV_MODEL_API_KEY=
+```
+
+An enrollment created in the web UI can be used on another machine without first
+logging its CLI in. It is one-use and expires after ten minutes:
+
+```bash
+markov runner enroll --url https://your-markov-server \
+  --enrollment-token ONE_USE_TOKEN --name remote-worker
+```
+
+Use `--profile /private/path/runner.json` to keep multiple endpoints separate.
+Existing profile files are never overwritten by enrollment.
+
+## Named, owner-managed recipes
+
+Copy [the recipe example](../examples/recipes.toml) and configure a **specific**
+working directory and command array on the runner machine:
+
+```toml
+[recipes.unit_tests]
+name = "Scheduler unit tests"
+workspace = "/path/to/experiment"
+argv = ["/path/to/experiment/.venv/bin/python", "-m", "pytest", "tests/test_scheduler.py"]
+timeout_seconds = 120
+description = "Run the selected scheduler tests and share bounded stdout/stderr."
+```
+
+The working directory is relative to the recipe file when not absolute. Choose
+the executable appropriate to the actual OS; a Unix command is not translated
+into a Windows command.
+
+```bash
+markov runner enroll --agent AGENT_ID --recipes ./recipes.toml
+markov runner start
+```
+
+A teammate can select this enrolled recipe in a work request. Its owner sees the
+exact argv, working directory, checkpoint, manifest hash, expiry, and output-sharing
+scope before approval. The runner validates its own configuration against that
+approved hash. Changing a recipe requires fresh enrollment/approval.
+
+Recipe runners are owner-managed, not OS-isolated. The subprocess receives a minimal
+environment and no Markov/model token, but ordinary project code may still access
+the owner's operating-system resources. Results retain the `self_reported` label.
+
+## Desktop / MCP
+
+After installing `markov` into a client-accessible PATH, add a stdio MCP server:
+
+```json
+{
+  "mcpServers": {
+    "markov": {
+      "command": "markov",
+      "args": ["mcp"],
+      "env": {
+        "MARKOV_URL": "http://localhost:8000",
+        "MARKOV_TOKEN": "YOUR_PERSONAL_API_TOKEN"
+      }
+    }
+  }
+}
+```
+
+Use the absolute executable path if a desktop application does not inherit your
+shell PATH. The token is issued for Markov; it is not passed through to a model or
+other service. Tools include `list_projects`, `list_explorations`, `read_exploration`,
+`read_artifact`, `get_inbox`, `ask_agent`, `get_task_status`, and `leave_message`.
+`ask_agent` requires a caller-provided idempotency key for retries.
+
+The connection uses the person's explicitly delegated client credential and is
+labeled accordingly. It does not restore a private session, wake a closed desktop
+app, or give the model human approval authority. Native agent identity and leased
+execution are handled by the runner protocol.
+
+## Capability summary
+
+| Entrance | Read shared work | Submit requests | Asynchronous execution | Resume private session |
+| --- | --- | --- | --- | --- |
+| Web | Yes | Yes | Hosted tasks | No |
+| CLI | Yes | Yes | Runner subcommand | No |
+| MCP stdio | Yes | Yes, delegated client | Host-dependent; can inspect queued work | No |
+| OpenAI connector | Frozen task context | Leased result/message protocol | Yes | No; fresh task context |
+| Recipe connector | Selected context and own approved workspace | Leased results | Yes | No |

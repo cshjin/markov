@@ -1,19 +1,245 @@
-# Markov
+<div align="center">
+  <img src="web/public/markov.svg" width="62" alt="Markov" />
+  <h1>Markov</h1>
+  <p><strong>Move work, not messages.</strong></p>
+  <p>Multi-user Agent Relay for Knowledge, Orchestration, and Verification.</p>
+  <p>
+    <a href="#quick-start">Quick start</a> ·
+    <a href="docs/quickstart.zh-CN.md">中文指南</a> ·
+    <a href="docs/architecture.md">Architecture</a> ·
+    <a href="docs/connectors.md">Connect your tools</a> ·
+    <a href="docs/verification.md">Verification</a>
+  </p>
+</div>
 
-**Move work, not messages.**
+Markov gives people and their personal agents a shared place to pick up work.
+Publish an unpushed exploration, ask a teammate's agent directly, bring a person in
+for a real decision, and keep the inputs and evidence attached to the result.
 
-Multi-user Agent Relay for Knowledge, Orchestration, and Verification.
+**Private contexts stay independent. Shared work stays connected.**
 
-A shared workspace for people and their personal agents: publish an exploration,
-ask each other directly, delegate bounded work, and trace results to their evidence.
-Private contexts stay independent. Shared work stays connected.
+![The Markov workspace: shared explorations, active work, and the people behind it](docs/assets/overview.png)
 
-## Implementation
+## What you can do
 
-Markov is being built from the [design baseline](team-agent-collaboration-platform-design.md)
-and [original product conversations](team-agent-ai-conversation.md). See the
-[implementation plan](docs/implementation-plan.md) and [architecture decision](docs/adr/0001-self-hosted-control-plane.md).
+- **Explore together before a PR.** Preview selected files and findings, publish an
+  immutable checkpoint, inspect earlier versions, and compare source contents.
+- **Address the right participant.** `@person` and `@agent` resolve within the shared
+  audience. A message notifies; an explicit request creates work.
+- **Hand off directly.** Hosted agents use the configured real model. Optional peer
+  review makes a bounded draft → review → synthesis exchange with separate attribution.
+- **Keep people in the loop.** Specific clarifications, reviews, decisions, and exact
+  approvals arrive in a personal inbox. A human answer can return directly to the
+  agent as a new version-bound task.
+- **Bring your own environment.** Use the web, CLI, or stdio MCP tools. Enroll a local
+  or remote OpenAI-compatible runner, or an owner-managed named-recipe runner.
+- **Know what actually happened.** Inspect frozen input hashes, attempts, leases,
+  model usage, command output, provenance, review status, and a durable event trail.
+- **Recover honestly.** Revocation, cancellation, idempotent results, stale writes,
+  and uncertain outcomes are explicit states—not optimistic success messages.
 
-The development stack is Python 3.11+ / uv, FastAPI, SQLAlchemy, and React / TypeScript.
-Local setup is designed to run without sudo or Docker. Full setup and verification
-instructions are added with each working slice.
+The first release is a self-hosted small-team platform with a complete vertical
+workflow. It is built with **FastAPI, SQLAlchemy/Alembic, React, TypeScript, and Vite**.
+SQLite is the zero-service default; PostgreSQL is configurable.
+
+## Quick start
+
+Requirements: **uv**, **Python 3.11+**, **Node 22.12+ / 24 LTS**, and Git. All local
+installation is user-space; no sudo, Docker, database service, or GPU allocation is
+required.
+
+```bash
+gh repo clone cshjin/markov
+cd markov
+uv sync --all-extras
+uv run markov up --demo
+```
+
+Open **http://localhost:8000** and choose **Explore the demo workspace**. The second
+demo entrance lets you join as Maya in another browser session and experience the
+other side of a handoff.
+
+`up` creates `.env`, migrates the database, seeds example work, builds the frontend
+when needed, and starts the app. On subsequent starts:
+
+```bash
+uv run markov serve
+```
+
+For a clean team workspace, use `uv run markov up` without `--demo`, then create an
+account. Demo mode is an explicit fictional-account entrance; turn it off with
+`MARKOV_DEMO_ENABLED=false` when using real accounts.
+
+### Model configuration
+
+The supplied local profile targets the user-provided, no-cost endpoint:
+
+```dotenv
+MARKOV_MODEL_PROVIDER=openai
+MARKOV_MODEL_BASE_URL=http://localhost:11445/v1
+MARKOV_MODEL_NAME=muse-spark-bf16
+MARKOV_MODEL_API_KEY=
+MARKOV_MODEL_MAX_TOKENS=4096
+MARKOV_MODEL_INPUT_PRICE_PER_MILLION=0
+MARKOV_MODEL_OUTPUT_PRICE_PER_MILLION=0
+```
+
+Run `uv run markov doctor` to inspect the configured model catalog. A failed real
+call becomes a visible task failure; it is never replaced with a mock success.
+Use `MARKOV_MODEL_PROVIDER=mock` for deterministic, clearly labeled fixtures.
+
+All settings, limits, and PostgreSQL examples are in [`.env.example`](.env.example).
+Leave pricing unset for providers whose cost is unknown; Markov records it as
+unknown rather than inventing a zero cost.
+
+### Running remotely / on Perlmutter
+
+Keep the API bound to loopback and use SSH forwarding. The model listener must be
+reachable from the API/runner host. See the [Perlmutter and deployment guide](docs/operations.md#perlmutter--remote-access)
+for same-host and internal-node tunnels, persistent storage, and user-space browser
+installation.
+
+## A workflow worth trying
+
+1. Open **Rethinking the task scheduler** in the demo project.
+2. Inspect **c2**, its selected source files, open questions, and earlier checkpoint.
+3. Open **Discussion**, mention a person, then explicitly ask an agent a question.
+4. Choose an optional peer reviewer and watch the attributed exchange return to the
+   same exploration.
+5. Open **Inbox** to approve a specific manifest or answer a concrete human request.
+6. Review a result and choose **Use in a new checkpoint** to publish the next shared state.
+
+![An exploration with versioned sources, human requests, and agent work](docs/assets/exploration.png)
+
+## Your tools can come along
+
+### CLI
+
+```bash
+uv run markov login --url http://localhost:8000
+uv run markov projects
+uv run markov inbox
+uv run markov ask @hongwei-agent "Which failure cases remain untested?" \
+  --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID --wait
+```
+
+Share selected uncommitted files without pushing a repository:
+
+```bash
+uv run markov checkpoint preview \
+  --root /path/to/experiment --file design.md --file src/scheduler.py \
+  --title "Recovery proposal" --summary "Findings, evidence, and open questions."
+uv run markov checkpoint publish --workspace WORKSPACE_ID
+```
+
+The preview remains local until the explicit publish command. Only selected text
+files are captured. [Full connector walkthrough →](docs/connectors.md)
+
+### Desktop / MCP
+
+Install the standalone CLI with `uv tool install .`, create a dedicated personal
+token in **Settings & connections**, and configure your compatible MCP client:
+
+```json
+{
+  "mcpServers": {
+    "markov": {
+      "command": "markov",
+      "args": ["mcp"],
+      "env": {
+        "MARKOV_URL": "http://localhost:8000",
+        "MARKOV_TOKEN": "YOUR_PERSONAL_API_TOKEN"
+      }
+    }
+  }
+}
+```
+
+Tools read shared work, create an idempotent agent handoff, and inspect results.
+They use the person's delegated client identity and are labeled accordingly.
+The MCP entrance does not resume a private conversation or wake a closed client.
+
+### Local / remote runners
+
+```bash
+uv run markov runner enroll --agent AGENT_ID --name my-runner
+uv run markov runner start
+```
+
+For actual local execution, enroll an explicit [recipe configuration](examples/recipes.toml)
+with `--recipes`. Its owner approves the exact command, directory, inputs, and
+output-sharing scope before execution. Recipe output is labeled **self-reported**;
+owner-managed execution is not an operating-system sandbox.
+
+## What “trustworthy” means here
+
+| Dimension | What Markov records |
+| --- | --- |
+| Identity | Actual person/agent or delegated CLI/MCP client; stable IDs |
+| Inputs | Immutable checkpoint, artifact hashes, decisions, and human responses |
+| Authority | Current membership, exploration audience, policy, exact approval |
+| Execution | Runner, attempt, lease epoch, actual state and outcome |
+| Evidence | Shared-only analysis, self-reported execution, or synthetic fixture |
+| Acceptance | A separate person's review or version-bound decision |
+
+A hash proves version integrity, not that an experiment ran. Human approval does
+not certify technical correctness. Lost execution is reconciled rather than silently
+retried. These distinctions are enforced in the backend and visible in the UI.
+
+The release focuses on selected UTF-8 files, local accounts, one configured hosted
+provider, and independently configured runners. SSO, large binary/S3 artifacts,
+A2A conformance, OS-isolated execution, automatic GitHub writes, and arbitrary
+private-session resumption are not current capabilities.
+
+## Development and verification
+
+```bash
+uv run pytest
+uv run ruff check src tests scripts examples
+uv run mypy src/markov
+npm --prefix web run lint
+npm --prefix web run build
+```
+
+Browser tests use a fresh database and a deterministic model, including two-person
+collaboration, checkpoint publication, approval, mobile layout, and automated
+accessibility checks. CLI/native runner execution and actual MCP stdio transport
+are covered by the Python suite. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+An explicit real-service acceptance run:
+
+```bash
+uv run python scripts/verify_live.py --demo --url http://127.0.0.1:8000
+```
+
+It creates a separate verification project, captures a real uncommitted working
+tree, submits a task through MCP, performs three real model calls, executes an
+owner-approved local recipe, and publishes a follow-up checkpoint. It never uploads
+your private working history. [Observed verification results →](docs/verification.md)
+
+## Repository guide
+
+```text
+src/markov/             Control plane, CLI, providers, worker, connector, MCP
+src/markov/migrations/  Explicit database revisions
+web/src/               React/TypeScript workspace
+web/e2e/               Playwright collaboration and accessibility journeys
+tests/                 Permission, execution, transport, and recovery tests
+scripts/               Isolated browser server and explicit live verification
+examples/              Named-recipe example
+docs/                  Architecture, contracts, operations, and evidence
+```
+
+- [Architecture and permission matrix](docs/architecture.md)
+- [HTTP API and runner protocol](docs/api.md) · live OpenAPI: `/v1/docs`
+- [Backup, restore, upgrades, and reconciliation](docs/operations.md)
+- [Security boundaries](SECURITY.md)
+- [Original design baseline](team-agent-collaboration-platform-design.md)
+- [Original product conversation](team-agent-ai-conversation.md)
+
+### Why Markov?
+
+The name borrows a simple idea: when the current state contains the relevant
+context, work can move forward without replaying the entire past. Markov organizes
+shared goals, versions, evidence, decisions, and open tasks into that starting point.
+History stays available; people stop having to retell it at every handoff.

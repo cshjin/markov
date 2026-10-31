@@ -18,11 +18,13 @@ export default defineConfig({
     ...devices['Desktop Chrome'],
     viewport: { width: 1440, height: 1000 },
   },
-  webServer: process.env.MARKOV_E2E_URL ? undefined : {
-    command: 'uv run python scripts/e2e_server.py',
-    cwd: root,
-    url: 'http://127.0.0.1:8765/healthz',
-    reuseExistingServer: false,
-    timeout: 60000,
-  },
+  webServer: process.env.MARKOV_E2E_URL
+    ? undefined
+    : {
+        command: 'uv run python scripts/e2e_server.py',
+        cwd: root,
+        url: 'http://127.0.0.1:8765/healthz',
+        reuseExistingServer: false,
+        timeout: 60000,
+      },
 })

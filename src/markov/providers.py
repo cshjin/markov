@@ -39,6 +39,76 @@ class ModelReply:
     human_question: str | None = None
 
 
+def prompt_context(
+    package: dict[str, Any], system: str, collaboration: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Bound serialized context, including role, goals, human input and peer drafts.
+
+    Critical constraints are never clipped. Source excerpts and omissions are
+    explicit; if the mandatory context itself will not fit, execution stops.
+    """
+    manifest = package["manifest"]
+    omissions = {item["path"]: dict(item) for item in package["omitted"]}
+    for source in package["sources"]:
+        omissions.setdefault(source["path"], {"path": source["path"], "reason": "context_budget"})
+    context = {
+        "goal": manifest["goal"],
+        "workspace": manifest["workspace"],
+        "checkpoint": manifest["checkpoint"],
+        "decisions": manifest["decisions"],
+        "human_responses": manifest.get("human_responses", []),
+        "constraints": manifest["constraints"],
+        "output_contract": manifest["output_contract"],
+        "sources": [],
+        "omitted": list(omissions.values()),
+        "collaboration": collaboration,
+    }
+    budget = manifest["limits"]["context_max_chars"] - len(system)
+
+    def fits() -> bool:
+        return len(json.dumps(context, ensure_ascii=False)) <= budget
+
+    if not fits():
+        raise ModelError(
+            "The goals, constraints, decisions, or peer review exceed the context budget. Publish a more focused checkpoint or increase MARKOV_CONTEXT_MAX_CHARS; mandatory context was not silently dropped."
+        )
+    sources: list[dict[str, Any]] = []
+    context["sources"] = sources
+    for source in package["sources"]:
+        path = source["path"]
+        selected = dict(source)
+        sources.append(selected)
+        if source.get("truncated"):
+            omissions[path] = {"path": path, "reason": "partial_excerpt"}
+        else:
+            omissions.pop(path, None)
+        context["omitted"] = list(omissions.values())
+        if fits():
+            continue
+        omissions[path] = {"path": path, "reason": "partial_excerpt"}
+        context["omitted"] = list(omissions.values())
+        selected["truncated"] = True
+        original = source["content"]
+        low, high = 0, len(original)
+        while low < high:
+            middle = (low + high + 1) // 2
+            selected["content"] = original[:middle]
+            if fits():
+                low = middle
+            else:
+                high = middle - 1
+        selected["content"] = original[:low]
+        if low == 0:
+            sources.pop()
+            omissions[path] = {"path": path, "reason": "context_budget"}
+            context["omitted"] = list(omissions.values())
+    if not fits():
+        raise ModelError(
+            "Source provenance exceeds the configured context budget; no input was silently discarded."
+        )
+    return context
+
+
 def _parse_content(content: str) -> dict[str, Any]:
     cleaned = content.strip()
     if cleaned.startswith("```"):
@@ -68,13 +138,19 @@ async def analyze(
     started = time.monotonic()
     manifest = package["manifest"]
     agent = persona or manifest["agent"]
+    system = (
+        SYSTEM
+        + f"\nYour shared role: {agent['name']} (@{agent['handle']}).\nWorking instructions: {agent.get('instructions', '')}"
+    )
+    context = prompt_context(package, system, collaboration)
     allowed = (
-        {source["path"] for source in package["sources"]}
+        {source["path"] for source in context["sources"]}
         | {"checkpoint"}
         | {f"decision:{d['id']}" for d in manifest["decisions"]}
     )
+    allowed |= {f"response:{r['request_id']}" for r in manifest.get("human_responses", [])}
     if settings.model_provider == "mock":
-        paths = [source["path"] for source in package["sources"]]
+        paths = [source["path"] for source in context["sources"]]
         result = ResultPayload(
             summary=f"## Deterministic test response\n\n**{agent['name']}** received this request against **c{manifest['checkpoint']['sequence']}**:\n\n> {manifest['goal']}\n\nThe shared checkpoint contains {len(paths)} selected source file(s). This is a **mock adapter fixture**, not a real model analysis or a test execution.\n\n### Next step\nReview the referenced inputs and use the real model adapter for substantive analysis.",
             citations=paths or ["checkpoint"],
@@ -93,6 +169,8 @@ async def analyze(
                 "output_tokens": 0,
                 "cost_usd": 0,
                 "rerun": False,
+                "context_chars": len(system) + len(json.dumps(context, ensure_ascii=False)),
+                "omitted": context["omitted"],
             },
         )
     payload = {
@@ -100,23 +178,11 @@ async def analyze(
         "messages": [
             {
                 "role": "system",
-                "content": SYSTEM
-                + f"\nYour shared role: {agent['name']} (@{agent['handle']}).\nWorking instructions: {agent.get('instructions', '')}",
+                "content": system,
             },
             {
                 "role": "user",
-                "content": json.dumps(
-                    {
-                        "goal": manifest["goal"],
-                        "workspace": manifest["workspace"],
-                        "checkpoint": manifest["checkpoint"],
-                        "decisions": manifest["decisions"],
-                        "sources": package["sources"],
-                        "omitted": package["omitted"],
-                        "collaboration": collaboration,
-                    },
-                    ensure_ascii=False,
-                ),
+                "content": json.dumps(context, ensure_ascii=False),
             },
         ],
         "max_tokens": manifest["limits"]["max_output_tokens"],
@@ -170,7 +236,7 @@ async def analyze(
         unknowns.append(
             "Some model-proposed references were not in the frozen inputs and were excluded."
         )
-    if package["omitted"]:
+    if context["omitted"]:
         unknowns.append(
             "Some source material was omitted or excerpted to stay within the context budget."
         )
@@ -202,6 +268,8 @@ async def analyze(
         "cost_usd": cost,
         "duration_seconds": round(time.monotonic() - started, 3),
         "rerun": False,
+        "context_chars": len(system) + len(json.dumps(context, ensure_ascii=False)),
+        "omitted": context["omitted"],
     }
     question = parsed.get("human_question")
     return ModelReply(
