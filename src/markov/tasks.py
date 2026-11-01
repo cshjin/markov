@@ -3,7 +3,7 @@
 import time
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from markov.config import Settings
@@ -307,21 +307,18 @@ def create_approval(db: Session, workspace: Workspace, task: Task, owner_id: str
     return approval
 
 
-def close_inbox(db: Session, task_id: str, workspace_id: str | None = None) -> None:
-    if not workspace_id:
-        task = db.get(Task, task_id)
-        if task:
-            workspace_id = task.workspace_id
-    query = select(InboxItem).where(
-        InboxItem.resolved_at.is_(None),
-        InboxItem.kind.in_(["approval", "agent_task"]),
+def close_inbox(db: Session, task_id: str, workspace_id: str) -> None:
+    db.execute(
+        update(InboxItem)
+        .where(
+            InboxItem.workspace_id == workspace_id,
+            InboxItem.resolved_at.is_(None),
+            InboxItem.kind.in_(["approval", "agent_task"]),
+            InboxItem.refs["task_id"].as_string() == task_id,
+        )
+        .values(resolved_at=time.time())
+        .execution_options(synchronize_session="fetch")
     )
-    if workspace_id:
-        query = query.where(InboxItem.workspace_id == workspace_id)
-    now = time.time()
-    for item in db.scalars(query):
-        if item.refs.get("task_id") == task_id:
-            item.resolved_at = now
 
 
 def approve_task(

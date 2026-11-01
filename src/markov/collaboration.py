@@ -2,7 +2,7 @@ import re
 import time
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from markov.config import Settings
@@ -270,17 +270,19 @@ def resolve_request(
             request_id=request.id,
         ),
     )
-    now = time.time()
-    for item in db.scalars(
-        select(InboxItem).where(
+    db.execute(
+        update(InboxItem)
+        .where(
             InboxItem.workspace_id == workspace.id,
+            InboxItem.recipient_kind == "human",
             InboxItem.recipient_id == user_id,
             InboxItem.resolved_at.is_(None),
             InboxItem.kind == "human_request",
+            InboxItem.refs["request_id"].as_string() == request.id,
         )
-    ):
-        if item.refs.get("request_id") == request.id:
-            item.resolved_at = now
+        .values(resolved_at=time.time())
+        .execution_options(synchronize_session="fetch")
+    )
     notify = []
     try:
         recipient_access(db, workspace, request.actor_kind, request.actor_id)
