@@ -50,7 +50,7 @@ import {
 } from './components'
 import { useAction } from './hooks'
 import { AppContext, useApp } from './context'
-import type { InboxItem, Me, Project, ProjectState } from './types'
+import type { InboxItem, Me, Project, ProjectState, SearchResult } from './types'
 import { Dashboard, Explorations, ActivityPage, InboxPage } from './pages/Dashboard'
 import { WorkspacePage } from './pages/Workspace'
 import { SettingsPage, TeamPage } from './pages/Team'
@@ -596,9 +596,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
   const search = useQuery({
     queryKey: ['search', projectId, debounced],
     queryFn: () =>
-      api<{ id: string; workspace_id: string; kind: string; title: string; excerpt: string }[]>(
-        `/search?project_id=${projectId}&q=${encodeURIComponent(debounced)}`,
-      ),
+      api<SearchResult[]>(`/search?project_id=${projectId}&q=${encodeURIComponent(debounced)}`),
     enabled: !!projectId && debounced.length >= 2,
   })
   return (
@@ -607,7 +605,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
         <Search size={20} />
         <input
           autoFocus
-          placeholder="Search explorations, sources, and decisions…"
+          placeholder="Search discussions, tasks, sources, and decisions…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           aria-label="Search shared work"
@@ -629,19 +627,20 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
             <button
               key={`${result.kind}-${result.id}`}
               onClick={() => {
-                navigate(
-                  `/explorations/${result.workspace_id}${
-                    result.kind === 'artifact'
-                      ? `?artifact=${result.id}&tab=checkpoints`
-                      : result.kind === 'decision'
-                        ? '?tab=decisions'
-                        : result.kind === 'task'
-                          ? `?task=${result.id}&tab=tasks`
-                          : result.kind === 'message'
-                            ? '?tab=discussion'
-                            : ''
-                  }`,
-                )
+                const target = new URLSearchParams()
+                const views = {
+                  exploration: 'overview',
+                  checkpoint: 'checkpoints',
+                  artifact: 'checkpoints',
+                  decision: 'decisions',
+                  task: 'tasks',
+                  message: 'discussion',
+                }
+                target.set('tab', views[result.kind])
+                if (result.checkpoint_id) target.set('checkpoint', result.checkpoint_id)
+                if (['artifact', 'task', 'message'].includes(result.kind))
+                  target.set(result.kind, result.id)
+                navigate(`/explorations/${result.workspace_id}?${target}`)
                 onClose()
               }}
             >
@@ -650,6 +649,9 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
                 <strong>
                   {result.title}
                   <Badge>{result.kind}</Badge>
+                  {result.checkpoint_sequence !== null && (
+                    <Badge tone="sage">c{result.checkpoint_sequence}</Badge>
+                  )}
                 </strong>
                 <p>{result.excerpt}</p>
               </div>
@@ -659,7 +661,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
         </div>
       ) : (
         <Empty title="No shared work matches that search.">
-          Try a source filename, an exploration title, or a decision.
+          Try a source filename, a discussion phrase, a task, or a decision.
         </Empty>
       )}
     </Dialog>
