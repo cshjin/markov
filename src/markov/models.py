@@ -139,6 +139,26 @@ class Agent(Record, ProjectScoped, Base):
     paused: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class Fleet(Record, ProjectScoped, Base):
+    __tablename__ = "fleets"
+    __table_args__ = (UniqueConstraint("project_id", "handle"),)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    handle: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(Text, default="")
+    delegation_policy: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(20), default="active")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class FleetMember(Record, ProjectScoped, Base):
+    __tablename__ = "fleet_members"
+    __table_args__ = (UniqueConstraint("fleet_id", "agent_id"),)
+    fleet_id: Mapped[str] = mapped_column(ForeignKey("fleets.id"), index=True)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), index=True)
+    role: Mapped[str] = mapped_column(String(20), default="member")
+
+
 class Enrollment(Record, ProjectScoped, Base):
     __tablename__ = "enrollments"
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"))
@@ -215,6 +235,7 @@ class WorkRequest(Record, ProjectScoped, Base):
     resolved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
     resolved_at: Mapped[float | None] = mapped_column(Float)
     task_id: Mapped[str | None] = mapped_column(String(32))
+    fleet_id: Mapped[str | None] = mapped_column(ForeignKey("fleets.id"), index=True)
     idempotency_key: Mapped[str] = mapped_column(String(100))
     payload_sha256: Mapped[str] = mapped_column(String(64))
 
@@ -225,6 +246,7 @@ class Task(Record, ProjectScoped, Base):
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
     request_id: Mapped[str] = mapped_column(ForeignKey("work_requests.id"), unique=True)
     checkpoint_id: Mapped[str] = mapped_column(ForeignKey("checkpoints.id"))
+    fleet_id: Mapped[str | None] = mapped_column(ForeignKey("fleets.id"), index=True)
     requester_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), index=True)
     peer_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id"))

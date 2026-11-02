@@ -17,7 +17,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
-from markov.api import agents, auth, projects, work, workspaces
+from markov.api import agents, auth, fleets, projects, work, workspaces
 from markov.config import Settings, get_settings
 from markov.db import Database
 from markov.errors import Problem
@@ -203,7 +203,7 @@ def create_app(
     app.add_middleware(BodyLimitMiddleware, max_bytes=config.max_checkpoint_bytes * 3)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[host for host in hosts if host])
     app.add_middleware(GZipMiddleware, minimum_size=1000)
-    for router in [auth.router, projects.router, workspaces.router, agents.router, work.router]:
+    for router in [auth.router, projects.router, workspaces.router, agents.router, fleets.router, work.router]:
         app.include_router(router)
 
     @app.get("/healthz", tags=["operations"])

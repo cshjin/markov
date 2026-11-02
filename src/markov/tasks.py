@@ -49,12 +49,37 @@ def scope_fields(workspace: Workspace) -> dict[str, str]:
     }
 
 
+def fleet_pool_artifacts(db: Session, fleet_id: str, workspace_id: str, checkpoint_id: str) -> list[ArtifactVersion]:
+    """Pool: succeeded tasks' artifacts for (fleet, workspace, checkpoint), checkpoint-scoped."""
+    tasks = list(
+        db.scalars(
+            select(Task).where(
+                Task.fleet_id == fleet_id,
+                Task.workspace_id == workspace_id,
+                Task.checkpoint_id == checkpoint_id,
+                Task.status == "succeeded",
+            )
+        )
+    )
+    artifacts: list[ArtifactVersion] = []
+    for t in tasks:
+        artifacts.extend(
+            db.scalars(select(ArtifactVersion).where(ArtifactVersion.task_id == t.id).order_by(ArtifactVersion.path))
+        )
+    # Sort by task creation time then path for deterministic order
+    tasks_by_id = {t.id: t for t in tasks}
+    artifacts.sort(key=lambda a: (tasks_by_id[a.task_id].created_at if a.task_id in tasks_by_id else 0, a.path))
+    return artifacts
+
+
 def make_task(
     db: Session,
     workspace: Workspace,
     request: WorkRequest,
     data: RequestCreate,
     settings: Settings,
+    fleet_id: str | None = None,
+    delegation_depth: int = 0,
 ) -> Task:
     agent = agent_access(db, request.requester_id, data.target_id)
     if agent.project_id != workspace.project_id:
@@ -142,6 +167,20 @@ def make_task(
         files.extend(
             db.scalars(select(ArtifactVersion).where(ArtifactVersion.task_id == previous_task.id))
         )
+    # Fleet context pool: auto-include succeeded artifacts from same (fleet, workspace, checkpoint)
+    fleet_pool_refs: list[dict[str, str]] = []
+    if fleet_id:
+        pool = fleet_pool_artifacts(db, fleet_id, workspace.id, checkpoint.id)
+        # respect pool limits
+        max_items = settings.fleet_pool_max_items
+        max_chars = settings.fleet_pool_max_chars
+        total_chars = 0
+        for av in pool[:max_items]:
+            if total_chars + len(av.content) > max_chars:
+                break
+            files.append(av)
+            fleet_pool_refs.append({"artifact_id": av.id, "path": av.path, "sha256": av.sha256, "task_id": av.task_id or ""})
+            total_chars += len(av.content)
     decisions = list(
         db.scalars(
             select(Decision)
@@ -182,6 +221,8 @@ def make_task(
             "sha256": checkpoint.manifest_sha256,
         },
         "goal": data.body,
+        "fleet_id": fleet_id,
+        "delegation_depth": delegation_depth,
         "source_task_id": data.source_task_id,
         "agent": {
             "id": agent.id,
@@ -234,6 +275,7 @@ def make_task(
             "no_implicit_delegation",
             "publish_result_to_same_audience",
         ],
+        "fleet_pool_refs": fleet_pool_refs,
         "output_contract": ["summary", "citations", "unknowns"],
         "limits": {
             "max_runtime_seconds": min(max_runtime, 1800),
@@ -250,6 +292,7 @@ def make_task(
             **scope_fields(workspace),
             request_id=request.id,
             checkpoint_id=checkpoint.id,
+            fleet_id=fleet_id,
             requester_id=request.requester_id,
             agent_id=agent.id,
             peer_agent_id=peer.id if peer else None,

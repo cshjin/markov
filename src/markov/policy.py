@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from markov.errors import Problem, not_found
-from markov.models import Agent, Membership, Project, ProjectMember, Runner, User, Workspace
+from markov.models import Agent, Fleet, Membership, Project, ProjectMember, Runner, User, Workspace
 
 
 def project_access(db: Session, user_id: str, project_id: str, *, admin: bool = False) -> Project:
@@ -126,6 +126,16 @@ def active_runner(db: Session, user_id: str, runner_id: str) -> Runner:
     if agent.paused or runner.status == "paused":
         raise Problem(409, "AGENT_PAUSED", "This agent or runner is paused.")
     return runner
+
+
+def fleet_access(db: Session, user_id: str, fleet_id: str, *, owner: bool = False) -> Fleet:
+    fleet = db.get(Fleet, fleet_id)
+    if not fleet:
+        raise not_found()
+    project_access(db, user_id, fleet.project_id)
+    if owner and fleet.owner_id != user_id:
+        raise Problem(403, "FORBIDDEN", "Only this fleet's owner can manage it.")
+    return fleet
 
 
 def lock_runner_identity(db: Session, runner: Runner) -> None:

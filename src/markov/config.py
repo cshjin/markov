@@ -43,6 +43,14 @@ class Settings(BaseSettings):
     max_queued_tasks: int = Field(default=30, ge=1, le=1000)
     max_file_bytes: int = Field(default=524288, ge=1024, le=4194304)
     max_checkpoint_bytes: int = Field(default=4194304, ge=1024, le=16777216)
+    max_fleets_per_user: int = Field(default=5, ge=1, le=20)
+    max_fleet_members: int = Field(default=8, ge=1, le=20)
+    max_fleet_tasks_per_checkpoint: int = Field(default=20, ge=1, le=200)
+    fleet_pool_max_items: int = Field(default=20, ge=1, le=100)
+    fleet_pool_max_chars: int = Field(default=40000, ge=2000, le=200000)
+    fleet_default_auto_accept_analysis: bool = True
+    fleet_default_auto_accept_experiment: bool = False
+    fleet_max_delegation_depth: int = Field(default=1, ge=1, le=3)
 
 
 @lru_cache

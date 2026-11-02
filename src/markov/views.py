@@ -13,6 +13,8 @@ from markov.models import (
     Base,
     Checkpoint,
     Evidence,
+    Fleet,
+    FleetMember,
     Runner,
     Task,
     User,
@@ -75,6 +77,16 @@ def agent_view(db: Session, agent: Agent, user_id: str, settings: Settings) -> d
         "model": settings.model_name if agent.execution_mode == "hosted" else None,
         "model_provider": settings.model_provider if agent.execution_mode == "hosted" else None,
     }
+
+
+def fleet_view(db: Session, fleet: Fleet, user_id: str, settings: Settings) -> dict[str, Any]:
+    members = list(db.scalars(select(FleetMember).where(FleetMember.fleet_id == fleet.id).order_by(FleetMember.created_at)))
+    member_agents = []
+    for m in members:
+        agent = db.get(Agent, m.agent_id)
+        if agent:
+            member_agents.append(agent_view(db, agent, user_id, settings))
+    return {**record(fleet), "members": member_agents, "member_count": len(members)}
 
 
 def task_view(db: Session, task: Task, *, detail: bool = False) -> dict[str, Any]:

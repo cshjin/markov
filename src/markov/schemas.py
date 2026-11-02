@@ -99,6 +99,49 @@ class AgentUpdate(Input):
     paused: bool | None = None
 
 
+class FleetCreate(Input):
+    project_id: str
+    handle: Handle
+    name: Name
+    description: str = Field(default="", max_length=2000)
+    delegation_policy: dict[str, Any] = Field(default_factory=dict)
+
+
+class FleetUpdate(Input):
+    name: Name | None = None
+    description: str | None = Field(default=None, max_length=2000)
+    delegation_policy: dict[str, Any] | None = None
+    status: Literal["active", "paused"] | None = None
+
+
+class FleetMemberCreate(Input):
+    agent_id: str
+
+
+class FleetDelegationItem(Input):
+    target_agent_id: str
+    kind: Literal["analysis", "experiment"] = "analysis"
+    title: Title
+    body: Body
+    runner_id: str | None = None
+    recipe_id: str | None = None
+
+
+class FleetDelegationCreate(Input):
+    workspace_id: str
+    checkpoint_id: str
+    items: list[FleetDelegationItem] = Field(min_length=1, max_length=20)
+
+
+class AgentDelegationCreate(Input):
+    target_agent_id: str
+    kind: Literal["analysis", "experiment"] = "analysis"
+    title: Title
+    body: Body
+    runner_id: str | None = None
+    recipe_id: str | None = None
+
+
 class SnapshotFile(Input):
     path: str = Field(min_length=1, max_length=500)
     content: str = Field(max_length=4194304)
