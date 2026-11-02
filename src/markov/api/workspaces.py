@@ -2,9 +2,12 @@ import json
 import time
 
 from fastapi import APIRouter, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, literal, or_, select
+from starlette.background import BackgroundTask
 
 from markov.api.dependencies import DB, Config, Human, IdempotencyKey
+from markov.archives import archive_chunks, checkpoint_archive
 from markov.collaboration import principals, resolve_request, send_message, submit_request
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
@@ -260,6 +263,40 @@ def artifact_download(artifact_id: str, user: Human, db: DB) -> Response:
             "Content-Disposition": f'attachment; filename="artifact-{artifact.id[:8]}.txt"',
             "X-Content-Type-Options": "nosniff",
         },
+    )
+
+
+@router.get(
+    "/checkpoints/{checkpoint_id}/download.zip",
+    response_class=StreamingResponse,
+    responses={
+        200: {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}
+    },
+)
+def checkpoint_download_zip(checkpoint_id: str, user: Human, db: DB) -> StreamingResponse:
+    checkpoint = db.get(Checkpoint, checkpoint_id)
+    if not checkpoint:
+        raise not_found()
+    workspace_access(db, user.id, checkpoint.workspace_id)
+    artifacts = list(
+        db.scalars(
+            select(ArtifactVersion)
+            .where(ArtifactVersion.checkpoint_id == checkpoint.id)
+            .order_by(ArtifactVersion.path)
+        )
+    )
+    buffer = checkpoint_archive(checkpoint, artifacts)
+    filename = f"checkpoint-c{checkpoint.sequence}-{checkpoint.id[:8]}.zip"
+    return StreamingResponse(
+        archive_chunks(buffer),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Content-Length": str(buffer.getbuffer().nbytes),
+            "Content-Encoding": "identity",
+        },
+        background=BackgroundTask(buffer.close),
     )
 
 
