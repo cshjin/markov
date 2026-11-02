@@ -1,0 +1,91 @@
+site_name: Markov
+site_description: Shared state. Independent agents. A human–agent collaboration workspace.
+site_url: https://cshjin.github.io/markov/
+repo_url: https://github.com/cshjin/markov
+repo_name: cshjin/markov
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  language: en
+  logo: assets/markov.svg
+  favicon: assets/markov.svg
+  font: false
+  palette:
+    - media: '(prefers-color-scheme: light)'
+      scheme: default
+      primary: teal
+      accent: green
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: '(prefers-color-scheme: dark)'
+      scheme: slate
+      primary: teal
+      accent: light green
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.action.edit
+    - content.code.copy
+
+plugins:
+  - search:
+      lang:
+        - en
+        - zh
+  - gen-files:
+      scripts:
+        - scripts/generate_docs.py
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - toc:
+      permalink: true
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    unrecognized_links: warn
+    anchors: warn
+
+nav:
+
+nav:
+  - Home: index.md
+  - Get started:
+      - Quick start: quickstart.md
+      - 中文上手指南: quickstart.zh-CN.md
+  - Guides:
+      - CLI, MCP, and runners: connectors.md
+      - Operations and deployment: operations.md
+  - Reference:
+      - Architecture: architecture.md
+      - Glossary: glossary.md
+      - API and task contracts: api.md
+      - Security boundaries: security.md
+      - Architecture decisions:
+          - Self-hosted control plane: adr/0001-self-hosted-control-plane.md
+          - Execution boundaries: adr/0002-explicit-execution-boundaries.md
+  - Development:
+      - Contributing: contributing.md
+      - Testing and verification: testing.md
+      - Documentation site: documentation.md
+  - Releases:
+      - v0.1.0: releases/v0.1.0.md

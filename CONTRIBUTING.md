@@ -44,6 +44,19 @@ claims, revocation, cancellation, lease recovery, actual local subprocess execut
 and MCP stdio transport. Add tests for changed contracts and meaningful failure paths;
 avoid tests that merely restate presentation details.
 
+## Documentation
+
+```bash
+uv sync --all-extras --group docs
+uv run --group docs mkdocs serve --dev-addr 127.0.0.1:8001
+uv run --group docs mkdocs build --strict
+```
+
+The documentation source is in `docs/`, with navigation in `mkdocs.yml`. Keep
+`GLOSSARY.md`, `CONTRIBUTING.md`, and `SECURITY.md` at the repository root; the site
+includes them during its build. See the [documentation guide](docs/documentation.md)
+for the GitHub Actions build and Pages publishing setup.
+
 ## Structure
 
 - `src/markov/api/`: authenticated HTTP entry points.

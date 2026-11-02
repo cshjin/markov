@@ -1,0 +1,69 @@
+# Testing and verification
+
+Markov uses deterministic tests for routine development and an explicit real-service
+check for model and runner integration. A passing execution, evidence provenance,
+and a person's acceptance are distinct outcomes.
+
+## Automated checks
+
+From the repository root:
+
+```bash
+uv sync --all-extras
+uv run pytest
+uv run ruff check src tests scripts examples
+uv run ruff format --check src tests scripts examples
+uv run mypy src/markov
+npm --prefix web ci
+npm --prefix web run lint
+npm --prefix web run format:check
+npm --prefix web run build
+```
+
+The Python suite uses temporary databases and a deterministic model adapter. It
+exercises permissions, immutable publications, version checks, claims and leases,
+cancellation and reconciliation, CLI/runner execution, and actual MCP stdio
+transport. The optional PostgreSQL contract uses a dedicated test database; see
+the [contributing guide](contributing.md#changes-to-persistence-or-contracts).
+
+## Browser tests
+
+From `web/`:
+
+```bash
+npx playwright install chromium --only-shell
+npm run test:e2e
+```
+
+Playwright starts an isolated server and database with a deterministic model. It
+does not read a developer's `.env` or send real model requests. The browser journeys
+cover collaboration, checkpoint publication, approvals, search, source comparisons,
+downloads, mobile layouts, and automated accessibility checks.
+
+## Real-service verification
+
+Start a configured Markov instance with demo mode enabled, then run:
+
+```bash
+uv run python scripts/verify_live.py --demo --url http://127.0.0.1:8000
+```
+
+This command creates a separate verification project with fictional source files.
+It captures selected uncommitted contents through the CLI, requests work through
+MCP, makes real model calls, executes an owner-approved local recipe, and publishes
+a follow-up checkpoint. It writes a local report under `.markov/verification/`.
+It requires a reachable model endpoint; usage follows that endpoint's pricing.
+
+Evaluate the recorded model calls, command exit code, input hashes, and evidence
+labels separately. Hosted peer review is a role-separated exchange, and named
+recipe output is self-reported execution evidence.
+
+## Continuous integration
+
+The [CI workflow](https://github.com/cshjin/markov/actions/workflows/ci.yml) runs
+Python checks on Linux, macOS, and Windows, a PostgreSQL contract job, and browser
+tests on Linux. It uses deterministic model fixtures.
+
+The [Docs workflow](https://github.com/cshjin/markov/actions/workflows/docs.yml)
+builds the documentation in strict mode and saves the generated site. See
+[Documentation site](documentation.md) for local preview and publishing.

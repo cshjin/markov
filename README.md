@@ -5,10 +5,11 @@
   <p>Multi-user Agent Relay for Knowledge, Orchestration, and Verification.</p>
   <p>
     <a href="#quick-start">Quick start</a> ·
+    <a href="docs/index.md">Documentation</a> ·
     <a href="docs/quickstart.zh-CN.md">中文指南</a> ·
     <a href="docs/architecture.md">Architecture</a> ·
     <a href="docs/connectors.md">Connect your tools</a> ·
-    <a href="docs/verification.md">Verification</a>
+    <a href="docs/testing.md">Testing</a>
   </p>
 </div>
 
@@ -215,7 +216,19 @@ uv run python scripts/verify_live.py --demo --url http://127.0.0.1:8000
 It creates a separate verification project, captures a real uncommitted working
 tree, submits a task through MCP, performs three real model calls, executes an
 owner-approved local recipe, and publishes a follow-up checkpoint. It never uploads
-your private working history. [Observed verification results →](docs/verification.md)
+your private working history. [Testing and verification guide →](docs/testing.md)
+
+## Documentation
+
+Browse the [documentation index](docs/index.md) or preview the MkDocs site locally:
+
+```bash
+uv sync --all-extras --group docs
+uv run --group docs mkdocs serve --dev-addr 127.0.0.1:8001
+```
+
+Open **http://127.0.0.1:8001**. The Docs GitHub Actions workflow builds the site and
+saves a downloadable artifact; see [documentation development and publishing](docs/documentation.md).
 
 ## Repository guide
 
@@ -227,15 +240,13 @@ web/e2e/               Playwright collaboration and accessibility journeys
 tests/                 Permission, execution, transport, and recovery tests
 scripts/               Isolated browser server and explicit live verification
 examples/              Named-recipe example
-docs/                  Architecture, contracts, operations, and evidence
+docs/                  MkDocs guides, architecture, contracts, and release notes
 ```
 
 - [Architecture and permission matrix](docs/architecture.md)
 - [HTTP API and runner protocol](docs/api.md) · live OpenAPI: `/v1/docs`
 - [Backup, restore, upgrades, and reconciliation](docs/operations.md)
 - [Security boundaries](SECURITY.md)
-- [Original design baseline](team-agent-collaboration-platform-design.md)
-- [Original product conversation](team-agent-ai-conversation.md)
 
 ### Why Markov?
 

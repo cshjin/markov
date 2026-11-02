@@ -25,7 +25,7 @@ uv run markov up --demo
 uv run markov serve
 ```
 
-配置在 `.env`；完整参数说明在 [`.env.example`](../.env.example)。
+配置在 `.env`；完整参数说明在 [`.env.example`](https://github.com/cshjin/markov/blob/main/.env.example)。
 默认真实模型接口是 `http://localhost:11445/v1`，模型为 `muse-spark-bf16`。
 可用 `uv run markov doctor` 检查。确定性测试模式使用 `MARKOV_MODEL_PROVIDER=mock`，
 界面会明确标记 mock 结果。

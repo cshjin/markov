@@ -15,7 +15,7 @@ For ordinary restarts, use `uv run markov serve`. Demo mode is an explicit,
 passwordless entrance to fictional accounts. Create real accounts and set
 `MARKOV_DEMO_ENABLED=false` for a real team instance.
 
-Configuration is documented inline in [`.env.example`](../.env.example).
+Configuration is documented inline in [`.env.example`](https://github.com/cshjin/markov/blob/main/.env.example).
 Environment variables override `.env`. Keep `.env`, `.markov/`, client profiles,
 and database backups outside Git tracking.
 

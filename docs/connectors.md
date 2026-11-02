@@ -100,7 +100,7 @@ Existing profile files are never overwritten by enrollment.
 
 ## Named, owner-managed recipes
 
-Copy [the recipe example](../examples/recipes.toml) and configure a **specific**
+Copy [the recipe example](https://github.com/cshjin/markov/blob/main/examples/recipes.toml) and configure a **specific**
 working directory and command array on the runner machine:
 
 ```toml

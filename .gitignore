@@ -23,6 +23,9 @@ htmlcov/
 dist/
 build/
 
+# Documentation build
+/site/
+
 # Web
 node_modules/
 web/dist/

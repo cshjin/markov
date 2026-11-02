@@ -2,7 +2,7 @@
 
 Markov is a **collaboration control plane**. It stores shared work, identities,
 delegation, and observable evidence. Personal runtime conversations are not part of
-the data model. The [glossary](../GLOSSARY.md) defines the domain language.
+the data model. The [glossary](glossary.md) defines the domain language.
 
 ```text
 Browser                 CLI                   MCP-compatible client
