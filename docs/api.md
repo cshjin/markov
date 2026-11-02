@@ -39,6 +39,8 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `GET /v1/projects/{id}` | Authorized project overview |
 | `POST /v1/projects/{id}/workspaces` | Create an exploration |
 | `GET /v1/workspaces/{id}` | Shared state with bounded recent history |
+| `GET /v1/search?project_id=…&q=…` | Literal, case-insensitive search of authorized shared work |
+| `GET /v1/messages/{id}` | Read a specific shared message, including older history |
 | `POST /v1/workspaces/{id}/checkpoint-drafts` | Author-only preview |
 | `POST /v1/checkpoint-drafts/{id}/publish` | Publish exact manifest hash |
 | `GET /v1/artifacts/{id}` | Authorized immutable contents and hash |
@@ -71,6 +73,14 @@ The native protocol is a Markov contract. It is not advertised as A2A conformanc
 MCP is the separately tested stdio adapter described in [connectors](connectors.md).
 
 ## History and interpretation
+
+Search covers exploration/checkpoint text, source files, decisions, discussions,
+and task titles, goals, and outcomes. Text predicates and result limits execute in
+the database after workspace authorization; `%` and `_` are literal query text,
+not wildcard operators. At most 50 hits are returned, newest first within each
+content category. Checkpoint references accompany hits so navigation preserves
+the matched version. Message hits can be read directly even when they are outside
+the most-recent discussion payload.
 
 The workspace view returns up to 300 recent messages, 200 tasks/requests/events,
 and 100 evidence records for responsiveness. Use `GET /messages?before=TIMESTAMP`

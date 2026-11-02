@@ -2,10 +2,9 @@ import io
 import json
 import time
 import zipfile
-from typing import cast
 
 from fastapi import APIRouter, Query, Request, Response
-from sqlalchemy import select
+from sqlalchemy import func, literal, or_, select
 
 from markov.api.dependencies import DB, Config, Human, IdempotencyKey
 from markov.collaboration import principals, resolve_request, send_message, submit_request
@@ -157,6 +156,15 @@ def get_messages(
             list(db.scalars(query.order_by(Message.created_at.desc()).limit(limit)))
         )
     ]
+
+
+@router.get("/messages/{message_id}")
+def message_detail(message_id: str, user: Human, db: DB) -> dict:
+    message = db.get(Message, message_id)
+    if not message:
+        raise not_found()
+    workspace_access(db, user.id, message.workspace_id)
+    return record(message)
 
 
 @router.post("/workspaces/{workspace_id}/requests", status_code=201)
@@ -406,6 +414,8 @@ def search(
 ) -> list[dict]:
     workspaces = visible_workspaces(db, user.id, project_id)
     ws_ids = [w.id for w in workspaces]
+    if not ws_ids or not q.strip():
+        return []
     needle = q.lower()
     results = [
         {
@@ -414,36 +424,98 @@ def search(
             "workspace_id": w.id,
             "title": w.title,
             "excerpt": w.goal[:200],
+            "checkpoint_id": None,
         }
         for w in workspaces
         if needle in (w.title + " " + w.goal).lower()
-    ]
+    ][:50]
     search_models: list[
-        tuple[type[Checkpoint] | type[ArtifactVersion] | type[Decision], str, str, str]
+        tuple[
+            type[Checkpoint] | type[Decision] | type[Task] | type[Message] | type[ArtifactVersion],
+            str,
+            str,
+            str,
+        ]
     ] = [
         (Checkpoint, "title", "summary", "checkpoint"),
-        (ArtifactVersion, "path", "content", "artifact"),
         (Decision, "title", "rationale", "decision"),
+        (Task, "title", "goal", "task"),
+        (Message, "intent", "body", "message"),
+        (ArtifactVersion, "path", "content", "artifact"),
     ]
     for model, title_field, content_field, kind in search_models:
-        query = select(model).where(model.workspace_id.in_(ws_ids))
-        for raw in db.scalars(query):
-            obj = cast(Checkpoint | ArtifactVersion | Decision, raw)
-            text = str(getattr(obj, content_field))
-            if needle in (str(getattr(obj, title_field)) + " " + text).lower():
-                index = max(0, text.lower().find(needle) - 60)
-                results.append(
-                    {
-                        "kind": kind,
-                        "id": obj.id,
-                        "workspace_id": obj.workspace_id,
-                        "title": getattr(obj, title_field),
-                        "excerpt": text[index : index + 200],
-                    }
+        if len(results) >= 50:
+            break
+        title_col = getattr(model, title_field)
+        content_col = getattr(model, content_field)
+        checkpoint_col = getattr(model, "checkpoint_id", model.id)
+        outcome_col = (
+            func.coalesce(Task.result["summary"].as_string(), Task.error, "")
+            if model is Task
+            else literal("")
+        )
+        conditions = [content_col.icontains(q, autoescape=True)]
+        if model is not Message:
+            conditions.append(title_col.icontains(q, autoescape=True))
+        if model is Task:
+            conditions.append(outcome_col.icontains(q, autoescape=True))
+        query = (
+            select(
+                model.id.label("id"),
+                model.workspace_id.label("workspace_id"),
+                title_col.label("title"),
+                content_col.label("content"),
+                checkpoint_col.label("checkpoint_id"),
+                outcome_col.label("outcome"),
+            )
+            .where(
+                model.workspace_id.in_(ws_ids),
+                or_(*conditions),
+            )
+            .order_by(model.created_at.desc(), model.id)
+            .limit(50 - len(results))
+        )
+        for row in db.execute(query).mappings():
+            text = str(row["content"] or "")
+            outcome = str(row["outcome"] or "")
+            if model is Task and needle not in text.lower() and needle in outcome.lower():
+                text = outcome
+            title = (
+                f"Discussion ({row['title'].replace('_', ' ')})"
+                if model is Message
+                else row["title"]
+            )
+            index = max(0, text.lower().find(needle) - 60)
+            results.append(
+                {
+                    "kind": kind,
+                    "id": row["id"],
+                    "workspace_id": row["workspace_id"],
+                    "title": title,
+                    "excerpt": text[index : index + 200],
+                    "checkpoint_id": row["checkpoint_id"],
+                }
+            )
+    checkpoint_ids = {r["checkpoint_id"] for r in results if r["checkpoint_id"]}
+    versions = (
+        {
+            (row.id, row.workspace_id): row.sequence
+            for row in db.execute(
+                select(Checkpoint.id, Checkpoint.workspace_id, Checkpoint.sequence).where(
+                    Checkpoint.id.in_(checkpoint_ids), Checkpoint.workspace_id.in_(ws_ids)
                 )
-            if len(results) >= 50:
-                return results[:50]
-    return results[:50]
+            )
+        }
+        if checkpoint_ids
+        else {}
+    )
+    return [
+        {
+            **result,
+            "checkpoint_sequence": versions.get((result["checkpoint_id"], result["workspace_id"])),
+        }
+        for result in results
+    ]
 
 
 @router.get("/workspaces/{workspace_id}/export")

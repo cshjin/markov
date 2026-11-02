@@ -1,14 +1,17 @@
 """Model adapters. A failed real call is never replaced with a mock answer."""
 
 import json
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
 from markov.config import Settings
 from markov.schemas import ResultPayload
+from markov.snapshots import redact_secrets
 
 SYSTEM = """You are a named personal agent participating in Markov, a human–agent collaboration workspace.
 You are responding ONLY from an explicitly shared, immutable checkpoint. You have NO filesystem, shell,
@@ -30,6 +33,52 @@ Do not emit internal chain-of-thought, pretend to speak for a human, or invent e
 
 class ModelError(Exception):
     pass
+
+
+def _upstream_error_detail(response: httpx.Response, api_key: str) -> str:
+    """Extract a bounded diagnostic without forwarding headers or credential echoes."""
+    if "text/html" in response.headers.get("content-type", "").lower():
+        return ""
+    detail = ""
+    try:
+        data = response.json()
+    except ValueError:
+        text = response.text.strip()
+        # HTML/debug pages and malformed structured dumps are not plain diagnostics.
+        if text.startswith(("<", "{", "[")):
+            return ""
+        detail = text
+    else:
+        if isinstance(data, dict):
+            error = data.get("error")
+            candidates = [
+                error.get("message") if isinstance(error, dict) else error,
+                data.get("message"),
+                data.get("detail"),
+            ]
+            detail = next(
+                (value for value in candidates if isinstance(value, str) and value.strip()), ""
+            )
+    # Redact before applying the length limit; otherwise a boundary can expose a
+    # credential prefix which no longer matches the complete configured secret.
+    if api_key:
+        for value in {api_key, quote(api_key, safe=""), json.dumps(api_key)[1:-1]}:
+            detail = detail.replace(value, "[REDACTED]")
+    detail = re.sub(
+        r"-----BEGIN [^-]*PRIVATE KEY-----.*", "[REDACTED CREDENTIAL]", detail, flags=re.DOTALL
+    )
+    detail = re.sub(
+        r"""(?i)(\b(?:authorization|proxy-authorization|x-api-key|api[-_]?key|access[-_]?token)["']?\s*[:=]\s*)(?:\[REDACTED(?: CREDENTIAL)?\]|"[^"]*"|'[^']*'|(?:bearer|basic)\s+[^\s,;<>\]}]+|[^\s,"';<>\]}]+)""",
+        r"\1[REDACTED]",
+        detail,
+    )
+    detail = re.sub(
+        r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}", "[REDACTED AUTHORIZATION]", detail
+    )
+    detail = redact_secrets(detail)
+    detail = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", detail)
+    detail = re.sub(r"[\x00-\x1f\x7f]", " ", detail)
+    return " ".join(detail.encode("utf-8", errors="replace").decode().split())[:300]
 
 
 @dataclass
@@ -203,9 +252,12 @@ async def analyze(
                 json=payload,
             )
         if response.status_code >= 400:
-            raise ModelError(
-                f"Model endpoint returned HTTP {response.status_code}. Check the configured endpoint, model, and server logs."
-            )
+            error_detail = _upstream_error_detail(response, settings.model_api_key)
+            if error_detail:
+                message = f"Model endpoint returned HTTP {response.status_code}: {error_detail}"
+            else:
+                message = f"Model endpoint returned HTTP {response.status_code}. Check the configured endpoint, model, and server logs."
+            raise ModelError(message)
         body = response.json()
         choice = body["choices"][0]
         content = choice["message"].get("content")

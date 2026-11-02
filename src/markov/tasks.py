@@ -3,7 +3,7 @@
 import time
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from markov.config import Settings
@@ -307,10 +307,18 @@ def create_approval(db: Session, workspace: Workspace, task: Task, owner_id: str
     return approval
 
 
-def close_inbox(db: Session, task_id: str) -> None:
-    for item in db.scalars(select(InboxItem).where(InboxItem.resolved_at.is_(None))):
-        if item.refs.get("task_id") == task_id and item.kind in {"approval", "agent_task"}:
-            item.resolved_at = time.time()
+def close_inbox(db: Session, task_id: str, workspace_id: str) -> None:
+    db.execute(
+        update(InboxItem)
+        .where(
+            InboxItem.workspace_id == workspace_id,
+            InboxItem.resolved_at.is_(None),
+            InboxItem.kind.in_(["approval", "agent_task"]),
+            InboxItem.refs["task_id"].as_string() == task_id,
+        )
+        .values(resolved_at=time.time())
+        .execution_options(synchronize_session="fetch")
+    )
 
 
 def approve_task(
@@ -348,7 +356,7 @@ def approve_task(
     request.status = "accepted" if approved else "declined"
     if not approved:
         task.finished_at = time.time()
-    close_inbox(db, task.id)
+    close_inbox(db, task.id, workspace.id)
     notify = (
         [("human", task.requester_id)]
         if can_see_workspace(db, task.requester_id, workspace.id)
@@ -747,7 +755,7 @@ def submit_result(
             },
         ),
     )
-    close_inbox(db, task.id)
+    close_inbox(db, task.id, workspace.id)
     workspace.updated_at = time.time()
     emit(
         db,
@@ -792,7 +800,7 @@ def fail_attempt(
     request = db.get(WorkRequest, task.request_id)
     assert request is not None
     request.status = "cancelled" if cancelled else "failed"
-    close_inbox(db, task.id)
+    close_inbox(db, task.id, workspace.id)
     emit(
         db,
         workspace,
@@ -872,7 +880,7 @@ def cancel_task(db: Session, user_id: str, task_id: str) -> Task:
         request = db.get(WorkRequest, task.request_id)
         assert request is not None
         request.status = "cancelled"
-        close_inbox(db, task.id)
+        close_inbox(db, task.id, workspace.id)
     task.version += 1
     emit(
         db,
@@ -906,7 +914,7 @@ def reconcile_task(db: Session, user_id: str, task_id: str, outcome: str, note: 
     request = db.get(WorkRequest, task.request_id)
     assert request is not None
     request.status = outcome
-    close_inbox(db, task.id)
+    close_inbox(db, task.id, workspace.id)
     emit(
         db,
         workspace,

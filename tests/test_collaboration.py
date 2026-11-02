@@ -199,3 +199,35 @@ def test_checkpoint_download_zip_archive(client, team):
         first_art = team["checkpoint"]["artifacts"][0]
         assert first_art["path"] in namelist
         assert archive.read(first_art["path"]).decode("utf-8") == "# Proposal\nA lost lease requires reconciliation."
+
+
+def test_search_finds_discussions_and_tasks(client, team):
+    ws_id = team["workspace"]["id"]
+    client.post(
+        f"/v1/workspaces/{ws_id}/messages",
+        headers={**team["alice"]["headers"], "Idempotency-Key": "search-msg-1"},
+        json={"body": "We should investigate the quantum_teleportation protocol carefully."},
+    )
+    client.post(
+        f"/v1/workspaces/{ws_id}/requests",
+        headers={**team["alice"]["headers"], "Idempotency-Key": "search-task-1"},
+        json={
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+            "title": "Analyze quantum_teleportation latency bounds",
+            "body": "Check all latency constraints for quantum_teleportation.",
+        },
+    )
+    results = client.get(
+        f"/v1/search?project_id={team['project']['id']}&q=quantum_teleportation",
+        headers=team["bob"]["headers"],
+    ).json()
+    kinds = {r["kind"] for r in results}
+    assert "message" in kinds
+    assert "task" in kinds
+    msg_result = next(r for r in results if r["kind"] == "message")
+    assert "quantum_teleportation" in msg_result["excerpt"]
+    task_result = next(r for r in results if r["kind"] == "task")
+    assert "quantum_teleportation" in task_result["title"].lower()
