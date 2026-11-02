@@ -313,7 +313,7 @@ def close_inbox(db: Session, task_id: str, workspace_id: str) -> None:
         .where(
             InboxItem.workspace_id == workspace_id,
             InboxItem.resolved_at.is_(None),
-            InboxItem.kind.in_(["approval", "agent_task"]),
+            InboxItem.kind.in_(["approval", "agent_task", "blocked"]),
             InboxItem.refs["task_id"].as_string() == task_id,
         )
         .values(resolved_at=time.time())

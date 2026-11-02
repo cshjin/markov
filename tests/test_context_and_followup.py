@@ -4,6 +4,7 @@ import json
 import pytest
 from sqlalchemy import select
 from test_collaboration import create_request
+from test_execution import claim, enroll, result_payload
 
 from markov.models import Agent, WorkRequest
 from markov.providers import ModelError, ModelReply, prompt_context
@@ -111,3 +112,69 @@ def test_human_decision_becomes_citable_shared_state(client, team):
         == "Keep manual reconciliation in version one."
     )
     assert new_task["manifest"]["human_responses"][0]["request_id"] == requested["id"]
+
+
+@pytest.mark.parametrize("kind", ["clarification", "decision", "review"])
+@pytest.mark.parametrize("continuation", ["auto", "manual", "disabled"])
+def test_runner_human_request_continuation(client, team, database, kind, continuation):
+    first = create_request(client, team).json()["task"]
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    route = f"/v1/tasks/{first['id']}/attempts/{work['attempt']['id']}"
+    question_text = "Should the agent owner handle reconciliation?"
+    sent = client.post(
+        route + "/messages",
+        headers=runner["headers"],
+        json={
+            "epoch": work["attempt"]["epoch"],
+            "kind": kind,
+            "body": question_text,
+            "to": {"kind": "human", "id": team["alice"]["user"]["id"]},
+        },
+    )
+    assert sent.status_code == 201, sent.text
+    question = sent.json()["request"]
+    assert question["task_id"] == first["id"]
+    with database.session() as db:
+        assert db.get(WorkRequest, question["id"]).task_id == first["id"]
+    completed = client.post(route + "/result", headers=runner["headers"], json=result_payload(work))
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["status"] == "succeeded"
+    if continuation == "manual":
+        client.patch(
+            f"/v1/agents/{team['agent']['id']}",
+            headers=team["alice"]["headers"],
+            json={"policy": "manual"},
+        ).raise_for_status()
+    response_text = "Yes. The agent owner must reconcile lost attempts."
+    answered = client.post(
+        f"/v1/requests/{question['id']}/resolve",
+        headers=team["alice"]["headers"],
+        json={"response": response_text, "continue_agent": continuation != "disabled"},
+    )
+    assert answered.status_code == 200, answered.text
+    state = client.get(
+        f"/v1/workspaces/{team['workspace']['id']}", headers=team["alice"]["headers"]
+    ).json()
+    followups = [task for task in state["tasks"] if task["id"] != first["id"]]
+    if continuation == "disabled":
+        assert followups == []
+        return
+    assert len(followups) == 1
+    detail = client.get(f"/v1/tasks/{followups[0]['id']}", headers=team["alice"]["headers"]).json()
+    assert detail["agent_id"] == first["agent_id"]
+    assert detail["checkpoint_id"] == first["checkpoint_id"]
+    assert detail["status"] == ("approval_required" if continuation == "manual" else "queued")
+    assert detail["manifest"]["source_task_id"] == first["id"]
+    assert detail["manifest"]["human_responses"] == [
+        {
+            "request_id": question["id"],
+            "question": question_text,
+            "response": response_text,
+            "kind": kind,
+            "responded_by": team["alice"]["user"]["id"],
+        }
+    ]
+    assert any(ref["source_task_id"] == first["id"] for ref in detail["manifest"]["inputs"])
+    if kind == "decision":
+        assert detail["manifest"]["decisions"][0]["rationale"] == response_text
