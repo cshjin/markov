@@ -1,5 +1,8 @@
 # Verification record
 
+For the subsequent issue/PR review and expanded regression coverage, see
+[the 2026-11-01 follow-up review](reviews/2026-11-01-agent-review.md).
+
 This report distinguishes executed checks from supported interfaces and future
 extensions. It is an engineering acceptance record, not an independent security
 certification or a claim of arbitrary scale.
