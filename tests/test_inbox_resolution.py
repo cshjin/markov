@@ -1,8 +1,12 @@
+import time
+
 import pytest
 from sqlalchemy import Select, event, insert, select
 from test_collaboration import create_request
+from test_execution import claim, enroll
 
-from markov.models import Event, InboxItem, Task, new_id
+from markov.models import Attempt, Event, InboxItem, Task, new_id
+from markov.tasks import expire_leases
 
 
 def add_notices(database, workspace, recipient_id, specs):
@@ -116,6 +120,62 @@ def test_resolution_does_not_load_or_resolve_unrelated_notices(client, team, dat
         resolved = dict(db.execute(select(InboxItem.id, InboxItem.resolved_at)).all())
     assert all(resolved[item_id] is not None for item_id in matching)
     assert all(resolved[item_id] is None for item_id in untouched)
+
+
+@pytest.mark.parametrize("outcome", ["failed", "cancelled"])
+def test_reconciliation_resolves_blocked_notices_for_all_recipients(
+    client, team, database, outcome
+):
+    task = create_request(client, team).json()["task"]
+    work = claim(client, enroll(client, team))
+    with database.session(write=True) as db:
+        db.get(Attempt, work["attempt"]["id"]).expires_at = time.time() - 1
+        assert expire_leases(db) == 1
+    matching = set()
+    for person in (team["alice"], team["bob"]):
+        items = client.get("/v1/inbox", headers=person["headers"]).json()
+        blocked = [
+            item
+            for item in items
+            if item["kind"] == "blocked" and item["refs"].get("task_id") == task["id"]
+        ]
+        assert len(blocked) == 1 and blocked[0]["resolved_at"] is None
+        matching.add(blocked[0]["id"])
+    untouched = add_notices(
+        database,
+        team["workspace"],
+        team["alice"]["user"]["id"],
+        [
+            ("blocked", {"task_id": new_id()}),
+            ("human_request", {"task_id": task["id"], "request_id": new_id()}),
+            ("mention", {"task_id": task["id"]}),
+        ],
+    )
+    other_workspace = client.post(
+        f"/v1/projects/{team['project']['id']}/workspaces",
+        headers=team["alice"]["headers"],
+        json={"title": "Other exploration", "goal": "Keep its notifications independent."},
+    ).json()
+    untouched |= add_notices(
+        database,
+        other_workspace,
+        team["alice"]["user"]["id"],
+        [("blocked", {"task_id": task["id"]})],
+    )
+    reconciled = client.post(
+        f"/v1/tasks/{task['id']}/reconcile",
+        headers=team["alice"]["headers"],
+        json={"outcome": outcome, "note": "Confirmed the local process has stopped."},
+    )
+    assert reconciled.status_code == 200, reconciled.text
+    assert reconciled.json()["status"] == outcome
+    with database.session() as db:
+        resolved = dict(db.execute(select(InboxItem.id, InboxItem.resolved_at)).all())
+    assert all(resolved[item_id] is not None for item_id in matching)
+    assert all(resolved[item_id] is None for item_id in untouched)
+    for person in (team["alice"], team["bob"]):
+        items = client.get("/v1/inbox", headers=person["headers"]).json()
+        assert not any(item["id"] in matching and item["resolved_at"] is None for item in items)
 
 
 @pytest.mark.parametrize("hidden", [False, True], ids=["empty-project", "no-visible-workspaces"])

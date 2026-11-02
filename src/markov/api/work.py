@@ -192,6 +192,7 @@ def agent_message(
             WorkRequest(
                 **scope_fields(workspace),
                 checkpoint_id=task.checkpoint_id,
+                task_id=task.id,
                 requester_id=endpoint.owner_id,
                 actor_kind="agent",
                 actor_id=endpoint.agent_id,
