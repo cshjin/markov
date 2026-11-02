@@ -12,7 +12,7 @@ from markov.db import Database, persist
 from markov.errors import Problem
 from markov.events import emit
 from markov.models import Agent, Message, Runner, WorkRequest
-from markov.policy import agent_access, recipient_access, workspace_access
+from markov.policy import agent_access, lock_claim_identity, recipient_access, workspace_access
 from markov.providers import ModelError, ModelReply, analyze
 from markov.security import canonical_hash
 from markov.tasks import (
@@ -38,15 +38,27 @@ class HostedWorker:
         claimed: list[tuple[str, str, str, int, dict[str, Any]]] = []
         with self.database.session(write=True) as db:
             expire_leases(db)
-        # Recovery locks tasks; commit it before taking agent/runner claim locks.
-        with self.database.session(write=True) as db:
-            for agent in db.scalars(
-                select(Agent)
-                .where(Agent.execution_mode == "hosted", Agent.paused.is_(False))
-                .with_for_update(skip_locked=True)
-            ):
+        # Recovery locks tasks; commit it before claims. Each claim has its own
+        # transaction: fleet -> agent -> runner -> task. Do not retain identity
+        # locks while moving to another fleet, or pre-lock agents before a fleet.
+        with self.database.session() as db:
+            agent_ids = list(
+                db.scalars(
+                    select(Agent.id)
+                    .where(Agent.execution_mode == "hosted", Agent.paused.is_(False))
+                    .order_by(Agent.id)
+                )
+            )
+        for agent_id in agent_ids:
+            if len(self.jobs) + len(claimed) >= self.settings.worker_concurrency:
+                break
+            with self.database.session(write=True) as db:
                 try:
+                    agent = db.get(Agent, agent_id)
+                    if not agent or agent.paused:
+                        continue
                     agent_access(db, agent.owner_id, agent.id, owner=True)
+                    lock_claim_identity(db, agent.owner_id, agent.id)
                 except Problem:
                     continue
                 runner = db.scalar(
@@ -67,8 +79,6 @@ class HostedWorker:
                         ),
                     )
                 runner.last_seen = time.time()
-                if len(self.jobs) + len(claimed) >= self.settings.worker_concurrency:
-                    continue
                 result = claim_task(db, runner, self.settings)
                 if result:
                     task, attempt, package = result

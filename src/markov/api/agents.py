@@ -6,10 +6,10 @@ from sqlalchemy import select
 
 from markov.api.dependencies import DB, Config, Human
 from markov.db import persist
-from markov.errors import Problem, conflict, not_found
+from markov.errors import Problem, not_found
 from markov.events import emit
-from markov.models import Agent, Credential, Enrollment, Project, ProjectMember, Runner, User
-from markov.policy import agent_access, project_access
+from markov.models import Agent, Credential, Enrollment, Project, Runner
+from markov.policy import agent_access, project_access, project_handle_available
 from markov.schemas import AgentCreate, AgentUpdate, RunnerEnroll
 from markov.security import canonical_hash, issue_credential, sha256
 from markov.views import agent_view, runner_view
@@ -20,15 +20,7 @@ router = APIRouter(prefix="/v1", tags=["agents and runners"])
 @router.post("/agents", status_code=201)
 def create_agent(data: AgentCreate, user: Human, db: DB, config: Config) -> dict:
     project = project_access(db, user.id, data.project_id)
-    person_handle = db.scalar(
-        select(User.id)
-        .join(ProjectMember, ProjectMember.user_id == User.id)
-        .where(ProjectMember.project_id == project.id, User.handle == data.handle)
-    )
-    if person_handle or db.scalar(
-        select(Agent.id).where(Agent.project_id == project.id, Agent.handle == data.handle)
-    ):
-        raise conflict("A person or agent in this project already uses this handle.")
+    project_handle_available(db, project, data.handle)
     agent = persist(db, Agent(**data.model_dump(), tenant_id=project.tenant_id, owner_id=user.id))
     emit(
         db,

@@ -23,6 +23,7 @@ from markov.models import (
 )
 from markov.policy import (
     project_access,
+    project_handle_available,
     visible_projects,
     visible_workspaces,
     workspace_access,
@@ -162,12 +163,7 @@ def accept_invitation(data: InviteAccept, user: Human, db: DB) -> dict:
         # A removed member cannot replay an old invitation to restore access.
         project_access(db, user.id, project.id)
         return {"project": record(project)}
-    if db.scalar(
-        select(Agent.id).where(Agent.project_id == project.id, Agent.handle == user.handle)
-    ):
-        raise conflict(
-            "A project agent already uses your handle. Ask its owner to change the agent handle before joining."
-        )
+    project_handle_available(db, project, user.handle, joining_user_id=user.id)
     member = db.scalar(
         select(Membership).where(
             Membership.tenant_id == project.tenant_id, Membership.user_id == user.id
