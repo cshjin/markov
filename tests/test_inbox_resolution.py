@@ -123,6 +123,60 @@ def test_resolution_does_not_load_or_resolve_unrelated_notices(client, team, dat
 
 
 @pytest.mark.parametrize("outcome", ["failed", "cancelled"])
+@pytest.mark.parametrize("read_all", [False, True], ids=["read-item", "read-all"])
+def test_terminal_attempt_notifies_requester_without_blocking_inbox(
+    client, team, database, outcome, read_all
+):
+    task = create_request(client, team).json()["task"]
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    payload = {"epoch": work["attempt"]["epoch"]}
+    if outcome == "cancelled":
+        cancelled = client.post(f"/v1/tasks/{task['id']}/cancel", headers=team["bob"]["headers"])
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancellation_requested"
+        endpoint = "cancelled"
+    else:
+        payload["error"] = "Disk full"
+        endpoint = "failure"
+    completed = client.post(
+        f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}/{endpoint}",
+        headers=runner["headers"],
+        json=payload,
+    )
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["status"] == outcome
+    items = client.get("/v1/inbox", headers=team["bob"]["headers"]).json()
+    notices = [item for item in items if item["refs"].get("task_id") == task["id"]]
+    assert len(notices) == 1
+    notice = notices[0]
+    assert notice["kind"] == "update"
+    assert notice["read_at"] is None
+    assert notice["workspace_id"] == team["workspace"]["id"]
+    assert notice["refs"]["attempt_id"] == work["attempt"]["id"]
+    assert notice["title"] == (
+        f"Cancelled: {task['title']}"
+        if outcome == "cancelled"
+        else f"Execution failed: {task['title']}"
+    )
+    with database.session() as db:
+        assert db.get(Event, notice["event_id"]).kind == f"task.{outcome}"
+        pending = db.scalar(
+            select(InboxItem.id).where(
+                InboxItem.refs["task_id"].as_string() == task["id"],
+                InboxItem.kind.in_(["approval", "agent_task", "blocked"]),
+                InboxItem.resolved_at.is_(None),
+            )
+        )
+        assert pending is None
+    read_route = "/v1/inbox/read-all" if read_all else f"/v1/inbox/{notice['id']}/read"
+    client.post(read_route, headers=team["bob"]["headers"]).raise_for_status()
+    items = client.get("/v1/inbox", headers=team["bob"]["headers"]).json()
+    stored = next(item for item in items if item["id"] == notice["id"])
+    assert stored["kind"] == "update" and stored["read_at"] is not None
+
+
+@pytest.mark.parametrize("outcome", ["failed", "cancelled"])
 def test_reconciliation_resolves_blocked_notices_for_all_recipients(
     client, team, database, outcome
 ):
