@@ -10,6 +10,7 @@ from markov.config import Settings
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
+from markov.fleets import effective_policy, pool_inputs, pool_ref, requires_approval
 from markov.models import (
     Agent,
     Approval,
@@ -18,6 +19,7 @@ from markov.models import (
     Checkpoint,
     Decision,
     Evidence,
+    Fleet,
     InboxItem,
     Message,
     Runner,
@@ -30,6 +32,9 @@ from markov.policy import (
     active_runner,
     agent_access,
     can_see_workspace,
+    fleet_member_access,
+    fleet_workspace_access,
+    lock_claim_identity,
     lock_runner_identity,
     workspace_access,
 )
@@ -49,38 +54,23 @@ def scope_fields(workspace: Workspace) -> dict[str, str]:
     }
 
 
-def fleet_pool_artifacts(db: Session, fleet_id: str, workspace_id: str, checkpoint_id: str) -> list[ArtifactVersion]:
-    """Pool: succeeded tasks' artifacts for (fleet, workspace, checkpoint), checkpoint-scoped."""
-    tasks = list(
-        db.scalars(
-            select(Task).where(
-                Task.fleet_id == fleet_id,
-                Task.workspace_id == workspace_id,
-                Task.checkpoint_id == checkpoint_id,
-                Task.status == "succeeded",
-            )
-        )
-    )
-    artifacts: list[ArtifactVersion] = []
-    for t in tasks:
-        artifacts.extend(
-            db.scalars(select(ArtifactVersion).where(ArtifactVersion.task_id == t.id).order_by(ArtifactVersion.path))
-        )
-    # Sort by task creation time then path for deterministic order
-    tasks_by_id = {t.id: t for t in tasks}
-    artifacts.sort(key=lambda a: (tasks_by_id[a.task_id].created_at if a.task_id in tasks_by_id else 0, a.path))
-    return artifacts
-
-
 def make_task(
     db: Session,
     workspace: Workspace,
     request: WorkRequest,
     data: RequestCreate,
     settings: Settings,
-    fleet_id: str | None = None,
-    delegation_depth: int = 0,
+    *,
+    fleet: Fleet | None = None,
+    parent: Task | None = None,
 ) -> Task:
+    if workspace.status == "archived":
+        raise conflict("Reopen this exploration before requesting new work.")
+    fleet_policy = None
+    if fleet:
+        fleet_workspace_access(db, request.requester_id, fleet, workspace.id)
+        fleet_member_access(db, fleet, data.target_id)
+        fleet_policy = effective_policy(fleet, settings)
     agent = agent_access(db, request.requester_id, data.target_id)
     if agent.project_id != workspace.project_id:
         raise not_found()
@@ -167,20 +157,15 @@ def make_task(
         files.extend(
             db.scalars(select(ArtifactVersion).where(ArtifactVersion.task_id == previous_task.id))
         )
-    # Fleet context pool: auto-include succeeded artifacts from same (fleet, workspace, checkpoint)
-    fleet_pool_refs: list[dict[str, str]] = []
-    if fleet_id:
-        pool = fleet_pool_artifacts(db, fleet_id, workspace.id, checkpoint.id)
-        # respect pool limits
-        max_items = settings.fleet_pool_max_items
-        max_chars = settings.fleet_pool_max_chars
-        total_chars = 0
-        for av in pool[:max_items]:
-            if total_chars + len(av.content) > max_chars:
-                break
-            files.append(av)
-            fleet_pool_refs.append({"artifact_id": av.id, "path": av.path, "sha256": av.sha256, "task_id": av.task_id or ""})
-            total_chars += len(av.content)
+    files = list({artifact.id: artifact for artifact in files}.values())
+    fleet_pool_refs: list[dict[str, Any]] = []
+    fleet_pool_omitted: list[dict[str, Any]] = []
+    if fleet:
+        pool, fleet_pool_omitted = pool_inputs(
+            db, fleet, workspace, checkpoint.id, settings, exclude_ids={a.id for a in files}
+        )
+        files.extend(pool)
+        fleet_pool_refs = [pool_ref(a) for a in pool]
     decisions = list(
         db.scalars(
             select(Decision)
@@ -221,8 +206,11 @@ def make_task(
             "sha256": checkpoint.manifest_sha256,
         },
         "goal": data.body,
-        "fleet_id": fleet_id,
-        "delegation_depth": delegation_depth,
+        "fleet_id": fleet.id if fleet else None,
+        "fleet_policy": fleet_policy.model_dump() if fleet_policy else None,
+        "parent_task_id": parent.id if parent else None,
+        "parent_attempt_id": parent.current_attempt_id if parent else None,
+        "delegation_depth": parent.manifest.get("delegation_depth", 0) + 1 if parent else 0,
         "source_task_id": data.source_task_id,
         "agent": {
             "id": agent.id,
@@ -276,6 +264,7 @@ def make_task(
             "publish_result_to_same_audience",
         ],
         "fleet_pool_refs": fleet_pool_refs,
+        "fleet_pool_omitted": fleet_pool_omitted,
         "output_contract": ["summary", "citations", "unknowns"],
         "limits": {
             "max_runtime_seconds": min(max_runtime, 1800),
@@ -285,6 +274,8 @@ def make_task(
         },
     }
     needs_approval = operation["kind"] == "recipe" or agent.policy == "manual"
+    if fleet_policy:
+        needs_approval = needs_approval or requires_approval(fleet_policy, operation["kind"])
     task = persist(
         db,
         Task(
@@ -292,7 +283,7 @@ def make_task(
             **scope_fields(workspace),
             request_id=request.id,
             checkpoint_id=checkpoint.id,
-            fleet_id=fleet_id,
+            fleet_id=fleet.id if fleet else None,
             requester_id=request.requester_id,
             agent_id=agent.id,
             peer_agent_id=peer.id if peer else None,
@@ -425,14 +416,40 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
             409, "INPUT_INTEGRITY_ERROR", "The frozen task manifest failed its integrity check."
         )
     remaining = task.manifest["limits"]["context_max_chars"]
-    sources, omitted = [], []
+    sources = []
+    omitted = list(task.manifest.get("fleet_pool_omitted", []))
+    pool_refs = {ref["artifact_id"]: ref for ref in task.manifest.get("fleet_pool_refs", [])}
     for ref in task.manifest["inputs"]:
         artifact = db.get(ArtifactVersion, ref["artifact_id"])
+        pool_source = False
+        if artifact and artifact.id in pool_refs:
+            pool = pool_refs[artifact.id]
+            source_task = db.get(Task, artifact.task_id) if artifact.task_id else None
+            pool_source = bool(
+                source_task
+                and task.fleet_id
+                and task.manifest.get("fleet_id") == task.fleet_id == source_task.fleet_id
+                and source_task.workspace_id == task.workspace_id
+                and source_task.project_id == task.project_id
+                and source_task.tenant_id == task.tenant_id
+                and source_task.checkpoint_id == task.checkpoint_id
+                and source_task.status == "succeeded"
+                and pool["task_id"] == artifact.task_id == ref.get("source_task_id")
+                and pool["sha256"] == ref["sha256"] == artifact.sha256
+                and pool["path"] == ref["path"] == artifact.path
+            )
+            if not pool_source:
+                raise Problem(
+                    409, "INPUT_INTEGRITY_ERROR", "A frozen fleet pool reference is invalid."
+                )
         if (
             not artifact
             or artifact.workspace_id != task.workspace_id
+            or artifact.project_id != task.project_id
+            or artifact.tenant_id != task.tenant_id
             or (
                 artifact.checkpoint_id != task.checkpoint_id
+                and not pool_source
                 and not (
                     ref.get("source_task_id")
                     and artifact.task_id
@@ -471,6 +488,8 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
 def claim_task(
     db: Session, runner: Runner, settings: Settings
 ) -> tuple[Task, Attempt, dict[str, Any]] | None:
+    # Fleet -> agent -> runner -> task, matching delegation/member mutation order.
+    fleet = lock_claim_identity(db, runner.owner_id, runner.agent_id)
     lock_runner_identity(db, runner)
     agent = db.scalar(select(Agent).where(Agent.id == runner.agent_id).with_for_update())
     assert agent is not None
@@ -494,6 +513,13 @@ def claim_task(
         .limit(50)
     )
     for task in candidates:
+        if task.fleet_id:
+            if not fleet or fleet.id != task.fleet_id or fleet.status != "active":
+                continue
+            try:
+                fleet_member_access(db, fleet, task.agent_id)
+            except Problem:
+                continue
         if not can_see_workspace(db, runner.owner_id, task.workspace_id) or not can_see_workspace(
             db, task.requester_id, task.workspace_id
         ):
@@ -526,7 +552,12 @@ def claim_task(
         ):
             continue
         approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
-        if agent.policy == "manual" and not approval:
+        needs_approval = agent.policy == "manual" or task.operation == "recipe"
+        if task.fleet_id and fleet:
+            needs_approval = needs_approval or requires_approval(
+                effective_policy(fleet, settings), task.operation
+            )
+        if needs_approval and not approval:
             create_approval(db, workspace, task, agent.owner_id)
             continue
         if approval and (

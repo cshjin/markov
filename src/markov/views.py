@@ -5,6 +5,7 @@ from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from markov.config import Settings
+from markov.fleets import effective_policy
 from markov.models import (
     Agent,
     Approval,
@@ -80,13 +81,24 @@ def agent_view(db: Session, agent: Agent, user_id: str, settings: Settings) -> d
 
 
 def fleet_view(db: Session, fleet: Fleet, user_id: str, settings: Settings) -> dict[str, Any]:
-    members = list(db.scalars(select(FleetMember).where(FleetMember.fleet_id == fleet.id).order_by(FleetMember.created_at)))
+    members = list(
+        db.scalars(
+            select(FleetMember)
+            .where(FleetMember.fleet_id == fleet.id)
+            .order_by(FleetMember.created_at)
+        )
+    )
     member_agents = []
     for m in members:
         agent = db.get(Agent, m.agent_id)
         if agent:
             member_agents.append(agent_view(db, agent, user_id, settings))
-    return {**record(fleet), "members": member_agents, "member_count": len(members)}
+    return {
+        **record(fleet),
+        "effective_policy": effective_policy(fleet, settings).model_dump(),
+        "members": member_agents,
+        "member_count": len(members),
+    }
 
 
 def task_view(db: Session, task: Task, *, detail: bool = False) -> dict[str, Any]:

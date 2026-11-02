@@ -49,8 +49,8 @@ class Settings(BaseSettings):
     fleet_pool_max_items: int = Field(default=20, ge=1, le=100)
     fleet_pool_max_chars: int = Field(default=40000, ge=2000, le=200000)
     fleet_default_auto_accept_analysis: bool = True
-    fleet_default_auto_accept_experiment: bool = False
-    fleet_max_delegation_depth: int = Field(default=1, ge=1, le=3)
+    fleet_default_auto_accept_experiment: Literal[False] = False
+    fleet_max_delegation_depth: int = Field(default=1, ge=0, le=1)
 
 
 @lru_cache

@@ -203,7 +203,14 @@ def create_app(
     app.add_middleware(BodyLimitMiddleware, max_bytes=config.max_checkpoint_bytes * 3)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[host for host in hosts if host])
     app.add_middleware(GZipMiddleware, minimum_size=1000)
-    for router in [auth.router, projects.router, workspaces.router, agents.router, fleets.router, work.router]:
+    for router in [
+        auth.router,
+        projects.router,
+        workspaces.router,
+        agents.router,
+        fleets.router,
+        work.router,
+    ]:
         app.include_router(router)
 
     @app.get("/healthz", tags=["operations"])

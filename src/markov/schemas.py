@@ -99,18 +99,39 @@ class AgentUpdate(Input):
     paused: bool | None = None
 
 
+class FleetPoolPolicy(Input):
+    mode: Literal["checkpoint_scoped"] = "checkpoint_scoped"
+    include_kinds: list[Literal["document", "code", "log", "data"]] = Field(
+        default=["document"], max_length=4
+    )
+    max_pool_items: int = Field(default=20, ge=1, le=100)
+    max_pool_chars: int = Field(default=40000, ge=1, le=200000)
+
+
+class FleetPolicy(Input):
+    auto_accept_analysis: bool = True
+    # Recipe execution always requires exact owner approval in this release.
+    auto_accept_experiment: Literal[False] = False
+    require_approval_for: list[Literal["analysis", "experiment"]] = Field(
+        default=["experiment"], max_length=2
+    )
+    max_delegation_depth: int = Field(default=1, ge=0, le=1)
+    max_fleet_tasks_per_checkpoint: int = Field(default=20, ge=1, le=200)
+    context_pool: FleetPoolPolicy = Field(default_factory=FleetPoolPolicy)
+
+
 class FleetCreate(Input):
     project_id: str
     handle: Handle
     name: Name
     description: str = Field(default="", max_length=2000)
-    delegation_policy: dict[str, Any] = Field(default_factory=dict)
+    delegation_policy: FleetPolicy = Field(default_factory=FleetPolicy)
 
 
 class FleetUpdate(Input):
     name: Name | None = None
     description: str | None = Field(default=None, max_length=2000)
-    delegation_policy: dict[str, Any] | None = None
+    delegation_policy: FleetPolicy | None = None
     status: Literal["active", "paused"] | None = None
 
 
@@ -133,13 +154,8 @@ class FleetDelegationCreate(Input):
     items: list[FleetDelegationItem] = Field(min_length=1, max_length=20)
 
 
-class AgentDelegationCreate(Input):
-    target_agent_id: str
-    kind: Literal["analysis", "experiment"] = "analysis"
-    title: Title
-    body: Body
-    runner_id: str | None = None
-    recipe_id: str | None = None
+class AgentDelegationCreate(FleetDelegationItem):
+    epoch: int = Field(ge=1)
 
 
 class SnapshotFile(Input):

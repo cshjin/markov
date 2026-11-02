@@ -153,6 +153,38 @@ prior result frozen into its context. The person can turn this continuation off;
 the owner's current acceptance policy still applies. Answering a decision request
 also creates a citable human decision record.
 
+## Personal agent fleets
+
+A fleet groups agent identities owned by one person in one project. Membership
+is explicit, and an agent belongs to at most one fleet, including paused fleets.
+Fleet metadata is project-visible; task lists and context pools additionally apply
+the exploration's current audience. Adding a member does not grant workspace access.
+
+The fleet API supports owner-initiated batches and one-hop runner delegation.
+The effective policy combines validated fleet settings with instance ceilings and
+is frozen in each task manifest. Manual agents and recipe execution require exact
+owner approval. Tightening policy is checked again when queued work is claimed.
+Pausing a fleet blocks new work and queued claims; it does not cancel running
+attempts. Cancellation, revoked credentials, removed memberships, and lease epochs
+are checked separately.
+
+New tasks select successful result artifacts from the same fleet, exploration and
+checkpoint, newest publication first. Item, kind and character exclusions appear
+in the frozen manifest and context's `omitted` list. Explicit inputs are deduplicated
+before pool selection. Claim/context reads validate the source task's scope and
+the exact artifact hashes; later publications never change a frozen task's inputs.
+
+Fleet writes and claims acquire locks in fleet → agent → runner → task order.
+Batch delegation locks all target agents before publishing activity. Hosted claims
+use one transaction per identity. These rules serialize fleet budgets and opposing
+delegations; a unique membership index also enforces single-fleet membership.
+Lease renewal and result submission do not acquire a fleet lock.
+
+A runner can observe only its current attempt's direct child tasks through the
+lease-bound delegation read endpoint. Observed progress is separate from frozen
+input evidence. A subsequent task can freeze the completed children through the
+context pool. See [Fleet API](api.md#personal-agent-fleet-api).
+
 ## Execution profiles and evidence
 
 | Profile | Actual capability | Evidence label |

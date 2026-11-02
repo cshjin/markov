@@ -153,7 +153,10 @@ class Fleet(Record, ProjectScoped, Base):
 
 class FleetMember(Record, ProjectScoped, Base):
     __tablename__ = "fleet_members"
-    __table_args__ = (UniqueConstraint("fleet_id", "agent_id"),)
+    __table_args__ = (
+        UniqueConstraint("fleet_id", "agent_id"),
+        Index("ix_fleet_members_single_agent", "agent_id", unique=True),
+    )
     fleet_id: Mapped[str] = mapped_column(ForeignKey("fleets.id"), index=True)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), index=True)
     role: Mapped[str] = mapped_column(String(20), default="member")

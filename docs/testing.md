@@ -26,6 +26,15 @@ cancellation and reconciliation, CLI/runner execution, and actual MCP stdio
 transport. The optional PostgreSQL contract uses a dedicated test database; see
 the [contributing guide](contributing.md#changes-to-persistence-or-contracts).
 
+Fleet regression coverage is in `tests/test_fleet.py` and
+`tests/test_fleet_migration.py`. It exercises restricted-audience aggregation,
+actual pool-consuming claims, source integrity, omissions, effective policies,
+pause/cancellation/archive boundaries, batch idempotency, and lease-scoped child
+observation. Concurrent membership, budget, and opposing-delegation tests run
+against both SQLite and the PostgreSQL contract database. The migration test loads
+API-created history into a separate revision-0001 SQLite database and checks upgrade,
+downgrade, preserved contents, and foreign keys with enforcement enabled.
+
 ## Browser tests
 
 From `web/`:

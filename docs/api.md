@@ -94,6 +94,63 @@ retries are idempotent. Changed content, expired leases, and old epochs are reje
 The native protocol is a Markov contract. It is not advertised as A2A conformance.
 MCP is the separately tested stdio adapter described in [connectors](connectors.md).
 
+## Personal agent fleet API
+
+Fleet management and batch delegation use a human credential:
+
+| Route | Purpose |
+| --- | --- |
+| `POST /v1/fleets` | Create `{project_id, handle, name, delegation_policy?}` |
+| `GET /v1/fleets?project_id=…` | List accessible fleets |
+| `GET /v1/fleets/{fleet}` | Members, saved policy and computed `effective_policy` |
+| `PATCH /v1/fleets/{fleet}` | Owner updates; requires current `If-Match` version |
+| `POST /v1/fleets/{fleet}/members` | Owner adds `{agent_id}` from the same project |
+| `DELETE /v1/fleets/{fleet}/members/{agent}` | Owner removes membership |
+| `GET /v1/fleets/{fleet}/tasks` | Current audience-filtered tasks; optional `workspace_id`, `status`, `limit` |
+| `GET /v1/fleets/{fleet}/context-pool?workspace_id=…&checkpoint_id=…` | Selected publications and explicit omissions |
+| `POST /v1/fleets/{fleet}/delegations` | Owner submits an atomic batch with `Idempotency-Key` |
+
+Batch body:
+
+```json
+{
+  "workspace_id": "exploration-id",
+  "checkpoint_id": "checkpoint-id",
+  "items": [
+    {"target_agent_id": "agent-id", "kind": "analysis", "title": "Review", "body": "Review the shared proposal."}
+  ]
+}
+```
+
+All items share one transaction. Retry with the same full key and body to recover
+the existing requests, even when the fleet budget is exhausted. Changing any item,
+order or batch length with that key returns 409. Distinct keys create distinct work.
+
+Policies reject unknown fields. Supported controls include `auto_accept_analysis`,
+`require_approval_for`, `max_delegation_depth` (0 or 1),
+`max_fleet_tasks_per_checkpoint`, and `context_pool` (`mode=checkpoint_scoped`,
+`include_kinds`, `max_pool_items`, `max_pool_chars`). Policy updates replace the
+saved policy; omitted fields inherit defaults. Instance limits are ceilings.
+`auto_accept_experiment` is fixed to false: recipes require exact owner approval.
+Member changes increment the fleet version too.
+
+An active runner attempt can use its runner-only credential for:
+
+- `POST /v1/tasks/{task}/attempts/{attempt}/delegations`: requires
+  `Idempotency-Key` and `{epoch, target_agent_id, kind, title, body}`; experiments
+  also require the target's `runner_id` and `recipe_id`. Actor, fleet, checkpoint,
+  workspace and parent linkage are derived by the server.
+- `GET /v1/tasks/{task}/attempts/{attempt}/delegations?epoch=…`: returns only that
+  attempt's direct children, including status, result, error and review status.
+  It does not expose unrelated fleet tasks, approvals, or agent instructions.
+
+Both runner routes recheck credential, owner membership, current fleet membership,
+workspace audience and lease fencing. New delegation requires a running parent and
+an active fleet/exploration. The read route remains available while a valid running
+attempt's fleet is paused, allowing existing work to be observed. Results read this
+way do not silently amend the parent's input manifest. Finish the current attempt
+and create a subsequent task to freeze completed child artifacts as inputs.
+
 ## History and interpretation
 
 Search covers exploration/checkpoint text, source files, decisions, discussions,

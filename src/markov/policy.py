@@ -3,8 +3,18 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from markov.errors import Problem, not_found
-from markov.models import Agent, Fleet, Membership, Project, ProjectMember, Runner, User, Workspace
+from markov.errors import Problem, conflict, not_found
+from markov.models import (
+    Agent,
+    Fleet,
+    FleetMember,
+    Membership,
+    Project,
+    ProjectMember,
+    Runner,
+    User,
+    Workspace,
+)
 
 
 def project_access(db: Session, user_id: str, project_id: str, *, admin: bool = False) -> Project:
@@ -128,13 +138,76 @@ def active_runner(db: Session, user_id: str, runner_id: str) -> Runner:
     return runner
 
 
-def fleet_access(db: Session, user_id: str, fleet_id: str, *, owner: bool = False) -> Fleet:
-    fleet = db.get(Fleet, fleet_id)
+def fleet_access(
+    db: Session, user_id: str, fleet_id: str, *, owner: bool = False, lock: bool = False
+) -> Fleet:
+    query = select(Fleet).where(Fleet.id == fleet_id).execution_options(populate_existing=True)
+    fleet = db.scalar(query.with_for_update() if lock else query)
     if not fleet:
         raise not_found()
     project_access(db, user_id, fleet.project_id)
+    project_access(db, fleet.owner_id, fleet.project_id)
     if owner and fleet.owner_id != user_id:
         raise Problem(403, "FORBIDDEN", "Only this fleet's owner can manage it.")
+    return fleet
+
+
+def fleet_member_access(db: Session, fleet: Fleet, agent_id: str) -> Agent:
+    agent = agent_access(db, fleet.owner_id, agent_id, owner=True)
+    if (agent.project_id, agent.tenant_id) != (fleet.project_id, fleet.tenant_id):
+        raise not_found()
+    if not db.scalar(
+        select(FleetMember.id).where(
+            FleetMember.fleet_id == fleet.id,
+            FleetMember.agent_id == agent.id,
+            FleetMember.project_id == fleet.project_id,
+            FleetMember.tenant_id == fleet.tenant_id,
+        )
+    ):
+        raise Problem(422, "NOT_FLEET_MEMBER", "The agent must be a current fleet member.")
+    return agent
+
+
+def fleet_workspace_access(db: Session, user_id: str, fleet: Fleet, workspace_id: str) -> Workspace:
+    workspace = workspace_access(db, user_id, workspace_id)
+    if (workspace.project_id, workspace.tenant_id) != (fleet.project_id, fleet.tenant_id):
+        raise not_found()
+    return workspace
+
+
+def project_handle_available(
+    db: Session, project: Project, handle: str, *, joining_user_id: str | None = None
+) -> None:
+    """Serialize the shared person/agent/fleet namespace on the project row."""
+    db.refresh(project, with_for_update=True)
+    person = (
+        select(User.id)
+        .join(ProjectMember, ProjectMember.user_id == User.id)
+        .where(
+            ProjectMember.project_id == project.id,
+            User.handle == handle,
+        )
+    )
+    if joining_user_id:
+        person = person.where(User.id != joining_user_id)
+    if (
+        db.scalar(person)
+        or db.scalar(select(Agent.id).where(Agent.project_id == project.id, Agent.handle == handle))
+        or db.scalar(select(Fleet.id).where(Fleet.project_id == project.id, Fleet.handle == handle))
+    ):
+        raise conflict("A person, agent, or fleet in this project already uses this handle.")
+
+
+def lock_claim_identity(db: Session, owner_id: str, agent_id: str) -> Fleet | None:
+    """Claims and hosted runner creation take fleet before identity locks."""
+    fleet_id = db.scalar(select(FleetMember.fleet_id).where(FleetMember.agent_id == agent_id))
+    fleet = fleet_access(db, owner_id, fleet_id, owner=True, lock=True) if fleet_id else None
+    db.scalar(
+        select(Agent)
+        .where(Agent.id == agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     return fleet
 
 
