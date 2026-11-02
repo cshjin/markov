@@ -50,6 +50,7 @@ import { DecisionModal, NewCheckpointModal, NewRequestModal } from '../forms'
 import { Discussion, MessageCard } from '../Discussion'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { EventList } from './Dashboard'
+import { DiffViewer } from '../DiffViewer'
 import type { Artifact, Checkpoint, Message, Task, WorkspaceState } from '../types'
 
 const tabs = [
@@ -1166,12 +1167,14 @@ function ArtifactDialog({
               <div className="segmented">
                 <button
                   className={view === 'preview' ? 'active' : ''}
+                  aria-pressed={view === 'preview'}
                   onClick={() => setView('preview')}
                 >
                   Preview
                 </button>
                 <button
                   className={view === 'source' ? 'active' : ''}
+                  aria-pressed={view === 'source'}
                   onClick={() => setView('source')}
                 >
                   Source
@@ -1179,19 +1182,30 @@ function ArtifactDialog({
                 {previous && (
                   <button
                     className={view === 'compare' ? 'active' : ''}
+                    aria-pressed={view === 'compare'}
                     onClick={() => setView('compare')}
                   >
                     Compare to c{previous.sequence}
                   </button>
                 )}
               </div>
-              <a
-                className="button button-secondary button-small"
-                href={`/v1/artifacts/${artifactId}/download`}
-              >
-                <Download size={14} />
-                Download
-              </a>
+              <div className="artifact-downloads">
+                {view === 'compare' && earlier && (
+                  <a
+                    className="button button-secondary button-small"
+                    href={`/v1/artifacts/${earlier.id}/download`}
+                  >
+                    Download c{previous?.sequence}
+                  </a>
+                )}
+                <a
+                  className="button button-secondary button-small"
+                  href={`/v1/artifacts/${artifactId}/download`}
+                >
+                  <Download size={14} />
+                  Download{view === 'compare' && cp ? ` c${cp.sequence}` : ''}
+                </a>
+              </div>
             </div>
             {view === 'compare' ? (
               old.isFetching ? (
@@ -1199,20 +1213,14 @@ function ArtifactDialog({
               ) : old.error ? (
                 <ErrorState error={old.error} />
               ) : (
-                <div className="source-compare">
-                  <div>
-                    <h4>c{previous?.sequence} · earlier</h4>
-                    <pre>
-                      {earlier
-                        ? old.data?.content
-                        : 'This path was not included in the earlier checkpoint.'}
-                    </pre>
-                  </div>
-                  <div>
-                    <h4>c{cp?.sequence} · selected</h4>
-                    <pre>{artifact.data.content}</pre>
-                  </div>
-                </div>
+                <DiffViewer
+                  key={`${artifactId}:${earlier?.id ?? 'absent'}`}
+                  oldText={earlier ? old.data?.content : ''}
+                  newText={artifact.data.content ?? ''}
+                  oldTitle={`c${previous?.sequence} · earlier`}
+                  newTitle={`c${cp?.sequence} · selected`}
+                  oldPresent={!!earlier}
+                />
               )
             ) : view === 'source' ||
               artifact.data.kind === 'code' ||
