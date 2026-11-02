@@ -1090,12 +1090,14 @@ function ArtifactDialog({
               <div className="segmented">
                 <button
                   className={view === 'preview' ? 'active' : ''}
+                  aria-pressed={view === 'preview'}
                   onClick={() => setView('preview')}
                 >
                   Preview
                 </button>
                 <button
                   className={view === 'source' ? 'active' : ''}
+                  aria-pressed={view === 'source'}
                   onClick={() => setView('source')}
                 >
                   Source
@@ -1103,19 +1105,30 @@ function ArtifactDialog({
                 {previous && (
                   <button
                     className={view === 'compare' ? 'active' : ''}
+                    aria-pressed={view === 'compare'}
                     onClick={() => setView('compare')}
                   >
                     Compare to c{previous.sequence}
                   </button>
                 )}
               </div>
-              <a
-                className="button button-secondary button-small"
-                href={`/v1/artifacts/${artifactId}/download`}
-              >
-                <Download size={14} />
-                Download
-              </a>
+              <div className="artifact-downloads">
+                {view === 'compare' && earlier && (
+                  <a
+                    className="button button-secondary button-small"
+                    href={`/v1/artifacts/${earlier.id}/download`}
+                  >
+                    Download c{previous?.sequence}
+                  </a>
+                )}
+                <a
+                  className="button button-secondary button-small"
+                  href={`/v1/artifacts/${artifactId}/download`}
+                >
+                  <Download size={14} />
+                  Download{view === 'compare' && cp ? ` c${cp.sequence}` : ''}
+                </a>
+              </div>
             </div>
             {view === 'compare' ? (
               old.isFetching ? (
@@ -1124,10 +1137,12 @@ function ArtifactDialog({
                 <ErrorState error={old.error} />
               ) : (
                 <DiffViewer
+                  key={`${artifactId}:${earlier?.id ?? 'absent'}`}
                   oldText={earlier ? old.data?.content : ''}
                   newText={artifact.data.content ?? ''}
                   oldTitle={`c${previous?.sequence} · earlier`}
                   newTitle={`c${cp?.sequence} · selected`}
+                  oldPresent={!!earlier}
                 />
               )
             ) : view === 'source' ||

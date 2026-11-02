@@ -95,6 +95,14 @@ Two read/hash passes detect observed changes during capture; this is not an atom
 filesystem snapshot. Pause writers for stronger capture consistency. Binary files,
 LFS pointers, symlinks/junctions, and unsafe paths are rejected in this release.
 
+The source comparison UI offers Unified/Split line diffs with aligned insertion
+gaps, line numbers, and expandable unchanged context. It preserves newline and
+file-presence distinctions and renders source text as text. Inline comparison is
+bounded to 1 MiB of combined characters, 20,000 lines per side, 1,000 edits, and a
+75 ms algorithm budget. Larger comparisons keep both source downloads available
+instead of allocating an unbounded matrix. Expanded previews are limited to 5,000
+rows; unusually long individual lines are explicitly abbreviated for display.
+
 A task freezes:
 
 - Goal and expected output.
