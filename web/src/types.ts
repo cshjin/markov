@@ -149,6 +149,7 @@ export interface Provenance {
   client?: string
 }
 export interface Message extends RecordBase {
+  workspace_id: string
   actor_kind: string
   actor_id: string
   on_behalf_of: string
@@ -324,4 +325,14 @@ export interface RequestInput {
   peer_agent_id?: string
   runner_id?: string
   recipe_id?: string
+}
+
+export interface SearchResult {
+  id: string
+  workspace_id: string
+  kind: 'exploration' | 'checkpoint' | 'artifact' | 'decision' | 'task' | 'message'
+  title: string
+  excerpt: string
+  checkpoint_id: string | null
+  checkpoint_sequence: number | null
 }
