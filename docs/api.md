@@ -44,6 +44,7 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/workspaces/{id}/checkpoint-drafts` | Author-only preview |
 | `POST /v1/checkpoint-drafts/{id}/publish` | Publish exact manifest hash |
 | `GET /v1/artifacts/{id}` | Authorized immutable contents and hash |
+| `GET /v1/checkpoints/{id}/download.zip` | Stream a version-bound archive of metadata and selected files |
 | `POST /v1/workspaces/{id}/messages` | Message; mentions only notify |
 | `POST /v1/workspaces/{id}/requests` | Human request or agent work |
 | `POST /v1/requests/{id}/resolve` | Addressed person's response |
@@ -53,6 +54,27 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/tasks/{id}/cancel` | Immediate cancellation or request a stop |
 | `POST /v1/tasks/{id}/reconcile` | Owner records an uncertain outcome |
 | `GET /v1/workspaces/{id}/export` | Complete observable history and contents |
+
+## Checkpoint archives
+
+The ZIP endpoint applies the same current workspace authorization as artifact
+reads. It checks the manifest and file hashes, canonical safe paths, regular-file
+modes, and file/directory collisions before streaming the bounded snapshot.
+The database transaction is released before network streaming begins.
+
+```text
+checkpoint.json       Checkpoint identity, version, publication time, and manifest hash
+manifest.json         Exact canonical JSON bytes whose SHA-256 is manifest_sha256
+files/<relative path> Selected UTF-8 file contents, including original executable modes
+```
+
+The separate `files/` prefix prevents author files named `manifest.json` or
+`checkpoint.json` from colliding with export metadata. A document-only or
+deletion-only checkpoint still exports its metadata. The manifest retains
+`deleted_paths`, code baseline, and selected-snapshot coverage; extraction does
+not execute deletions or claim to recreate dependencies that were not shared.
+Archive member timestamps are fixed for repeatable exports; the actual publication
+time is in `checkpoint.json`.
 
 ## Runner exchange
 

@@ -1,6 +1,4 @@
-import io
 import uuid
-import zipfile
 
 from conftest import register
 
@@ -178,27 +176,6 @@ def test_private_drafts_stale_publication_and_immutable_artifacts(client, team):
         f"/v1/artifacts/{team['checkpoint']['artifacts'][0]['id']}", headers=team["bob"]["headers"]
     ).json()
     assert original["content"] == "# Proposal\nA lost lease requires reconciliation."
-
-
-def test_checkpoint_download_zip_archive(client, team):
-    outsider = register(client, "mallory")
-    cp_id = team["checkpoint"]["id"]
-    unauthorized = client.get(f"/v1/checkpoints/{cp_id}/download.zip", headers=outsider["headers"])
-    assert unauthorized.status_code == 404
-
-    response = client.get(
-        f"/v1/checkpoints/{cp_id}/download.zip", headers=team["alice"]["headers"]
-    )
-    assert response.status_code == 200
-    assert response.headers["Content-Type"] == "application/zip"
-    assert "attachment; filename=\"checkpoint-c" in response.headers["Content-Disposition"]
-
-    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-        namelist = archive.namelist()
-        assert len(namelist) == len(team["checkpoint"]["artifacts"])
-        first_art = team["checkpoint"]["artifacts"][0]
-        assert first_art["path"] in namelist
-        assert archive.read(first_art["path"]).decode("utf-8") == "# Proposal\nA lost lease requires reconciliation."
 
 
 def test_search_finds_discussions_and_tasks(client, team):

@@ -1506,6 +1506,49 @@
         }
       }
     },
+    "/v1/checkpoints/{checkpoint_id}/download.zip": {
+      "get": {
+        "tags": [
+          "shared work"
+        ],
+        "summary": "Checkpoint Download Zip",
+        "operationId": "checkpoint_download_zip_v1_checkpoints__checkpoint_id__download_zip_get",
+        "parameters": [
+          {
+            "name": "checkpoint_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Checkpoint Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/workspaces/{workspace_id}/decisions": {
       "post": {
         "tags": [

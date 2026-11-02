@@ -1,12 +1,13 @@
-import io
 import json
 import time
-import zipfile
 
 from fastapi import APIRouter, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, literal, or_, select
+from starlette.background import BackgroundTask
 
 from markov.api.dependencies import DB, Config, Human, IdempotencyKey
+from markov.archives import archive_chunks, checkpoint_archive
 from markov.collaboration import principals, resolve_request, send_message, submit_request
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
@@ -265,8 +266,14 @@ def artifact_download(artifact_id: str, user: Human, db: DB) -> Response:
     )
 
 
-@router.get("/checkpoints/{checkpoint_id}/download.zip")
-def checkpoint_download_zip(checkpoint_id: str, user: Human, db: DB) -> Response:
+@router.get(
+    "/checkpoints/{checkpoint_id}/download.zip",
+    response_class=StreamingResponse,
+    responses={
+        200: {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}
+    },
+)
+def checkpoint_download_zip(checkpoint_id: str, user: Human, db: DB) -> StreamingResponse:
     checkpoint = db.get(Checkpoint, checkpoint_id)
     if not checkpoint:
         raise not_found()
@@ -278,20 +285,18 @@ def checkpoint_download_zip(checkpoint_id: str, user: Human, db: DB) -> Response
             .order_by(ArtifactVersion.path)
         )
     )
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for a in artifacts:
-            clean_path = a.path.lstrip("/\\")
-            archive.writestr(clean_path, a.content)
-    buffer.seek(0)
+    buffer = checkpoint_archive(checkpoint, artifacts)
     filename = f"checkpoint-c{checkpoint.sequence}-{checkpoint.id[:8]}.zip"
-    return Response(
-        buffer.getvalue(),
+    return StreamingResponse(
+        archive_chunks(buffer),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
             "X-Content-Type-Options": "nosniff",
+            "Content-Length": str(buffer.getbuffer().nbytes),
+            "Content-Encoding": "identity",
         },
+        background=BackgroundTask(buffer.close),
     )
 
 

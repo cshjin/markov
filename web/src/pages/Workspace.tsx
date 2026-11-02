@@ -372,18 +372,15 @@ export function WorkspacePage() {
                       title="The sources behind the state"
                       count={checkpoint.artifacts.length}
                       action={
-                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                          {checkpoint.artifacts.length > 0 && (
-                            <a
-                              className="button button-secondary button-small"
-                              href={`/v1/checkpoints/${checkpoint.id}/download.zip`}
-                              download
-                              title="Download all checkpoint files as zip archive"
-                            >
-                              <Download size={13} />
-                              Download zip
-                            </a>
-                          )}
+                        <div className="source-actions">
+                          <a
+                            className="button button-secondary button-small"
+                            href={`/v1/checkpoints/${checkpoint.id}/download.zip`}
+                            title="Download checkpoint metadata and selected files"
+                          >
+                            <Download size={13} />
+                            Download zip
+                          </a>
                           <TextLink onClick={() => selectParam('tab', 'checkpoints')}>
                             All source details
                           </TextLink>
@@ -1093,17 +1090,14 @@ function CheckpointsView({
             title="Selected source files"
             count={selected.artifacts.length}
             action={
-              selected.artifacts.length > 0 ? (
-                <a
-                  className="button button-secondary button-small"
-                  href={`/v1/checkpoints/${selected.id}/download.zip`}
-                  download
-                  title="Download all selected files as a zip archive"
-                >
-                  <Download size={13} />
-                  Download archive (.zip)
-                </a>
-              ) : undefined
+              <a
+                className="button button-secondary button-small"
+                href={`/v1/checkpoints/${selected.id}/download.zip`}
+                title="Download checkpoint metadata and selected files"
+              >
+                <Download size={13} />
+                Download archive (.zip)
+              </a>
             }
           />
           <SourceFiles checkpoint={selected} onArtifact={onArtifact} />
