@@ -811,7 +811,7 @@ def fail_attempt(
         on_behalf_of=runner.owner_id,
         refs={"task_id": task.id, "attempt_id": attempt.id},
         notify=[("human", task.requester_id)],
-        inbox_kind="blocked",
+        inbox_kind="update",
     )
     return task
 
