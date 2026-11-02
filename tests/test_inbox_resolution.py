@@ -1,0 +1,156 @@
+import pytest
+from sqlalchemy import Select, event, insert, select
+from test_collaboration import create_request
+
+from markov.models import Event, InboxItem, Task, new_id
+
+
+def add_notices(database, workspace, recipient_id, specs):
+    """Seed independent historical notifications without creating artificial tasks."""
+    events, items = [], []
+    scope = {
+        "tenant_id": workspace["tenant_id"],
+        "project_id": workspace["project_id"],
+        "workspace_id": workspace["id"],
+    }
+    for kind, refs in specs:
+        event_id, item_id = new_id(), new_id()
+        events.append(
+            {
+                **scope,
+                "id": event_id,
+                "actor_kind": "human",
+                "actor_id": recipient_id,
+                "kind": "fixture.notice",
+                "summary": "Historical notification",
+                "refs": refs,
+            }
+        )
+        items.append(
+            {
+                **scope,
+                "id": item_id,
+                "recipient_kind": "human",
+                "recipient_id": recipient_id,
+                "event_id": event_id,
+                "kind": kind,
+                "title": "Historical notification",
+                "refs": refs,
+            }
+        )
+    with database.session(write=True) as db:
+        db.execute(insert(Event), events)
+        db.execute(insert(InboxItem), items)
+    return {item["id"] for item in items}
+
+
+@pytest.mark.parametrize("human", [False, True], ids=["task", "human-request"])
+def test_resolution_does_not_load_or_resolve_unrelated_notices(client, team, database, human):
+    if human:
+        requested = create_request(
+            client,
+            team,
+            target_kind="human",
+            target_id=team["alice"]["user"]["id"],
+            kind="clarification",
+        ).json()["request"]
+        reference, key, kind = requested["id"], "request_id", "human_request"
+    else:
+        client.patch(
+            f"/v1/agents/{team['agent']['id']}",
+            headers=team["alice"]["headers"],
+            json={"policy": "manual"},
+        ).raise_for_status()
+        task = create_request(client, team).json()["task"]
+        reference, key, kind = task["id"], "task_id", "agent_task"
+    with database.session() as db:
+        matching = set(
+            db.scalars(select(InboxItem.id).where(InboxItem.refs[key].as_string() == reference))
+        )
+    assert matching
+    untouched = add_notices(
+        database,
+        team["workspace"],
+        team["alice"]["user"]["id"],
+        [(kind, {key: new_id()}) for _ in range(64)] + [("mention", {key: reference})],
+    )
+    other_project = client.post(
+        "/v1/projects",
+        headers=team["bob"]["headers"],
+        json={"tenant_id": team["bob"]["team"]["id"], "name": "Other team"},
+    ).json()
+    other_workspace = client.post(
+        f"/v1/projects/{other_project['id']}/workspaces",
+        headers=team["bob"]["headers"],
+        json={"title": "Unrelated work", "goal": "Keep its notifications independent."},
+    ).json()
+    untouched |= add_notices(
+        database, other_workspace, team["bob"]["user"]["id"], [(kind, {key: reference})]
+    )
+    if human:
+        untouched |= add_notices(
+            database, team["workspace"], team["bob"]["user"]["id"], [(kind, {key: reference})]
+        )
+    loaded = set()
+
+    def record_load(item, context):
+        loaded.add(item.id)
+
+    event.listen(InboxItem, "load", record_load)
+    try:
+        if human:
+            response = client.post(
+                f"/v1/requests/{reference}/resolve",
+                headers=team["alice"]["headers"],
+                json={"response": "Here is the requested clarification."},
+            )
+        else:
+            response = client.post(
+                f"/v1/tasks/{reference}/cancel", headers=team["alice"]["headers"]
+            )
+        assert response.status_code == 200, response.text
+        assert loaded <= matching, "Resolution hydrated unrelated inbox history."
+    finally:
+        event.remove(InboxItem, "load", record_load)
+    with database.session() as db:
+        resolved = dict(db.execute(select(InboxItem.id, InboxItem.resolved_at)).all())
+    assert all(resolved[item_id] is not None for item_id in matching)
+    assert all(resolved[item_id] is None for item_id in untouched)
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["empty-project", "no-visible-workspaces"])
+def test_project_without_visible_workspaces_does_not_query_tasks(client, team, database, hidden):
+    if hidden:
+        workspace = client.get(
+            f"/v1/workspaces/{team['workspace']['id']}", headers=team["alice"]["headers"]
+        ).json()["workspace"]
+        client.patch(
+            f"/v1/workspaces/{workspace['id']}",
+            headers={**team["alice"]["headers"], "If-Match": str(workspace["version"])},
+            json={"visibility": "restricted", "member_ids": []},
+        ).raise_for_status()
+        project_id, headers = team["project"]["id"], team["bob"]["headers"]
+    else:
+        created = client.post(
+            "/v1/projects",
+            headers=team["alice"]["headers"],
+            json={"tenant_id": team["alice"]["team"]["id"], "name": "Empty project"},
+        )
+        created.raise_for_status()
+        project_id, headers = created.json()["id"], team["alice"]["headers"]
+    task_reads = []
+
+    def record_query(connection, cursor, statement, parameters, context, executemany):
+        compiled = context.compiled.statement if context.compiled else None
+        if isinstance(compiled, Select) and Task.__table__ in compiled.get_final_froms():
+            task_reads.append(statement)
+
+    event.listen(database.engine, "before_cursor_execute", record_query)
+    try:
+        response = client.get(f"/v1/projects/{project_id}", headers=headers)
+        assert response.status_code == 200
+        assert response.json()["workspaces"] == []
+        assert response.json()["tasks"] == []
+        assert task_reads == []
+    finally:
+        event.remove(database.engine, "before_cursor_execute", record_query)

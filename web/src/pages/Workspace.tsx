@@ -51,7 +51,7 @@ import { Discussion, MessageCard } from '../Discussion'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { EventList } from './Dashboard'
 import { DiffViewer } from '../DiffViewer'
-import type { Artifact, Checkpoint, Task, WorkspaceState } from '../types'
+import type { Artifact, Checkpoint, Message, Task, WorkspaceState } from '../types'
 
 const tabs = [
   { id: 'overview', label: 'Overview', icon: Compass },
@@ -855,7 +855,61 @@ export function WorkspacePage() {
           onClose={() => selectParam('artifact')}
         />
       )}
+      {params.get('message') && (
+        <SharedMessageDialog
+          messageId={params.get('message')!}
+          state={state}
+          onClose={() => selectParam('message')}
+          onTask={openTask}
+          onArtifact={openArtifact}
+        />
+      )}
     </div>
+  )
+}
+
+function SharedMessageDialog({
+  messageId,
+  state,
+  onClose,
+  onTask,
+  onArtifact,
+}: {
+  messageId: string
+  state: WorkspaceState
+  onClose: () => void
+  onTask: (id: string) => void
+  onArtifact: (id: string) => void
+}) {
+  const message = useQuery({
+    queryKey: ['message', messageId],
+    queryFn: () => api<Message>(`/messages/${messageId}`),
+  })
+  const mismatch = message.data && message.data.workspace_id !== state.workspace.id
+  return (
+    <Dialog
+      title="Shared discussion message"
+      description="The exact matched message, including its original checkpoint and attribution."
+      onClose={onClose}
+      wide
+    >
+      {message.isPending ? (
+        <Loading />
+      ) : message.error || mismatch ? (
+        <ErrorState
+          error={message.error ?? new Error('This message belongs to a different exploration.')}
+        />
+      ) : (
+        message.data && (
+          <MessageCard
+            message={message.data}
+            state={state}
+            onTask={onTask}
+            onArtifact={onArtifact}
+          />
+        )
+      )}
+    </Dialog>
   )
 }
 

@@ -10,7 +10,14 @@ async function openComparison(page: Page, oldText: string | null, newText: strin
   ).toBeVisible()
   const headers = { 'X-Markov-Client': 'web' }
   const projects = await (await page.request.get('/v1/projects')).json()
-  const workspaceResponse = await page.request.post(`/v1/projects/${projects[0].id}/workspaces`, {
+  // Keep generated comparisons out of the shared demo project's dashboard.
+  const projectResponse = await page.request.post('/v1/projects', {
+    headers,
+    data: { tenant_id: projects[0].tenant_id, name: `Diff fixture ${Date.now()}` },
+  })
+  expect(projectResponse.ok()).toBeTruthy()
+  const project = await projectResponse.json()
+  const workspaceResponse = await page.request.post(`/v1/projects/${project.id}/workspaces`, {
     headers,
     data: {
       title: 'Diff verification',
