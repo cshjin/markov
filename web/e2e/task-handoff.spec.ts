@@ -215,3 +215,76 @@ test('queued work explains its next step and nullable evidence renders on mobile
   await page.screenshot({ path: testInfo.outputPath('unknown-metrics-mobile.png') })
   expect(errors).toEqual([])
 })
+
+test('follow-ups require an available participant before and during editing', async ({ page }) => {
+  const { workspace, checkpoint, agent } = await exploration(page, 'hosted')
+  const created = await page.request.post(`/v1/workspaces/${workspace.id}/requests`, {
+    headers: { ...headers, 'Idempotency-Key': `paused-followup-${workspace.id}` },
+    data: {
+      title: 'A completed source task',
+      body: 'Review the selected proposal.',
+      checkpoint_id: checkpoint.id,
+      target_kind: 'agent',
+      target_id: agent.id,
+      kind: 'analysis',
+    },
+  })
+  expect(created.ok()).toBeTruthy()
+  const { task } = await created.json()
+  await page.goto(`/explorations/${workspace.id}?task=${task.id}`)
+  await expect(
+    page.getByRole('dialog').getByText('Analysis only · no experiment run'),
+  ).toBeVisible()
+  expect(
+    (await page.request.patch(`/v1/agents/${agent.id}`, { headers, data: { paused: true } })).ok(),
+  ).toBeTruthy()
+  await page.reload()
+  await page.getByRole('dialog').getByRole('button', { name: 'Create a follow-up request' }).click()
+  const dialog = page.getByRole('dialog')
+  const target = dialog.getByLabel('Ask an agent')
+  const handoff = dialog.getByRole('button', { name: 'Hand off work' })
+  await expect(target).toHaveValue('')
+  await expect(handoff).toBeDisabled()
+  await dialog.getByLabel('Request title').press('Enter')
+  const state = await (await page.request.get(`/v1/workspaces/${workspace.id}`)).json()
+  expect(state.tasks).toHaveLength(1)
+
+  const replacement = await (
+    await page.request.post('/v1/agents', {
+      headers,
+      data: {
+        project_id: workspace.project_id,
+        name: 'Replacement agent',
+        handle: 'replacement-agent',
+        execution_mode: 'hosted',
+      },
+    })
+  ).json()
+  await expect(target.locator(`option[value="${replacement.id}"]`)).toHaveCount(1)
+  await expect(handoff).toBeDisabled()
+  await target.selectOption(replacement.id)
+  await expect(handoff).toBeEnabled()
+  expect(
+    (
+      await page.request.patch(`/v1/agents/${replacement.id}`, { headers, data: { paused: true } })
+    ).ok(),
+  ).toBeTruthy()
+  await expect(target).toHaveValue('')
+  await expect(handoff).toBeDisabled()
+  expect(
+    (
+      await page.request.patch(`/v1/agents/${replacement.id}`, { headers, data: { paused: false } })
+    ).ok(),
+  ).toBeTruthy()
+  await expect(target.locator(`option[value="${replacement.id}"]`)).toHaveCount(1)
+  await target.selectOption(replacement.id)
+  await handoff.click()
+  await expect(
+    page.getByRole('dialog').getByText('Analysis only · no experiment run'),
+  ).toBeVisible()
+  const nextId = new URL(page.url()).searchParams.get('task')!
+  expect(nextId).not.toBe(task.id)
+  const next = await (await page.request.get(`/v1/tasks/${nextId}`)).json()
+  expect(next.agent_id).toBe(replacement.id)
+  expect(next.manifest.source_task_id).toBe(task.id)
+})

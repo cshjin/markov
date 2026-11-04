@@ -267,12 +267,14 @@ export function NewRequestModal({
   const navigate = useNavigate()
   const agents = (project?.agents ?? []).filter((a) => state.principals.some((p) => p.id === a.id))
   const [kind, setKind] = useState(initialKind)
-  const [target, setTarget] = useState(
-    targetId ??
-      (initialKind === 'analysis' || initialKind === 'experiment'
-        ? agents.find((a) => !a.paused)?.id
-        : state.principals.find((p) => p.kind === 'human' && p.id !== me.user.id)?.id) ??
-      '',
+  const human = ['clarification', 'review', 'decision'].includes(kind)
+  const targetOptions = state.principals.filter(
+    (p) => p.kind === (human ? 'human' : 'agent') && !p.paused,
+  )
+  const [target, setTarget] = useState(() =>
+    targetId
+      ? (targetOptions.find((p) => p.id === targetId)?.id ?? '')
+      : (targetOptions.find((p) => !human || p.id !== me.user.id)?.id ?? ''),
   )
   const [title, setTitle] = useState(initialBody ? initialBody.split('\n')[0].slice(0, 100) : '')
   const [body, setBody] = useState(initialBody)
@@ -285,11 +287,8 @@ export function NewRequestModal({
   const [recipeKey, setRecipeKey] = useState('')
   const [cpId, setCpId] = useState(checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '')
   const key = useRef(idempotency())
-  const human = ['clarification', 'review', 'decision'].includes(kind)
-  const agent = agents.find((a) => a.id === target)
-  const targetOptions = state.principals.filter(
-    (p) => p.kind === (human ? 'human' : 'agent') && !p.paused,
-  )
+  const selectedTarget = targetOptions.find((p) => p.id === target)
+  const agent = agents.find((a) => a.id === selectedTarget?.id)
   const recipes =
     agent?.runners
       .filter((r) => r.status === 'active')
@@ -311,12 +310,14 @@ export function NewRequestModal({
   }
   const action = useAction(
     () => {
+      if (!selectedTarget)
+        throw new Error('Choose an available participant before sending this request.')
       const data: RequestInput = {
         title,
         body,
         checkpoint_id: cpId,
         target_kind: human ? 'human' : 'agent',
-        target_id: target,
+        target_id: selectedTarget.id,
         kind,
       }
       if (peer && kind === 'analysis') data.peer_agent_id = peer
@@ -368,10 +369,17 @@ export function NewRequestModal({
               <option value="decision">Person · decision</option>
             </select>
           </Field>
-          <Field label={human ? 'Ask a person' : 'Ask an agent'}>
+          <Field
+            label={human ? 'Ask a person' : 'Ask an agent'}
+            hint={
+              !selectedTarget && (target || targetId)
+                ? 'Choose an available participant before sending this request.'
+                : undefined
+            }
+          >
             <select
               required
-              value={target}
+              value={selectedTarget?.id ?? ''}
               onChange={(e) => {
                 setTarget(e.target.value)
                 setPeer('')
@@ -539,7 +547,7 @@ export function NewRequestModal({
           <Button
             type="submit"
             loading={action.isPending}
-            disabled={!target || !cpId || (kind === 'experiment' && !selectedRecipe)}
+            disabled={!selectedTarget || !cpId || (kind === 'experiment' && !selectedRecipe)}
             icon={ArrowRight}
           >
             {human ? 'Send request' : 'Hand off work'}

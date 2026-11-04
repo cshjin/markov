@@ -22,7 +22,10 @@ uv run python scripts/evaluate_collaboration.py \
 The runner uses temporary SQLite databases, fictional participants, a deterministic
 model, actual local Git capture, HTTP/MCP transport and a real recipe subprocess.
 Inherited `MARKOV_*` settings and pytest option overrides are removed; dotenv loading
-is disabled. It creates no real-model calls. Temporary fixtures are removed; JSON,
+is disabled before ASGI import, including Pydantic settings. `PYTHON_DOTENV_DISABLED`
+uses python-dotenv's truthy values (`1`, `true`, `t`, `yes`, `y`, case-insensitive);
+ordinary environment variables and explicit settings still work. The runner creates
+no real-model calls. Temporary fixtures are removed; JSON,
 JUnit and per-scenario logs are retained in the output directory.
 
 | Scenario | Contract | Requirement IDs |
@@ -51,7 +54,8 @@ and an automated accessibility scan. The corresponding work is tracked in
 - `human_collaboration_metrics: null` until a separate human trial measures them.
 
 The command exits zero only when every selected scenario runs cases and passes all
-of them. A skipped test yields `incomplete`; collection errors, crashes, timeouts,
+of them. The report preserves the highest-severity scenario outcome: `error`,
+`failed`, `incomplete`, then `passed`. A skipped test yields `incomplete`; collection errors, crashes, timeouts,
 missing reports and zero cases cannot pass. An existing nonempty report directory
 is rejected so old evidence cannot be mistaken for a new run. A dirty revision
 means the run includes local changes beyond the commit ID.

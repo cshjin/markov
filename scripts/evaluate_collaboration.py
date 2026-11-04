@@ -188,11 +188,15 @@ def evaluate(output: Path, scenario_ids: list[str], timeout: int) -> dict[str, A
             f"{scenario_id}: {result['status']} ({result['passed']} passed, {result['failed']} failed, {result['skipped']} skipped, {result['errors']} errors)",
             flush=True,
         )
-    report["status"] = (
-        "passed"
-        if report["scenarios"] and all(s["status"] == "passed" for s in report["scenarios"])
-        else "incomplete"
-    )
+    statuses = {scenario["status"] for scenario in report["scenarios"]}
+    if not statuses or "error" in statuses:
+        report["status"] = "error"
+    elif "failed" in statuses:
+        report["status"] = "failed"
+    elif "incomplete" in statuses:
+        report["status"] = "incomplete"
+    else:
+        report["status"] = "passed"
     report["duration_seconds"] = round(time.monotonic() - started, 3)
     report["finished_at"] = datetime.now(UTC).isoformat()
     (output / "report.json").write_text(
