@@ -76,6 +76,7 @@ export function WorkspacePage() {
   const [requestBody, setRequestBody] = useState('')
   const [requestTarget, setRequestTarget] = useState<string | undefined>()
   const [requestKind, setRequestKind] = useState('analysis')
+  const [requestSource, setRequestSource] = useState<Task | undefined>()
   const [supersedes, setSupersedes] = useState<string | undefined>()
   const toast = useToast()
   const query = useQuery({
@@ -105,6 +106,7 @@ export function WorkspacePage() {
     setRequestTarget(agentId)
     setRequestKind(kind)
     setRequestBody('')
+    setRequestSource(undefined)
     setNewRequest(true)
   }
   const updateStatus = useAction(
@@ -815,7 +817,11 @@ export function WorkspacePage() {
           initialBody={requestBody}
           targetId={requestTarget}
           initialKind={requestKind}
-          onClose={() => setNewRequest(false)}
+          sourceTask={requestSource}
+          onClose={() => {
+            setNewRequest(false)
+            setRequestSource(undefined)
+          }}
         />
       )}
       {newDecision && (
@@ -839,12 +845,8 @@ export function WorkspacePage() {
           }}
           onFollowup={(task) => {
             selectParam('task')
-            setRequestBody(
-              `${task.goal}${task.result ? `\n\nPrior result (task ${task.id}):\n${task.result.summary}` : ''}`.slice(
-                0,
-                16000,
-              ),
-            )
+            setRequestBody(task.goal)
+            setRequestSource(task)
             setRequestTarget(task.agent_id)
             setRequestKind('analysis')
             setNewRequest(true)

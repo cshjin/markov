@@ -21,6 +21,7 @@ from markov.models import (
     User,
     Workspace,
 )
+from markov.reviews import latest_review
 
 
 def record(obj: Base, *, exclude: set[str] | None = None) -> dict[str, Any]:
@@ -114,6 +115,7 @@ def task_view(db: Session, task: Task, *, detail: bool = False) -> dict[str, Any
     if detail:
         result.update(
             {
+                "latest_review": latest_review(db, task),
                 "attempts": [
                     record(a)
                     for a in db.scalars(

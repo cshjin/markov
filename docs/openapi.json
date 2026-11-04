@@ -3653,6 +3653,16 @@
       },
       "AgentDelegationCreate": {
         "properties": {
+          "acceptance_criteria": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Acceptance Criteria"
+          },
           "target_agent_id": {
             "type": "string",
             "title": "Target Agent Id"
@@ -3898,6 +3908,37 @@
         ],
         "title": "AttemptResult"
       },
+      "CriterionAssessment": {
+        "properties": {
+          "criterion_id": {
+            "type": "string",
+            "pattern": "^ac-(?:[1-9]|1[0-2])$",
+            "title": "Criterion Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "met",
+              "not_met",
+              "not_assessed"
+            ],
+            "title": "Status"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "criterion_id",
+          "status"
+        ],
+        "title": "CriterionAssessment"
+      },
       "DecisionCreate": {
         "properties": {
           "title": {
@@ -4071,6 +4112,16 @@
       },
       "FleetDelegationItem": {
         "properties": {
+          "acceptance_criteria": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Acceptance Criteria"
+          },
           "target_agent_id": {
             "type": "string",
             "title": "Target Agent Id"
@@ -4635,6 +4686,16 @@
       },
       "RequestCreate": {
         "properties": {
+          "acceptance_criteria": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Acceptance Criteria"
+          },
           "title": {
             "type": "string",
             "maxLength": 180,
@@ -5000,6 +5061,14 @@
             "maxLength": 4000,
             "title": "Note",
             "default": ""
+          },
+          "criteria": {
+            "items": {
+              "$ref": "#/components/schemas/CriterionAssessment"
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Criteria"
           }
         },
         "additionalProperties": false,

@@ -66,8 +66,6 @@ validation:
     anchors: warn
 
 nav:
-
-nav:
   - Home: index.md
   - Get started:
       - Quick start: quickstart.md
@@ -86,6 +84,7 @@ nav:
   - Development:
       - Contributing: contributing.md
       - Testing and verification: testing.md
+      - Collaboration evaluation: evaluation.md
       - Documentation site: documentation.md
   - Releases:
       - v0.1.0: releases/v0.1.0.md

@@ -13,6 +13,20 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class AcceptanceCriteriaInput(Input):
+    acceptance_criteria: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    ] = Field(default_factory=list, max_length=12)
+
+    @field_validator("acceptance_criteria")
+    @classmethod
+    def distinct_criteria(cls, value: list[str]) -> list[str]:
+        normalized = {" ".join(item.split()).casefold() for item in value}
+        if len(normalized) != len(value):
+            raise ValueError("Acceptance criteria must be distinct")
+        return value
+
+
 class Register(Input):
     email: EmailStr
     password: str = Field(min_length=10, max_length=256)
@@ -139,7 +153,7 @@ class FleetMemberCreate(Input):
     agent_id: str
 
 
-class FleetDelegationItem(Input):
+class FleetDelegationItem(AcceptanceCriteriaInput):
     target_agent_id: str
     kind: Literal["analysis", "experiment"] = "analysis"
     title: Title
@@ -196,7 +210,7 @@ class MessageCreate(Input):
     reply_to: str | None = None
 
 
-class RequestCreate(Input):
+class RequestCreate(AcceptanceCriteriaInput):
     title: Title
     body: Body
     checkpoint_id: str
@@ -221,9 +235,16 @@ class ApprovalResolve(Input):
     note: str = Field(default="", max_length=4000)
 
 
+class CriterionAssessment(Input):
+    criterion_id: str = Field(pattern=r"^ac-(?:[1-9]|1[0-2])$")
+    status: Literal["met", "not_met", "not_assessed"]
+    note: str = Field(default="", max_length=2000)
+
+
 class TaskReview(Input):
     status: Literal["accepted", "changes_requested"]
     note: str = Field(default="", max_length=4000)
+    criteria: list[CriterionAssessment] = Field(default_factory=list, max_length=12)
 
 
 class Reconcile(Input):

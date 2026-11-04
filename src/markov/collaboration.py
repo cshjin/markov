@@ -152,7 +152,11 @@ def submit_request(
     workspace = workspace_access(db, user_id, workspace_id)
     if workspace.status == "archived":
         raise conflict("Reopen this exploration before requesting new work.")
-    digest = canonical_hash({"workspace_id": workspace_id, **data.model_dump()})
+    payload = data.model_dump()
+    if not data.acceptance_criteria:
+        # Preserve retry hashes for requests created before criteria were introduced.
+        payload.pop("acceptance_criteria")
+    digest = canonical_hash({"workspace_id": workspace_id, **payload})
     previous = db.scalar(
         select(WorkRequest).where(
             WorkRequest.requester_id == user_id, WorkRequest.idempotency_key == idempotency_key
@@ -170,6 +174,7 @@ def submit_request(
         or data.recipe_id
         or data.runner_id
         or data.source_task_id
+        or data.acceptance_criteria
     ):
         raise Problem(
             422,
@@ -347,6 +352,10 @@ def resolve_request(
                     target_id=agent.id,
                     kind="analysis",
                     source_task_id=prior.id,
+                    acceptance_criteria=[
+                        criterion["description"]
+                        for criterion in prior.manifest.get("acceptance_criteria", [])
+                    ],
                 ),
                 f"human-reply:{request.id}",
                 settings,

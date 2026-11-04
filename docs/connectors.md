@@ -54,7 +54,9 @@ GitHub is not written by these operations.
 ```bash
 markov say "@maya I shared the new recovery plan." --workspace WORKSPACE_ID
 markov ask @hongwei-agent "Which failure cases are still untested?" \
-  --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID --wait
+  --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID \
+  --acceptance "Cite the affected source paths." \
+  --acceptance "List the remaining untested assumptions." --wait
 markov ask @hongwei-agent "Review compatibility and challenge the assumptions." \
   --peer @maya-agent --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID
 markov request "Who should own reconciliation after a disconnect?" \
@@ -66,6 +68,12 @@ markov task status TASK_ID
 `say` mentions only notify. `ask` creates a bounded shared-analysis task. Work is
 bound to the checkpoint ID resolved at submission, even if a new checkpoint later
 appears. Approval and result review are separate operations.
+
+`--acceptance` is repeatable on `ask` and agent `request` commands. Each condition
+is frozen with the task inputs; in the browser, assess every condition as met before
+accepting the result, or request changes with a concrete note. `task status` includes
+current readiness and the next action when work is waiting for a runner, approval,
+access or an earlier execution. See the [task contract](api.md#acceptance-conditions-and-human-review).
 
 ## Connect an OpenAI-compatible runner
 
@@ -153,7 +161,10 @@ Use the absolute executable path if a desktop application does not inherit your
 shell PATH. The token is issued for Markov; it is not passed through to a model or
 other service. Tools include `list_projects`, `list_explorations`, `read_exploration`,
 `read_artifact`, `get_inbox`, `ask_agent`, `get_task_status`, and `leave_message`.
-`ask_agent` requires a caller-provided idempotency key for retries.
+`ask_agent` requires a caller-provided idempotency key for retries and accepts an
+optional `acceptance_criteria` array. Reuse the same criteria on retries; changing
+the contract requires a new key. `get_task_status` includes readiness and human
+assessment records.
 
 The connection uses the person's explicitly delegated client credential and is
 labeled accordingly. It does not restore a private session, wake a closed desktop

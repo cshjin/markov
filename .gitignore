@@ -4,6 +4,7 @@
 !.env.example
 !.env.test.example
 .markov/
+.worktree/
 *.db
 *.db-*
 *.sqlite*

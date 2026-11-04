@@ -161,6 +161,45 @@ def parallel(*calls):
         return list(pool.map(invoke, calls))
 
 
+def test_fleet_delegations_freeze_criteria_and_pool_review_feedback(client, squad):
+    conditions = ["State the evidence limitations."]
+    submitted = submit(client, squad, items=[item(squad, acceptance_criteria=conditions)])
+    assert submitted.status_code == 201, submitted.text
+    runner = enroll(client, squad)
+    work = claim(client, runner)
+    assert work["context"]["manifest"]["acceptance_criteria"] == [
+        {"id": "ac-1", "description": conditions[0]}
+    ]
+    child = delegate(client, squad, runner, work, acceptance_criteria=["Identify a missing check."])
+    assert child.status_code == 201, child.text
+    child_runner = enroll(client, {**squad, "agent": squad["agents"][1]})
+    child_work = claim(client, child_runner)
+    assert (
+        child_work["context"]["manifest"]["acceptance_criteria"][0]["description"]
+        == "Identify a missing check."
+    )
+    completed = complete(client, runner, work)
+    review = client.post(
+        f"/v1/tasks/{completed['id']}/review",
+        headers={**squad["alice"]["headers"], "If-Match": str(completed["version"])},
+        json={
+            "status": "changes_requested",
+            "note": "The experiment was not run.",
+            "criteria": [{"criterion_id": "ac-1", "status": "not_met"}],
+        },
+    )
+    assert review.status_code == 200, review.text
+    followup = submit(client, squad, items=[item(squad, 2)]).json()["delegations"][0]["task"]
+    next_runner = enroll(client, {**squad, "agent": squad["agents"][2]})
+    next_work = claim(client, next_runner)
+    assert next_work["task"]["id"] == followup["id"]
+    source = next_work["context"]["manifest"]["prior_results"][0]
+    assert source["task_id"] == completed["id"]
+    assert source["review_status"] == "changes_requested"
+    assert source["review"]["note"] == "The experiment was not run."
+    assert source["review"]["criteria"][0]["status"] == "not_met"
+
+
 def test_fleet_crud_authorization_and_versions(client, squad):
     fid = squad["fleet"]["id"]
     path = f"/v1/fleets/{fid}"

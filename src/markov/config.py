@@ -1,6 +1,7 @@
+import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -10,6 +11,19 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="MARKOV_", env_file=".env", extra="ignore", env_ignore_empty=True
     )
+
+    def __init__(self, **values: Any) -> None:
+        # pydantic-settings uses dotenv_values(), which bypasses python-dotenv's
+        # opt-out. Apply the same flag before any dotenv source reads a file.
+        if os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in {
+            "1",
+            "true",
+            "t",
+            "yes",
+            "y",
+        }:
+            values["_env_file"] = None
+        super().__init__(**values)
 
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)

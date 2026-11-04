@@ -105,17 +105,25 @@ rows; unusually long individual lines are explicitly abbreviated for display.
 
 A task freezes:
 
-- Goal and expected output.
+- Goal, expected output and optional observable acceptance criteria with task-local IDs.
 - Checkpoint ID, content hash, and exact artifact references.
 - Relevant version-bound decisions and supersession references.
 - Completed human responses against that checkpoint.
 - An explicitly referenced prior task result for follow-ups.
+- Source result trust, validation outcome and human assessment at the time of handoff,
+  including automatically selected Fleet results.
 - Working role, peer identity if requested, execution operation, and budgets.
 
 Sources are assembled under current authorization. Model context is bounded in
 serialized characters, including goals, constraints, human responses, and peer
 drafts. Excerpts and omissions are declared. Mandatory context that cannot fit
 causes a visible failure rather than silent omission.
+
+Human result review records a judgment for each frozen criterion and appends a
+version-bound event. The current task review fields are a summary; prior assessments
+remain in the event trail. Accepting a task with criteria requires all to be assessed
+as met. Review feedback and result evidence travel into subsequent task manifests
+without changing already published inputs.
 
 ## Work and execution
 

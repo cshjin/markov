@@ -128,6 +128,7 @@ class MarkovClient:
         title: str | None = None,
         peer: str | None = None,
         key: str | None = None,
+        acceptance_criteria: list[str] | None = None,
     ) -> dict[str, Any]:
         workspace = self.get(f"/workspaces/{workspace_id}")
         target = next(
@@ -143,7 +144,7 @@ class MarkovClient:
         checkpoint = checkpoint_id or workspace["workspace"]["current_checkpoint_id"]
         if not checkpoint:
             raise ClientError("Publish a checkpoint before asking an agent to analyze it.")
-        data = {
+        data: dict[str, Any] = {
             "title": title or question.splitlines()[0][:160],
             "body": question,
             "checkpoint_id": checkpoint,
@@ -151,6 +152,8 @@ class MarkovClient:
             "target_id": target["id"],
             "kind": "analysis",
         }
+        if acceptance_criteria:
+            data["acceptance_criteria"] = acceptance_criteria
         if peer:
             peer_principal = next(
                 (

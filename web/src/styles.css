@@ -3173,6 +3173,45 @@ pre {
   margin-bottom: 16px;
   color: #7d9c5e;
 }
+.readiness-panel {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 16px;
+  margin-bottom: 20px;
+}
+.readiness-panel p {
+  line-height: 1.6;
+  margin-bottom: 10px;
+}
+.acceptance-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.acceptance-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.acceptance-list code {
+  flex-shrink: 0;
+}
+.result-review-form {
+  display: grid;
+  gap: 16px;
+}
+.criterion-assessment {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+  display: grid;
+  gap: 10px;
+}
+.evidence-dimensions {
+  margin: 16px 0;
+}
 .approval-panel {
   background: #f8faee;
   border: 1px solid #e0e9c7;
@@ -7037,7 +7076,18 @@ input[type='checkbox'] {
 }
 #root .field-hint {
   font-size: 11px;
-  color: #71875b;
+  color: #526b3c;
+}
+#root .loading-state {
+  color: #526b3c;
+}
+#root .task-detail :is(.raw-details summary, .result-review-strip > span:last-child) {
+  color: #526b3c;
+  font-size: 11px;
+  line-height: 1.6;
+}
+#root .task-detail .unknowns-list :is(h4, ul) {
+  color: #775a21;
 }
 #root .dialog-header p {
   font-size: 12px;

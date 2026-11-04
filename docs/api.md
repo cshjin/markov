@@ -48,7 +48,7 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/workspaces/{id}/messages` | Message; mentions only notify |
 | `POST /v1/workspaces/{id}/requests` | Human request or agent work |
 | `POST /v1/requests/{id}/resolve` | Addressed person's response |
-| `GET /v1/tasks/{id}` | Frozen inputs, approval, attempts, result, evidence |
+| `GET /v1/tasks/{id}` | Frozen criteria/inputs, readiness, attempts, evidence and latest review |
 | `POST /v1/approvals/{id}/resolve` | Named owner's exact approval/decline |
 | `POST /v1/tasks/{id}/review` | Human acceptance or changes requested |
 | `POST /v1/tasks/{id}/cancel` | Immediate cancellation or request a stop |
@@ -75,6 +75,98 @@ deletion-only checkpoint still exports its metadata. The manifest retains
 not execute deletions or claim to recreate dependencies that were not shared.
 Archive member timestamps are fixed for repeatable exports; the actual publication
 time is in `checkpoint.json`.
+
+## Acceptance conditions and human review
+
+Agent requests accept an optional `acceptance_criteria` array: up to 12 distinct,
+nonblank descriptions, at most 500 characters each. This applies to work requests,
+Fleet batch items and runner delegations. Human clarification/review/decision
+requests use their existing response contract and reject task criteria.
+
+```json
+{
+  "title": "Assess recovery",
+  "body": "Review the selected recovery proposal.",
+  "checkpoint_id": "checkpoint-id",
+  "target_kind": "agent",
+  "target_id": "agent-id",
+  "kind": "analysis",
+  "acceptance_criteria": [
+    "Cite the affected source files.",
+    "List the remaining untested assumptions."
+  ]
+}
+```
+
+The task manifest freezes these as `{id: "ac-1", description: "…"}`, with IDs
+local to that task. Criteria participate in the input hash and idempotency payload,
+and enter the mandatory, bounded model context. A new checkpoint does not amend
+them. Conditions that cannot fit the context budget produce a visible failure.
+
+Review a completed result with `POST /v1/tasks/{id}/review` and `If-Match`:
+
+```json
+{
+  "status": "changes_requested",
+  "note": "Explain the missing failure case.",
+  "criteria": [
+    {"criterion_id": "ac-1", "status": "met", "note": "See proposal.md."},
+    {"criterion_id": "ac-2", "status": "not_met", "note": "Lease expiry is not addressed."}
+  ]
+}
+```
+
+Every frozen criterion must appear exactly once. `accepted` requires each to be
+`met`; `changes_requested` also permits `not_met` and `not_assessed`. Invalid IDs,
+duplicates or missing assessments return `422 INVALID_ASSESSMENT`; accepting unmet
+conditions returns `422 CRITERIA_NOT_MET`. Legacy tasks with no criteria accept the
+existing `{status, note?}` review body.
+
+The requester, agent owner or exploration owner can review while authorized to
+read the exploration. A stale task version returns 409. Each review appends a
+`result.reviewed` event containing the assessments, note, task version, input hash,
+evidence ID and result hash; actor and timestamp identify the reviewer. Detail
+returns `latest_review`; the event history/export retains earlier assessments.
+The other requester/agent owner receives a reply notification when still authorized.
+The person's judgment never changes evidence trust or recipe validation status.
+
+Follow-ups can supply `source_task_id`. Their `prior_results` freezes the source
+task's checkpoint, input hash, trust, validation outcome and human assessment at
+creation. Fleet pool inputs carry the same annotations, including unreviewed,
+changes-requested and failing results: these may be useful for diagnosis, but are
+not silently presented as accepted evidence. Later reviews do not rewrite an
+already frozen task. Browser follow-ups prefill editable criteria and reference
+the exact result artifact; a human-response continuation retains the prior task's
+criteria in a new task.
+
+## Task readiness
+
+`GET /v1/tasks/{id}` includes `readiness` with `code`, `summary`, `next_action` and
+`checked_at` (UTC Unix seconds). This is the primary observed condition at read
+time. It does not reserve a runner, check every artifact byte, or modify tasks,
+approvals or leases. The claim transaction remains authoritative. The same current
+workspace authorization applies, and hidden work never appears in diagnostic IDs
+or descriptions. List/export views omit this transient diagnostic.
+
+| Code | Interpretation |
+| --- | --- |
+| `ready` | A matching active runner recently sent a heartbeat; waiting to claim |
+| `no_runner` | Start the hosted worker, or enroll a compatible connector |
+| `runner_offline` | No recent eligible heartbeat; check connector connectivity or hosted capacity |
+| `runner_unavailable` | Relevant endpoints are paused or revoked |
+| `capability_unavailable` | No active endpoint matches the frozen operation/recipe |
+| `agent_paused`, `fleet_paused` | The owner has paused delegation |
+| `fleet_membership_changed` | The original fleet membership is unavailable |
+| `approval_required`, `approval_expired` | Exact owner approval is needed or expired |
+| `agent_busy`, `execution_busy` | Identity or exploration recipe execution is occupied |
+| `peer_unavailable` | The requested peer's current delegation does not permit review |
+| `requester_access_removed`, `agent_access_removed` | Current access blocks the original delegation |
+| `workspace_archived` | Reopen the exploration to resume queued work |
+| `input_integrity_error` | The frozen manifest hash failed validation |
+| `running`, `awaiting_stop`, `outcome_uncertain`, `finished` | Current execution/recovery observation |
+
+An expired running lease can be observed as uncertain before the recovery worker
+updates the persisted task state. Reading never renews it or accepts a late result.
 
 ## Runner exchange
 

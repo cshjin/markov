@@ -24,7 +24,7 @@ import {
 } from './components'
 import { useAction } from './hooks'
 import { useApp } from './context'
-import type { Task, WorkRequest, WorkspaceState } from './types'
+import type { CriterionAssessment, Task, WorkRequest, WorkspaceState } from './types'
 
 export function TaskDrawer({
   taskId,
@@ -62,12 +62,6 @@ export function TaskDrawer({
     () => post(`/tasks/${taskId}/cancel`),
     undefined,
     'Cancellation recorded. Running work will confirm its stop.',
-  )
-  const review = useAction(
-    (status: string) =>
-      post(`/tasks/${taskId}/review`, { status, note }, { 'If-Match': String(task!.version) }),
-    undefined,
-    'Your review is attached to this result.',
   )
   const reconcile = useAction(
     () => post(`/tasks/${taskId}/reconcile`, { outcome, note }),
@@ -109,10 +103,35 @@ export function TaskDrawer({
                 relevance before building on the result.
               </div>
             )}
+            {task.readiness && !['running', 'finished'].includes(task.readiness.code) && (
+              <section className="readiness-panel" aria-label="Task readiness">
+                <h3>{task.readiness.summary}</h3>
+                <p>{task.readiness.next_action}</p>
+                <small className="muted">
+                  Checked {fullDate(task.readiness.checked_at)} · current observation
+                </small>
+              </section>
+            )}
             <div className="task-goal">
               <span className="eyebrow">THE WORK REQUEST</span>
               <Markdown>{task.goal}</Markdown>
             </div>
+            {!!task.manifest?.acceptance_criteria?.length && (
+              <section className="task-criteria" aria-label="Frozen acceptance criteria">
+                <h3>Acceptance criteria</h3>
+                <ol className="acceptance-list">
+                  {task.manifest.acceptance_criteria.map((criterion) => (
+                    <li key={criterion.id}>
+                      <code>{criterion.id}</code>
+                      <span>{criterion.description}</span>
+                    </li>
+                  ))}
+                </ol>
+                <p className="muted text-small">
+                  Frozen with this task's inputs. A follow-up can set new conditions.
+                </p>
+              </section>
+            )}
             {task.status === 'approval_required' && (
               <section className="approval-panel">
                 <div className="approval-title">
@@ -244,6 +263,12 @@ export function TaskDrawer({
                         : 'Recipe reported a failing exit code'}
                   </strong>
                 </div>
+                <dl className="definition-list evidence-dimensions">
+                  <dt>Evidence source</dt>
+                  <dd>{task.result.trust.replaceAll('_', ' ')}</dd>
+                  <dt>Independent reproduction</dt>
+                  <dd>Not recorded</dd>
+                </dl>
                 {task.result.unknowns.length > 0 && (
                   <div className="unknowns-list">
                     <h4>Still open</h4>
@@ -258,35 +283,26 @@ export function TaskDrawer({
                   <Status value={task.review_status} />
                   <span>Human review is separate from execution evidence.</span>
                 </div>
-                {canManage && (
-                  <>
-                    <Field label="Review note (optional)">
-                      <textarea
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                        rows={2}
-                        placeholder="What should the team know about this result?"
-                      />
-                    </Field>
-                    <div className="button-row">
-                      <Button
-                        variant="secondary"
-                        loading={review.isPending}
-                        onClick={() => review.mutate('changes_requested')}
-                      >
-                        Request changes
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        icon={Check}
-                        loading={review.isPending}
-                        onClick={() => review.mutate('accepted')}
-                      >
-                        Accept result
-                      </Button>
-                    </div>
-                  </>
+                {task.latest_review && (
+                  <details className="raw-details">
+                    <summary>Last human assessment</summary>
+                    <p>
+                      {personName(task.latest_review.reviewed_by, project?.members ?? [])} ·{' '}
+                      {fullDate(task.latest_review.created_at)}
+                    </p>
+                    {task.latest_review.note && <Markdown>{task.latest_review.note}</Markdown>}
+                    <ul>
+                      {task.latest_review.criteria?.map((criterion) => (
+                        <li key={criterion.criterion_id}>
+                          <code>{criterion.criterion_id}</code>:{' '}
+                          {criterion.status.replaceAll('_', ' ')}
+                          {criterion.note && <p>{criterion.note}</p>}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                 )}
+                {canManage && <ResultReviewForm key={`${task.id}:${task.version}`} task={task} />}
                 <Button className="full-width" icon={Upload} onClick={() => onPublish(task)}>
                   Use in a new checkpoint
                 </Button>
@@ -324,7 +340,7 @@ export function TaskDrawer({
                       )}
                       <dt>Runtime</dt>
                       <dd>
-                        {evidence.details.duration_seconds !== undefined
+                        {evidence.details.duration_seconds != null
                           ? `${evidence.details.duration_seconds.toFixed(1)}s`
                           : 'Not reported'}
                       </dd>
@@ -339,7 +355,7 @@ export function TaskDrawer({
                           ? `$${evidence.details.cost_usd.toFixed(4)}`
                           : 'Unknown'}
                       </dd>
-                      {evidence.details.exit_code !== undefined && (
+                      {evidence.details.exit_code != null && (
                         <>
                           <dt>Exit code</dt>
                           <dd>{evidence.details.exit_code}</dd>
@@ -397,6 +413,107 @@ export function TaskDrawer({
         )
       )}
     </Dialog>
+  )
+}
+
+function ResultReviewForm({ task }: { task: Task }) {
+  const [note, setNote] = useState(task.review_note ?? '')
+  const [criteria, setCriteria] = useState<CriterionAssessment[]>(
+    () =>
+      task.manifest?.acceptance_criteria?.map((criterion) => ({
+        criterion_id: criterion.id,
+        status:
+          task.latest_review?.criteria?.find((item) => item.criterion_id === criterion.id)
+            ?.status ?? 'not_assessed',
+        note:
+          task.latest_review?.criteria?.find((item) => item.criterion_id === criterion.id)?.note ??
+          '',
+      })) ?? [],
+  )
+  const review = useAction(
+    (status: string) =>
+      post(
+        `/tasks/${task.id}/review`,
+        { status, note, criteria },
+        { 'If-Match': String(task.version) },
+      ),
+    undefined,
+    'Your version-bound assessment is recorded with this result.',
+  )
+  const update = (id: string, changes: Partial<CriterionAssessment>) => {
+    setCriteria((current) =>
+      current.map((item) => (item.criterion_id === id ? { ...item, ...changes } : item)),
+    )
+  }
+  const allMet = criteria.every((criterion) => criterion.status === 'met')
+  return (
+    <div className="result-review-form">
+      {criteria.map((criterion) => (
+        <div className="criterion-assessment" key={criterion.criterion_id}>
+          <Field
+            label={`Assessment for ${criterion.criterion_id}`}
+            hint={
+              task.manifest?.acceptance_criteria?.find((item) => item.id === criterion.criterion_id)
+                ?.description
+            }
+          >
+            <select
+              value={criterion.status}
+              onChange={(event) =>
+                update(criterion.criterion_id, {
+                  status: event.target.value as CriterionAssessment['status'],
+                })
+              }
+            >
+              <option value="not_assessed">Not assessed</option>
+              <option value="met">Met</option>
+              <option value="not_met">Not met</option>
+            </select>
+          </Field>
+          <Field label={`Evidence or rationale for ${criterion.criterion_id} (optional)`}>
+            <textarea
+              rows={2}
+              maxLength={2000}
+              value={criterion.note}
+              onChange={(event) => update(criterion.criterion_id, { note: event.target.value })}
+              placeholder="Reference the source or execution record behind your judgment."
+            />
+          </Field>
+        </div>
+      ))}
+      <Field label="Review note (optional)">
+        <textarea
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          rows={2}
+          maxLength={4000}
+          placeholder="What should the team know about this result?"
+        />
+      </Field>
+      {!allMet && (
+        <p className="muted text-small">
+          Assess every criterion as met to accept, or request changes.
+        </p>
+      )}
+      <div className="button-row">
+        <Button
+          variant="secondary"
+          loading={review.isPending}
+          onClick={() => review.mutate('changes_requested')}
+        >
+          Request changes
+        </Button>
+        <Button
+          variant="secondary"
+          icon={Check}
+          loading={review.isPending}
+          disabled={!allMet}
+          onClick={() => review.mutate('accepted')}
+        >
+          Accept result
+        </Button>
+      </div>
+    </div>
   )
 }
 

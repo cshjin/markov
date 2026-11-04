@@ -226,6 +226,7 @@ def _create(
             kind=item.kind,
             runner_id=item.runner_id,
             recipe_id=item.recipe_id,
+            acceptance_criteria=item.acceptance_criteria,
         ),
         settings,
         fleet=fleet,
@@ -285,7 +286,11 @@ def submit_fleet_work(
     # Stable identity is independent of payload. Every row freezes the whole batch
     # digest, so changing batch size/order is also a conflict. The transaction is atomic.
     keys = ["fleet:" + canonical_hash([fleet.id, key, i]) for i in range(len(data.items))]
-    digest = canonical_hash(data.model_dump())
+    payload = data.model_dump()
+    for item_payload in payload["items"]:
+        if not item_payload["acceptance_criteria"]:
+            item_payload.pop("acceptance_criteria")
+    digest = canonical_hash(payload)
     previous = _replay(db, user_id, keys[0], digest)
     if previous:
         requests = [previous]
@@ -352,7 +357,10 @@ def delegate_work(
 ) -> WorkRequest:
     parent, fleet, workspace = runner_parent(db, runner, task_id, attempt_id, data.epoch, lock=True)
     item_key = "delegate:" + canonical_hash([attempt_id, key])
-    digest = canonical_hash(data.model_dump())
+    payload = data.model_dump()
+    if not data.acceptance_criteria:
+        payload.pop("acceptance_criteria")
+    digest = canonical_hash(payload)
     previous = _replay(db, fleet.owner_id, item_key, digest)
     if previous:
         return previous

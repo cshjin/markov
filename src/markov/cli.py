@@ -315,10 +315,23 @@ def ask(
     checkpoint: str | None = None,
     peer: str | None = None,
     wait: bool = False,
+    acceptance: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--acceptance", help="Observable completion condition; repeat up to 12 times."
+        ),
+    ] = None,
 ) -> None:
     """Address an agent directly, using a fixed checkpoint and a bounded task."""
     with MarkovClient() as client:
-        result = client.ask(workspace, agent, question, checkpoint_id=checkpoint, peer=peer)
+        result = client.ask(
+            workspace,
+            agent,
+            question,
+            checkpoint_id=checkpoint,
+            peer=peer,
+            acceptance_criteria=acceptance,
+        )
         task = result["task"]
         console.print(
             f"[green]Handed off[/green] → task {task['id']} · c{task['checkpoint_sequence']} · {task['status']}"
@@ -339,6 +352,12 @@ def request_work(
     checkpoint: str | None = None,
     runner: str | None = None,
     recipe: str | None = None,
+    acceptance: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--acceptance", help="Agent task completion condition; repeat up to 12 times."
+        ),
+    ] = None,
 ) -> None:
     """Ask a person for judgment, or an agent for a named experiment."""
     with MarkovClient() as client:
@@ -348,7 +367,7 @@ def request_work(
         )
         if not target:
             raise ClientError("The addressed participant is not in this exploration.")
-        data = {
+        data: dict[str, Any] = {
             "title": title or body.splitlines()[0][:160],
             "body": body,
             "checkpoint_id": checkpoint or state["workspace"]["current_checkpoint_id"],
@@ -356,6 +375,8 @@ def request_work(
             "target_id": target["id"],
             "kind": kind,
         }
+        if acceptance:
+            data["acceptance_criteria"] = acceptance
         if runner:
             data["runner_id"] = runner
         if recipe:
@@ -419,6 +440,7 @@ def task_approve(
                 "title": task["title"],
                 "operation": task["manifest"]["operation"],
                 "inputs": task["manifest"]["inputs"],
+                "acceptance_criteria": task["manifest"].get("acceptance_criteria", []),
                 "limits": task["manifest"]["limits"],
                 "manifest_sha256": task["manifest_sha256"],
             }

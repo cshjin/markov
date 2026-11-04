@@ -1,0 +1,200 @@
+"""Read-only, current observations that explain a task's next step.
+
+These diagnostics never reserve a runner or replace transactional claim checks.
+Only generic blockers are returned: work in another audience is not disclosed.
+"""
+
+import time
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from markov.config import Settings
+from markov.errors import Problem
+from markov.models import Agent, Approval, Attempt, Fleet, Runner, Task
+from markov.policy import can_see_workspace, fleet_member_access, workspace_access
+from markov.security import canonical_hash
+from markov.tasks import TERMINAL, needs_current_approval, runner_matches_task
+
+OCCUPIED = {"running", "cancellation_requested", "reconciling"}
+
+
+def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) -> dict[str, Any]:
+    workspace = workspace_access(db, user_id, task.workspace_id)
+    now = time.time()
+
+    def observation(code: str, summary: str, next_action: str) -> dict[str, Any]:
+        return {
+            "code": code,
+            "summary": summary,
+            "next_action": next_action,
+            "checked_at": now,
+        }
+
+    if task.status in TERMINAL:
+        return observation(
+            "finished",
+            "This execution has finished.",
+            "Review the result and evidence, or create a new follow-up request.",
+        )
+    attempt = db.get(Attempt, task.current_attempt_id) if task.current_attempt_id else None
+    if task.status == "reconciling" or (
+        task.status in {"running", "cancellation_requested"}
+        and attempt
+        and attempt.expires_at <= now
+    ):
+        return observation(
+            "outcome_uncertain",
+            "The execution outcome needs confirmation.",
+            "The agent or exploration owner must check the execution environment and reconcile it. Work is not automatically repeated.",
+        )
+    if task.status == "cancellation_requested":
+        return observation(
+            "awaiting_stop",
+            "Waiting for the runner to confirm its stop.",
+            "Keep the runner connected so it can acknowledge cancellation.",
+        )
+    if task.status == "running":
+        return observation(
+            "running",
+            "A runner has claimed this task.",
+            "Follow its attempt and result; a claim is not completion.",
+        )
+    agent = db.get(Agent, task.agent_id)
+    if not agent or (
+        agent.owner_id != user_id and not can_see_workspace(db, agent.owner_id, workspace.id)
+    ):
+        return observation(
+            "agent_access_removed",
+            "The agent owner no longer has access to these inputs.",
+            "Ask the exploration owner to review access before requesting work.",
+        )
+    if task.requester_id != user_id and not can_see_workspace(db, task.requester_id, workspace.id):
+        return observation(
+            "requester_access_removed",
+            "The requester no longer has access to these inputs.",
+            "An authorized participant can create a new request; this task cannot be claimed under the removed delegation.",
+        )
+    if workspace.status == "archived":
+        return observation(
+            "workspace_archived",
+            "This exploration is archived.",
+            "The exploration owner can reopen it before queued work resumes.",
+        )
+    if agent.paused:
+        return observation(
+            "agent_paused", "This agent is paused.", "Ask the agent owner to resume it."
+        )
+    fleet = db.get(Fleet, task.fleet_id) if task.fleet_id else None
+    if task.fleet_id:
+        try:
+            if not fleet:
+                raise Problem(404, "NOT_FOUND", "Fleet unavailable.")
+            fleet_member_access(db, fleet, agent.id)
+        except Problem:
+            return observation(
+                "fleet_membership_changed",
+                "The task's fleet delegation is no longer available.",
+                "Ask the fleet owner to restore membership or create a fresh request.",
+            )
+        if fleet.status != "active":
+            return observation(
+                "fleet_paused", "This fleet is paused.", "Ask the fleet owner to resume it."
+            )
+    if canonical_hash(task.manifest) != task.manifest_sha256:
+        return observation(
+            "input_integrity_error",
+            "The frozen input manifest failed its integrity check.",
+            "Ask the instance operator to investigate; publish fresh inputs rather than editing this task.",
+        )
+    approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
+    if approval and approval.expires_at <= now:
+        return observation(
+            "approval_expired",
+            "The exact action approval has expired.",
+            "Create a fresh work request for a new approval. An eligible runner can also renew an expired approval on queued work.",
+        )
+    if (
+        task.status == "approval_required"
+        or (needs_current_approval(task, agent, fleet, settings) and not approval)
+        or (approval and (approval.status != "approved" or approval.consumed_at is not None))
+    ):
+        return observation(
+            "approval_required",
+            "The agent owner must approve this exact action.",
+            "Review its frozen inputs and command. If policy changed, a runner will request the approval before claiming.",
+        )
+    if db.scalar(
+        select(Task.id).where(Task.agent_id == agent.id, Task.status.in_(OCCUPIED)).limit(1)
+    ):
+        return observation(
+            "agent_busy",
+            "This agent has an active or uncertain execution.",
+            "Wait for it to finish, or ask its owner to resolve the active execution.",
+        )
+    if task.operation == "recipe" and db.scalar(
+        select(Task.id)
+        .where(
+            Task.workspace_id == workspace.id,
+            Task.operation == "recipe",
+            Task.status.in_(OCCUPIED),
+        )
+        .limit(1)
+    ):
+        return observation(
+            "execution_busy",
+            "A recipe execution already occupies this exploration.",
+            "Wait for it to finish or reconcile its outcome before starting another recipe.",
+        )
+    if task.peer_agent_id:
+        peer = db.get(Agent, task.peer_agent_id)
+        if (
+            not peer
+            or peer.paused
+            or peer.policy != "auto"
+            or not can_see_workspace(db, peer.owner_id, workspace.id)
+        ):
+            return observation(
+                "peer_unavailable",
+                "The requested peer review is unavailable under current delegation.",
+                "Ask the peer's owner to review access and shared-analysis policy, or create a request with a different peer.",
+            )
+    runners = list(db.scalars(select(Runner).where(Runner.agent_id == agent.id)))
+    if task.operation == "recipe":
+        runners = [r for r in runners if r.id == task.manifest["operation"]["runner_id"]]
+    if not runners:
+        return observation(
+            "no_runner",
+            "No execution endpoint is registered for this task.",
+            "Start the Markov hosted worker."
+            if agent.execution_mode == "hosted"
+            else "Ask the agent owner to enroll and start a compatible runner.",
+        )
+    active = [runner for runner in runners if runner.status == "active"]
+    if not active:
+        return observation(
+            "runner_unavailable",
+            "The registered execution endpoints are paused or revoked.",
+            "Ask the agent owner to resume a paused runner or enroll a replacement. Recipes require a fresh request for a replacement runner.",
+        )
+    matching = [runner for runner in active if runner_matches_task(runner, task)]
+    if not matching:
+        return observation(
+            "capability_unavailable",
+            "No active runner matches the frozen operation and recipe.",
+            "Reconnect the matching runtime, or create a new request for the changed recipe and approve its exact manifest.",
+        )
+    if not any(now - runner.last_seen <= settings.runner_offline_seconds for runner in matching):
+        return observation(
+            "runner_offline",
+            "No recent heartbeat from an eligible runner.",
+            "Check the hosted worker's capacity and connectivity; queued inputs are retained."
+            if agent.execution_mode == "hosted"
+            else "Start or reconnect the runner. This queued task and its frozen inputs are retained.",
+        )
+    return observation(
+        "ready",
+        "An eligible runner was recently online.",
+        "Waiting to be claimed; inputs, authorization and availability are checked again during the claim.",
+    )

@@ -38,6 +38,7 @@ from markov.policy import (
     lock_runner_identity,
     workspace_access,
 )
+from markov.reviews import latest_review
 from markov.schemas import RequestCreate, ResultPayload
 from markov.security import canonical_hash, sha256
 from markov.snapshots import redact_secrets
@@ -166,6 +167,29 @@ def make_task(
         )
         files.extend(pool)
         fleet_pool_refs = [pool_ref(a) for a in pool]
+    source_task_ids = {artifact.task_id for artifact in files if artifact.task_id}
+    prior_results = (
+        [
+            {
+                "task_id": source.id,
+                "checkpoint_id": source.checkpoint_id,
+                "input_manifest_sha256": source.manifest_sha256,
+                "trust": source.result.get("trust") if source.result else None,
+                "validation_status": source.result.get("validation_status")
+                if source.result
+                else None,
+                "review_status": source.review_status,
+                "review": latest_review(db, source),
+            }
+            for source in db.scalars(
+                select(Task)
+                .where(Task.id.in_(source_task_ids), Task.workspace_id == workspace.id)
+                .order_by(Task.created_at, Task.id)
+            )
+        ]
+        if source_task_ids
+        else []
+    )
     decisions = list(
         db.scalars(
             select(Decision)
@@ -206,12 +230,17 @@ def make_task(
             "sha256": checkpoint.manifest_sha256,
         },
         "goal": data.body,
+        "acceptance_criteria": [
+            {"id": f"ac-{index}", "description": description}
+            for index, description in enumerate(data.acceptance_criteria, start=1)
+        ],
         "fleet_id": fleet.id if fleet else None,
         "fleet_policy": fleet_policy.model_dump() if fleet_policy else None,
         "parent_task_id": parent.id if parent else None,
         "parent_attempt_id": parent.current_attempt_id if parent else None,
         "delegation_depth": parent.manifest.get("delegation_depth", 0) + 1 if parent else 0,
         "source_task_id": data.source_task_id,
+        "prior_results": prior_results,
         "agent": {
             "id": agent.id,
             "name": agent.name,
@@ -485,6 +514,34 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
     }
 
 
+def runner_matches_task(runner: Runner, task: Task) -> bool:
+    """Capability matching shared by diagnostics and the authoritative claim path."""
+    if task.operation == "recipe":
+        operation = task.manifest["operation"]
+        return (
+            "recipe" in runner.capabilities
+            and operation["runner_id"] == runner.id
+            and any(recipe == operation["recipe"] for recipe in runner.recipes)
+        )
+    return "analyze" in runner.capabilities and (
+        not task.peer_agent_id or runner.adapter == "hosted"
+    )
+
+
+def needs_current_approval(
+    task: Task, agent: Agent, fleet: Fleet | None, settings: Settings
+) -> bool:
+    return (
+        agent.policy == "manual"
+        or task.operation == "recipe"
+        or bool(
+            task.fleet_id
+            and fleet
+            and requires_approval(effective_policy(fleet, settings), task.operation)
+        )
+    )
+
+
 def claim_task(
     db: Session, runner: Runner, settings: Settings
 ) -> tuple[Task, Attempt, dict[str, Any]] | None:
@@ -528,13 +585,9 @@ def claim_task(
         assert workspace is not None
         if workspace.status == "archived":
             continue
+        if not runner_matches_task(runner, task):
+            continue
         if task.operation == "recipe":
-            operation = task.manifest["operation"]
-            if "recipe" not in runner.capabilities or operation["runner_id"] != runner.id:
-                continue
-            recipe = next((r for r in runner.recipes if r["id"] == operation["recipe"]["id"]), None)
-            if recipe != operation["recipe"]:
-                continue
             db.refresh(workspace, with_for_update=True)
             busy = db.scalar(
                 select(Task.id)
@@ -547,17 +600,8 @@ def claim_task(
             )
             if busy:
                 continue
-        elif "analyze" not in runner.capabilities or (
-            task.peer_agent_id and runner.adapter != "hosted"
-        ):
-            continue
         approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
-        needs_approval = agent.policy == "manual" or task.operation == "recipe"
-        if task.fleet_id and fleet:
-            needs_approval = needs_approval or requires_approval(
-                effective_policy(fleet, settings), task.operation
-            )
-        if needs_approval and not approval:
+        if needs_current_approval(task, agent, fleet, settings) and not approval:
             create_approval(db, workspace, task, agent.owner_id)
             continue
         if approval and (
@@ -747,7 +791,7 @@ def submit_result(
         payload["validation_status"] = "passed" if evidence_details["exit_code"] == 0 else "failed"
         evidence_kind, trust = "test_run", "self_reported"
         for field in ("stdout", "stderr"):
-            evidence_details[field] = redact_secrets(str(evidence_details.get(field, "")))[:100000]
+            evidence_details[field] = redact_secrets(evidence_details.get(field) or "")[:100000]
     else:
         payload["validation_status"] = "not_run"
         evidence_kind = "analysis"
