@@ -59,7 +59,9 @@ def test_agent_question_human_reply_creates_frozen_followup(
         )
 
     monkeypatch.setattr("markov.worker.analyze", needs_judgment)
-    first = create_request(client, team).json()["task"]
+    first = create_request(
+        client, team, acceptance_criteria=["Identify the accountable reconciliation owner."]
+    ).json()["task"]
     worker = HostedWorker(database, config)
     asyncio.run(worker.run_claimed(*worker.tick()[0]))
     with database.session() as db:
@@ -84,6 +86,7 @@ def test_agent_question_human_reply_creates_frozen_followup(
     followup = next(task for task in workspace["tasks"] if task["id"] != first["id"])
     detail = client.get(f"/v1/tasks/{followup['id']}", headers=team["alice"]["headers"]).json()
     assert detail["manifest"]["source_task_id"] == first["id"]
+    assert detail["manifest"]["acceptance_criteria"] == first["manifest"]["acceptance_criteria"]
     assert detail["manifest"]["human_responses"][0]["response"].startswith("Yes.")
     assert any(ref["source_task_id"] == first["id"] for ref in detail["manifest"]["inputs"])
     assert detail["manifest_sha256"] != first["manifest_sha256"]
@@ -117,7 +120,9 @@ def test_human_decision_becomes_citable_shared_state(client, team):
 @pytest.mark.parametrize("kind", ["clarification", "decision", "review"])
 @pytest.mark.parametrize("continuation", ["auto", "manual", "disabled"])
 def test_runner_human_request_continuation(client, team, database, kind, continuation):
-    first = create_request(client, team).json()["task"]
+    first = create_request(
+        client, team, acceptance_criteria=["Explain who must reconcile a lost attempt."]
+    ).json()["task"]
     runner = enroll(client, team)
     work = claim(client, runner)
     route = f"/v1/tasks/{first['id']}/attempts/{work['attempt']['id']}"
@@ -163,6 +168,7 @@ def test_runner_human_request_continuation(client, team, database, kind, continu
     assert len(followups) == 1
     detail = client.get(f"/v1/tasks/{followups[0]['id']}", headers=team["alice"]["headers"]).json()
     assert detail["agent_id"] == first["agent_id"]
+    assert detail["manifest"]["acceptance_criteria"] == first["manifest"]["acceptance_criteria"]
     assert detail["checkpoint_id"] == first["checkpoint_id"]
     assert detail["status"] == ("approval_required" if continuation == "manual" else "queued")
     assert detail["manifest"]["source_task_id"] == first["id"]

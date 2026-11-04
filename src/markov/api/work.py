@@ -8,7 +8,8 @@ from markov.db import persist
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.models import Agent, Message, Task, WorkRequest
-from markov.policy import recipient_access, workspace_access
+from markov.policy import can_see_workspace, recipient_access, workspace_access
+from markov.readiness import task_readiness
 from markov.schemas import (
     ApprovalResolve,
     AttemptFailure,
@@ -37,12 +38,15 @@ router = APIRouter(prefix="/v1", tags=["delegated work"])
 
 
 @router.get("/tasks/{task_id}")
-def task_detail(task_id: str, user: Human, db: DB) -> dict:
+def task_detail(task_id: str, user: Human, db: DB, config: Config) -> dict:
     task = db.get(Task, task_id)
     if not task:
         raise not_found()
-    workspace_access(db, user.id, task.workspace_id)
-    return task_view(db, task, detail=True)
+    readiness = task_readiness(db, task, user.id, config)
+    return {
+        **task_view(db, task, detail=True),
+        "readiness": readiness,
+    }
 
 
 @router.post("/approvals/{approval_id}/resolve")
@@ -78,6 +82,24 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
         raise conflict("This task changed. Review the current result before accepting it.")
     if task.status != "succeeded":
         raise conflict("A completed result is required before review.")
+    if canonical_hash(task.manifest) != task.manifest_sha256:
+        raise Problem(
+            409, "INPUT_INTEGRITY_ERROR", "The frozen task manifest failed its integrity check."
+        )
+    expected = [criterion["id"] for criterion in task.manifest.get("acceptance_criteria", [])]
+    assessments = {assessment.criterion_id: assessment for assessment in data.criteria}
+    if len(assessments) != len(data.criteria) or set(assessments) != set(expected):
+        raise Problem(
+            422,
+            "INVALID_ASSESSMENT",
+            "Assess each frozen acceptance criterion exactly once, using its criterion ID.",
+        )
+    if data.status == "accepted" and any(item.status != "met" for item in data.criteria):
+        raise Problem(
+            422,
+            "CRITERIA_NOT_MET",
+            "Every acceptance criterion must be assessed as met before accepting this result.",
+        )
     task.review_status = data.status
     task.review_note = data.note
     task.reviewed_by = user.id
@@ -88,7 +110,22 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
         "result.reviewed",
         f"Result {data.status.replace('_', ' ')}: {task.title}",
         user.id,
-        refs={"task_id": task.id, "review_status": data.status},
+        refs={
+            "task_id": task.id,
+            "task_version": task.version,
+            "review_status": data.status,
+            "note": data.note,
+            "criteria": [assessments[criterion_id].model_dump() for criterion_id in expected],
+            "input_manifest_sha256": task.manifest_sha256,
+            "evidence_id": task.result["evidence_id"] if task.result else None,
+            "result_sha256": canonical_hash(task.result),
+        },
+        notify=[
+            ("human", recipient)
+            for recipient in sorted({task.requester_id, agent.owner_id} - {user.id})
+            if can_see_workspace(db, recipient, workspace.id)
+        ],
+        inbox_kind="reply",
     )
     return task_view(db, task, detail=True)
 

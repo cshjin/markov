@@ -49,6 +49,26 @@ does not read a developer's `.env` or send real model requests. The browser jour
 cover collaboration, checkpoint publication, approvals, search, source comparisons,
 downloads, mobile layouts, and automated accessibility checks.
 
+The task handoff journey also exercises criterion-level acceptance, retained review
+notes, versioned follow-up references, queued work guidance and nullable evidence.
+
+## Traceable collaboration evaluation
+
+```bash
+uv run python scripts/evaluate_collaboration.py
+```
+
+This runs four named contract scenarios with fictional users and a deterministic
+model. Real Git capture, local HTTP/MCP transports and recipe subprocesses are
+exercised. The command writes JSON, JUnit and logs under `.markov/evaluations/` and
+returns nonzero if a scenario fails, skips checks, runs no tests or cannot report.
+It isolates the test configuration from developer `.env` and `MARKOV_*` settings.
+
+See [Collaboration evaluation](evaluation.md) for requirement mappings, the report
+contract, comparison protocol and paired human trial. The Linux Python CI job
+retains a `collaboration-contracts` artifact. Test timings measure the harness;
+human coordination savings and real-model quality require separate observations.
+
 ## Real-service verification
 
 Start a configured Markov instance with demo mode enabled, then run:

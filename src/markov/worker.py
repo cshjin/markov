@@ -227,7 +227,11 @@ class HostedWorker:
             if all(c.get("cost_usd") is not None for c in calls)
             else None
         )
-        metadata["duration_seconds"] = sum(c.get("duration_seconds", 0) for c in calls)
+        metadata["duration_seconds"] = (
+            sum(c["duration_seconds"] for c in calls)
+            if all(type(c.get("duration_seconds")) in {int, float} for c in calls)
+            else None
+        )
         primary.result.evidence = metadata
         return primary
 

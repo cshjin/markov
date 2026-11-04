@@ -253,6 +253,7 @@ export function NewRequestModal({
   initialBody = '',
   targetId,
   initialKind = 'analysis',
+  sourceTask,
 }: {
   state: WorkspaceState
   checkpoint?: Checkpoint
@@ -260,6 +261,7 @@ export function NewRequestModal({
   initialBody?: string
   targetId?: string
   initialKind?: string
+  sourceTask?: Task
 }) {
   const { project, me } = useApp()
   const navigate = useNavigate()
@@ -274,6 +276,11 @@ export function NewRequestModal({
   )
   const [title, setTitle] = useState(initialBody ? initialBody.split('\n')[0].slice(0, 100) : '')
   const [body, setBody] = useState(initialBody)
+  const [acceptance, setAcceptance] = useState(
+    sourceTask?.manifest?.acceptance_criteria
+      ?.map((criterion) => criterion.description)
+      .join('\n') ?? '',
+  )
   const [peer, setPeer] = useState('')
   const [recipeKey, setRecipeKey] = useState('')
   const [cpId, setCpId] = useState(checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '')
@@ -313,6 +320,13 @@ export function NewRequestModal({
         kind,
       }
       if (peer && kind === 'analysis') data.peer_agent_id = peer
+      if (!human) {
+        data.acceptance_criteria = acceptance
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean)
+        if (sourceTask?.status === 'succeeded') data.source_task_id = sourceTask.id
+      }
       if (selectedRecipe && kind === 'experiment') {
         data.runner_id = selectedRecipe.runner.id
         data.recipe_id = selectedRecipe.recipe.id
@@ -395,6 +409,29 @@ export function NewRequestModal({
             onChange={(e) => setBody(e.target.value)}
           />
         </Field>
+        {!human && (
+          <Field
+            label="Acceptance criteria (one per line)"
+            hint="Optional · up to 12 observable conditions, 500 characters each. Frozen with the inputs; assessed by a person after execution."
+          >
+            <textarea
+              rows={3}
+              maxLength={6011}
+              value={acceptance}
+              onChange={(event) => setAcceptance(event.target.value)}
+              placeholder="Cite the affected source files.\nList remaining untested assumptions."
+            />
+          </Field>
+        )}
+        {!human && sourceTask?.status === 'succeeded' && (
+          <div className="info-callout">
+            <FileText size={18} />
+            <p>
+              The exact result of “{sourceTask.title}” will be included as a versioned input. Review
+              the inherited criteria for this new request.
+            </p>
+          </div>
+        )}
         <div className="form-row">
           <Field label="Based on checkpoint">
             <select required value={cpId} onChange={(e) => setCpId(e.target.value)}>

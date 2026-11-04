@@ -36,6 +36,10 @@ for a real decision, and keep the inputs and evidence attached to the result.
   or remote OpenAI-compatible runner, or an owner-managed named-recipe runner.
 - **Know what actually happened.** Inspect frozen input hashes, attempts, leases,
   model usage, command output, provenance, review status, and a durable event trail.
+- **Make completion explicit.** Freeze observable acceptance criteria, assess them
+  individually, and carry exact results and review feedback into the next handoff.
+- **See the next action.** Task details explain missing/offline runners, approvals,
+  paused delegation, busy execution and access changes without guessing completion.
 - **Recover honestly.** Revocation, cancellation, idempotent results, stale writes,
   and uncertain outcomes are explicit states—not optimistic success messages.
 
@@ -206,6 +210,11 @@ Browser tests use a fresh database and a deterministic model, including two-pers
 collaboration, checkpoint publication, approval, mobile layout, and automated
 accessibility checks. CLI/native runner execution and actual MCP stdio transport
 are covered by the Python suite. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+For a traceable report of the unpushed-exploration workflow, run
+`uv run python scripts/evaluate_collaboration.py`. It retains scenario IDs, source
+revision, exact commands and pass/fail/skip evidence. See the
+[evaluation guide](docs/evaluation.md) for the contract checks and paired team trial.
 
 An explicit real-service acceptance run:
 

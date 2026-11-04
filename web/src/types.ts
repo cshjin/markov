@@ -196,6 +196,21 @@ export interface TaskResult {
   attempt_id: string
   input_manifest_sha256: string
 }
+export interface AcceptanceCriterion {
+  id: string
+  description: string
+}
+export interface CriterionAssessment {
+  criterion_id: string
+  status: 'met' | 'not_met' | 'not_assessed'
+  note: string
+}
+export interface TaskReadiness {
+  code: string
+  summary: string
+  next_action: string
+  checked_at: number
+}
 export interface Task extends RecordBase {
   workspace_id: string
   request_id: string
@@ -218,8 +233,19 @@ export interface Task extends RecordBase {
   approval: Approval | null
   checkpoint_sequence: number
   stale: boolean
+  readiness?: TaskReadiness
+  latest_review?: {
+    id: string
+    reviewed_by: string
+    created_at: number
+    criteria?: CriterionAssessment[]
+    note?: string
+    input_manifest_sha256?: string
+    evidence_id?: string
+  } | null
   manifest?: {
     checkpoint: { id: string; sequence: number }
+    acceptance_criteria?: AcceptanceCriterion[]
     inputs: { artifact_id: string; path: string; sha256: string; size: number }[]
     operation: { kind: string; runner_id?: string; recipe?: Recipe }
     constraints: string[]
@@ -247,17 +273,17 @@ export interface Evidence extends RecordBase {
   trust: string
   sha256: string
   details: {
-    provider?: string
-    model?: string
-    duration_seconds?: number
-    input_tokens?: number
-    output_tokens?: number
+    provider?: string | null
+    model?: string | null
+    duration_seconds?: number | null
+    input_tokens?: number | null
+    output_tokens?: number | null
     cost_usd?: number | null
-    rounds?: number
+    rounds?: number | null
     argv?: string[]
-    exit_code?: number
-    stdout?: string
-    stderr?: string
+    exit_code?: number | null
+    stdout?: string | null
+    stderr?: string | null
     environment?: Record<string, string>
     [key: string]: unknown
   }
@@ -325,6 +351,8 @@ export interface RequestInput {
   peer_agent_id?: string
   runner_id?: string
   recipe_id?: string
+  source_task_id?: string
+  acceptance_criteria?: string[]
 }
 
 export interface SearchResult {

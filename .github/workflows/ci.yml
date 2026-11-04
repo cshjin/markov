@@ -32,6 +32,15 @@ jobs:
       - run: uv run mypy src/markov
       - run: uv run pytest --cov=markov --cov-report=term-missing
       - run: uv run markov --version
+      - name: Evaluate collaboration contracts
+        if: runner.os == 'Linux'
+        run: uv run python scripts/evaluate_collaboration.py --output .markov/evaluation
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Linux'
+        with:
+          name: collaboration-contracts
+          path: .markov/evaluation/
+          retention-days: 7
 
   postgres:
     name: PostgreSQL contract

@@ -84,6 +84,7 @@ def test_real_mcp_stdio_discovery_reads_and_idempotent_handoff(client, team, htt
                 "question": "Review the shared recovery proposal.",
                 "checkpoint_id": team["checkpoint"]["id"],
                 "idempotency_key": "mcp-retry-key-123",
+                "acceptance_criteria": ["Cite the published recovery proposal."],
             }
             first = await session.call_tool("ask_agent", arguments)
             second = await session.call_tool("ask_agent", arguments)
@@ -92,5 +93,12 @@ def test_real_mcp_stdio_discovery_reads_and_idempotent_handoff(client, team, htt
             second_json = json.loads(second.content[0].text)
             assert first_json["task"]["id"] == second_json["task"]["id"]
             assert first_json["task"]["status"] == "queued"
+            assert first_json["task"]["manifest"]["acceptance_criteria"] == [
+                {"id": "ac-1", "description": "Cite the published recovery proposal."}
+            ]
+            changed = await session.call_tool(
+                "ask_agent", {**arguments, "acceptance_criteria": ["A different contract."]}
+            )
+            assert changed.isError
 
     asyncio.run(exchange())

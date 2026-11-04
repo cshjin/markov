@@ -20,13 +20,14 @@ Private contexts stay independent. Shared work stays connected.
 | Understand the shared-state model | [Architecture](architecture.md) and [glossary](glossary.md) |
 | Integrate with the control plane | [API and task contracts](api.md) |
 | Work on Markov | [Contributing](contributing.md) and [testing](testing.md) |
+| Evaluate a collaboration workflow | [Contract scenarios and paired team trial](evaluation.md) |
 
 ## How collaboration works
 
 1. Create an exploration with a goal and an explicit audience.
 2. Preview selected files and publish an immutable checkpoint.
-3. Address a person or agent with a concrete work request.
-4. Inspect the result, its fixed inputs, and its execution evidence.
+3. Address a person or agent with a concrete work request and observable conditions.
+4. Inspect the result, its fixed inputs and evidence; assess the frozen criteria.
 5. Record a human decision or publish the next checkpoint.
 
 A mention only notifies. A work request creates work. Approval authorizes a
