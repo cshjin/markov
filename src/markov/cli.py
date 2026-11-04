@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import platform
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -12,6 +13,7 @@ import uuid
 import webbrowser
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote, urlencode
 
 import httpx
 import typer
@@ -35,7 +37,7 @@ from markov.db import Database
 from markov.errors import Problem
 from markov.migration import upgrade_database
 from markov.runner import load_recipes, run_profile
-from markov.schemas import Snapshot
+from markov.schemas import FleetDelegationCreate, FleetPolicy, Snapshot
 from markov.seed import seed_demo
 from markov.snapshots import prepare_snapshot
 from markov.worker import HostedWorker
@@ -55,6 +57,10 @@ task_app = typer.Typer(
     no_args_is_help=True, help="Inspect, approve, cancel, or reconcile delegated work."
 )
 agent_app = typer.Typer(no_args_is_help=True, help="Create stable personal agent identities.")
+fleet_app = typer.Typer(
+    no_args_is_help=True,
+    help="Group your agents, inspect shared results, and delegate bounded work.",
+)
 workspace_app = typer.Typer(
     no_args_is_help=True, help="Create and inspect collaborative explorations."
 )
@@ -62,6 +68,7 @@ app.add_typer(checkpoint_app, name="checkpoint")
 app.add_typer(runner_app, name="runner")
 app.add_typer(task_app, name="task")
 app.add_typer(agent_app, name="agent")
+app.add_typer(fleet_app, name="fleet")
 app.add_typer(workspace_app, name="workspace")
 console = Console(highlight=False)
 
@@ -305,6 +312,232 @@ def create_agent(
                 },
             )
         )
+
+
+def fleet_path(fleet_id: str) -> str:
+    return "/fleets/" + quote(fleet_id, safe="")
+
+
+def fleet_policy_file(path: Path) -> dict[str, Any]:
+    if not path.is_file() or path.stat().st_size > 65536:
+        raise ClientError("Choose a policy JSON file no larger than 64 KiB.")
+    return FleetPolicy.model_validate(json.loads(path.read_text(encoding="utf-8"))).model_dump(
+        exclude_unset=True
+    )
+
+
+def fleet_agent_id(agents: list[dict[str, Any]], target: str) -> str:
+    if not target.startswith("@") and re.fullmatch(r"[0-9a-f]{32}", target):
+        # Explicit IDs also permit an unchanged idempotent replay after a member
+        # was removed. New delegation still checks membership on the server.
+        return target
+    matched = [agent for agent in agents if agent["handle"] == target.lstrip("@")]
+    if len(matched) != 1:
+        raise ClientError("Choose a stable agent ID or an unambiguous @handle in this project.")
+    return str(matched[0]["id"])
+
+
+@fleet_app.command("create")
+def create_fleet(
+    project: Annotated[str, typer.Option("--project")],
+    handle: Annotated[str, typer.Option()],
+    name: Annotated[str, typer.Option()],
+    description: str = "",
+    policy_file: Path | None = None,
+) -> None:
+    """Create your explicit fleet in an authorized project."""
+    data: dict[str, Any] = {
+        "project_id": project,
+        "handle": handle.lstrip("@"),
+        "name": name,
+        "description": description,
+    }
+    if policy_file:
+        data["delegation_policy"] = fleet_policy_file(policy_file)
+    with MarkovClient() as client:
+        output(client.post("/fleets", data))
+
+
+@fleet_app.command("list")
+def list_fleets(project: Annotated[str, typer.Option("--project")]) -> None:
+    with MarkovClient() as client:
+        output(client.get("/fleets?" + urlencode({"project_id": project})))
+
+
+@fleet_app.command("show")
+def show_fleet(
+    fleet: Annotated[str, typer.Option("--fleet")],
+    workspace: str | None = None,
+    checkpoint: str | None = None,
+) -> None:
+    """Inspect members/effective policy, optionally with exploration tasks and pool."""
+    if checkpoint and not workspace:
+        raise ClientError("A checkpoint-scoped pool also requires --workspace.")
+    with MarkovClient() as client:
+        data = client.get(fleet_path(fleet))
+        if workspace:
+            data["tasks"] = client.get(
+                fleet_path(fleet) + "/tasks?" + urlencode({"workspace_id": workspace})
+            )
+        if checkpoint:
+            data["context_pool"] = client.get(
+                fleet_path(fleet)
+                + "/context-pool?"
+                + urlencode({"workspace_id": workspace, "checkpoint_id": checkpoint})
+            )
+        output(data)
+
+
+@fleet_app.command("update")
+def update_fleet(
+    fleet: Annotated[str, typer.Option("--fleet")],
+    name: str | None = None,
+    description: str | None = None,
+    policy_file: Path | None = None,
+    paused: Annotated[bool | None, typer.Option("--paused/--active")] = None,
+    version: Annotated[
+        int | None, typer.Option(min=1, help="Expected version; defaults to a fresh read.")
+    ] = None,
+) -> None:
+    """Update your fleet with an optimistic version check. A policy file replaces saved policy."""
+    data: dict[str, Any] = {}
+    if name is not None:
+        data["name"] = name
+    if description is not None:
+        data["description"] = description
+    if policy_file:
+        data["delegation_policy"] = fleet_policy_file(policy_file)
+    if paused is not None:
+        data["status"] = "paused" if paused else "active"
+    if not data:
+        raise ClientError("Choose a name, description, policy file, --paused or --active.")
+    with MarkovClient() as client:
+        expected = version if version is not None else client.get(fleet_path(fleet))["version"]
+        output(
+            client.call(
+                "PATCH",
+                fleet_path(fleet),
+                data,
+                headers={"If-Match": str(expected)},
+            )
+        )
+
+
+@fleet_app.command("add-member")
+def add_fleet_member(
+    fleet: Annotated[str, typer.Option("--fleet")], agent: Annotated[str, typer.Option("--agent")]
+) -> None:
+    with MarkovClient() as client:
+        current = client.get(fleet_path(fleet))
+        project = client.get(f"/projects/{current['project_id']}")
+        output(
+            client.post(
+                fleet_path(fleet) + "/members",
+                {"agent_id": fleet_agent_id(project["agents"], agent)},
+            )
+        )
+
+
+@fleet_app.command("remove-member")
+def remove_fleet_member(
+    fleet: Annotated[str, typer.Option("--fleet")], agent: Annotated[str, typer.Option("--agent")]
+) -> None:
+    with MarkovClient() as client:
+        current = client.get(fleet_path(fleet))
+        agent_id = fleet_agent_id(current["members"], agent)
+        output(client.call("DELETE", fleet_path(fleet) + "/members/" + quote(agent_id, safe="")))
+
+
+@fleet_app.command("tasks")
+def fleet_tasks(
+    fleet: Annotated[str, typer.Option("--fleet")],
+    workspace: str | None = None,
+    status: str | None = None,
+    limit: Annotated[int, typer.Option(min=1, max=300)] = 100,
+) -> None:
+    query: dict[str, Any] = {"limit": limit}
+    if workspace:
+        query["workspace_id"] = workspace
+    if status:
+        query["status"] = status
+    with MarkovClient() as client:
+        output(client.get(fleet_path(fleet) + "/tasks?" + urlencode(query)))
+
+
+@fleet_app.command("pool")
+def fleet_pool(
+    fleet: Annotated[str, typer.Option("--fleet")],
+    workspace: Annotated[str, typer.Option("--workspace")],
+    checkpoint: Annotated[str, typer.Option("--checkpoint")],
+) -> None:
+    with MarkovClient() as client:
+        output(
+            client.get(
+                fleet_path(fleet)
+                + "/context-pool?"
+                + urlencode({"workspace_id": workspace, "checkpoint_id": checkpoint})
+            )
+        )
+
+
+@fleet_app.command("delegate")
+def fleet_delegate(
+    fleet: Annotated[str, typer.Option("--fleet")],
+    workspace: Annotated[str, typer.Option("--workspace")],
+    checkpoint: Annotated[str, typer.Option("--checkpoint")],
+    target: Annotated[
+        list[str], typer.Option("--target", help="Agent ID or @handle; repeat to fan out analysis.")
+    ],
+    title: Annotated[str, typer.Option()],
+    body: Annotated[str, typer.Option()],
+    kind: str = "analysis",
+    runner: str | None = None,
+    recipe: str | None = None,
+    acceptance: Annotated[list[str] | None, typer.Option("--acceptance")] = None,
+    key: Annotated[
+        str | None,
+        typer.Option("--key", help="Reuse the same key and exact payload when retrying."),
+    ] = None,
+) -> None:
+    """Submit an atomic owner-initiated batch; named experiments still need approval."""
+    if kind == "experiment" and len(target) != 1:
+        raise ClientError("Select one target and its enrolled runner/recipe for an experiment.")
+    with MarkovClient() as client:
+        current = client.get(fleet_path(fleet))
+        project = client.get(f"/projects/{current['project_id']}")
+        targets = [fleet_agent_id(project["agents"], value) for value in target]
+        if len(set(targets)) != len(targets):
+            raise ClientError("Select each agent once in this batch.")
+        data = FleetDelegationCreate.model_validate(
+            {
+                "workspace_id": workspace,
+                "checkpoint_id": checkpoint,
+                "items": [
+                    {
+                        "target_agent_id": agent_id,
+                        "kind": kind,
+                        "title": title,
+                        "body": body,
+                        "runner_id": runner,
+                        "recipe_id": recipe,
+                        "acceptance_criteria": acceptance or [],
+                    }
+                    for agent_id in targets
+                ],
+            }
+        ).model_dump()
+        request_key = key or str(uuid.uuid4())
+        try:
+            result = client.post(fleet_path(fleet) + "/delegations", data, key=request_key)
+        except ClientError as error:
+            if error.status == 0 or error.status >= 500:
+                raise ClientError(
+                    f"{error} Delivery is unconfirmed. Retry the unchanged batch with --key {request_key}.",
+                    error.status,
+                    error.code,
+                ) from error
+            raise
+        output({"idempotency_key": request_key, **result})
 
 
 @app.command()

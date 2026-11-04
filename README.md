@@ -40,6 +40,9 @@ for a real decision, and keep the inputs and evidence attached to the result.
   individually, and carry exact results and review feedback into the next handoff.
 - **See the next action.** Task details explain missing/offline runners, approvals,
   paused delegation, busy execution and access changes without guessing completion.
+- **Coordinate your personal fleet.** Group your agents, delegate a bounded batch,
+  inspect the checkpoint-scoped result pool, and follow the actual initiating agent.
+  Manage the same workflow through the browser or `markov fleet` CLI.
 - **Recover honestly.** Revocation, cancellation, idempotent results, stale writes,
   and uncertain outcomes are explicit states—not optimistic success messages.
 
@@ -253,6 +256,7 @@ docs/                  MkDocs guides, architecture, contracts, and release notes
 ```
 
 - [Architecture and permission matrix](docs/architecture.md)
+- [Personal agent fleets: browser, CLI and context pools](docs/fleets.md)
 - [HTTP API and runner protocol](docs/api.md) · live OpenAPI: `/v1/docs`
 - [Backup, restore, upgrades, and reconciliation](docs/operations.md)
 - [Security boundaries](SECURITY.md)

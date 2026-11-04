@@ -72,6 +72,7 @@ nav:
       - 中文上手指南: quickstart.zh-CN.md
   - Guides:
       - CLI, MCP, and runners: connectors.md
+      - Personal agent fleets: fleets.md
       - Operations and deployment: operations.md
   - Reference:
       - Architecture: architecture.md
@@ -81,6 +82,7 @@ nav:
       - Architecture decisions:
           - Self-hosted control plane: adr/0001-self-hosted-control-plane.md
           - Execution boundaries: adr/0002-explicit-execution-boundaries.md
+          - Personal agent fleets: adr/0003-personal-agent-fleet.md
   - Development:
       - Contributing: contributing.md
       - Testing and verification: testing.md

@@ -35,6 +35,13 @@ against both SQLite and the PostgreSQL contract database. The migration test loa
 API-created history into a separate revision-0001 SQLite database and checks upgrade,
 downgrade, preserved contents, and foreign keys with enforcement enabled.
 
+`tests/test_fleet_cli.py` exercises the real CLI-to-HTTP path for lifecycle, policy
+versions, fan-out/replay, automatic pool reuse, recipe approvals and current access.
+Fleet detail/export tests check initiating-agent attribution and scoped metadata;
+the backup regression restores membership, pool publications and frozen manifests.
+The browser Fleet journey covers member/policy management, receipt-based fan-out,
+pool omissions, unconfirmed delivery retries, audience revocation and mobile access.
+
 ## Browser tests
 
 From `web/`:

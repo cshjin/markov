@@ -61,6 +61,69 @@ export interface Agent extends RecordBase {
   model?: string
   model_provider?: string
 }
+export type ArtifactKind = 'document' | 'code' | 'log' | 'data'
+export interface FleetPoolPolicy {
+  mode: 'checkpoint_scoped'
+  include_kinds: ArtifactKind[]
+  max_pool_items: number
+  max_pool_chars: number
+}
+export interface FleetPolicy {
+  auto_accept_analysis: boolean
+  auto_accept_experiment: false
+  require_approval_for: ('analysis' | 'experiment')[]
+  max_delegation_depth: number
+  max_fleet_tasks_per_checkpoint: number
+  context_pool: FleetPoolPolicy
+}
+export type SavedFleetPolicy = Partial<Omit<FleetPolicy, 'context_pool'>> & {
+  context_pool?: Partial<FleetPoolPolicy>
+}
+export interface Fleet extends RecordBase {
+  project_id: string
+  owner_id: string
+  name: string
+  handle: string
+  description: string
+  status: 'active' | 'paused'
+  version: number
+  delegation_policy: SavedFleetPolicy
+  effective_policy: FleetPolicy
+  members: Agent[]
+  member_count: number
+}
+export interface PoolReference {
+  artifact_id: string
+  task_id: string
+  path: string
+  sha256: string
+}
+export interface PoolOmission extends PoolReference {
+  reason: string
+}
+export interface FleetPool {
+  fleet_id: string
+  workspace_id: string
+  checkpoint_id: string
+  artifacts: Artifact[]
+  omitted: PoolOmission[]
+}
+export interface FleetDelegation {
+  workspace_id: string
+  checkpoint_id: string
+  items: {
+    target_agent_id: string
+    kind: 'analysis' | 'experiment'
+    title: string
+    body: string
+    runner_id?: string
+    recipe_id?: string
+    acceptance_criteria: string[]
+  }[]
+}
+export interface FleetDelegationResult {
+  delegations: { request: WorkRequest; task: Task }[]
+}
 export interface Workspace extends RecordBase {
   project_id: string
   title: string
@@ -218,6 +281,8 @@ export interface Task extends RecordBase {
   checkpoint_id: string
   agent_id: string
   peer_agent_id: string | null
+  fleet_id: string | null
+  requested_by?: { kind: 'human' | 'agent'; id: string; on_behalf_of: string } | null
   title: string
   goal: string
   operation: string
@@ -246,6 +311,10 @@ export interface Task extends RecordBase {
   manifest?: {
     checkpoint: { id: string; sequence: number }
     acceptance_criteria?: AcceptanceCriterion[]
+    parent_task_id?: string | null
+    fleet_policy?: FleetPolicy | null
+    fleet_pool_refs?: PoolReference[]
+    fleet_pool_omitted?: PoolOmission[]
     inputs: { artifact_id: string; path: string; sha256: string; size: number }[]
     operation: { kind: string; runner_id?: string; recipe?: Recipe }
     constraints: string[]

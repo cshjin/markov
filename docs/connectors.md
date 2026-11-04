@@ -77,6 +77,11 @@ access or an earlier execution. See the [task contract](api.md#acceptance-condit
 
 ## Connect an OpenAI-compatible runner
 
+To group your agent identities, submit an atomic fan-out and inspect the automatic
+same-checkpoint result pool, use the [Fleet CLI and browser workflow](fleets.md).
+`markov fleet --help` lists lifecycle, membership, policy, task, pool and delegation
+commands. Native agent-to-agent delegation remains bound to an active runner lease.
+
 Create an agent with **My own environment** in the browser, or:
 
 ```bash

@@ -190,6 +190,10 @@ MCP is the separately tested stdio adapter described in [connectors](connectors.
 
 Fleet management and batch delegation use a human credential:
 
+The [Fleet workflow guide](fleets.md) covers the browser, CLI, retry behavior and
+pool inspection. Human fleet messages retain their `via CLI` / `via MCP` source
+label when submitted through a delegated client.
+
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/fleets` | Create `{project_id, handle, name, delegation_policy?}` |
@@ -242,6 +246,17 @@ an active fleet/exploration. The read route remains available while a valid runn
 attempt's fleet is paused, allowing existing work to be observed. Results read this
 way do not silently amend the parent's input manifest. Finish the current attempt
 and create a subsequent task to freeze completed child artifacts as inputs.
+
+Task detail includes `requested_by: {kind, id, on_behalf_of}` from the original
+work request. For agent-to-agent delegation this identifies the initiating agent;
+`requester_id` remains the human authority. Fleet task lists remain compact; the
+details expose the frozen `parent_task_id`, `fleet_policy`, `fleet_pool_refs` and
+`fleet_pool_omitted` fields in the manifest.
+
+Exploration exports include a `fleets` array with current authorized metadata and
+member records for referenced fleets. A departed owner's now-inaccessible metadata
+is omitted. This snapshot is distinct from a task's frozen historical policy and
+does not include unrelated explorations or fleet task histories.
 
 ## History and interpretation
 

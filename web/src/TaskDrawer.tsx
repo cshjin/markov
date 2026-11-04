@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowRight,
@@ -91,7 +92,21 @@ export function TaskDrawer({
               <Avatar name={personName(task.agent_id, project?.agents ?? [])} agent />
               <div>
                 <b>{personName(task.agent_id, project?.agents ?? [])}</b>
-                <small>Requested by {personName(task.requester_id, project?.members ?? [])}</small>
+                <small>
+                  {task.requested_by?.kind === 'agent' ? 'Delegated by ' : 'Requested by '}
+                  {personName(
+                    task.requested_by?.id ?? task.requester_id,
+                    task.requested_by?.kind === 'agent'
+                      ? (project?.agents ?? [])
+                      : (project?.members ?? []),
+                  )}
+                </small>
+                {task.requested_by?.kind === 'agent' && (
+                  <small>
+                    On behalf of{' '}
+                    {personName(task.requested_by.on_behalf_of, project?.members ?? [])}
+                  </small>
+                )}
               </div>
               <Badge tone="sage">
                 <GitCommitHorizontal size={12} />c{task.checkpoint_sequence}
@@ -116,6 +131,65 @@ export function TaskDrawer({
               <span className="eyebrow">THE WORK REQUEST</span>
               <Markdown>{task.goal}</Markdown>
             </div>
+            {task.fleet_id && (
+              <section className="task-fleet-context">
+                <h3>Fleet delegation and frozen context</h3>
+                <Link
+                  className="text-link"
+                  to={`/fleets/${task.fleet_id}?workspace=${task.workspace_id}&checkpoint=${task.checkpoint_id}`}
+                >
+                  View fleet work and current pool <ArrowRight size={13} />
+                </Link>
+                {task.manifest?.parent_task_id && (
+                  <p>
+                    Delegated from{' '}
+                    <Link
+                      to={`/explorations/${task.workspace_id}?task=${task.manifest.parent_task_id}`}
+                    >
+                      parent task {task.manifest.parent_task_id.slice(0, 8)}
+                    </Link>
+                    . Parent and child executions finish independently.
+                  </p>
+                )}
+                {!!task.manifest?.fleet_pool_refs?.length && (
+                  <div className="task-inputs">
+                    <h4>Pool results frozen into this task</h4>
+                    {task.manifest.fleet_pool_refs.map((ref) => (
+                      <button key={ref.artifact_id} onClick={() => onArtifact(ref.artifact_id)}>
+                        <FileText size={15} />
+                        <span>{ref.path}</span>
+                        <code>{ref.sha256.slice(0, 12)}</code>
+                        <ArrowRight size={13} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {!!task.manifest?.fleet_pool_omitted?.length && (
+                  <details className="raw-details">
+                    <summary>
+                      Frozen pool omissions ({task.manifest.fleet_pool_omitted.length})
+                    </summary>
+                    <ul>
+                      {task.manifest.fleet_pool_omitted.map((ref) => (
+                        <li key={ref.artifact_id}>
+                          <code>{ref.path}</code> · {ref.reason.replaceAll('_', ' ')} ·{' '}
+                          {ref.sha256.slice(0, 12)}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {task.manifest?.fleet_policy && (
+                  <details className="raw-details">
+                    <summary>Policy frozen at handoff</summary>
+                    <pre>{JSON.stringify(task.manifest.fleet_policy, null, 2)}</pre>
+                    <p className="muted">
+                      Current restrictions are checked again when queued work is claimed.
+                    </p>
+                  </details>
+                )}
+              </section>
+            )}
             {!!task.manifest?.acceptance_criteria?.length && (
               <section className="task-criteria" aria-label="Frozen acceptance criteria">
                 <h3>Acceptance criteria</h3>

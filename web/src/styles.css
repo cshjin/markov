@@ -3180,6 +3180,161 @@ pre {
   padding: 16px;
   margin-bottom: 20px;
 }
+.fleet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 20px;
+}
+.fleet-card,
+.fleet-summary,
+.fleet-members,
+.fleet-work {
+  padding: 24px;
+}
+.fleet-summary,
+.fleet-members {
+  margin-bottom: 24px;
+}
+.fleet-card {
+  display: grid;
+  gap: 14px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.fleet-card:hover {
+  border-color: var(--green);
+}
+.fleet-card h2,
+.fleet-page h1,
+.fleet-card p,
+.fleet-member-row b,
+.fleet-task-row b {
+  overflow-wrap: anywhere;
+}
+.fleet-badges,
+.fleet-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.fleet-notice {
+  border: 1px solid var(--line);
+  background: var(--green-soft);
+  color: var(--green-dark);
+  border-radius: 6px;
+  padding: 14px;
+  margin: 16px 0;
+}
+.fleet-summary > p {
+  margin: 16px 0;
+}
+.fleet-member-list,
+.fleet-task-list,
+.fleet-pool-list {
+  display: grid;
+  gap: 12px;
+  margin: 20px 0;
+}
+.fleet-member-row,
+.fleet-task-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  text-decoration: none;
+}
+.fleet-member-row > div:not(.avatar),
+.fleet-task-row > div {
+  flex: 1;
+  min-width: 0;
+}
+.fleet-member-row small,
+.fleet-task-row small {
+  display: block;
+  margin-top: 5px;
+}
+.fleet-work > .section-heading:not(:first-child) {
+  margin-top: 26px;
+}
+.fleet-pool-list details {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 14px;
+}
+.fleet-pool-list summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.fleet-pool-list pre {
+  max-height: 400px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 16px;
+  background: var(--canvas);
+}
+.fleet-delegation-fields,
+.fleet-targets {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.fleet-kinds {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+}
+.fleet-targets legend,
+.fleet-kinds legend {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--green-dark);
+  margin-bottom: 12px;
+}
+.task-fleet-context > p {
+  margin: 14px 0;
+  line-height: 1.6;
+}
+.task-fleet-context li {
+  overflow-wrap: anywhere;
+}
+#root
+  .fleet-page
+  :is(.muted, small, .eyebrow, .definition-list dt, .definition-list dd, .raw-details summary) {
+  color: #526b3c;
+}
+#root .fleet-page .raw-details pre {
+  color: var(--ink);
+}
+#root .fleet-page .checkbox-line {
+  color: #526b3c;
+}
+.workspace-heading-actions {
+  flex-wrap: wrap;
+}
+@media (max-width: 600px) {
+  .fleet-summary .section-heading,
+  .fleet-work > .section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .fleet-member-row,
+  .fleet-task-row {
+    flex-wrap: wrap;
+  }
+}
 .readiness-panel p {
   line-height: 1.6;
   margin-bottom: 10px;
@@ -4825,7 +4980,7 @@ input[type='checkbox'] {
   padding: 14px 15px;
   font-size: 11px;
   line-height: 1.6;
-  color: #799664;
+  color: #526b3c;
   box-shadow: 0 7px 40px #2c48211a;
   pointer-events: auto;
   animation: toast-in 0.2s ease;
@@ -4843,7 +4998,7 @@ input[type='checkbox'] {
 }
 .toast-error {
   border-color: #ecd8c4;
-  color: #af8a69;
+  color: #8b4d2d;
 }
 .toast-error > svg {
   color: #cda17c;
