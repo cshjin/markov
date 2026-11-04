@@ -188,6 +188,7 @@ def _create(
     settings: Settings,
     *,
     parent: Task | None = None,
+    client_source: str = "web",
 ) -> WorkRequest:
     # Local import keeps task construction and fleet policy independent at import time.
     from markov.tasks import make_task, scope_fields
@@ -245,7 +246,11 @@ def _create(
             checkpoint_id=checkpoint_id,
             request_id=request.id,
             task_id=task.id,
-            provenance={"fleet_id": fleet.id, "parent_task_id": parent.id if parent else None},
+            provenance={
+                "fleet_id": fleet.id,
+                "parent_task_id": parent.id if parent else None,
+                **({"client": client_source} if not parent else {}),
+            },
         ),
     )
     workspace.updated_at = time.time()
@@ -277,6 +282,8 @@ def submit_fleet_work(
     data: FleetDelegationCreate,
     key: str,
     settings: Settings,
+    *,
+    client_source: str = "web",
 ) -> list[WorkRequest]:
     fleet = fleet_access(db, user_id, fleet_id, owner=True, lock=True)
     workspace = fleet_workspace_access(db, user_id, fleet, data.workspace_id)
@@ -317,7 +324,17 @@ def submit_fleet_work(
         )
     )
     return [
-        _create(db, fleet, workspace, checkpoint.id, item, item_key, digest, settings)
+        _create(
+            db,
+            fleet,
+            workspace,
+            checkpoint.id,
+            item,
+            item_key,
+            digest,
+            settings,
+            client_source=client_source,
+        )
         for item, item_key in zip(data.items, keys, strict=True)
     ]
 

@@ -2,6 +2,7 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from test_fleet import complete, create_fleet, root
 from typer.testing import CliRunner
 
 from markov.cli import app as cli
@@ -46,6 +47,14 @@ def test_cli_backup_restores_accounts_checkpoints_and_private_contents(
 ):
     if not config.database_url.startswith("sqlite"):
         pytest.skip("The native backup command is for SQLite; PostgreSQL uses pg_dump.")
+    fleet = create_fleet(client, team)
+    client.post(
+        f"/v1/fleets/{fleet['id']}/members",
+        headers=team["alice"]["headers"],
+        json={"agent_id": team["agent"]["id"]},
+    ).raise_for_status()
+    runner, work = root(client, {**team, "fleet": fleet, "agents": [team["agent"]]})
+    complete(client, runner, work, "Fleet publication preserved in backup.")
     monkeypatch.setattr("markov.cli.get_settings", lambda: config)
     result = CliRunner().invoke(cli, ["backup", "--out", str(tmp_path / "backups")])
     assert result.exit_code == 0, result.output
@@ -59,6 +68,9 @@ def test_cli_backup_restores_accounts_checkpoints_and_private_contents(
         json={"goal": "A post-backup modification"},
     )
     assert changed.status_code == 200
+    client.delete(
+        f"/v1/fleets/{fleet['id']}/members/{team['agent']['id']}", headers=team["alice"]["headers"]
+    ).raise_for_status()
     restored = Database(f"sqlite:///{backup}")
     try:
         with TestClient(create_app(config, restored, migrate=False)) as reader:
@@ -79,5 +91,19 @@ def test_cli_backup_restores_accounts_checkpoints_and_private_contents(
                 headers=team["alice"]["headers"],
             ).json()
             assert artifact["content"] == "# Proposal\nA lost lease requires reconciliation."
+            restored_fleet = reader.get(
+                f"/v1/fleets/{fleet['id']}", headers=team["alice"]["headers"]
+            ).json()
+            assert restored_fleet["member_count"] == 1
+            assert restored_fleet["members"][0]["id"] == team["agent"]["id"]
+            pool = reader.get(
+                f"/v1/fleets/{fleet['id']}/context-pool?workspace_id={original['id']}&checkpoint_id={team['checkpoint']['id']}",
+                headers=team["alice"]["headers"],
+            ).json()
+            assert pool["artifacts"][0]["content"] == "Fleet publication preserved in backup."
+            frozen = reader.get(
+                f"/v1/tasks/{work['task']['id']}", headers=team["alice"]["headers"]
+            ).json()["manifest"]
+            assert frozen == work["context"]["manifest"]
     finally:
         restored.close()

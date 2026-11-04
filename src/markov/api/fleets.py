@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from sqlalchemy import func, select
 
 from markov.api.dependencies import DB, Config, Endpoint, Human, IdempotencyKey, Version
@@ -242,8 +242,18 @@ def create_fleet_delegations(
     db: DB,
     config: Config,
     key: IdempotencyKey,
+    http_request: Request,
 ) -> dict:
-    requests = submit_fleet_work(db, user.id, fleet_id, data, key, config)
+    source = http_request.headers.get("x-markov-client", "api")
+    requests = submit_fleet_work(
+        db,
+        user.id,
+        fleet_id,
+        data,
+        key,
+        config,
+        client_source=source if source in {"web", "cli", "mcp"} else "api",
+    )
     return {"delegations": [delegation_view(db, r) for r in requests]}
 
 

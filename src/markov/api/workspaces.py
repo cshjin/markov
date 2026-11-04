@@ -20,6 +20,7 @@ from markov.models import (
     Decision,
     Event,
     Evidence,
+    FleetMember,
     InboxItem,
     Message,
     Task,
@@ -27,6 +28,7 @@ from markov.models import (
 )
 from markov.policy import (
     can_see_workspace,
+    fleet_access,
     project_access,
     visible_projects,
     visible_workspaces,
@@ -568,6 +570,36 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
             select(ArtifactVersion).where(ArtifactVersion.workspace_id == workspace_id)
         )
     ]
+    data["fleets"] = []
+    # Current project-visible metadata for fleets referenced by this exploration.
+    # Historical execution policy remains in each immutable task manifest.
+    for fleet_id in sorted({task["fleet_id"] for task in data["tasks"] if task.get("fleet_id")}):
+        try:
+            fleet = fleet_access(db, user.id, fleet_id)
+        except Problem:
+            continue
+        if (fleet.project_id, fleet.tenant_id) != (
+            data["workspace"]["project_id"],
+            data["workspace"]["tenant_id"],
+        ):
+            continue
+        data["fleets"].append(
+            {
+                **record(fleet),
+                "members": [
+                    record(member)
+                    for member in db.scalars(
+                        select(FleetMember)
+                        .where(
+                            FleetMember.fleet_id == fleet.id,
+                            FleetMember.project_id == fleet.project_id,
+                            FleetMember.tenant_id == fleet.tenant_id,
+                        )
+                        .order_by(FleetMember.created_at, FleetMember.id)
+                    )
+                ],
+            }
+        )
     data["exported_at"] = time.time()
     data["schema_version"] = "1.0"
     return Response(

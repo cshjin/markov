@@ -23,6 +23,22 @@ _Avoid_: Model, runner, digital twin
 An authorized execution endpoint acting for one agent identity.
 _Avoid_: Agent identity, account
 
+**Fleet**:
+An explicitly named group of one person's agent identities collaborating within a project.
+_Avoid_: Team, agent identity, shared brain
+
+**Fleet member**:
+An agent identity explicitly included in a fleet by its owner.
+_Avoid_: Sub-agent, runner
+
+**Fleet context pool**:
+Published task results selected for reuse by a fleet within one exploration and checkpoint.
+_Avoid_: Private memory, live conversation
+
+**Agent-to-agent delegation**:
+A work request initiated by one fleet member for another under their owner's delegation.
+_Avoid_: Mention, human approval
+
 **Checkpoint**:
 An immutable, explicitly published snapshot of an exploration's findings and selected evidence.
 _Avoid_: Latest context, complete conversation

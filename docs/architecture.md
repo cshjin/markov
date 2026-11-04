@@ -193,6 +193,13 @@ lease-bound delegation read endpoint. Observed progress is separate from frozen
 input evidence. A subsequent task can freeze the completed children through the
 context pool. See [Fleet API](api.md#personal-agent-fleet-api).
 
+The browser's Agent fleets page and `markov fleet` CLI share that API. Fleet batches
+produce individual task receipts, preserve delegated-client attribution, and retain
+the exact submitted payload for an unconfirmed retry. The browser exposes both saved
+and effective policy, current authorized tasks/pool contents, and immutable pool
+provenance in task details. See [Fleet workflows](fleets.md) and
+[ADR 0003](adr/0003-personal-agent-fleet.md).
+
 ## Execution profiles and evidence
 
 | Profile | Actual capability | Evidence label |

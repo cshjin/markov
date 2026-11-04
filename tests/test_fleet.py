@@ -200,6 +200,72 @@ def test_fleet_delegations_freeze_criteria_and_pool_review_feedback(client, squa
     assert source["review"]["criteria"][0]["status"] == "not_met"
 
 
+def test_fleet_task_detail_attributes_the_actual_delegating_agent(client, squad):
+    runner, work = root(client, squad)
+    child = delegate(client, squad, runner, work).json()["task"]
+    detail = client.get(f"/v1/tasks/{child['id']}", headers=squad["bob"]["headers"]).json()
+    assert detail["requested_by"] == {
+        "kind": "agent",
+        "id": squad["agents"][0]["id"],
+        "on_behalf_of": squad["alice"]["user"]["id"],
+    }
+    assert detail["requester_id"] == squad["alice"]["user"]["id"]
+    assert detail["manifest"]["parent_task_id"] == work["task"]["id"]
+    assert canonical_hash(detail["manifest"]) == detail["manifest_sha256"]
+    outsider = register(client, "outsider")
+    assert client.get(f"/v1/tasks/{child['id']}", headers=outsider["headers"]).status_code == 404
+
+
+def test_exploration_export_scopes_fleet_metadata_and_rechecks_owner_access(
+    client, squad, database
+):
+    from markov.models import ProjectMember
+
+    runner, work = root(client, squad)
+    complete(client, runner, work)
+    unrelated = create_fleet(client, squad, name="Unrelated fleet metadata")
+    private = client.post(
+        f"/v1/projects/{squad['project']['id']}/workspaces",
+        headers=squad["alice"]["headers"],
+        json={
+            "title": "Hidden exploration",
+            "goal": "Private research",
+            "visibility": "restricted",
+        },
+    ).json()
+    cp = checkpoint(client, squad, private["id"])
+    private_runner, private_work = root(
+        client, {**squad, "workspace": private, "checkpoint": cp}, 1
+    )
+    complete(client, private_runner, private_work, "Unshared result sentinel")
+    url = f"/v1/workspaces/{squad['workspace']['id']}/export"
+    response = client.get(url, headers=squad["bob"]["headers"])
+    assert response.status_code == 200
+    exported = response.json()
+    assert [fleet["id"] for fleet in exported["fleets"]] == [squad["fleet"]["id"]]
+    assert {member["agent_id"] for member in exported["fleets"][0]["members"]} == {
+        agent["id"] for agent in squad["agents"]
+    }
+    for absent in (
+        unrelated["id"],
+        private["id"],
+        private_work["task"]["id"],
+        "Unshared result sentinel",
+    ):
+        assert absent not in response.text
+    with database.session(write=True) as db:
+        membership = db.scalar(
+            select(ProjectMember).where(
+                ProjectMember.project_id == squad["project"]["id"],
+                ProjectMember.user_id == squad["alice"]["user"]["id"],
+            )
+        )
+        membership.active = False
+    after = client.get(url, headers=squad["bob"]["headers"])
+    assert after.status_code == 200 and after.json()["fleets"] == []
+    assert after.json()["tasks"][0]["fleet_id"] == squad["fleet"]["id"]
+
+
 def test_fleet_crud_authorization_and_versions(client, squad):
     fid = squad["fleet"]["id"]
     path = f"/v1/fleets/{fid}"

@@ -19,6 +19,7 @@ from markov.models import (
     Runner,
     Task,
     User,
+    WorkRequest,
     Workspace,
 )
 from markov.reviews import latest_review
@@ -113,8 +114,25 @@ def task_view(db: Session, task: Task, *, detail: bool = False) -> dict[str, Any
         "approval": record(approval) if approval else None,
     }
     if detail:
+        actor = (
+            db.execute(
+                select(
+                    WorkRequest.actor_kind.label("kind"),
+                    WorkRequest.actor_id.label("id"),
+                    WorkRequest.requester_id.label("on_behalf_of"),
+                ).where(
+                    WorkRequest.id == task.request_id,
+                    WorkRequest.workspace_id == task.workspace_id,
+                    WorkRequest.project_id == task.project_id,
+                    WorkRequest.tenant_id == task.tenant_id,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
         result.update(
             {
+                "requested_by": dict(actor) if actor else None,
                 "latest_review": latest_review(db, task),
                 "attempts": [
                     record(a)

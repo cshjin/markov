@@ -16,6 +16,7 @@ Private contexts stay independent. Shared work stays connected.
 | --- | --- |
 | Run your first workspace | [Quick start](quickstart.md) · [中文上手指南](quickstart.zh-CN.md) |
 | Share selected files or connect an agent | [CLI, MCP, and independent runners](connectors.md) |
+| Coordinate your own agents | [Personal agent fleets](fleets.md) |
 | Host, back up, or recover an instance | [Operations and deployment](operations.md) |
 | Understand the shared-state model | [Architecture](architecture.md) and [glossary](glossary.md) |
 | Integrate with the control plane | [API and task contracts](api.md) |

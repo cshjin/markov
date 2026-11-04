@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
@@ -163,6 +163,15 @@ export function WorkspacePage() {
           <Button variant="secondary" icon={Bot} onClick={() => askAgent()} disabled={!checkpoint}>
             Ask an agent
           </Button>
+          {checkpoint && (
+            <Link
+              className="button button-secondary"
+              to={`/fleets?workspace=${workspace.id}&checkpoint=${checkpoint.id}`}
+            >
+              <Users size={16} />
+              Delegate via fleet
+            </Link>
+          )}
           <Button
             icon={Plus}
             onClick={() => {

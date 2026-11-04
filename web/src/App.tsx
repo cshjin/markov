@@ -54,6 +54,7 @@ import type { InboxItem, Me, Project, ProjectState, SearchResult } from './types
 import { Dashboard, Explorations, ActivityPage, InboxPage } from './pages/Dashboard'
 import { WorkspacePage } from './pages/Workspace'
 import { SettingsPage, TeamPage } from './pages/Team'
+import { FleetsPage } from './pages/Fleets'
 import { NewExplorationModal, NewProjectModal } from './forms'
 
 export function App() {
@@ -359,6 +360,7 @@ function Shell({ me }: { me: Me }) {
     '/inbox': 'Inbox',
     '/explorations': 'Explorations',
     '/team': 'People & agents',
+    '/fleets': 'Agent fleets',
     '/activity': 'Activity',
     '/settings': 'Settings',
     '/connect': 'Connect a device',
@@ -418,6 +420,10 @@ function Shell({ me }: { me: Me }) {
             <NavLink to="/team">
               <Users size={18} />
               People & agents
+            </NavLink>
+            <NavLink to="/fleets">
+              <Network size={18} />
+              Agent fleets
             </NavLink>
             <NavLink to="/activity">
               <Activity size={18} />
@@ -512,7 +518,8 @@ function Shell({ me }: { me: Me }) {
               <Breadcrumb
                 items={[
                   project.data?.project.name ?? 'Your workspace',
-                  titles[location.pathname] ?? 'Exploration',
+                  titles[location.pathname] ??
+                    (location.pathname.startsWith('/fleets/') ? 'Agent fleet' : 'Exploration'),
                 ]}
               />
             </div>
@@ -548,6 +555,8 @@ function Shell({ me }: { me: Me }) {
                 <Route path="/explorations/:workspaceId" element={<WorkspacePage />} />
                 <Route path="/inbox" element={<InboxPage />} />
                 <Route path="/team" element={<TeamPage />} />
+                <Route path="/fleets" element={<FleetsPage />} />
+                <Route path="/fleets/:fleetId" element={<FleetsPage />} />
                 <Route path="/activity" element={<ActivityPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/join" element={<JoinProject />} />
