@@ -92,6 +92,29 @@ Use the license of the exact tested revision; public descriptions are research
 inputs rather than observed behavior. The external trial is tracked in
 [#21](https://github.com/cshjin/markov/issues/21).
 
+### Preserve the tested profile
+
+Record the human-facing client, authentication mode, execution adapter and model
+separately. A native API exercised by a scripted client establishes that API's
+behavior. A provider name in a registration payload does not establish that the
+provider's CLI ran. Include any driver-side filename mapping, context selection
+or evidence formatting in the record.
+
+For the version-change probe, retain the original request, publish a changed file
+before reconnecting, and inspect what the product actually delivers. Save the
+native task/event references and download the referenced bytes before preparing
+the model or command input. If the native task instead fetches current issue or
+document state, record that read and its versions. Hashing the driver's copy
+documents an observation; it does not establish native input freezing.
+
+Use `observed` for an exercised operation and record its outcome separately,
+including rejection or an unexpected result. Use `unsupported` only with evidence
+that the particular operation is unavailable in the tested profile; `blocked`
+identifies a missing prerequisite, and `not_tested` identifies an unexercised step.
+An API status transition, a posted review comment and a version-bound human
+assessment require separate observations. Preserve failed driver attempts with
+their cause so a harness error does not become a product limitation.
+
 ## Paired team trial
 
 Run at least three paired, comparable explorations with two real participants.
@@ -108,10 +131,15 @@ the order, and record model, environment, task difficulty and prior familiarity.
 
 Record per-task observations and unknowns, including failures and blocked steps.
 Preregister the initial decision target: at least a 50% reduction in paired-median
-manual relays and zero version/evidence interpretation errors. Compare absolute
+manual relays and zero version/evidence interpretation errors in the Markov
+condition. Report baseline errors separately and preserve per-pair differences. Compare absolute
 counts when the baseline is zero; do not divide by zero. Report individual pairs
 and the small sample size, rather than claim statistical significance.
 
 Conclude with a `continue`, `narrow` or `stop` decision and one prioritized missing
 capability. This trial supplies product evidence; automated regression output does
 not fill unobserved human or competitor measurements.
+
+Use the [paired-trial run sheet](paired-trial.md) to preregister participants,
+counterbalanced task variants, condition order and the event-level measurement
+record before the first human run.
