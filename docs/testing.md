@@ -59,6 +59,29 @@ downloads, mobile layouts, and automated accessibility checks.
 The task handoff journey also exercises criterion-level acceptance, retained review
 notes, versioned follow-up references, queued work guidance and nullable evidence.
 
+The Studio journey checks cross-user graph-to-agent handoff, semantic selection,
+private filtering without computation, scientific definition publication, mobile
+layout, accessibility and offline writes that require an explicit online retry.
+
+## Research integration and recovery
+
+`tests/test_studio_*.py` exercises definitions, scoped references, working-copy
+authority, result dimensions, budget races, figure provenance, loss/retry/cancellation,
+genuine HTTP and MCP transport, SSE revocation, schema upgrade and backup restoration.
+The numerical adapter really executes a bounded analytic example. Slurm uses a
+deterministic command fixture.
+
+```bash
+uv run python scripts/studio_preview.py --verify-only \
+  --report .markov/verification/studio/scenario.json
+uv run --with pgserver python scripts/verify_postgres.py
+```
+
+The optional `pgserver` command downloads a user-space PostgreSQL binary, starts a
+disposable local database named `markov_test_studio`, runs the suite, then stops and
+removes it. It is a test-only dependency. No deployment database is used. The CI
+PostgreSQL service remains an alternative.
+
 ## Traceable collaboration evaluation
 
 ```bash

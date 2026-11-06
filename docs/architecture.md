@@ -233,3 +233,36 @@ pairing, personal API tokens, and one instance-level hosted model configuration.
 SSO/OIDC, verified email, remote HTTP MCP authorization, A2A interoperability,
 OS-isolated execution, large binary/S3 storage, automatic GitHub writes, and arbitrary
 private-session resumption are extension points, not shipped claims.
+
+## MarkovStudio research extension
+
+The exploration is also the research-space boundary. Opaque working copies and
+time-bounded pairings describe independent execution endpoints without publishing
+local path bindings. Typed immutable scientific publications reuse that boundary;
+campaigns, reservations, runs, attempts and facility jobs retain distinct lifecycle
+records. [ADR 0004](adr/0004-versioned-research-publications.md) records the trade-off.
+
+Approval freezes exact specs and pairing/profile authority, then creates runs and
+reservations transactionally. Execution writes lock campaign → pairing → runner →
+run, with one campaign per claim transaction. An endpoint heartbeat must not
+autoflush a runner update before acquiring those locks. Output publication and
+budget settlement occur together; resource dimensions are independent.
+
+The installed numerical plugin executes on an outbound owner-managed endpoint.
+Slurm uses separately journaled external operations. A submission intent commits
+before `sbatch`, and ambiguous delivery never creates another submission.
+Post-submission monitoring is independent of task lease expiry and explicitly
+depends on the enrolled facility monitor.
+
+Figures publish fixed result/metric selections and semantic annotations. Research
+references and selections enter task-sized context packages; private sessions do
+not. New source versions mark downstream evidence possibly stale while preserving
+every original publication.
+
+The Studio adds authorized SSE notifications, with database reads on threads and
+sessions closed before stream yields. Cursor resets handle late commits and
+backfill ([ADR 0005](adr/0005-reset-aware-event-cursors.md)). Snapshot polling remains
+available; events advise clients to refetch state, never re-execute work.
+
+See the [research guide](studio.md), [facility matrix](facilities/compatibility-matrix.md)
+and [runtime matrix](adapters/runtime-capabilities.md) for precise capabilities.

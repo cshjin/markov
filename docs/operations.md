@@ -45,7 +45,9 @@ login name returning to the same machine.
 The preview lives for the lifetime of its process/node allocation. Long-lived
 hosting belongs on a service-appropriate host. Scratch is useful for development
 but is purgeable; put durable data and backups on an appropriate persistent volume.
-No Slurm allocation or GPU job is submitted by Markov itself.
+The standard preview submits no Slurm allocation or GPU job. The experimental
+facility connector processes explicitly approved jobs only when its operator enables
+`--allow-submit`; see the [facility guide](facilities/compatibility-matrix.md).
 
 For a browser test on a host without sudo:
 
@@ -138,6 +140,9 @@ Back up, stop the old process, update the checkout, run `uv sync --frozen --all-
 `npm --prefix web ci`, `npm --prefix web run build`, and `uv run markov migrate`.
 Restart and inspect health and queued work. Schema downgrade is not a data rollback;
 restore a prior backup into a new path/database when necessary.
+
+The [research recovery runbook](runbooks/studio-recovery.md) covers v0.2 tables,
+output journals, uncertain scheduler operations and data-preserving rollback.
 
 ## Troubleshooting
 

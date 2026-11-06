@@ -71,20 +71,27 @@ nav:
       - Quick start: quickstart.md
       - 中文上手指南: quickstart.zh-CN.md
   - Guides:
+      - MarkovStudio research: studio.md
+      - MarkovStudio 中文验收: studio.zh-CN.md
       - CLI, MCP, and runners: connectors.md
       - Personal agent fleets: fleets.md
       - Operations and deployment: operations.md
+      - Research recovery: runbooks/studio-recovery.md
   - Reference:
       - Architecture: architecture.md
       - MarkovStudio design: design/markovstudio.md
       - Glossary: glossary.md
       - API and task contracts: api.md
       - Security boundaries: security.md
+      - Research threat model: security/threat-model.md
+      - Facility compatibility: facilities/compatibility-matrix.md
+      - Runtime capabilities: adapters/runtime-capabilities.md
       - Architecture decisions:
           - Self-hosted control plane: adr/0001-self-hosted-control-plane.md
           - Execution boundaries: adr/0002-explicit-execution-boundaries.md
-          - Research publications: adr/0003-versioned-research-publications.md
           - Personal agent fleets: adr/0003-personal-agent-fleet.md
+          - Research publications: adr/0004-versioned-research-publications.md
+          - Event cursor recovery: adr/0005-reset-aware-event-cursors.md
   - Development:
       - Contributing: contributing.md
       - Testing and verification: testing.md
@@ -92,4 +99,5 @@ nav:
       - Paired collaboration trial: paired-trial.md
       - Documentation site: documentation.md
   - Releases:
+      - v0.2 research preview: releases/v0.2.0a1.md
       - v0.1.0: releases/v0.1.0.md

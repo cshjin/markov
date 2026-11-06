@@ -19,6 +19,15 @@ for a real decision, and keep the inputs and evidence attached to the result.
 
 **Private contexts stay independent. Shared work stays connected.**
 
+**MarkovStudio v0.2 preview** adds versioned experiments, explicit local/remote
+pairing, finite compute plans, traceable figures and scientific decisions.
+[Research guide](docs/studio.md) · [Preview release](docs/releases/v0.2.0a1.md).
+[中文验收指南](docs/studio.zh-CN.md).
+
+After installing dependencies and building the web app, run
+`uv run python scripts/studio_preview.py` for an isolated, seeded preview on
+port 8012 with three actual tiny numerical runs and labeled fixture Agent responses.
+
 ![The Markov workspace: shared explorations, active work, and the people behind it](docs/assets/overview.png)
 
 ## What you can do
@@ -45,6 +54,10 @@ for a real decision, and keep the inputs and evidence attached to the result.
   Manage the same workflow through the browser or `markov fleet` CLI.
 - **Recover honestly.** Revocation, cancellation, idempotent results, stale writes,
   and uncertain outcomes are explicit states—not optimistic success messages.
+- **Continue computational research.** Freeze scientific inputs, approve finite
+  plans, inspect raw results, annotate versioned comparisons, and send evidence
+  directly to a collaborator's agent. The owner-managed Slurm connector has explicit
+  submission/reconciliation states; real site acceptance is a pilot gate.
 
 The first release is a self-hosted small-team platform with a complete vertical
 workflow. It is built with **FastAPI, SQLAlchemy/Alembic, React, TypeScript, and Vite**.
