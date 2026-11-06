@@ -362,3 +362,28 @@ class InboxItem(Record, ProjectScoped, Base):
     refs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     read_at: Mapped[float | None] = mapped_column(Float)
     resolved_at: Mapped[float | None] = mapped_column(Float)
+
+
+class WorkingCopy(Record, ProjectScoped, Base):
+    __tablename__ = "working_copies"
+    __table_args__ = (UniqueConstraint("runner_id", "opaque_ref"),)
+    runner_id: Mapped[str] = mapped_column(ForeignKey("runners.id"), index=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    opaque_ref: Mapped[str] = mapped_column(String(100))
+    label: Mapped[str] = mapped_column(String(100))
+    baseline: Mapped[str] = mapped_column(String(64), default="")
+
+
+class Pairing(Record, ProjectScoped, Base):
+    __tablename__ = "pairings"
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    working_copy_id: Mapped[str] = mapped_column(ForeignKey("working_copies.id"), index=True)
+    runner_id: Mapped[str] = mapped_column(ForeignKey("runners.id"), index=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    status: Mapped[str] = mapped_column(String(20), default="active")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[float] = mapped_column(Float)
+    stop_requested_at: Mapped[float | None] = mapped_column(Float)
+    stop_acknowledged_at: Mapped[float | None] = mapped_column(Float)

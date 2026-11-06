@@ -9,12 +9,54 @@ from markov.models import (
     Fleet,
     FleetMember,
     Membership,
+    Pairing,
     Project,
     ProjectMember,
     Runner,
     User,
+    WorkingCopy,
     Workspace,
 )
+
+
+def working_copy_access(db: Session, user_id: str, copy_id: str) -> WorkingCopy:
+    copy = db.get(WorkingCopy, copy_id)
+    if not copy or copy.owner_id != user_id:
+        raise not_found()
+    project_access(db, user_id, copy.project_id)
+    return copy
+
+
+def pairing_access(
+    db: Session,
+    user_id: str,
+    pairing_id: str,
+    *,
+    owner: bool = False,
+    action: str | None = None,
+    lock: bool = False,
+) -> Pairing:
+    import time
+
+    query = (
+        select(Pairing).where(Pairing.id == pairing_id).execution_options(populate_existing=True)
+    )
+    pairing = db.scalar(query.with_for_update() if lock else query)
+    if not pairing:
+        raise not_found()
+    space = workspace_access(db, user_id, pairing.workspace_id)
+    if (pairing.tenant_id, pairing.project_id) != (space.tenant_id, space.project_id):
+        raise not_found()
+    if owner and pairing.owner_id != user_id:
+        raise Problem(403, "FORBIDDEN", "Only the pairing owner can authorize this action.")
+    if action:
+        workspace_access(db, pairing.owner_id, space.id)
+        active_runner(db, pairing.owner_id, pairing.runner_id)
+        if pairing.status != "active" or pairing.expires_at <= time.time():
+            raise Problem(409, "PAIRING_INACTIVE", "This pairing is paused, revoked or expired.")
+        if action not in pairing.manifest["actions"]:
+            raise Problem(403, "FORBIDDEN", "This action is outside the pairing's authorization.")
+    return pairing
 
 
 def project_access(db: Session, user_id: str, project_id: str, *, admin: bool = False) -> Project:

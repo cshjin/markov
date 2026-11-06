@@ -17,7 +17,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
-from markov.api import agents, auth, fleets, projects, work, workspaces
+from markov.api import agents, auth, fleets, pairings, projects, work, workspaces
 from markov.config import Settings, get_settings
 from markov.db import Database
 from markov.errors import Problem
@@ -210,6 +210,7 @@ def create_app(
         agents.router,
         fleets.router,
         work.router,
+        pairings.router,
     ]:
         app.include_router(router)
 
