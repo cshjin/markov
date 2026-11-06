@@ -12,6 +12,7 @@ from markov.models import (
     Pairing,
     Project,
     ProjectMember,
+    ResearchPublication,
     Runner,
     User,
     WorkingCopy,
@@ -25,6 +26,25 @@ def working_copy_access(db: Session, user_id: str, copy_id: str) -> WorkingCopy:
         raise not_found()
     project_access(db, user_id, copy.project_id)
     return copy
+
+
+def research_access(
+    db: Session,
+    user_id: str,
+    publication_id: str,
+    *,
+    workspace_id: str | None = None,
+    kind: str | None = None,
+) -> ResearchPublication:
+    publication = db.get(ResearchPublication, publication_id)
+    if not publication or (kind and publication.kind != kind):
+        raise not_found()
+    space = workspace_access(db, user_id, publication.workspace_id)
+    if (publication.project_id, publication.tenant_id) != (space.project_id, space.tenant_id):
+        raise not_found()
+    if workspace_id and publication.workspace_id != workspace_id:
+        raise not_found()
+    return publication
 
 
 def pairing_access(

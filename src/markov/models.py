@@ -387,3 +387,28 @@ class Pairing(Record, ProjectScoped, Base):
     expires_at: Mapped[float] = mapped_column(Float)
     stop_requested_at: Mapped[float | None] = mapped_column(Float)
     stop_acknowledged_at: Mapped[float | None] = mapped_column(Float)
+
+
+class ResearchPublication(Record, ProjectScoped, Base):
+    __tablename__ = "research_publications"
+    __table_args__ = (UniqueConstraint("workspace_id", "kind", "key", "version"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    kind: Mapped[str] = mapped_column(String(30), index=True)
+    key: Mapped[str] = mapped_column(String(100))
+    title: Mapped[str] = mapped_column(String(180))
+    version: Mapped[int] = mapped_column(Integer)
+    previous_id: Mapped[str | None] = mapped_column(ForeignKey("research_publications.id"))
+    content: Mapped[dict[str, Any]] = mapped_column(JSON)
+    input_refs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    sha256: Mapped[str] = mapped_column(String(64))
+
+
+class ResearchConfirmation(Record, ProjectScoped, Base):
+    __tablename__ = "research_confirmations"
+    __table_args__ = (UniqueConstraint("publication_id"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    publication_id: Mapped[str] = mapped_column(ForeignKey("research_publications.id"))
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    sha256: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str] = mapped_column(Text)

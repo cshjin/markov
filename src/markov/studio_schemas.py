@@ -1,8 +1,9 @@
 """Bounded, typed contracts for the research extension."""
 
-from typing import Annotated, Literal
+import json
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, model_validator
 
 from markov.schemas import Input
 
@@ -28,3 +29,84 @@ class PairingPreview(Input):
 
 class PairingCreate(PairingPreview):
     manifest_sha256: Digest
+
+
+class ScientificContent(Input):
+    @model_validator(mode="after")
+    def bounded_finite_content(self) -> Self:
+        encoded = json.dumps(self.model_dump(), allow_nan=False, ensure_ascii=False)
+        if len(encoded.encode("utf-8")) > 128000:
+            raise ValueError(
+                "A scientific definition is limited to 128 KB; reference larger artifacts."
+            )
+        return self
+
+
+class ContractContent(ScientificContent):
+    type: Literal["contract"] = "contract"
+    plugin: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
+    input_schema: dict[str, Any] = Field(default_factory=dict)
+    required_outputs: list[str] = Field(
+        default_factory=lambda: ["result.json"], min_length=1, max_length=20
+    )
+    parser: Literal["json-metrics-v1"] = "json-metrics-v1"
+    validator: Literal["finite-metrics-v1", "decay-euler-v1"] = "finite-metrics-v1"
+    description: str = Field(min_length=1, max_length=8000)
+
+
+class ProblemContent(ScientificContent):
+    type: Literal["problem"] = "problem"
+    definition: dict[str, Any]
+    unit_system: str = Field(min_length=1, max_length=200)
+    comparison_key: str = Field(min_length=1, max_length=200)
+
+
+class CandidateContent(ScientificContent):
+    type: Literal["candidate"] = "candidate"
+    problem_id: Identifier
+    method: str = Field(min_length=1, max_length=200)
+    configuration: dict[str, Any]
+
+
+class MetricContent(ScientificContent):
+    type: Literal["metric"] = "metric"
+    unit: str = Field(min_length=1, max_length=100)
+    direction: Literal["minimize", "maximize", "descriptive"] = "descriptive"
+    definition: str = Field(min_length=1, max_length=8000)
+    reference: str = Field(min_length=1, max_length=2000)
+
+
+class EnvironmentRef(Input):
+    description: str = Field(min_length=1, max_length=2000)
+    sha256: Digest
+
+
+class SpecContent(ScientificContent):
+    type: Literal["spec"] = "spec"
+    contract_id: Identifier
+    problem_id: Identifier
+    candidate_id: Identifier
+    metric_ids: list[Identifier] = Field(min_length=1, max_length=20)
+    checkpoint_id: Identifier
+    environment: EnvironmentRef
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    seed: int | None = None
+    comparison_notes: str = Field(default="", max_length=4000)
+
+
+CatalogContent = Annotated[
+    ContractContent | ProblemContent | CandidateContent | MetricContent | SpecContent,
+    Field(discriminator="type"),
+]
+
+
+class PublicationCreate(Input):
+    key: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$")
+    title: Label
+    previous_id: Identifier | None = None
+    content: CatalogContent
+
+
+class PublicationConfirm(Input):
+    sha256: Digest
+    note: str = Field(min_length=1, max_length=4000)
