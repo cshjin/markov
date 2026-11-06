@@ -137,3 +137,27 @@ class RunAssessment(Input):
     status: Literal["accepted", "accepted_with_risk", "rejected"]
     result_id: Identifier
     note: str = Field(min_length=1, max_length=4000)
+
+
+BudgetUnit = Literal["cpu_seconds", "node_hours", "gpu_hours", "usd"]
+Quantity = Annotated[float, Field(ge=0, le=1e12, allow_inf_nan=False)]
+
+
+class PlannedRun(Input):
+    spec_id: Identifier
+    estimates: dict[BudgetUnit, Quantity] = Field(min_length=1, max_length=4)
+
+
+class CampaignCreate(Input):
+    title: Label
+    pairing_id: Identifier
+    runs: list[PlannedRun] = Field(min_length=1, max_length=100)
+    budget_limits: dict[BudgetUnit, Quantity] = Field(min_length=1, max_length=4)
+    max_concurrent: int = Field(default=1, ge=1, le=8)
+    max_failure_fraction: float = Field(default=1, ge=0, le=1, allow_inf_nan=False)
+    expires_at: float = Field(allow_inf_nan=False)
+    allow_superseded_inputs: bool = False
+
+
+class CampaignApprove(Input):
+    manifest_sha256: Digest

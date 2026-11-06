@@ -20,6 +20,7 @@ from starlette.responses import Response
 from markov.api import (
     agents,
     auth,
+    campaigns,
     fleets,
     pairings,
     projects,
@@ -223,6 +224,7 @@ def create_app(
         pairings.router,
         research.router,
         research_runs.router,
+        campaigns.router,
     ]:
         app.include_router(router)
 

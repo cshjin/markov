@@ -225,6 +225,9 @@ def finish_attempt(
     run.result_id = publication.id
     run.status = "reconciliation_required" if data.execution_status == "unknown" else "finished"
     run.version += 1
+    from markov.campaigns import settle_reservation
+
+    settle_reservation(db, run, data.usage)
     emit(
         db,
         space,

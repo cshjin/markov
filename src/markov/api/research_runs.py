@@ -4,7 +4,7 @@ from sqlalchemy import select
 from markov.api.dependencies import DB, Human, IdempotencyKey, Version
 from markov.errors import Problem, conflict
 from markov.events import emit
-from markov.models import ResearchRun, RunAttempt
+from markov.models import BudgetReservation, ResearchRun, RunAttempt
 from markov.policy import research_access, run_access, workspace_access
 from markov.research import publication_view
 from markov.research_runs import create_run, finish_attempt, run_view, start_attempt
@@ -51,6 +51,12 @@ def get_run(run_id: str, user: Human, db: DB) -> dict:
 @router.post("/research/runs/{run_id}/imports", status_code=201)
 def import_result(run_id: str, data: RunImport, user: Human, db: DB, version: Version) -> dict:
     run = run_access(db, user.id, run_id, lock=True)
+    if db.scalar(select(BudgetReservation.id).where(BudgetReservation.run_id == run.id)):
+        raise Problem(
+            403,
+            "PAIRED_EXECUTION_REQUIRED",
+            "Campaign results must come from the approved execution endpoint.",
+        )
     if run.requester_id != user.id:
         raise Problem(
             403,

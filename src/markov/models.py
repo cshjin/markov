@@ -450,3 +450,29 @@ class RunAttempt(Record, ProjectScoped, Base):
     finished_at: Mapped[float | None] = mapped_column(Float)
     result_id: Mapped[str | None] = mapped_column(ForeignKey("research_publications.id"))
     result_sha256: Mapped[str | None] = mapped_column(String(64))
+
+
+class Campaign(Record, ProjectScoped, Base):
+    __tablename__ = "campaigns"
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    requester_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    pairing_id: Mapped[str] = mapped_column(ForeignKey("pairings.id"), index=True)
+    title: Mapped[str] = mapped_column(String(180))
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(30), default="proposed")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    approved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[float | None] = mapped_column(Float)
+    expires_at: Mapped[float] = mapped_column(Float)
+
+
+class BudgetReservation(Record, ProjectScoped, Base):
+    __tablename__ = "budget_reservations"
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("campaigns.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("research_runs.id"), unique=True)
+    estimates: Mapped[dict[str, Any]] = mapped_column(JSON)
+    actual: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="reserved")

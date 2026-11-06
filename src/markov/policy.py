@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from markov.errors import Problem, conflict, not_found
 from markov.models import (
     Agent,
+    Campaign,
     Fleet,
     FleetMember,
     Membership,
@@ -61,6 +62,25 @@ def run_access(db: Session, user_id: str, run_id: str, *, lock: bool = False) ->
     if (run.project_id, run.tenant_id) != (space.project_id, space.tenant_id):
         raise not_found()
     return run
+
+
+def campaign_access(
+    db: Session, user_id: str, campaign_id: str, *, owner: bool = False, lock: bool = False
+) -> Campaign:
+    query = (
+        select(Campaign).where(Campaign.id == campaign_id).execution_options(populate_existing=True)
+    )
+    campaign = db.scalar(query.with_for_update() if lock else query)
+    if not campaign:
+        raise not_found()
+    space = workspace_access(db, user_id, campaign.workspace_id)
+    if (campaign.tenant_id, campaign.project_id) != (space.tenant_id, space.project_id):
+        raise not_found()
+    if owner and campaign.owner_id != user_id:
+        raise Problem(
+            403, "FORBIDDEN", "Only the execution owner can approve or control this campaign."
+        )
+    return campaign
 
 
 def pairing_access(
