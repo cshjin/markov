@@ -221,6 +221,8 @@ class RequestCreate(AcceptanceCriteriaInput):
     recipe_id: str | None = None
     peer_agent_id: str | None = None
     source_task_id: str | None = None
+    research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
+    source_annotation_id: str | None = None
 
 
 class RequestResolve(Input):

@@ -175,6 +175,8 @@ def submit_request(
         or data.runner_id
         or data.source_task_id
         or data.acceptance_criteria
+        or data.research_publication_ids
+        or data.source_annotation_id
     ):
         raise Problem(
             422,
@@ -352,6 +354,9 @@ def resolve_request(
                     target_id=agent.id,
                     kind="analysis",
                     source_task_id=prior.id,
+                    research_publication_ids=[
+                        ref["id"] for ref in prior.manifest.get("research_refs", [])
+                    ],
                     acceptance_criteria=[
                         criterion["description"]
                         for criterion in prior.manifest.get("acceptance_criteria", [])

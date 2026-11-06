@@ -218,6 +218,15 @@ def make_task(
         )
     )
     task_id = new_id()
+    from markov.research_links import freeze_research_context
+
+    research_refs, research_annotations = freeze_research_context(
+        db,
+        request.requester_id,
+        workspace.id,
+        data.research_publication_ids,
+        data.source_annotation_id,
+    )
     manifest = {
         "schema_version": "1.0",
         "task_id": task_id,
@@ -241,6 +250,8 @@ def make_task(
         "delegation_depth": parent.manifest.get("delegation_depth", 0) + 1 if parent else 0,
         "source_task_id": data.source_task_id,
         "prior_results": prior_results,
+        "research_refs": research_refs,
+        "research_annotations": research_annotations,
         "agent": {
             "id": agent.id,
             "name": agent.name,
@@ -506,6 +517,22 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
             omitted.append(
                 {"path": artifact.path, "reason": "partial_excerpt", "sha256": artifact.sha256}
             )
+    from markov.research_links import research_sources
+
+    for source in research_sources(db, task, user_id):
+        content = source["content"][: max(0, remaining)]
+        truncated = len(content) < len(source["content"])
+        if content:
+            sources.append({**source, "content": content, "truncated": truncated})
+            remaining -= len(content)
+        if truncated:
+            omitted.append(
+                {
+                    "path": source["path"],
+                    "reason": "partial_excerpt" if content else "context_budget",
+                    "sha256": source["sha256"],
+                }
+            )
     return {
         "manifest": task.manifest,
         "manifest_sha256": task.manifest_sha256,
@@ -770,6 +797,10 @@ def submit_result(
     )
     allowed_sources |= {
         f"response:{r['request_id']}" for r in task.manifest.get("human_responses", [])
+    }
+    allowed_sources |= {f"research:{r['id']}" for r in task.manifest.get("research_refs", [])}
+    allowed_sources |= {
+        f"annotation:{r['id']}" for r in task.manifest.get("research_annotations", [])
     }
     if set(result.citations) - allowed_sources:
         raise Problem(422, "INVALID_CITATION", "Citations must refer to this task's frozen inputs.")

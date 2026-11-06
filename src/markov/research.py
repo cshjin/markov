@@ -82,6 +82,15 @@ def publish(
         user_id,
         refs={"publication_id": publication.id, "sha256": digest, "version": publication.version},
     )
+    if latest:
+        emit(
+            db,
+            space,
+            "research.dependency.possibly_stale",
+            "A referenced research publication has a newer version",
+            user_id,
+            refs={"superseded_id": latest.id, "successor_id": publication.id},
+        )
     return publication
 
 
@@ -139,10 +148,18 @@ def create_publication(
 
 
 def publication_view(db: Session, publication: ResearchPublication) -> dict[str, Any]:
+    from markov.campaigns import stale_inputs
+
     confirmation = db.scalar(
         select(ResearchConfirmation).where(ResearchConfirmation.publication_id == publication.id)
     )
-    return {**record(publication), "confirmation": record(confirmation) if confirmation else None}
+    stale = stale_inputs(db, publication)
+    return {
+        **record(publication),
+        "confirmation": record(confirmation) if confirmation else None,
+        "possibly_stale": bool(stale),
+        "superseded_input_ids": stale,
+    }
 
 
 def confirmed(db: Session, publication: ResearchPublication) -> bool:

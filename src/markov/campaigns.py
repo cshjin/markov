@@ -28,8 +28,16 @@ from markov.views import record
 
 
 def stale_inputs(db: Session, publication: ResearchPublication) -> list[str]:
-    stale = []
-    for ref in publication.input_refs:
+    stale: list[str] = []
+    pending = [publication_ref(publication)]
+    visited: set[str] = set()
+    while pending:
+        ref = pending.pop()
+        if ref["id"] in visited:
+            continue
+        visited.add(ref["id"])
+        if len(visited) > 2000:
+            return sorted(set(stale + ["dependency_scan_limit"]))
         if ref["kind"] == "code_checkpoint":
             space = db.get(Workspace, publication.workspace_id)
             assert space is not None
@@ -37,6 +45,8 @@ def stale_inputs(db: Session, publication: ResearchPublication) -> list[str]:
                 stale.append(ref["id"])
             continue
         source = db.get(ResearchPublication, ref["id"])
+        if source and source.workspace_id == publication.workspace_id:
+            pending.extend(source.input_refs)
         if source and db.scalar(
             select(ResearchPublication.id)
             .where(
@@ -48,7 +58,7 @@ def stale_inputs(db: Session, publication: ResearchPublication) -> list[str]:
             .limit(1)
         ):
             stale.append(source.id)
-    return stale
+    return sorted(set(stale))
 
 
 def create_campaign(db: Session, user_id: str, space_id: str, data: CampaignCreate) -> Campaign:

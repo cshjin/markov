@@ -208,3 +208,29 @@ class RegionSelection(Input):
 class AnnotationCreate(Input):
     body: str = Field(min_length=1, max_length=8000)
     selection: Annotated[PointSelection | RegionSelection, Field(discriminator="kind")]
+
+
+class ResearchDecisionCreate(Input):
+    key: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$")
+    title: Label
+    previous_id: Identifier | None = None
+    checkpoint_id: Identifier
+    publication_ids: list[Identifier] = Field(min_length=1, max_length=30)
+    choice: Literal["keep", "discard", "recompute", "other"]
+    rationale: str = Field(min_length=1, max_length=8000)
+
+
+class ResearchCheckpointCreate(Input):
+    key: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$")
+    title: Label
+    previous_id: Identifier | None = None
+    publication_ids: list[Identifier] = Field(min_length=1, max_length=100)
+    campaign_ids: list[Identifier] = Field(default_factory=list, max_length=30)
+    open_questions: list[Annotated[str, StringConstraints(min_length=1, max_length=2000)]] = Field(
+        default_factory=list, max_length=30
+    )
+    evaluation_rules: str = Field(min_length=1, max_length=8000)
+
+
+class ResearchCheckpointPublish(ResearchCheckpointCreate):
+    manifest_sha256: Digest
