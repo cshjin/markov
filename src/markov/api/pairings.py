@@ -9,13 +9,37 @@ from markov.db import persist
 from markov.errors import Problem, conflict
 from markov.events import emit
 from markov.models import Pairing, Runner, WorkingCopy
-from markov.policy import active_runner, pairing_access, working_copy_access, workspace_access
+from markov.policy import (
+    active_runner,
+    pairing_access,
+    project_access,
+    working_copy_access,
+    workspace_access,
+)
 from markov.security import canonical_hash
 from markov.studio_schemas import PairingCreate, PairingPreview, WorkingCopyCreate
 from markov.tasks import scope_fields
 from markov.views import record
 
 router = APIRouter(prefix="/v1", tags=["research pairings"])
+
+
+@router.get("/working-copies")
+def list_copies(project_id: str, user: Human, db: DB) -> list[dict]:
+    project = project_access(db, user.id, project_id)
+    return [
+        record(copy)
+        for copy in db.scalars(
+            select(WorkingCopy)
+            .where(
+                WorkingCopy.project_id == project.id,
+                WorkingCopy.tenant_id == project.tenant_id,
+                WorkingCopy.owner_id == user.id,
+            )
+            .order_by(WorkingCopy.created_at)
+            .limit(200)
+        )
+    ]
 
 
 @router.post("/working-copies", status_code=201)
@@ -54,6 +78,12 @@ def preview(data: PairingPreview, user_id: str, db: DB) -> dict:
         raise Problem(422, "INVALID_EXPIRY", "Choose an expiry within the next 30 days.")
     if len(set(data.actions)) != len(data.actions):
         raise Problem(422, "INVALID_SCOPE", "Pairing actions must be distinct.")
+    if not set(data.actions) <= set(runner.capabilities):
+        raise Problem(
+            422,
+            "CAPABILITY_UNAVAILABLE",
+            "Choose only capabilities declared by this execution endpoint.",
+        )
     if set(data.actions) & {"local_compute", "submit_job", "cancel_job"} and runner.adapter in {
         "openai",
         "hosted",

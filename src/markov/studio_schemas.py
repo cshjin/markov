@@ -175,7 +175,7 @@ class CampaignApprove(Input):
 
 
 class FigureFilter(Input):
-    field: Literal["origin", "validity_status", "candidate_id"]
+    field: Literal["origin", "validity_status", "candidate_id", "series"]
     value: str = Field(min_length=1, max_length=100)
 
 
@@ -208,6 +208,7 @@ class RegionSelection(Input):
     x_max: float = Field(allow_inf_nan=False)
     y_min: float = Field(allow_inf_nan=False)
     y_max: float = Field(allow_inf_nan=False)
+    filters: list[FigureFilter] = Field(default_factory=list, max_length=10)
 
     @model_validator(mode="after")
     def ordered_bounds(self) -> Self:

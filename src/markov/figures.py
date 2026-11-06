@@ -159,6 +159,7 @@ def annotate(
             for row in rows
             if data.selection.x_min <= row["x"] <= data.selection.x_max
             and data.selection.y_min <= row["y"] <= data.selection.y_max
+            and all(row[filter.field] == filter.value for filter in data.selection.filters)
         ]
     selection["coordinate_system"] = {
         key: figure.content["definition"][key]

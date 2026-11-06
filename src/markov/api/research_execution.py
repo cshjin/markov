@@ -7,7 +7,7 @@ from markov.api.dependencies import DB, Config, Endpoint, Human, Version
 from markov.domain_plugins import numerical_environment
 from markov.errors import Problem, conflict
 from markov.events import emit
-from markov.models import BudgetReservation, Campaign, RunAttempt
+from markov.models import BudgetReservation, Campaign, FacilityJob, RunAttempt
 from markov.policy import campaign_access, run_access, workspace_access
 from markov.research_execution import bound_run, claim_research_run, complete_run
 from markov.research_runs import run_view
@@ -64,6 +64,10 @@ def result(run_id: str, attempt_id: str, data: PairedRunOutput, runner: Endpoint
 @router.post("/research/runs/{run_id}/cancel")
 def cancel_run(run_id: str, user: Human, db: DB, version: Version) -> dict:
     run = run_access(db, user.id, run_id)
+    if db.scalar(select(FacilityJob.id).where(FacilityJob.run_id == run.id)):
+        raise Problem(
+            409, "FACILITY_ACTION_REQUIRED", "Request cancellation of the linked facility job."
+        )
     reservation = db.scalar(select(BudgetReservation).where(BudgetReservation.run_id == run.id))
     if reservation:
         campaign_access(db, user.id, reservation.campaign_id, owner=True, lock=True)
@@ -96,6 +100,12 @@ def cancel_run(run_id: str, user: Human, db: DB, version: Version) -> dict:
 @router.post("/research/runs/{run_id}/reconcile")
 def reconcile(run_id: str, data: RunReconcile, user: Human, db: DB, version: Version) -> dict:
     run = run_access(db, user.id, run_id)
+    if db.scalar(select(FacilityJob.id).where(FacilityJob.run_id == run.id)):
+        raise Problem(
+            409,
+            "FACILITY_ACTION_REQUIRED",
+            "Reconcile the linked facility operation and its scheduler identity.",
+        )
     reservation = db.scalar(select(BudgetReservation).where(BudgetReservation.run_id == run.id))
     if reservation:
         campaign_access(db, user.id, reservation.campaign_id, owner=True, lock=True)

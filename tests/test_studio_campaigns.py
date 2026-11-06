@@ -5,7 +5,7 @@ from test_studio_catalog import catalog, confirm
 from test_studio_pairings import paired
 
 
-def campaign(client, team, *, count=2, approve=True, adapter="recipes", **extra):
+def campaign(client, team, *, count=2, approve=True, adapter="science", **extra):
     items = catalog(client, team)
     recipe = {
         "id": "numerical",

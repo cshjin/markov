@@ -46,6 +46,13 @@ export interface Runner extends RecordBase {
   last_seen: number
   recipes: Recipe[]
   capabilities: string[]
+  facility_profiles?: {
+    id: string
+    name: string
+    account: string
+    max_nodes: number
+    max_walltime_seconds: number
+  }[]
 }
 export interface Agent extends RecordBase {
   project_id: string
@@ -315,6 +322,7 @@ export interface Task extends RecordBase {
     fleet_policy?: FleetPolicy | null
     fleet_pool_refs?: PoolReference[]
     fleet_pool_omitted?: PoolOmission[]
+    research_refs?: { id: string; kind: string; sha256: string; version: number }[]
     inputs: { artifact_id: string; path: string; sha256: string; size: number }[]
     operation: { kind: string; runner_id?: string; recipe?: Recipe }
     constraints: string[]
