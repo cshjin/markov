@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
+  Beaker,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
@@ -53,8 +54,13 @@ import { EventList } from './Dashboard'
 import { DiffViewer } from '../DiffViewer'
 import type { Artifact, Checkpoint, Message, Task, WorkspaceState } from '../types'
 
+const ResearchStudio = lazy(() =>
+  import('../research/Studio').then((m) => ({ default: m.ResearchStudio })),
+)
+
 const tabs = [
   { id: 'overview', label: 'Overview', icon: Compass },
+  { id: 'research', label: 'Research studio', icon: Beaker },
   { id: 'discussion', label: 'Discussion', icon: MessageSquare },
   { id: 'checkpoints', label: 'Checkpoints', icon: GitCommitHorizontal },
   { id: 'tasks', label: 'Work queue', icon: ListChecks },
@@ -300,6 +306,11 @@ export function WorkspacePage() {
         </div>
       )}
       <div className="workspace-tab-content" role="tabpanel">
+        {tab === 'research' && (
+          <Suspense fallback={<Loading />}>
+            <ResearchStudio state={state} onTask={openTask} />
+          </Suspense>
+        )}
         {tab === 'overview' && (
           <div className="workspace-overview">
             <div className="overview-primary">

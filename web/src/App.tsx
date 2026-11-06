@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import {
   Link,
   NavLink,
@@ -14,6 +14,7 @@ import {
   Activity,
   ArrowRight,
   Bot,
+  Beaker,
   Check,
   ChevronDown,
   CircleHelp,
@@ -56,6 +57,10 @@ import { WorkspacePage } from './pages/Workspace'
 import { SettingsPage, TeamPage } from './pages/Team'
 import { FleetsPage } from './pages/Fleets'
 import { NewExplorationModal, NewProjectModal } from './forms'
+
+const ResearchSpacesPage = lazy(() =>
+  import('./research/Studio').then((m) => ({ default: m.ResearchSpacesPage })),
+)
 
 export function App() {
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false })
@@ -359,6 +364,7 @@ function Shell({ me }: { me: Me }) {
     '/': 'Overview',
     '/inbox': 'Inbox',
     '/explorations': 'Explorations',
+    '/studio': 'Research studio',
     '/team': 'People & agents',
     '/fleets': 'Agent fleets',
     '/activity': 'Activity',
@@ -416,6 +422,10 @@ function Shell({ me }: { me: Me }) {
             <NavLink to="/explorations">
               <Compass size={18} />
               Explorations
+            </NavLink>
+            <NavLink to="/studio">
+              <Beaker size={18} />
+              Research studio
             </NavLink>
             <NavLink to="/team">
               <Users size={18} />
@@ -552,6 +562,14 @@ function Shell({ me }: { me: Me }) {
               <Routes>
                 <Route path="/" element={<Dashboard />} />
                 <Route path="/explorations" element={<Explorations />} />
+                <Route
+                  path="/studio"
+                  element={
+                    <Suspense fallback={<Loading />}>
+                      <ResearchSpacesPage />
+                    </Suspense>
+                  }
+                />
                 <Route path="/explorations/:workspaceId" element={<WorkspacePage />} />
                 <Route path="/inbox" element={<InboxPage />} />
                 <Route path="/team" element={<TeamPage />} />

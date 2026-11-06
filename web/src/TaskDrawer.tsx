@@ -392,6 +392,15 @@ export function TaskDrawer({
                   <ArrowRight size={14} />
                 </button>
               ))}
+              {task.manifest?.research_refs?.map((ref) => (
+                <Link
+                  key={ref.id}
+                  className="text-link"
+                  to={`/explorations/${task.workspace_id}?tab=research&research=${ref.id}`}
+                >
+                  {ref.kind} v{ref.version} · {ref.id.slice(0, 8)} · sha256 {ref.sha256.slice(0, 8)}
+                </Link>
+              ))}
               <div className="hash-box">
                 <span>INPUT MANIFEST · SHA-256</span>
                 <code>{task.manifest_sha256}</code>
