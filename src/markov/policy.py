@@ -1,5 +1,7 @@
 """All entry points, including downloads and connector calls, use these checks."""
 
+import json
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -22,6 +24,28 @@ from markov.models import (
     WorkingCopy,
     Workspace,
 )
+from markov.security import canonical_hash
+
+
+def research_integrity(publication: ResearchPublication) -> None:
+    envelope = {
+        "kind": publication.kind,
+        "key": publication.key,
+        "title": publication.title,
+        "content": publication.content,
+        "input_refs": publication.input_refs,
+    }
+    try:
+        json.dumps(envelope, allow_nan=False)
+        matches = canonical_hash(envelope) == publication.sha256
+    except (ValueError, TypeError, RecursionError):
+        matches = False
+    if not matches:
+        raise Problem(
+            409,
+            "INPUT_INTEGRITY_ERROR",
+            "The research publication failed its content integrity check.",
+        )
 
 
 def working_copy_access(db: Session, user_id: str, copy_id: str) -> WorkingCopy:
@@ -48,6 +72,7 @@ def research_access(
         raise not_found()
     if workspace_id and publication.workspace_id != workspace_id:
         raise not_found()
+    research_integrity(publication)
     return publication
 
 
@@ -136,6 +161,12 @@ def pairing_access(
     if owner and pairing.owner_id != user_id:
         raise Problem(403, "FORBIDDEN", "Only the pairing owner can authorize this action.")
     if action:
+        if canonical_hash(pairing.manifest) != pairing.manifest_sha256:
+            raise Problem(
+                409,
+                "INPUT_INTEGRITY_ERROR",
+                "The pairing authorization manifest failed its integrity check.",
+            )
         workspace_access(db, pairing.owner_id, space.id)
         active_runner(db, pairing.owner_id, pairing.runner_id)
         if pairing.status != "active" or pairing.expires_at <= time.time():

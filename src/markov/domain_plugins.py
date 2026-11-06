@@ -53,6 +53,12 @@ class DecayEuler:
 
     def validate(self, package: dict[str, Any]) -> None:
         spec, contract = package["spec"]["content"], package["contract"]["content"]
+        if package["problem"]["content"]["unit_system"] != "dimensionless":
+            raise Problem(
+                422,
+                "INVALID_SCIENTIFIC_CONFIGURATION",
+                "The supplied decay plugin implements a dimensionless example only.",
+            )
         try:
             problem = DecayProblem.model_validate(package["problem"]["content"]["definition"])
             candidate = EulerCandidate.model_validate(

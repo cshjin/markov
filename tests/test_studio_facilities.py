@@ -96,7 +96,7 @@ def test_submission_intent_is_one_use_and_timeout_never_resubmits(client, team, 
     with pytest.raises(ClientError, match="may already have submitted"):
         adapter.submit_job(job["operation_id"], job["manifest"])
     assert len(calls) == 1
-    assert "--export=NONE" in calls[0]
+    assert "--export=PATH,LANG,LC_ALL" in calls[0]
     assert "--account=fixture-account" in calls[0]
     assert client.post("/v1/runner/facility/claim", headers=runner["headers"]).json()["job"] is None
 

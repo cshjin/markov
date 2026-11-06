@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Query, Request
+import json
+
+from fastapi import APIRouter, Query, Request, Response
 from sqlalchemy import select
 
 from markov.api.dependencies import DB, Human
@@ -53,6 +55,16 @@ def list_publications(
 @router.get("/research/publications/{publication_id}")
 def get_publication(publication_id: str, user: Human, db: DB) -> dict:
     return publication_view(db, research_access(db, user.id, publication_id))
+
+
+@router.get("/research/publications/{publication_id}/download")
+def download_publication(publication_id: str, user: Human, db: DB) -> Response:
+    publication = research_access(db, user.id, publication_id)
+    return Response(
+        json.dumps(record(publication), allow_nan=False, ensure_ascii=False, indent=2),
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="research-{publication.id}.json"'},
+    )
 
 
 @router.post("/research/publications/{publication_id}/confirm")

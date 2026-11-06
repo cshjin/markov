@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from test_studio_campaigns import campaign
 
+from markov.client import ClientError, read_private_json
 from markov.domain_plugins import plugin_for
 from markov.models import RunAttempt
 from markov.research_execution import expire_run_leases
@@ -104,3 +105,71 @@ def test_lease_expiry_and_pairing_revoke_fence_output(client, team, database):
         client.post(route, headers=runner["headers"], json=data).json()["error"]["code"]
         == "PAIRING_INACTIVE"
     )
+
+
+def test_runner_acknowledges_publication_stop_and_preserves_computed_output(
+    client, team, http_server, config, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "private"))
+    _, runner, _, plan = campaign(client, team, adapter="science", count=1)
+
+    class StoppedRunner(StudioRunner):
+        async def compute(self, work):
+            payload = await super().compute(work)
+            response = client.post(
+                f"/v1/research/runs/{work['run']['id']}/cancel",
+                headers={**team["alice"]["headers"], "If-Match": str(work["run"]["version"])},
+            )
+            assert response.status_code == 200
+            return payload
+
+    profile = {
+        "url": http_server,
+        "token": runner["token"],
+        "runner_id": runner["runner"]["id"],
+        "working_copies": {"local-copy-01": str(tmp_path)},
+    }
+    asyncio.run(StoppedRunner(profile, config).run(once=True))
+    run = client.get(
+        f"/v1/research/runs/{plan['runs'][0]['id']}", headers=team["alice"]["headers"]
+    ).json()
+    assert run["attempts"][0]["execution_status"] == "cancelled"
+    preserved = read_private_json(next((tmp_path / "private" / "research-stopped").glob("*.json")))
+    assert preserved["output"]["execution_status"] == "completed"
+    assert preserved["output"]["raw_output"]
+
+
+def test_lost_heartbeat_preserves_outbox_and_recovery_never_recomputes(
+    client, team, http_server, config, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "private"))
+    _, runner, _, plan = campaign(client, team, adapter="science", count=1)
+    profile = {
+        "url": http_server,
+        "token": runner["token"],
+        "runner_id": runner["runner"]["id"],
+        "working_copies": {"local-copy-01": str(tmp_path)},
+    }
+
+    class Disconnected(StudioRunner):
+        async def call(self, path, data=None):
+            if path.endswith("/heartbeat"):
+                raise ClientError("Connection lost after computing.")
+            return await super().call(path, data)
+
+    import pytest
+
+    with pytest.raises(ClientError, match="Connection lost"):
+        asyncio.run(Disconnected(profile, config).run(once=True))
+    assert len(list((tmp_path / "private" / "research-outbox").glob("*.json"))) == 1
+
+    class Recovery(StudioRunner):
+        async def compute(self, work):
+            raise AssertionError("Recovery must upload the stored output, not recompute it.")
+
+    asyncio.run(Recovery(profile, config).run(once=True))
+    run = client.get(
+        f"/v1/research/runs/{plan['runs'][0]['id']}", headers=team["alice"]["headers"]
+    ).json()
+    assert len(run["attempts"]) == 1 and run["result_id"]
+    assert list((tmp_path / "private" / "research-outbox").glob("*.json")) == []

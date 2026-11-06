@@ -65,5 +65,5 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("facility_jobs")
-    with op.batch_alter_table("runners") as batch:
-        batch.drop_column("facility_profiles")
+    # Native DROP COLUMN avoids rebuilding a parent table referenced by credentials.
+    op.drop_column("runners", "facility_profiles")

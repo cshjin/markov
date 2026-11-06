@@ -391,7 +391,13 @@ export interface InboxItem extends RecordBase {
   title: string
   read_at: number | null
   resolved_at: number | null
-  refs: { task_id?: string; request_id?: string; message_id?: string; approval_id?: string }
+  refs: {
+    task_id?: string
+    request_id?: string
+    message_id?: string
+    approval_id?: string
+    campaign_id?: string
+  }
 }
 export interface Me {
   user: User

@@ -614,6 +614,7 @@ export function ActivityPage() {
 
 function inboxDestination(item: InboxItem) {
   if (!item.workspace_id) return '/activity'
+  if (item.refs.campaign_id) return `/explorations/${item.workspace_id}?tab=research&studio=runs`
   const query =
     item.kind === 'human_request' && item.refs.request_id
       ? `request=${item.refs.request_id}`

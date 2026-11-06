@@ -4,7 +4,7 @@ import time
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from markov.db import persist
@@ -13,6 +13,7 @@ from markov.events import emit
 from markov.models import (
     BudgetReservation,
     Campaign,
+    InboxItem,
     ResearchPublication,
     ResearchRun,
     RunAttempt,
@@ -194,6 +195,12 @@ def create_campaign(db: Session, user_id: str, space_id: str, data: CampaignCrea
 
 
 def check_plan(db: Session, campaign: Campaign) -> None:
+    if canonical_hash(campaign.manifest) != campaign.manifest_sha256:
+        raise Problem(
+            409,
+            "INPUT_INTEGRITY_ERROR",
+            "The approved campaign manifest failed its content integrity check.",
+        )
     pairing = pairing_access(
         db, campaign.owner_id, campaign.pairing_id, action=campaign.manifest["operation"], lock=True
     )
@@ -265,6 +272,7 @@ def approve_campaign(db: Session, campaign: Campaign, digest: str) -> Campaign:
     campaign.version += 1
     campaign.approved_by = campaign.owner_id
     campaign.approved_at = time.time()
+    close_campaign_inbox(db, campaign)
     space = workspace_access(db, campaign.owner_id, campaign.workspace_id)
     emit(
         db,
@@ -275,6 +283,20 @@ def approve_campaign(db: Session, campaign: Campaign, digest: str) -> Campaign:
         refs={"campaign_id": campaign.id, "manifest_sha256": digest},
     )
     return campaign
+
+
+def close_campaign_inbox(db: Session, campaign: Campaign) -> None:
+    db.execute(
+        update(InboxItem)
+        .where(
+            InboxItem.workspace_id == campaign.workspace_id,
+            InboxItem.kind == "approval",
+            InboxItem.refs["campaign_id"].as_string() == campaign.id,
+            InboxItem.resolved_at.is_(None),
+        )
+        .values(resolved_at=time.time())
+        .execution_options(synchronize_session="fetch")
+    )
 
 
 def reservations(db: Session, campaign_id: str) -> list[BudgetReservation]:

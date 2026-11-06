@@ -99,7 +99,6 @@ def claim_research_run(db: Session, runner: Runner, config: Settings) -> dict[st
         raise Problem(
             422, "CAPABILITY_UNAVAILABLE", "This endpoint requires an enrolled science runner."
         )
-    runner.last_seen = time.time()
     # One campaign per claim transaction avoids holding a runner lock while moving
     # to another campaign (and deadlocking an opposing claim).
     campaign_ids = list(
@@ -208,6 +207,7 @@ def claim_research_run(db: Session, runner: Runner, config: Settings) -> dict[st
             "working_copy_ref": copy.opaque_ref,
             "lease_seconds": config.lease_seconds,
         }
+    runner.last_seen = time.time()
     return {"run": None}
 
 

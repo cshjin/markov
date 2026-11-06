@@ -176,7 +176,7 @@ class SlurmAdapter:
             "sbatch",
             "--parsable",
             f"--clusters={self.profile['cluster']}",
-            "--export=NONE",
+            "--export=PATH,LANG,LC_ALL",
             f"--account={self.profile['account']}",
             f"--constraint={self.profile['constraint']}",
             f"--qos={self.profile['qos']}",
@@ -222,14 +222,14 @@ class SlurmAdapter:
                 f"--clusters={self.profile['cluster']}",
                 "--noheader",
                 "--parsable2",
-                "--format=JobIDRaw,State,Comment,ElapsedRaw,AllocNodes",
+                "--format=JobIDRaw%30,State%100,Comment%100,ElapsedRaw%20,AllocNodes%10",
                 f"--starttime={start}",
                 *selectors,
             ]
         )
         matches = []
         for line in rows.splitlines():
-            columns = line.split("|")
+            columns = [column.strip() for column in line.split("|")]
             if (
                 len(columns) >= 5
                 and columns[0].isdigit()
@@ -246,13 +246,14 @@ class SlurmAdapter:
                     *selectors,
                 ]
             )
-            matches = [
-                line.split("|")
-                for line in rows.splitlines()
-                if len(line.split("|")) == 3
-                and line.split("|")[0].isdigit()
-                and line.split("|")[2] == f"markov:{operation_id}"
-            ]
+            for line in rows.splitlines():
+                columns = [column.strip() for column in line.split("|")]
+                if (
+                    len(columns) == 3
+                    and columns[0].isdigit()
+                    and columns[2] == f"markov:{operation_id}"
+                ):
+                    matches.append(columns)
         if len({row[0] for row in matches}) != 1:
             return {
                 "operation_id": operation_id,

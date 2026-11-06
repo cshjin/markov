@@ -53,8 +53,28 @@ class StudioRunner(OutboundRunner):
                 work = await self.call("/runner/research/claim")
                 if work.get("run"):
                     payload = await self.compute(work)
-                    route = f"/runner/research/runs/{work['run']['id']}/attempts/{work['attempt']['id']}/result"
+                    base = f"/runner/research/runs/{work['run']['id']}/attempts/{work['attempt']['id']}"
+                    route = base + "/result"
                     path = config_dir() / "research-outbox" / f"{work['attempt']['id']}.json"
+                    write_private_json(
+                        path, {"route": route, "payload": payload, "runner_id": self.runner_id}
+                    )
+                    lease = await self.call(
+                        base + "/heartbeat", {"epoch": work["attempt"]["epoch"]}
+                    )
+                    if lease["cancellation_requested"]:
+                        write_private_json(
+                            config_dir() / "research-stopped" / f"{work['attempt']['id']}.json",
+                            payload,
+                        )
+                        payload["output"] = RunOutput(
+                            execution_status="cancelled",
+                            environment=EnvironmentRef.model_validate(
+                                payload["output"]["environment"]
+                            ),
+                            usage=payload["output"]["usage"],
+                            note="Computation returned before a stop was observed; publication was cancelled. The computed output remains in the runner's private stopped-output record.",
+                        ).model_dump()
                     write_private_json(
                         path, {"route": route, "payload": payload, "runner_id": self.runner_id}
                     )

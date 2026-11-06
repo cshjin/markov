@@ -107,7 +107,7 @@ export function ResearchStudio({
   const { me } = useApp()
   const eventConnected = useResearchEvents(state.workspace.id)
   const [params, setParams] = useSearchParams()
-  const [tab, setTab] = useState('definitions')
+  const [tab, setTab] = useState(params.get('studio') === 'runs' ? 'runs' : 'definitions')
   const [modal, setModal] = useState('')
   const [revision, setRevision] = useState<Publication>()
   const base = `/workspaces/${state.workspace.id}/research`
@@ -891,6 +891,12 @@ function PublicationInspector({
             )}
             <pre className="research-preview">{JSON.stringify(p.content, null, 2)}</pre>
             <p className="mono research-hash">sha256 {p.sha256}</p>
+            <a
+              className="button button-secondary"
+              href={`/v1/research/publications/${p.id}/download`}
+            >
+              Download exact publication
+            </a>
             {!!p.input_refs.length && (
               <section>
                 <h4>Exact input references</h4>

@@ -9,7 +9,7 @@ from markov.db import persist
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.models import Checkpoint, ResearchConfirmation, ResearchPublication, Workspace
-from markov.policy import research_access, workspace_access
+from markov.policy import research_access, research_integrity, workspace_access
 from markov.security import canonical_hash
 from markov.studio_schemas import CandidateContent, PublicationCreate, SpecContent
 from markov.tasks import scope_fields
@@ -155,6 +155,8 @@ def create_publication(
 
 def publication_view(db: Session, publication: ResearchPublication) -> dict[str, Any]:
     from markov.campaigns import stale_inputs
+
+    research_integrity(publication)
 
     confirmation = db.scalar(
         select(ResearchConfirmation).where(ResearchConfirmation.publication_id == publication.id)

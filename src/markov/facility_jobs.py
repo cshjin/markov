@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from markov.campaigns import check_plan, stop_reason
+from markov.campaigns import check_plan, settle_reservation, stop_reason
 from markov.config import Settings
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
@@ -42,7 +42,6 @@ TERMINAL_JOBS = {"completed", "failed", "cancelled"}
 def claim_facility_job(db: Session, runner: Runner, config: Settings) -> dict[str, Any]:
     if runner.adapter != "slurm":
         raise Problem(422, "CAPABILITY_UNAVAILABLE", "An enrolled Slurm runner is required.")
-    runner.last_seen = time.time()
     campaign_id = db.scalar(
         select(Campaign.id)
         .join(BudgetReservation, BudgetReservation.campaign_id == Campaign.id)
@@ -57,6 +56,7 @@ def claim_facility_job(db: Session, runner: Runner, config: Settings) -> dict[st
         .limit(1)
     )
     if not campaign_id:
+        runner.last_seen = time.time()
         return {"job": None}
     campaign = campaign_access(db, runner.owner_id, campaign_id, lock=True)
     reason = stop_reason(db, campaign)
@@ -83,6 +83,7 @@ def claim_facility_job(db: Session, runner: Runner, config: Settings) -> dict[st
         }
     db.refresh(runner, with_for_update=True)
     active_runner(db, runner.owner_id, runner.id)
+    runner.last_seen = time.time()
     run = db.scalar(
         select(ResearchRun)
         .join(BudgetReservation, BudgetReservation.run_id == ResearchRun.id)
@@ -179,6 +180,12 @@ def lock_job(
 
 def begin_submission(db: Session, runner: Runner, job_id: str, digest: str) -> dict[str, Any]:
     job = lock_job(db, runner.owner_id, job_id, runner=runner, action="submit_job")
+    if canonical_hash(job.manifest) != job.manifest_sha256:
+        raise Problem(
+            409,
+            "INPUT_INTEGRITY_ERROR",
+            "The facility action manifest failed its content integrity check.",
+        )
     if job.manifest_sha256 != digest:
         raise conflict("The facility action manifest changed.")
     if job.status != "prepared" or job.cancel_requested_at:
@@ -233,12 +240,23 @@ def observe(db: Session, runner: Runner, job_id: str, data: FacilityObservation)
     job.scheduler_id = data.scheduler_id or job.scheduler_id
     job.raw_state = data.raw_state
     job.observed_at = data.observed_at
-    job.usage = {str(unit): value for unit, value in data.usage.items()}
+    usage = dict(job.usage)
+    for unit, value in data.usage.items():
+        previous = usage.get(unit)
+        if previous is not None and value is not None and value < previous:
+            raise conflict(
+                "A newer observation cannot silently reduce previously reported resource usage."
+            )
+        if value is not None or unit not in usage:
+            usage[unit] = value
+    job.usage = usage
     job.monitoring_error = data.unavailable_reason
     job.status = state
     job.version += 1
     run = db.get(ResearchRun, job.run_id)
     assert run
+    if state in TERMINAL_JOBS:
+        settle_reservation(db, run, job.usage)
     if job.collection_status == "pending":
         run.status = (
             "collecting"

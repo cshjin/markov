@@ -175,6 +175,11 @@ def collect(job_id: str, data: PairedRunOutput, runner: Endpoint, db: DB) -> dic
         raise conflict("The output does not match this job's frozen run attempt.")
     if data.output.execution_status != job.status:
         raise conflict("The execution outcome must agree with the recorded scheduler observation.")
+    for unit, value in job.usage.items():
+        if value is not None and data.output.usage.get(unit) != value:
+            raise conflict(
+                "Collected output must preserve the usage already observed for this facility job."
+            )
     package = experiment_package(db, runner.owner_id, run)
     plugin = PLUGINS.get(package["contract"]["content"]["plugin"])
     validation = (

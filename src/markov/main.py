@@ -17,6 +17,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
+from markov import __version__
 from markov.api import (
     agents,
     auth,
@@ -71,8 +72,8 @@ def create_app(
             storage.close()
 
     app = FastAPI(
-        title="Markov Collaboration API",
-        version="0.1.0",
+        title="MarkovStudio Collaboration and Research API",
+        version=__version__,
         description="Version-bound shared work for people and their independent agents.",
         lifespan=lifespan,
         docs_url="/v1/docs",
@@ -242,7 +243,7 @@ def create_app(
     def health() -> dict:
         with storage.session() as db:
             db.execute(text("SELECT 1"))
-        return {"status": "ok", "version": "0.1.0"}
+        return {"status": "ok", "version": __version__}
 
     @app.get("/{path:path}", include_in_schema=False, response_model=None)
     def web(path: str) -> FileResponse | JSONResponse:

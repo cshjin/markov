@@ -4,7 +4,13 @@ from fastapi import APIRouter, Query, Request
 from sqlalchemy import select
 
 from markov.api.dependencies import DB, Human, Version
-from markov.campaigns import approve_campaign, campaign_view, create_campaign, reservations
+from markov.campaigns import (
+    approve_campaign,
+    campaign_view,
+    close_campaign_inbox,
+    create_campaign,
+    reservations,
+)
 from markov.errors import Problem, conflict
 from markov.events import emit
 from markov.models import Campaign, ResearchRun
@@ -70,11 +76,16 @@ def control_campaign(
     campaign = campaign_access(db, user.id, campaign_id, owner=True, lock=True)
     if campaign.version != version or campaign.status == "stopped":
         raise conflict("Refresh this campaign. A stopped plan cannot be restarted.")
+    if (action == "pause" and campaign.status != "active") or (
+        action == "resume" and campaign.status != "paused"
+    ):
+        raise conflict("Pause an active campaign or resume a paused one.")
     if action == "resume" and not campaign.approved_at:
         raise conflict("Approve the proposed plan before it can run.")
     campaign.status = {"pause": "paused", "resume": "active", "stop": "stopped"}[action]
     campaign.version += 1
     if action == "stop":
+        close_campaign_inbox(db, campaign)
         for reservation in reservations(db, campaign.id):
             run = db.get(ResearchRun, reservation.run_id, with_for_update=True)
             if run and run.status == "ready":

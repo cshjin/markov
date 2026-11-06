@@ -8,6 +8,7 @@ from markov.models import BudgetReservation, ResearchRun, RunAttempt
 from markov.policy import research_access, run_access, workspace_access
 from markov.research import publication_view
 from markov.research_runs import create_run, finish_attempt, run_view, start_attempt
+from markov.security import canonical_hash
 from markov.studio_schemas import RunAssessment, RunCreate, RunImport
 
 router = APIRouter(prefix="/v1", tags=["research runs"])
@@ -63,17 +64,20 @@ def import_result(run_id: str, data: RunImport, user: Human, db: DB, version: Ve
             "FORBIDDEN",
             "Import results into your own run, or create a separate independent run.",
         )
-    if run.version != version:
+    if run.version != version or run.status == "finished":
         # A retry returns the prior publication only when the exact payload matches.
         if run.current_attempt_id:
             attempt = db.get(RunAttempt, run.current_attempt_id)
-            if attempt and attempt.result_id and attempt.origin == data.origin:
-                from markov.security import canonical_hash
-
-                if attempt.result_sha256 == canonical_hash(data.model_dump()):
-                    result = research_access(db, user.id, attempt.result_id)
-                    return {"run": run_view(db, run), "result": publication_view(db, result)}
-        raise conflict("This run changed. Refresh before importing another attempt.")
+            if (
+                attempt
+                and attempt.result_id
+                and attempt.origin == data.origin
+                and attempt.result_sha256 == canonical_hash(data.model_dump())
+            ):
+                result = research_access(db, user.id, attempt.result_id)
+                return {"run": run_view(db, run), "result": publication_view(db, result)}
+        if run.version != version:
+            raise conflict("This run changed. Refresh before importing another attempt.")
     attempt = start_attempt(db, run, reason=data.reason, origin=data.origin)
     result = finish_attempt(db, run, attempt, data, user.id)
     return {"run": run_view(db, run), "result": publication_view(db, result)}

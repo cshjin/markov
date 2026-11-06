@@ -251,16 +251,20 @@ def finish_attempt(
 
 
 def run_view(db: Session, run: ResearchRun) -> dict[str, Any]:
+    attempts = list(
+        db.scalars(select(RunAttempt).where(RunAttempt.run_id == run.id).order_by(RunAttempt.epoch))
+    )
+    current = next((a for a in attempts if a.id == run.current_attempt_id), None)
+    expired = bool(
+        current
+        and current.execution_status == "running"
+        and not current.result_id
+        and current.lease_expires_at is not None
+        and current.lease_expires_at < time.time()
+    )
     return {
         **record(run),
-        "attempts": [
-            record(a)
-            for a in db.scalars(
-                select(RunAttempt)
-                .where(
-                    RunAttempt.run_id == run.id,
-                )
-                .order_by(RunAttempt.epoch)
-            )
-        ],
+        "lease_expired": expired,
+        "status": "reconciliation_required" if expired else run.status,
+        "attempts": [record(a) for a in attempts],
     }

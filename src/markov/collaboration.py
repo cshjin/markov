@@ -156,6 +156,11 @@ def submit_request(
     if not data.acceptance_criteria:
         # Preserve retry hashes for requests created before criteria were introduced.
         payload.pop("acceptance_criteria")
+    # Optional v0.2 references must not change retry identity for existing work.
+    if not data.research_publication_ids:
+        payload.pop("research_publication_ids")
+    if not data.source_annotation_id:
+        payload.pop("source_annotation_id")
     digest = canonical_hash({"workspace_id": workspace_id, **payload})
     previous = db.scalar(
         select(WorkRequest).where(
