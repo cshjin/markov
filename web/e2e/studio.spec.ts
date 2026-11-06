@@ -220,3 +220,22 @@ test('research publication form preserves a definition and mobile layout', async
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
   ).toBeTruthy()
 })
+
+test('offline writes fail visibly and are not replayed after reconnection', async ({ page }) => {
+  const { workspace } = await setup(page)
+  await page.getByRole('button', { name: 'Publish definition' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Version family key').fill('offline-proposal')
+  await dialog.getByLabel('Definition title').fill('Explicit online retry only')
+  await page.context().setOffline(true)
+  await dialog.getByRole('button', { name: 'Publish definition' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Cannot reach Markov')
+  await page.context().setOffline(false)
+  const publications = await (
+    await page.request.get(`/v1/workspaces/${workspace.id}/research/publications`)
+  ).json()
+  expect(publications.some((p: { key: string }) => p.key === 'offline-proposal')).toBeFalsy()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Publish definition' }).click()
+  await expect(page.getByRole('button', { name: /Explicit online retry only/ })).toBeVisible()
+})

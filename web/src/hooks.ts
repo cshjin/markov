@@ -13,6 +13,8 @@ export function useAction<T, V = void>(
   const toast = useToast()
   return useMutation({
     mutationFn: fn,
+    networkMode: 'always',
+    retry: false,
     onSuccess: (result) => {
       void queryClient.invalidateQueries()
       if (message) toast(message)

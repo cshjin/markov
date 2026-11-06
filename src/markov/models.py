@@ -342,6 +342,7 @@ class Decision(Record, ProjectScoped, Base):
 
 class Event(Record, ProjectScoped, Base):
     __tablename__ = "events"
+    __table_args__ = (Index("ix_events_workspace_cursor", "workspace_id", "created_at", "id"),)
     workspace_id: Mapped[str | None] = mapped_column(ForeignKey("workspaces.id"), index=True)
     actor_kind: Mapped[str] = mapped_column(String(20))
     actor_id: Mapped[str] = mapped_column(String(32))

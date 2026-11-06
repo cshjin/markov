@@ -40,6 +40,7 @@ import {
   PairingForm,
 } from './Forms'
 import { FigureViewer } from './Figure'
+import { useResearchEvents } from './useResearchEvents'
 import { isFigure } from './types'
 import type { Campaign, FacilityJob, Pairing, Publication, ResearchRun } from './types'
 
@@ -104,6 +105,7 @@ export function ResearchStudio({
   onTask: (id: string) => void
 }) {
   const { me } = useApp()
+  const eventConnected = useResearchEvents(state.workspace.id)
   const [params, setParams] = useSearchParams()
   const [tab, setTab] = useState('definitions')
   const [modal, setModal] = useState('')
@@ -168,6 +170,11 @@ export function ResearchStudio({
   }
   return (
     <div className="research-studio">
+      <p className="research-limits" role="status">
+        {eventConnected
+          ? 'Live research events connected'
+          : 'Reconnecting live events · snapshot refresh remains available'}
+      </p>
       <SectionHeading
         title="Computational research studio"
         eyebrow="MARKOVSTUDIO v0.2 PREVIEW"

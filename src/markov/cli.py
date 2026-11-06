@@ -40,6 +40,7 @@ from markov.runner import load_recipes, run_profile
 from markov.schemas import FleetDelegationCreate, FleetPolicy, Snapshot
 from markov.seed import seed_demo
 from markov.snapshots import prepare_snapshot
+from markov.studio_cli import app as studio_app
 from markov.worker import HostedWorker
 
 app = typer.Typer(
@@ -70,6 +71,7 @@ app.add_typer(task_app, name="task")
 app.add_typer(agent_app, name="agent")
 app.add_typer(fleet_app, name="fleet")
 app.add_typer(workspace_app, name="workspace")
+app.add_typer(studio_app, name="studio")
 console = Console(highlight=False)
 
 
@@ -785,6 +787,8 @@ def enroll_runner(
     name: str | None = None,
     recipes: Path | None = None,
     profile: Path | None = None,
+    adapter: str = "openai",
+    facility_definition: Path | None = None,
 ) -> None:
     """Bind this machine to an agent using a one-use owner authorization."""
     target = profile or config_dir() / "runner.json"
@@ -793,6 +797,20 @@ def enroll_runner(
             f"A runner profile already exists at {target}. Use --profile with a new path to preserve it."
         )
     definitions = load_recipes(recipes) if recipes else []
+    if adapter not in {"openai", "recipes", "science", "slurm"}:
+        raise ClientError("Choose openai, recipes, science or slurm.")
+    if recipes and adapter not in {"openai", "recipes"}:
+        raise ClientError("Recipe configuration belongs to a recipes runner.")
+    selected_adapter = "slurm" if facility_definition else "recipes" if recipes else adapter
+    facility_definitions = []
+    profiles = []
+    if facility_definition:
+        from markov.slurm_adapter import SlurmAdapter
+        from markov.studio_cli import read_payload
+
+        definition = read_payload(facility_definition)
+        profiles.append(SlurmAdapter(definition).profile)
+        facility_definitions.append(definition)
     with MarkovClient(url=url) as client:
         if not enrollment_token:
             if not agent:
@@ -806,8 +824,9 @@ def enroll_runner(
                 "enrollment_token": enrollment_token,
                 "name": name or platform.node() or "My runner",
                 "platform": f"{platform.system()} {platform.machine()}",
-                "adapter": "recipes" if recipes else "openai",
+                "adapter": selected_adapter,
                 "recipes": definitions,
+                "facility_profiles": profiles,
             },
         )
         write_private_json(
@@ -817,6 +836,8 @@ def enroll_runner(
                 "runner_id": enrolled["runner"]["id"],
                 "token": enrolled["token"],
                 "recipes": definitions,
+                "adapter": selected_adapter,
+                "facility_definitions": facility_definitions,
                 "expires_at": enrolled["expires_at"],
             },
         )
@@ -827,7 +848,17 @@ def enroll_runner(
 @runner_app.command("start")
 def start_runner(profile: Path | None = None, once: bool = False) -> None:
     """Receive one task at a time. Runs only the enrolled adapter and recipes."""
-    run_profile(profile, once=once)
+    saved = read_private_json(profile or config_dir() / "runner.json")
+    if saved.get("adapter") == "science":
+        from markov.studio_runner import run_studio_profile
+
+        run_studio_profile(profile, once=once)
+    elif saved.get("adapter") == "slurm":
+        from markov.studio_cli import facility_monitor
+
+        facility_monitor(profile=profile, once=once, allow_submit=False, poll_seconds=30)
+    else:
+        run_profile(profile, once=once)
 
 
 @runner_app.command("revoke")

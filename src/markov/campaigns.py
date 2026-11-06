@@ -155,6 +155,18 @@ def create_campaign(db: Session, user_id: str, space_id: str, data: CampaignCrea
         "expires_at": data.expires_at,
         "allow_superseded_inputs": data.allow_superseded_inputs,
     }
+    db.refresh(space, with_for_update=True)
+    digest = canonical_hash(manifest)
+    existing = db.scalar(
+        select(Campaign).where(
+            Campaign.workspace_id == space.id,
+            Campaign.requester_id == user_id,
+            Campaign.title == data.title,
+            Campaign.manifest_sha256 == digest,
+        )
+    )
+    if existing:
+        return existing
     campaign = persist(
         db,
         Campaign(
@@ -164,7 +176,7 @@ def create_campaign(db: Session, user_id: str, space_id: str, data: CampaignCrea
             pairing_id=pairing.id,
             title=data.title,
             manifest=manifest,
-            manifest_sha256=canonical_hash(manifest),
+            manifest_sha256=digest,
             expires_at=data.expires_at,
         ),
     )
