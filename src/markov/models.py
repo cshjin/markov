@@ -412,3 +412,41 @@ class ResearchConfirmation(Record, ProjectScoped, Base):
     author_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     sha256: Mapped[str] = mapped_column(String(64))
     note: Mapped[str] = mapped_column(Text)
+
+
+class ResearchRun(Record, ProjectScoped, Base):
+    __tablename__ = "research_runs"
+    __table_args__ = (UniqueConstraint("requester_id", "idempotency_key"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    spec_id: Mapped[str] = mapped_column(ForeignKey("research_publications.id"), index=True)
+    requester_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    title: Mapped[str] = mapped_column(String(180))
+    idempotency_key: Mapped[str] = mapped_column(String(100))
+    payload_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(30), default="planned")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    epoch: Mapped[int] = mapped_column(Integer, default=0)
+    current_attempt_id: Mapped[str | None] = mapped_column(String(32))
+    result_id: Mapped[str | None] = mapped_column(ForeignKey("research_publications.id"))
+
+
+class RunAttempt(Record, ProjectScoped, Base):
+    __tablename__ = "run_attempts"
+    __table_args__ = (UniqueConstraint("run_id", "epoch"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("research_runs.id"), index=True)
+    spec_id: Mapped[str] = mapped_column(ForeignKey("research_publications.id"))
+    runner_id: Mapped[str | None] = mapped_column(ForeignKey("runners.id"))
+    pairing_id: Mapped[str | None] = mapped_column(ForeignKey("pairings.id"))
+    epoch: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(Text)
+    origin: Mapped[str] = mapped_column(String(30))
+    execution_status: Mapped[str] = mapped_column(String(30), default="running")
+    collection_status: Mapped[str] = mapped_column(String(30), default="pending")
+    parse_status: Mapped[str] = mapped_column(String(30), default="pending")
+    validity_status: Mapped[str] = mapped_column(String(30), default="unchecked")
+    review_status: Mapped[str] = mapped_column(String(30), default="unreviewed")
+    lease_expires_at: Mapped[float | None] = mapped_column(Float)
+    finished_at: Mapped[float | None] = mapped_column(Float)
+    result_id: Mapped[str | None] = mapped_column(ForeignKey("research_publications.id"))
+    result_sha256: Mapped[str | None] = mapped_column(String(64))

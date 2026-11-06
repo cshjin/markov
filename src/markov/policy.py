@@ -13,6 +13,7 @@ from markov.models import (
     Project,
     ProjectMember,
     ResearchPublication,
+    ResearchRun,
     Runner,
     User,
     WorkingCopy,
@@ -45,6 +46,21 @@ def research_access(
     if workspace_id and publication.workspace_id != workspace_id:
         raise not_found()
     return publication
+
+
+def run_access(db: Session, user_id: str, run_id: str, *, lock: bool = False) -> ResearchRun:
+    query = (
+        select(ResearchRun)
+        .where(ResearchRun.id == run_id)
+        .execution_options(populate_existing=True)
+    )
+    run = db.scalar(query.with_for_update() if lock else query)
+    if not run:
+        raise not_found()
+    space = workspace_access(db, user_id, run.workspace_id)
+    if (run.project_id, run.tenant_id) != (space.project_id, space.tenant_id):
+        raise not_found()
+    return run
 
 
 def pairing_access(

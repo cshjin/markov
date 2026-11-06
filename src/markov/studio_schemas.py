@@ -110,3 +110,30 @@ class PublicationCreate(Input):
 class PublicationConfirm(Input):
     sha256: Digest
     note: str = Field(min_length=1, max_length=4000)
+
+
+class RunCreate(Input):
+    spec_id: Identifier
+    title: Label
+
+
+class RunOutput(ScientificContent):
+    raw_output: str | None = Field(default=None, max_length=128000)
+    execution_status: Literal["completed", "failed", "cancelled", "unknown", "not_observed"]
+    exit_code: int | None = None
+    environment: EnvironmentRef
+    usage: dict[str, Annotated[float, Field(ge=0, allow_inf_nan=False)] | None] = Field(
+        default_factory=dict, max_length=10
+    )
+    note: str = Field(default="", max_length=4000)
+
+
+class RunImport(RunOutput):
+    origin: Literal["human_upload", "synthetic"] = "human_upload"
+    reason: str = Field(min_length=1, max_length=4000)
+
+
+class RunAssessment(Input):
+    status: Literal["accepted", "accepted_with_risk", "rejected"]
+    result_id: Identifier
+    note: str = Field(min_length=1, max_length=4000)
