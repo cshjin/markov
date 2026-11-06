@@ -85,7 +85,7 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
             401, "ENROLLMENT_EXPIRED", "This one-use enrollment token is invalid or expired."
         )
     agent = agent_access(db, enrollment.owner_id, enrollment.agent_id, owner=True)
-    if data.adapter == "openai" and data.recipes:
+    if data.adapter in {"openai", "science"} and data.recipes:
         raise Problem(
             422, "INVALID_CAPABILITIES", "A shared-only model runner cannot also execute recipes."
         )
@@ -109,7 +109,11 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
             name=data.name,
             platform=data.platform,
             adapter=data.adapter,
-            capabilities=["analyze"] if data.adapter == "openai" else ["recipe"],
+            capabilities={
+                "openai": ["analyze"],
+                "recipes": ["recipe"],
+                "science": ["local_compute", "publish_result"],
+            }[data.adapter],
             recipes=recipes,
         ),
     )
@@ -128,7 +132,7 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
         refs={
             "runner_id": runner.id,
             "agent_id": agent.id,
-            "profile": "owner_managed" if data.adapter == "recipes" else "shared_only",
+            "profile": "shared_only" if data.adapter == "openai" else "owner_managed",
         },
     )
     return {

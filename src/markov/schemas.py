@@ -277,7 +277,7 @@ class RunnerEnroll(Input):
     enrollment_token: str = Field(min_length=20, max_length=100)
     name: Name
     platform: str = Field(min_length=1, max_length=100)
-    adapter: Literal["openai", "recipes"] = "openai"
+    adapter: Literal["openai", "recipes", "science"] = "openai"
     recipes: list[Recipe] = Field(default_factory=list, max_length=20)
 
 

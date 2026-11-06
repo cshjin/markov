@@ -1,0 +1,278 @@
+"""Paired scientific execution: campaign -> pairing -> runner -> run lock order."""
+
+import time
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from markov.campaigns import check_plan, stop_reason
+from markov.config import Settings
+from markov.domain_plugins import plugin_for
+from markov.errors import Problem, conflict, not_found
+from markov.events import emit
+from markov.models import (
+    BudgetReservation,
+    Campaign,
+    ResearchRun,
+    RunAttempt,
+    Runner,
+    WorkingCopy,
+    Workspace,
+)
+from markov.policy import (
+    active_runner,
+    campaign_access,
+    pairing_access,
+    research_access,
+    run_access,
+    workspace_access,
+)
+from markov.research_runs import UNCERTAIN, finish_attempt, run_view, start_attempt
+from markov.security import canonical_hash
+from markov.studio_schemas import PairedRunOutput
+from markov.views import record
+
+
+def experiment_package(db: Session, user_id: str, run: ResearchRun) -> dict[str, Any]:
+    spec = research_access(db, user_id, run.spec_id, workspace_id=run.workspace_id, kind="spec")
+    package: dict[str, Any] = {"spec": record(spec)}
+    for kind in ("contract", "problem", "candidate"):
+        package[kind] = record(
+            research_access(
+                db, user_id, spec.content[f"{kind}_id"], workspace_id=run.workspace_id, kind=kind
+            )
+        )
+    package["metrics"] = [
+        record(research_access(db, user_id, mid, workspace_id=run.workspace_id, kind="metric"))
+        for mid in spec.content["metric_ids"]
+    ]
+    return package
+
+
+def expire_run_leases(db: Session) -> None:
+    candidates = list(
+        db.scalars(
+            select(RunAttempt)
+            .where(
+                RunAttempt.lease_expires_at < time.time(),
+                RunAttempt.execution_status == "running",
+                RunAttempt.result_id.is_(None),
+            )
+            .order_by(RunAttempt.id)
+        )
+    )
+    for attempt in candidates:
+        reservation = db.scalar(
+            select(BudgetReservation).where(BudgetReservation.run_id == attempt.run_id)
+        )
+        if reservation:
+            db.get(Campaign, reservation.campaign_id, with_for_update=True, populate_existing=True)
+        run = db.get(ResearchRun, attempt.run_id, with_for_update=True, populate_existing=True)
+        db.refresh(attempt, with_for_update=True)
+        if (
+            not run
+            or run.current_attempt_id != attempt.id
+            or attempt.execution_status != "running"
+            or (attempt.lease_expires_at or 0) >= time.time()
+        ):
+            continue
+        attempt.execution_status = "unknown"
+        run.status = "reconciliation_required"
+        run.version += 1
+        space = db.get(Workspace, run.workspace_id)
+        assert space
+        emit(
+            db,
+            space,
+            "research.run.outcome_uncertain",
+            "Execution lease expired; reconcile before retrying",
+            attempt.runner_id or run.requester_id,
+            actor_kind="runner" if attempt.runner_id else "human",
+            on_behalf_of=run.requester_id,
+            refs={"run_id": run.id, "attempt_id": attempt.id},
+        )
+
+
+def claim_research_run(db: Session, runner: Runner, config: Settings) -> dict[str, Any]:
+    if runner.adapter != "science":
+        raise Problem(
+            422, "CAPABILITY_UNAVAILABLE", "This endpoint requires an enrolled science runner."
+        )
+    # One campaign per claim transaction avoids holding a runner lock while moving
+    # to another campaign (and deadlocking an opposing claim).
+    campaign_ids = list(
+        db.scalars(
+            select(Campaign.id)
+            .join(BudgetReservation, BudgetReservation.campaign_id == Campaign.id)
+            .join(ResearchRun, ResearchRun.id == BudgetReservation.run_id)
+            .where(
+                Campaign.owner_id == runner.owner_id,
+                Campaign.status == "active",
+                Campaign.manifest["runner_id"].as_string() == runner.id,
+                ResearchRun.status == "ready",
+            )
+            .order_by(Campaign.created_at, Campaign.id)
+            .limit(1)
+        )
+    )
+    for campaign_id in campaign_ids:
+        campaign = campaign_access(db, runner.owner_id, campaign_id, lock=True)
+        if campaign.manifest["runner_id"] != runner.id:
+            continue
+        if stop_reason(db, campaign):
+            return {
+                "run": None,
+                "blocked": {
+                    "campaign_id": campaign.id,
+                    "code": "CAMPAIGN_STOPPED",
+                    "message": stop_reason(db, campaign),
+                },
+            }
+        try:
+            check_plan(db, campaign)
+        except Problem as error:
+            return {
+                "run": None,
+                "blocked": {
+                    "campaign_id": campaign.id,
+                    "code": error.code,
+                    "message": error.message,
+                },
+            }
+        db.refresh(runner, with_for_update=True)
+        active_runner(db, runner.owner_id, runner.id)
+        if db.scalar(
+            select(RunAttempt.id)
+            .join(ResearchRun, ResearchRun.id == RunAttempt.run_id)
+            .where(
+                RunAttempt.runner_id == runner.id,
+                ResearchRun.current_attempt_id == RunAttempt.id,
+                ResearchRun.status.in_(UNCERTAIN),
+            )
+            .limit(1)
+        ):
+            return {
+                "run": None,
+                "blocked": {
+                    "code": "RUNNER_BUSY_OR_UNCERTAIN",
+                    "message": "Finish or reconcile the current execution first.",
+                },
+            }
+        run = db.scalar(
+            select(ResearchRun)
+            .join(BudgetReservation, BudgetReservation.run_id == ResearchRun.id)
+            .where(
+                BudgetReservation.campaign_id == campaign.id,
+                ResearchRun.status == "ready",
+            )
+            .order_by(ResearchRun.created_at, ResearchRun.id)
+            .with_for_update()
+            .limit(1)
+        )
+        if not run:
+            continue
+        package = experiment_package(db, runner.owner_id, run)
+        plugin_for(package).validate(package)
+        attempt = start_attempt(
+            db,
+            run,
+            reason="Approved finite campaign",
+            origin="owner_managed",
+            runner_id=runner.id,
+            pairing_id=campaign.pairing_id,
+            lease_seconds=config.lease_seconds,
+        )
+        pairing = pairing_access(db, runner.owner_id, campaign.pairing_id)
+        copy = db.get(WorkingCopy, pairing.working_copy_id)
+        assert copy
+        runner.last_seen = time.time()
+        space = workspace_access(db, runner.owner_id, run.workspace_id)
+        emit(
+            db,
+            space,
+            "research.run.claimed",
+            f"Claimed scientific run: {run.title}",
+            runner.id,
+            actor_kind="runner",
+            on_behalf_of=runner.owner_id,
+            refs={"run_id": run.id, "attempt_id": attempt.id, "epoch": attempt.epoch},
+        )
+        return {
+            "run": run_view(db, run),
+            "attempt": record(attempt),
+            "package": package,
+            "package_sha256": canonical_hash(package),
+            "pairing": record(pairing),
+            "working_copy_ref": copy.opaque_ref,
+            "lease_seconds": config.lease_seconds,
+        }
+    return {"run": None}
+
+
+def bound_run(
+    db: Session,
+    runner: Runner,
+    run_id: str,
+    attempt_id: str,
+    epoch: int,
+    *,
+    publication: bool = False,
+) -> tuple[ResearchRun, RunAttempt]:
+    run = run_access(db, runner.owner_id, run_id)
+    reservation = db.scalar(select(BudgetReservation).where(BudgetReservation.run_id == run.id))
+    if not reservation:
+        raise not_found()
+    campaign = campaign_access(db, runner.owner_id, reservation.campaign_id, lock=True)
+    pairing = pairing_access(
+        db,
+        runner.owner_id,
+        campaign.pairing_id,
+        action="publish_result" if publication else campaign.manifest["operation"],
+        lock=True,
+    )
+    if pairing.runner_id != runner.id:
+        raise not_found()
+    db.refresh(runner, with_for_update=True)
+    active_runner(db, runner.owner_id, runner.id)
+    run = run_access(db, runner.owner_id, run.id, lock=True)
+    attempt = db.get(RunAttempt, attempt_id, with_for_update=True)
+    if not attempt or attempt.run_id != run.id or attempt.runner_id != runner.id:
+        raise not_found()
+    if run.current_attempt_id != attempt.id or run.epoch != epoch or attempt.epoch != epoch:
+        raise conflict("This run attempt was superseded.")
+    if attempt.result_id and publication:
+        return run, attempt
+    if not attempt.lease_expires_at or attempt.lease_expires_at <= time.time():
+        raise Problem(
+            409,
+            "LEASE_EXPIRED",
+            "The run lease expired. Reconcile the outcome; do not rerun automatically.",
+        )
+    if run.status not in {"running", "cancellation_requested"}:
+        raise conflict("This run is no longer executing.")
+    return run, attempt
+
+
+def complete_run(
+    db: Session, runner: Runner, run_id: str, attempt_id: str, data: PairedRunOutput
+) -> dict[str, Any]:
+    run, attempt = bound_run(db, runner, run_id, attempt_id, data.epoch, publication=True)
+    package = experiment_package(db, runner.owner_id, run)
+    if package["spec"]["sha256"] != data.spec_sha256:
+        raise conflict("The result must match the exact frozen experiment specification.")
+    if run.status == "cancellation_requested" and data.output.execution_status != "cancelled":
+        raise Problem(
+            409,
+            "CANCELLATION_REQUESTED",
+            "Acknowledge the stop rather than publishing late successful output.",
+        )
+    validation = (
+        plugin_for(package).validate_result(package, data.output)
+        if data.output.execution_status == "completed"
+        else None
+    )
+    result = finish_attempt(
+        db, run, attempt, data.output, runner.owner_id, validator_result=validation
+    )
+    return {"run": run_view(db, run), "result": record(result)}

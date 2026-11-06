@@ -12,6 +12,8 @@ def publication(client, team, key, content, **extra):
 
 
 def catalog(client, team):
+    from markov.domain_plugins import numerical_environment
+
     contract = publication(
         client,
         team,
@@ -55,6 +57,7 @@ def catalog(client, team):
             "direction": "minimize",
             "definition": "abs(y_numeric - initial*exp(-rate*time))",
             "reference": "analytic exponential",
+            "implementation": "absolute-error-decay-v1",
         },
     )
     cost = publication(
@@ -67,6 +70,7 @@ def catalog(client, team):
             "direction": "minimize",
             "definition": "Number of explicit Euler integration steps",
             "reference": "candidate configuration",
+            "implementation": "euler-step-count-v1",
         },
     )
     spec = publication(
@@ -79,11 +83,9 @@ def catalog(client, team):
             "problem_id": problem["id"],
             "candidate_id": candidate["id"],
             "metric_ids": [error["id"], cost["id"]],
+            "metric_bindings": {"absolute_error": error["id"], "steps": cost["id"]},
             "checkpoint_id": team["checkpoint"]["id"],
-            "environment": {
-                "description": "Python standard-library numerical example",
-                "sha256": "0" * 64,
-            },
+            "environment": numerical_environment(),
         },
     )
     return {

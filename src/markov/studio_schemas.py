@@ -74,6 +74,7 @@ class MetricContent(ScientificContent):
     direction: Literal["minimize", "maximize", "descriptive"] = "descriptive"
     definition: str = Field(min_length=1, max_length=8000)
     reference: str = Field(min_length=1, max_length=2000)
+    implementation: Literal["manual", "absolute-error-decay-v1", "euler-step-count-v1"] = "manual"
 
 
 class EnvironmentRef(Input):
@@ -87,6 +88,7 @@ class SpecContent(ScientificContent):
     problem_id: Identifier
     candidate_id: Identifier
     metric_ids: list[Identifier] = Field(min_length=1, max_length=20)
+    metric_bindings: dict[str, Identifier] = Field(default_factory=dict, max_length=20)
     checkpoint_id: Identifier
     environment: EnvironmentRef
     parameters: dict[str, Any] = Field(default_factory=dict)
@@ -234,3 +236,17 @@ class ResearchCheckpointCreate(Input):
 
 class ResearchCheckpointPublish(ResearchCheckpointCreate):
     manifest_sha256: Digest
+
+
+class RunLease(Input):
+    epoch: int = Field(ge=1)
+
+
+class PairedRunOutput(RunLease):
+    spec_sha256: Digest
+    output: RunOutput
+
+
+class RunReconcile(Input):
+    outcome: Literal["failed", "cancelled"]
+    note: str = Field(min_length=1, max_length=4000)

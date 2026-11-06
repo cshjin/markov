@@ -26,6 +26,7 @@ from markov.api import (
     pairings,
     projects,
     research,
+    research_execution,
     research_links,
     research_runs,
     work,
@@ -229,6 +230,7 @@ def create_app(
         campaigns.router,
         figures.router,
         research_links.router,
+        research_execution.router,
     ]:
         app.include_router(router)
 

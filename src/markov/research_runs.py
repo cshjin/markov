@@ -201,6 +201,9 @@ def finish_attempt(
         "metrics": metrics,
         "parser": contract.content["parser"],
         "validator": contract.content["validator"],
+        "validation_method": contract.content["validator"]
+        if validator_result
+        else "basic_finite_metrics_only",
         "raw_artifact_id": artifact.id if artifact else None,
         "raw_sha256": artifact.sha256 if artifact else None,
         "exit_code": data.exit_code,

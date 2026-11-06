@@ -11,7 +11,7 @@ from markov.tasks import expire_leases
 from markov.worker import HostedWorker
 
 
-def enroll(client, team, *, recipes=None, name="Test runner"):
+def enroll(client, team, *, recipes=None, name="Test runner", adapter=None):
     response = client.post(
         f"/v1/agents/{team['agent']['id']}/enrollments", headers=team["alice"]["headers"]
     )
@@ -22,7 +22,7 @@ def enroll(client, team, *, recipes=None, name="Test runner"):
             "enrollment_token": response.json()["enrollment_token"],
             "name": name,
             "platform": "Linux test",
-            "adapter": "recipes" if recipes else "openai",
+            "adapter": adapter or ("recipes" if recipes else "openai"),
             "recipes": recipes or [],
         },
     )

@@ -64,6 +64,7 @@ def stale_inputs(db: Session, publication: ResearchPublication) -> list[str]:
 def create_campaign(db: Session, user_id: str, space_id: str, data: CampaignCreate) -> Campaign:
     space = workspace_access(db, user_id, space_id)
     pairing = pairing_access(db, user_id, data.pairing_id, action="local_compute")
+    pairing_access(db, user_id, data.pairing_id, action="publish_result")
     if pairing.workspace_id != space.id:
         raise Problem(404, "NOT_FOUND", "The pairing is outside this research space.")
     if not time.time() < data.expires_at <= pairing.expires_at:

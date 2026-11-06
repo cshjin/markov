@@ -122,6 +122,12 @@ def create_publication(
             raise Problem(
                 422, "INVALID_SCIENTIFIC_CONFIGURATION", "Metric references must be distinct."
             )
+        if not set(content.metric_bindings.values()) <= set(content.metric_ids):
+            raise Problem(
+                422,
+                "INVALID_SCIENTIFIC_CONFIGURATION",
+                "Metric roles must refer to the spec's exact metric versions.",
+            )
         for metric_id in content.metric_ids:
             ref(metric_id, "metric")
         checkpoint = db.get(Checkpoint, content.checkpoint_id)

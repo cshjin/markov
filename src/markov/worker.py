@@ -38,6 +38,10 @@ class HostedWorker:
         claimed: list[tuple[str, str, str, int, dict[str, Any]]] = []
         with self.database.session(write=True) as db:
             expire_leases(db)
+        from markov.research_execution import expire_run_leases
+
+        with self.database.session(write=True) as db:
+            expire_run_leases(db)
         # Recovery locks tasks; commit it before claims. Each claim has its own
         # transaction: fleet -> agent -> runner -> task. Do not retain identity
         # locks while moving to another fleet, or pre-lock agents before a fleet.

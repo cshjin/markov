@@ -3,8 +3,8 @@ import time
 from test_execution import enroll
 
 
-def paired(client, team, *, actions=None, recipes=None):
-    runner = enroll(client, team, recipes=recipes)
+def paired(client, team, *, actions=None, recipes=None, adapter=None):
+    runner = enroll(client, team, recipes=recipes, adapter=adapter)
     headers = team["alice"]["headers"]
     copy = client.post(
         "/v1/working-copies",

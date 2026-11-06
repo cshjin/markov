@@ -5,7 +5,7 @@ from test_studio_catalog import catalog, confirm
 from test_studio_pairings import paired
 
 
-def campaign(client, team, *, count=2, approve=True, **extra):
+def campaign(client, team, *, count=2, approve=True, adapter="recipes", **extra):
     items = catalog(client, team)
     recipe = {
         "id": "numerical",
@@ -14,7 +14,11 @@ def campaign(client, team, *, count=2, approve=True, **extra):
         "argv": ["not-executed"],
     }
     runner, pairing = paired(
-        client, team, actions=["local_compute", "publish_result"], recipes=[recipe]
+        client,
+        team,
+        actions=["local_compute", "publish_result"],
+        recipes=[recipe] if adapter == "recipes" else None,
+        adapter=adapter,
     )
     for key in ("contract", "problem", "error", "cost"):
         confirm(client, team, items[key])
