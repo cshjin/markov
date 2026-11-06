@@ -150,6 +150,14 @@ class PlannedRun(Input):
     estimates: dict[BudgetUnit, Quantity] = Field(min_length=1, max_length=4)
 
 
+class FacilityResources(Input):
+    profile_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,60}$")
+    nodes: int = Field(ge=1, le=1024)
+    tasks_per_node: int = Field(default=1, ge=1, le=256)
+    gpus_per_node: int = Field(default=0, ge=0, le=8)
+    walltime_seconds: int = Field(ge=60, le=172800)
+
+
 class CampaignCreate(Input):
     title: Label
     pairing_id: Identifier
@@ -159,6 +167,7 @@ class CampaignCreate(Input):
     max_failure_fraction: float = Field(default=1, ge=0, le=1, allow_inf_nan=False)
     expires_at: float = Field(allow_inf_nan=False)
     allow_superseded_inputs: bool = False
+    facility: FacilityResources | None = None
 
 
 class CampaignApprove(Input):
@@ -250,3 +259,16 @@ class PairedRunOutput(RunLease):
 class RunReconcile(Input):
     outcome: Literal["failed", "cancelled"]
     note: str = Field(min_length=1, max_length=4000)
+
+
+class FacilityObservation(Input):
+    scheduler_id: str | None = Field(default=None, pattern=r"^[0-9]{1,20}$")
+    operation_id: Identifier
+    raw_state: str = Field(min_length=1, max_length=100)
+    observed_at: float = Field(allow_inf_nan=False)
+    usage: dict[BudgetUnit, Quantity | None] = Field(default_factory=dict)
+    unavailable_reason: str | None = Field(default=None, max_length=2000)
+
+
+class FacilityAction(Input):
+    manifest_sha256: Digest

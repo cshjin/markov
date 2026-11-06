@@ -7,6 +7,7 @@ from markov.errors import Problem, conflict, not_found
 from markov.models import (
     Agent,
     Campaign,
+    FacilityJob,
     FigureAnnotation,
     Fleet,
     FleetMember,
@@ -60,6 +61,22 @@ def annotation_access(db: Session, user_id: str, annotation_id: str) -> FigureAn
     if (annotation.tenant_id, annotation.project_id) != (figure.tenant_id, figure.project_id):
         raise not_found()
     return annotation
+
+
+def facility_job_access(
+    db: Session, user_id: str, job_id: str, *, owner: bool = False
+) -> FacilityJob:
+    job = db.get(FacilityJob, job_id)
+    if not job:
+        raise not_found()
+    space = workspace_access(db, user_id, job.workspace_id)
+    if (job.project_id, job.tenant_id) != (space.project_id, space.tenant_id):
+        raise not_found()
+    if owner and job.owner_id != user_id:
+        raise Problem(
+            403, "FORBIDDEN", "Only the facility execution identity's owner can control this job."
+        )
+    return job
 
 
 def run_access(db: Session, user_id: str, run_id: str, *, lock: bool = False) -> ResearchRun:

@@ -134,6 +134,7 @@ class DecayEuler:
         reference = problem.initial * math.exp(-problem.rate * problem.time)
         bindings = spec["metric_bindings"]
         raw = {
+            "environment": environment,
             "value": value,
             "reference": reference,
             "metrics": {

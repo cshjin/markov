@@ -16,6 +16,7 @@ from markov.models import (
     ResearchPublication,
     ResearchRun,
     RunAttempt,
+    Runner,
     Workspace,
 )
 from markov.policy import pairing_access, research_access, workspace_access
@@ -63,7 +64,8 @@ def stale_inputs(db: Session, publication: ResearchPublication) -> list[str]:
 
 def create_campaign(db: Session, user_id: str, space_id: str, data: CampaignCreate) -> Campaign:
     space = workspace_access(db, user_id, space_id)
-    pairing = pairing_access(db, user_id, data.pairing_id, action="local_compute")
+    operation = "submit_job" if data.facility else "local_compute"
+    pairing = pairing_access(db, user_id, data.pairing_id, action=operation)
     pairing_access(db, user_id, data.pairing_id, action="publish_result")
     if pairing.workspace_id != space.id:
         raise Problem(404, "NOT_FOUND", "The pairing is outside this research space.")
@@ -73,6 +75,40 @@ def create_campaign(db: Session, user_id: str, space_id: str, data: CampaignCrea
         )
     planned: dict[BudgetUnit, Decimal] = {unit: Decimal(0) for unit in data.budget_limits}
     runs = []
+    facility = None
+    if data.facility:
+        if "node_hours" not in data.budget_limits or (
+            data.facility.gpus_per_node and "gpu_hours" not in data.budget_limits
+        ):
+            raise Problem(
+                422,
+                "BUDGET_UNKNOWN",
+                "Facility plans require node_hours and, for GPU jobs, gpu_hours limits.",
+            )
+        runner = db.get(Runner, pairing.runner_id)
+        profile = (
+            next((p for p in runner.facility_profiles if p["id"] == data.facility.profile_id), None)
+            if runner
+            else None
+        )
+        if not profile or not runner or runner.adapter != "slurm":
+            raise Problem(
+                422,
+                "CAPABILITY_UNAVAILABLE",
+                "Select a facility profile enrolled by this pairing's owner.",
+            )
+        resources = data.facility
+        if (
+            resources.nodes > profile["max_nodes"]
+            or resources.walltime_seconds > profile["max_walltime_seconds"]
+            or resources.gpus_per_node > profile["max_gpus_per_node"]
+        ):
+            raise Problem(
+                422,
+                "CAPABILITY_UNAVAILABLE",
+                "Requested resources exceed the enrolled facility profile.",
+            )
+        facility = {"profile": profile, "resources": resources.model_dump()}
     for item in data.runs:
         spec = research_access(db, user_id, item.spec_id, workspace_id=space.id, kind="spec")
         for unit in data.budget_limits:
@@ -81,6 +117,23 @@ def create_campaign(db: Session, user_id: str, space_id: str, data: CampaignCrea
                     422, "BUDGET_UNKNOWN", "Every bounded unit needs an explicit per-run estimate."
                 )
             planned[unit] += Decimal(str(item.estimates[unit]))
+        if facility:
+            requested = data.facility
+            assert requested
+            requested_hours = requested.nodes * requested.walltime_seconds / 3600
+            if item.estimates.get("node_hours", -1) < requested_hours:
+                raise Problem(
+                    422,
+                    "BUDGET_UNKNOWN",
+                    "Reserve at least the requested nodes × walltime in node_hours.",
+                )
+            if (
+                requested.gpus_per_node
+                and item.estimates.get("gpu_hours", -1) < requested_hours * requested.gpus_per_node
+            ):
+                raise Problem(
+                    422, "BUDGET_UNKNOWN", "Reserve requested GPU walltime separately in gpu_hours."
+                )
         runs.append({"spec": publication_ref(spec), "estimates": item.estimates})
     if any(total > Decimal(str(data.budget_limits[unit])) for unit, total in planned.items()):
         raise Problem(409, "BUDGET_EXCEEDED", "The finite plan exceeds a resource budget.")
@@ -92,7 +145,8 @@ def create_campaign(db: Session, user_id: str, space_id: str, data: CampaignCrea
         "pairing_version": pairing.version,
         "execution_owner_id": pairing.owner_id,
         "runner_id": pairing.runner_id,
-        "operation": "local_compute",
+        "operation": operation,
+        "facility": facility,
         "runs": runs,
         "budget_limits": data.budget_limits,
         "max_runs": len(runs),
@@ -232,8 +286,11 @@ def budget_view(db: Session, campaign: Campaign) -> dict[str, Any]:
             if r.status in {"reserved", "unknown"} and (r.actual or {}).get(unit) is None
         )
         unknown = sum(
-            1 for r in rows if r.status == "unknown" and (r.actual or {}).get(unit) is None
+            1
+            for r in rows
+            if r.status in {"unknown", "settled"} and (r.actual or {}).get(unit) is None
         )
+        known = sum(1 for r in rows if (r.actual or {}).get(unit) is not None)
         planned = sum(
             Decimal(str(item["estimates"].get(unit, 0))) for item in campaign.manifest["runs"]
         )
@@ -241,7 +298,7 @@ def budget_view(db: Session, campaign: Campaign) -> dict[str, Any]:
         totals[unit] = {
             "planned": float(planned),
             "reserved": float(reserved),
-            "actual": float(actual),
+            "actual": None if unknown and not known else float(actual),
             "unknown_runs": unknown,
             "limit": limit,
             "exceeded": limit is not None and actual + reserved > Decimal(str(limit)),

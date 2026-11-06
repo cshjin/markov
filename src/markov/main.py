@@ -21,6 +21,7 @@ from markov.api import (
     agents,
     auth,
     campaigns,
+    facility_jobs,
     figures,
     fleets,
     pairings,
@@ -231,6 +232,7 @@ def create_app(
         figures.router,
         research_links.router,
         research_execution.router,
+        facility_jobs.router,
     ]:
         app.include_router(router)
 

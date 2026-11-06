@@ -273,12 +273,27 @@ class Recipe(Input):
     description: str = Field(default="", max_length=2000)
 
 
+class FacilityProfile(Input):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,60}$")
+    name: Name
+    facility: str = Field(pattern=r"^[a-zA-Z0-9_.-]{1,100}$")
+    cluster: str = Field(pattern=r"^[a-zA-Z0-9_.-]{1,100}$")
+    account: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,100}$")
+    qos: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,100}$")
+    constraint: str = Field(pattern=r"^[a-zA-Z0-9_&-]{1,100}$")
+    execution_profile_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    max_nodes: int = Field(default=1, ge=1, le=1024)
+    max_walltime_seconds: int = Field(default=1800, ge=60, le=172800)
+    max_gpus_per_node: int = Field(default=0, ge=0, le=8)
+
+
 class RunnerEnroll(Input):
     enrollment_token: str = Field(min_length=20, max_length=100)
     name: Name
     platform: str = Field(min_length=1, max_length=100)
-    adapter: Literal["openai", "recipes", "science"] = "openai"
+    adapter: Literal["openai", "recipes", "science", "slurm"] = "openai"
     recipes: list[Recipe] = Field(default_factory=list, max_length=20)
+    facility_profiles: list[FacilityProfile] = Field(default_factory=list, max_length=10)
 
 
 class LeaseInput(Input):

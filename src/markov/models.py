@@ -181,6 +181,7 @@ class Runner(Record, ProjectScoped, Base):
     status: Mapped[str] = mapped_column(String(20), default="active")
     capabilities: Mapped[list[str]] = mapped_column(JSON, default=list)
     recipes: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    facility_profiles: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     last_seen: Mapped[float] = mapped_column(Float, default=time.time)
 
 
@@ -488,3 +489,34 @@ class FigureAnnotation(Record, ProjectScoped, Base):
     selection: Mapped[dict[str, Any]] = mapped_column(JSON)
     idempotency_key: Mapped[str] = mapped_column(String(100))
     payload_sha256: Mapped[str] = mapped_column(String(64))
+
+
+class FacilityJob(Record, ProjectScoped, Base):
+    __tablename__ = "facility_jobs"
+    __table_args__ = (
+        UniqueConstraint("facility", "cluster", "account", "scheduler_id", "submission_period"),
+    )
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("campaigns.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("research_runs.id"), index=True)
+    attempt_id: Mapped[str] = mapped_column(ForeignKey("run_attempts.id"), unique=True)
+    runner_id: Mapped[str] = mapped_column(ForeignKey("runners.id"), index=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    operation_id: Mapped[str] = mapped_column(String(32), unique=True)
+    facility: Mapped[str] = mapped_column(String(100))
+    cluster: Mapped[str] = mapped_column(String(100))
+    account: Mapped[str] = mapped_column(String(100))
+    scheduler_id: Mapped[str | None] = mapped_column(String(100))
+    submission_period: Mapped[str] = mapped_column(String(20))
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(30), default="prepared")
+    raw_state: Mapped[str] = mapped_column(String(100), default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    submitted_at: Mapped[float | None] = mapped_column(Float)
+    observed_at: Mapped[float | None] = mapped_column(Float)
+    cancel_requested_at: Mapped[float | None] = mapped_column(Float)
+    cancel_sent_at: Mapped[float | None] = mapped_column(Float)
+    collection_status: Mapped[str] = mapped_column(String(30), default="pending")
+    usage: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    monitoring_error: Mapped[str | None] = mapped_column(Text)
