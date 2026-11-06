@@ -476,3 +476,15 @@ class BudgetReservation(Record, ProjectScoped, Base):
     estimates: Mapped[dict[str, Any]] = mapped_column(JSON)
     actual: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(20), default="reserved")
+
+
+class FigureAnnotation(Record, ProjectScoped, Base):
+    __tablename__ = "figure_annotations"
+    __table_args__ = (UniqueConstraint("author_id", "idempotency_key"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    figure_id: Mapped[str] = mapped_column(ForeignKey("research_publications.id"), index=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    body: Mapped[str] = mapped_column(Text)
+    selection: Mapped[dict[str, Any]] = mapped_column(JSON)
+    idempotency_key: Mapped[str] = mapped_column(String(100))
+    payload_sha256: Mapped[str] = mapped_column(String(64))

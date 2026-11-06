@@ -161,3 +161,50 @@ class CampaignCreate(Input):
 
 class CampaignApprove(Input):
     manifest_sha256: Digest
+
+
+class FigureFilter(Input):
+    field: Literal["origin", "validity_status", "candidate_id"]
+    value: str = Field(min_length=1, max_length=100)
+
+
+class FigureCreate(Input):
+    key: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$")
+    title: Label
+    previous_id: Identifier | None = None
+    result_ids: list[Identifier] = Field(min_length=1, max_length=500)
+    chart: Literal["scatter", "line"] = "scatter"
+    x_metric_id: Identifier
+    y_metric_id: Identifier
+    x_scale: Literal["linear", "log"] = "linear"
+    y_scale: Literal["linear", "log"] = "linear"
+    include_unreviewed: bool = False
+    filters: list[FigureFilter] = Field(default_factory=list, max_length=10)
+
+
+class FigurePublish(FigureCreate):
+    manifest_sha256: Digest
+
+
+class PointSelection(Input):
+    kind: Literal["points"] = "points"
+    result_ids: list[Identifier] = Field(min_length=1, max_length=100)
+
+
+class RegionSelection(Input):
+    kind: Literal["region"] = "region"
+    x_min: float = Field(allow_inf_nan=False)
+    x_max: float = Field(allow_inf_nan=False)
+    y_min: float = Field(allow_inf_nan=False)
+    y_max: float = Field(allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def ordered_bounds(self) -> Self:
+        if self.x_min > self.x_max or self.y_min > self.y_max:
+            raise ValueError("Region bounds must be ordered in data coordinates.")
+        return self
+
+
+class AnnotationCreate(Input):
+    body: str = Field(min_length=1, max_length=8000)
+    selection: Annotated[PointSelection | RegionSelection, Field(discriminator="kind")]

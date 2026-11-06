@@ -7,6 +7,7 @@ from markov.errors import Problem, conflict, not_found
 from markov.models import (
     Agent,
     Campaign,
+    FigureAnnotation,
     Fleet,
     FleetMember,
     Membership,
@@ -47,6 +48,18 @@ def research_access(
     if workspace_id and publication.workspace_id != workspace_id:
         raise not_found()
     return publication
+
+
+def annotation_access(db: Session, user_id: str, annotation_id: str) -> FigureAnnotation:
+    annotation = db.get(FigureAnnotation, annotation_id)
+    if not annotation:
+        raise not_found()
+    figure = research_access(
+        db, user_id, annotation.figure_id, workspace_id=annotation.workspace_id, kind="figure"
+    )
+    if (annotation.tenant_id, annotation.project_id) != (figure.tenant_id, figure.project_id):
+        raise not_found()
+    return annotation
 
 
 def run_access(db: Session, user_id: str, run_id: str, *, lock: bool = False) -> ResearchRun:
