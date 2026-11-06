@@ -76,12 +76,14 @@ nav:
       - Operations and deployment: operations.md
   - Reference:
       - Architecture: architecture.md
+      - MarkovStudio design: design/markovstudio.md
       - Glossary: glossary.md
       - API and task contracts: api.md
       - Security boundaries: security.md
       - Architecture decisions:
           - Self-hosted control plane: adr/0001-self-hosted-control-plane.md
           - Execution boundaries: adr/0002-explicit-execution-boundaries.md
+          - Research publications: adr/0003-versioned-research-publications.md
           - Personal agent fleets: adr/0003-personal-agent-fleet.md
   - Development:
       - Contributing: contributing.md
