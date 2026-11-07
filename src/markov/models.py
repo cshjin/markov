@@ -521,3 +521,14 @@ class FacilityJob(Record, ProjectScoped, Base):
     collection_status: Mapped[str] = mapped_column(String(30), default="pending")
     usage: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     monitoring_error: Mapped[str | None] = mapped_column(Text)
+
+
+class CapabilityVersion(Record, ProjectScoped, Base):
+    __tablename__ = "capability_versions"
+    __table_args__ = (UniqueConstraint("project_id", "key", "version"),)
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    key: Mapped[str] = mapped_column(String(80))
+    version: Mapped[int] = mapped_column(Integer)
+    previous_id: Mapped[str | None] = mapped_column(ForeignKey("capability_versions.id"))
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))

@@ -9,6 +9,7 @@ from markov.errors import Problem, conflict, not_found
 from markov.models import (
     Agent,
     Campaign,
+    CapabilityVersion,
     FacilityJob,
     FigureAnnotation,
     Fleet,
@@ -46,6 +47,16 @@ def research_integrity(publication: ResearchPublication) -> None:
             "INPUT_INTEGRITY_ERROR",
             "The research publication failed its content integrity check.",
         )
+
+
+def capability_access(db: Session, user_id: str, identifier: str) -> CapabilityVersion:
+    version = db.get(CapabilityVersion, identifier)
+    if not version:
+        raise not_found()
+    project = project_access(db, user_id, version.project_id)
+    if version.tenant_id != project.tenant_id:
+        raise not_found()
+    return version
 
 
 def working_copy_access(db: Session, user_id: str, copy_id: str) -> WorkingCopy:
