@@ -1,0 +1,43 @@
+{
+  "name": "@markovstudio/opencode",
+  "version": "0.2.0-alpha.2",
+  "private": true,
+  "type": "module",
+  "description": "Native multi-person, multi-agent research capabilities for OpenCode v2.2.5",
+  "exports": {
+    ".": "./dist/server.mjs",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "UPSTREAM-LICENSE",
+    "upstream.json"
+  ],
+  "scripts": {
+    "build": "vite build && node scripts/build-server.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "test:native": "node --experimental-strip-types scripts/verify-runtime.mjs",
+    "test:desktop": "node scripts/smoke-desktop.mjs",
+    "format": "prettier --write src test scripts *.json *.ts"
+  },
+  "dependencies": {
+    "@opencode/client": "2.2.5",
+    "@opencode/plugin": "2.2.5",
+    "effect": "4.0.6"
+  },
+  "devDependencies": {
+    "@types/node": "24.12.2",
+    "electron": "44.9.1",
+    "esbuild": "0.28.2",
+    "prettier": "3.6.2",
+    "solid-js": "1.9.17",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
+    "vite": "7.3.7",
+    "vite-plugin-solid": "2.11.10"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}
