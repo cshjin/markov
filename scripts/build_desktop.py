@@ -1,4 +1,4 @@
-"""Build the pinned Linux x64 native workbench with its standalone personal service."""
+"""Build the pinned native workbench on Linux or Windows x64, including its personal service."""
 
 import argparse
 import hashlib
@@ -10,11 +10,18 @@ import subprocess
 import sys
 from pathlib import Path
 
-from prepare_opencode import ROOT, prepare
+from prepare_opencode import ROOT, host_target, prepare
 
 
 def run(command: list[str], directory: Path, env: dict[str, str] | None = None) -> None:
-    subprocess.run(command, cwd=directory, env=env, check=True)
+    # Windows npm is a .cmd shim. All npm arguments below are fixed build commands.
+    subprocess.run(
+        command,
+        cwd=directory,
+        env=env,
+        check=True,
+        shell=sys.platform == "win32" and command[0] == "npm",
+    )
 
 
 def sha256(path: Path) -> str:
@@ -22,11 +29,17 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def build(source: Path, output: Path, targets: list[str]) -> None:
-    if sys.platform != "linux" or platform.machine() not in {"x86_64", "amd64"}:
-        raise RuntimeError("The pinned distribution workflow currently targets Linux x64.")
-    pin = json.loads((ROOT / "desktop/upstream.json").read_text())
-    version = json.loads((ROOT / "desktop/package.json").read_text())["version"]
+def build(source: Path, output: Path, targets: list[str] | None = None) -> None:
+    target_platform = host_target()
+    windows = target_platform == "windows-x64"
+    supported = ["zip"] if windows else ["tar.gz", "AppImage"]
+    targets = targets or supported
+    if any(target not in supported for target in targets):
+        raise RuntimeError(
+            f"{target_platform} supports these package targets: {', '.join(supported)}."
+        )
+    pin = json.loads((ROOT / "desktop/upstream.json").read_text(encoding="utf-8"))
+    version = json.loads((ROOT / "desktop/package.json").read_text(encoding="utf-8"))["version"]
     bun = shutil.which("bun")
     if (
         not bun
@@ -78,7 +91,8 @@ def build(source: Path, output: Path, targets: list[str]) -> None:
         marker = resources / "build.json"
         if (
             not marker.is_file()
-            or json.loads(marker.read_text()).get("producer") != "markovstudio-build/1"
+            or json.loads(marker.read_text(encoding="utf-8")).get("producer")
+            != "markovstudio-build/1"
         ):
             raise RuntimeError(
                 "Preserving unowned desktop resources; choose a fresh source directory."
@@ -95,9 +109,9 @@ def build(source: Path, output: Path, targets: list[str]) -> None:
         "bun": pin["bun_version"],
         "electron": pin["electron_version"],
         "python": platform.python_version(),
-        "platform": "linux-x64",
+        "platform": target_platform,
         "markov_commit": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, encoding="utf-8"
         ).strip(),
         "working_tree_changes": bool(
             subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)
@@ -113,7 +127,7 @@ def build(source: Path, output: Path, targets: list[str]) -> None:
             if path.suffix in {".py", ".ts", ".tsx", ".css"}
         },
     }
-    (resources / "build.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (resources / "build.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     run([bun, "install", "--frozen-lockfile"], source)
     # Bun may block Electron's install script. Run its pinned installer explicitly.
     run(
@@ -124,6 +138,7 @@ def build(source: Path, output: Path, targets: list[str]) -> None:
         **os.environ,
         "OPENCODE_CHANNEL": "prod",
         "OPENCODE_VERSION": pin["sdk_version"],
+        "OPENCODE_TARGET": target_platform,
         "MARKOV_STUDIO_VERSION": version,
     }
     run([bun, "run", "build"], source / "packages/desktop", environment)
@@ -134,7 +149,7 @@ def build(source: Path, output: Path, targets: list[str]) -> None:
             "electron-builder",
             "--config",
             "markov.config.ts",
-            "--linux",
+            "--win" if windows else "--linux",
             *targets,
             "--x64",
             "--publish",
@@ -147,6 +162,7 @@ def build(source: Path, output: Path, targets: list[str]) -> None:
     names = {
         "tar.gz": f"MarkovStudio-{version}-linux-x64.tar.gz",
         "AppImage": f"MarkovStudio-{version}-linux-x86_64.AppImage",
+        "zip": f"MarkovStudio-{version}-win-x64.zip",
     }
     artifacts = [
         source / "packages/desktop/dist" / names[target] for target in dict.fromkeys(targets)
@@ -156,8 +172,10 @@ def build(source: Path, output: Path, targets: list[str]) -> None:
     for artifact in artifacts:
         target = output / artifact.name
         shutil.copy2(artifact, target)
-        (output / (artifact.name + ".sha256")).write_text(f"{sha256(target)}  {artifact.name}\n")
-    (output / "build.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        (output / (artifact.name + ".sha256")).write_text(
+            f"{sha256(target)}  {artifact.name}\n", encoding="utf-8"
+        )
+    (output / "build.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     print(
         json.dumps(
             {"artifacts": [str(output / path.name) for path in artifacts], "source": str(source)},
@@ -170,9 +188,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT / ".markov/opencode-source")
     parser.add_argument("--output", type=Path, default=ROOT / ".markov/releases/native")
-    parser.add_argument("--target", choices=["tar.gz", "AppImage"], action="append")
+    parser.add_argument("--target", choices=["tar.gz", "AppImage", "zip"], action="append")
     args = parser.parse_args()
-    build(args.source.resolve(), args.output.resolve(), args.target or ["tar.gz", "AppImage"])
+    build(args.source.resolve(), args.output.resolve(), args.target)
 
 
 if __name__ == "__main__":

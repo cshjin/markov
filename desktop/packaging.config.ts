@@ -21,7 +21,7 @@ export default {
   },
   files: [...(upstream.files ?? []), "!resources/markov{,/**/*}"],
   extraResources: [
-    { from: "resources", to: "", filter: ["opencode-cli", "opencode-cli.version"] },
+    { from: "resources", to: "", filter: ["opencode-cli", "opencode-cli.exe", "opencode-cli.version"] },
     { from: "resources/markov", to: "markov" },
   ],
   linux: {
@@ -29,5 +29,9 @@ export default {
     executableName: "markovstudio",
     target: ["tar.gz", "AppImage"],
     desktop: { entry: { StartupWMClass: appId } },
+  },
+  win: {
+    ...upstream.win,
+    target: ["zip"],
   },
 } satisfies Configuration

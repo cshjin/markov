@@ -1,9 +1,15 @@
 import { createServer } from "node:http"
 import { createServer as createSocket } from "node:net"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { randomBytes } from "node:crypto"
 import { spawn } from "node:child_process"
+
+export function temporaryDirectory(prefix) {
+  return mkdtemp(join(existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir(), prefix))
+}
 
 export async function bounded(promise, milliseconds) {
   let timer
@@ -98,7 +104,19 @@ export async function freePort() {
 export async function isolatedEnvironment(root, model) {
   const environment = Object.fromEntries(
     Object.entries(process.env).filter(([key]) =>
-      ["PATH", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"].includes(key),
+      [
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "LD_LIBRARY_PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+      ].includes(key.toUpperCase()),
     ),
   )
   for (const path of ["data", "config", "cache", "state", "home", "project"])
@@ -126,6 +144,8 @@ export async function isolatedEnvironment(root, model) {
     ...environment,
     HOME: join(root, "home"),
     USERPROFILE: join(root, "home"),
+    APPDATA: join(root, "config"),
+    LOCALAPPDATA: join(root, "cache"),
     XDG_CONFIG_HOME: join(root, "config"),
     XDG_CACHE_HOME: join(root, "cache"),
     XDG_DATA_HOME: join(root, "data"),
@@ -137,12 +157,13 @@ export async function isolatedEnvironment(root, model) {
     OPENCODE_DISABLE_MODELS_FETCH: "true",
     OPENCODE_DISABLE_FILEWATCHER: "true",
     PYTHON_DOTENV_DISABLED: "1",
+    PYTHONUTF8: "1",
   }
 }
 
 export function command(binary, args, environment, timeout = 20000) {
   return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { env: environment, stdio: ["ignore", "pipe", "pipe"] })
+    const child = spawn(binary, args, { env: environment, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
     const timer = setTimeout(() => {
       child.kill("SIGKILL")
       reject(new Error("Fixture command timed out"))

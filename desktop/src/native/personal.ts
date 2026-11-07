@@ -46,7 +46,20 @@ export class PersonalService {
 
     const env = Object.fromEntries(
       Object.entries(process.env).filter(([key]) =>
-        ["PATH", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "PATHEXT"].includes(key),
+        [
+          "PATH",
+          "LANG",
+          "LC_ALL",
+          "SYSTEMROOT",
+          "WINDIR",
+          "TEMP",
+          "TMP",
+          "TMPDIR",
+          "PATHEXT",
+          "USERPROFILE",
+          "HOMEDRIVE",
+          "HOMEPATH",
+        ].includes(key.toUpperCase()),
       ),
     )
 

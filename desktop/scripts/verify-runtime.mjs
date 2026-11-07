@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { EventEmitter, once } from "node:events"
 import { createServer, request } from "node:http"
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises"
+import { mkdir, writeFile, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { randomBytes } from "node:crypto"
 import { spawn } from "node:child_process"
@@ -11,13 +11,19 @@ import { OpenCode } from "@opencode/client"
 import { createWorkbench } from "../src/native/workbench.ts"
 import { PersistentState, Task } from "../src/native/contract.ts"
 import { HubClient } from "../src/native/http.ts"
-import { bounded, command, fixtureModel, freePort, isolatedEnvironment } from "./native-fixture.mjs"
+import { bounded, command, fixtureModel, freePort, isolatedEnvironment, temporaryDirectory } from "./native-fixture.mjs"
 
 const root = resolve(import.meta.dirname, "../..")
-const upstream = process.env.MARKOV_OPENCODE_SOURCE || "/tmp/opencode/markov-opencode-v2.2.5"
-const cli = join(upstream, "packages/desktop/resources/opencode-cli")
-const python = process.env.MARKOV_TEST_PYTHON || join(root, ".venv/bin/python")
-const temporary = await mkdtemp("/tmp/opencode/markov-runtime-")
+const upstream = resolve(process.env.MARKOV_OPENCODE_SOURCE || join(root, ".markov/opencode-source"))
+const cli = join(
+  upstream,
+  "packages/desktop/resources",
+  process.platform === "win32" ? "opencode-cli.exe" : "opencode-cli",
+)
+const python =
+  process.env.MARKOV_TEST_PYTHON ||
+  join(root, process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python")
+const temporary = await temporaryDirectory("markov-runtime-")
 const model = await fixtureModel()
 const environment = await isolatedEnvironment(temporary, model.url)
 const port = await freePort()
@@ -411,5 +417,5 @@ try {
   proxy.closeAllConnections()
   await new Promise((resolve) => proxy.close(resolve))
   await model.close()
-  await rm(temporary, { recursive: true, force: true })
+  await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 }

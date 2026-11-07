@@ -1,45 +1,61 @@
 import { createRequire } from "node:module"
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises"
+import { mkdir, writeFile, rm } from "node:fs/promises"
 import { resolve, join } from "node:path"
 import { spawn } from "node:child_process"
 import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
-import { fixtureModel, freePort, isolatedEnvironment, command, bounded } from "./native-fixture.mjs"
+import { fixtureModel, freePort, isolatedEnvironment, command, bounded, temporaryDirectory } from "./native-fixture.mjs"
 
 const root = resolve(import.meta.dirname, "../..")
-const upstream = process.env.MARKOV_OPENCODE_SOURCE || "/tmp/opencode/markov-opencode-v2.2.5"
+const upstream = resolve(process.env.MARKOV_OPENCODE_SOURCE || join(root, ".markov/opencode-source"))
 const nativeRequire = createRequire(join(upstream, "packages/desktop/package.json"))
 const playwright = createRequire(join(root, "web/package.json"))("playwright")
 const { expect } = createRequire(join(root, "web/package.json"))("@playwright/test")
 const packaged = !!process.env.MARKOV_DESKTOP_EXECUTABLE
 const binary = process.env.MARKOV_DESKTOP_EXECUTABLE || nativeRequire("electron")
-const cli = join(upstream, "packages/desktop/resources/opencode-cli")
+const cli = join(
+  upstream,
+  "packages/desktop/resources",
+  process.platform === "win32" ? "opencode-cli.exe" : "opencode-cli",
+)
 const output = join(root, ".markov/verification", packaged ? "desktop-packaged" : "desktop")
 await mkdir(output, { recursive: true })
-const temporary = await mkdtemp("/tmp/opencode/markov-desktop-")
+const temporary = await temporaryDirectory("markov-desktop-")
 const model = await fixtureModel()
 const environment = await isolatedEnvironment(temporary, model.url)
 const port = await freePort()
 await command(cli, ["service", "set", "port", String(port)], environment)
-const xvfb = spawn("Xvfb", ["-displayfd", "1", "-screen", "0", "1440x1100x24", "-nolisten", "tcp"], {
-  stdio: ["ignore", "pipe", "pipe"],
-})
-xvfb.stderr.resume()
-const display = await new Promise((resolve, reject) => {
-  xvfb.stdout.once("data", (value) => resolve(":" + value.toString().trim()))
-  xvfb.once("error", reject)
-})
+const xvfb =
+  process.platform === "linux" && !process.env.DISPLAY
+    ? spawn("Xvfb", ["-displayfd", "1", "-screen", "0", "1440x1100x24", "-nolisten", "tcp"], {
+        stdio: ["ignore", "pipe", "pipe"],
+      })
+    : undefined
+xvfb?.stderr.resume()
+const display = xvfb
+  ? await bounded(
+      new Promise((resolve, reject) => {
+        xvfb.stdout.once("data", (value) => resolve(":" + value.toString().trim()))
+        xvfb.once("error", reject)
+      }),
+      10000,
+    )
+  : process.env.DISPLAY
 let application
 let stage = "native startup"
 try {
   const launchEnv = {
     ...environment,
-    DISPLAY: display,
     OPENCODE_DESKTOP_TEST_ROOT: temporary,
     OPENCODE_DESKTOP_REMOTE_DEBUGGING_PORT: "0",
   }
+  if (display) launchEnv.DISPLAY = display
   if (!packaged)
-    launchEnv.MARKOV_DESKTOP_BACKEND_COMMAND = JSON.stringify([join(root, ".venv/bin/python"), "-m", "markov.cli"])
+    launchEnv.MARKOV_DESKTOP_BACKEND_COMMAND = JSON.stringify([
+      join(root, process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python"),
+      "-m",
+      "markov.cli",
+    ])
   application = await playwright._electron.launch({
     executablePath: binary,
     args: [...(packaged ? [] : [join(upstream, "packages/desktop")]), "--no-sandbox", "--disable-gpu"],
@@ -48,6 +64,8 @@ try {
   })
   const page = await application.firstWindow()
   assert.equal(await application.evaluate(({ app }) => app.isPackaged), packaged)
+  if (process.platform === "win32")
+    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize())
   await page.waitForLoadState("domcontentloaded")
   page.setDefaultTimeout(20000)
   // The initial Home surface is replaced by the default draft after native startup.
@@ -150,21 +168,28 @@ try {
       { timeout: 10000 },
     )
     .toBe(true)
-  const nativeScreen = await application.evaluate(async ({ desktopCapturer }) => {
+  const nativeScreen = await application.evaluate(async ({ desktopCapturer, webContents }) => {
     const screens = await desktopCapturer.getSources({
       types: ["screen"],
       thumbnailSize: { width: 1440, height: 1100 },
     })
-    return screens[0]?.thumbnail.toPNG().toString("base64")
+    if (screens[0] && !screens[0].thumbnail.isEmpty())
+      return { surface: "screen", png: screens[0].thumbnail.toPNG().toString("base64") }
+    const view = webContents.getAllWebContents().find((contents) => contents.getURL().includes("/explorations/"))
+    if (!view) throw new Error("Research web view disappeared before capture")
+    return { surface: "research-view", png: (await view.capturePage()).toPNG().toString("base64") }
   })
-  assert.ok(nativeScreen)
-  await writeFile(join(output, "native-research.png"), Buffer.from(nativeScreen, "base64"))
+  assert.ok(nativeScreen.png)
+  await writeFile(join(output, "native-research.png"), Buffer.from(nativeScreen.png, "base64"))
   await studio.locator(".markov-embed").getByRole("button", { name: "Close", exact: true }).click()
   await writeFile(
     join(output, "native-smoke.json"),
     JSON.stringify(
       {
         upstream: "2.2.5",
+        platform: process.platform,
+        architecture: process.arch,
+        research_capture_surface: nativeScreen.surface,
         native_window: true,
         personal_research: true,
         capability_catalog: true,
@@ -200,7 +225,7 @@ try {
 } finally {
   if (application) await bounded(application.close(), 5000).catch(() => application.process().kill("SIGKILL"))
   await command(cli, ["service", "stop"], environment, 10000).catch(() => undefined)
-  xvfb.kill()
+  xvfb?.kill()
   await model.close()
-  await rm(temporary, { recursive: true, force: true })
+  await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 }

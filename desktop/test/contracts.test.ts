@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import { mkdtemp, rm } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
 import { Schema } from "effect"
@@ -8,14 +10,17 @@ import { createWorkbench } from "../src/native/workbench.ts"
 import { PersonalService } from "../src/native/personal.ts"
 import { HubClient } from "../src/native/http.ts"
 
-const python = process.env.MARKOV_TEST_PYTHON ?? resolve("../.venv/bin/python")
+const python =
+  process.env.MARKOV_TEST_PYTHON ??
+  resolve(process.platform === "win32" ? "../.venv/Scripts/python.exe" : "../.venv/bin/python")
+const temporary = existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir()
 const command = [python, "-m", "markov.cli"]
 
 test(
   "native IPC keeps personal work independent, connects a distinct hub and never exposes credentials",
   { timeout: 45000 },
   async () => {
-    const root = await mkdtemp("/tmp/opencode/markov-native-")
+    const root = await mkdtemp(join(temporary, "markov-native-"))
     const controller = new AbortController()
     let persisted: Persistent = { connections: [], bindings: [], runners: [], outbox: [] }
     const store = {
@@ -147,7 +152,7 @@ test(
 )
 
 test("native publication preview preserves only selected content and request intent", { timeout: 30000 }, async () => {
-  const root = await mkdtemp("/tmp/opencode/markov-publication-")
+  const root = await mkdtemp(join(temporary, "markov-publication-"))
   const controller = new AbortController()
   let persisted: Persistent = { connections: [], bindings: [], runners: [], outbox: [] }
   const workbench = createWorkbench({

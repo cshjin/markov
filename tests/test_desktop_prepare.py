@@ -1,8 +1,11 @@
 """The downstream builder must preserve manual work before applying any overlay."""
 
 import importlib.util
+import io
 import json
 import subprocess
+import tarfile
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -107,3 +110,60 @@ def test_repreparation_is_repeatable_and_updates_only_verified_owned_sources(pre
     assert (target / "contract.ts").read_text() == "export const shared = 2\n"
     assert not (target / "bridge.ts").exists()
     assert (source / "other.txt").read_text() == "Unrelated source.\n"
+
+
+@pytest.mark.parametrize("archive_format,filename", [("tar", "opencode"), ("zip", "opencode.exe")])
+def test_cli_assets_verify_both_archive_and_executable_before_installing(
+    prepared_source, tmp_path, archive_format, filename
+):
+    module, _, _ = prepared_source
+    archive = tmp_path / "release.archive"
+    content = b"controlled executable fixture"
+    if archive_format == "zip":
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("nested/" + filename, content)
+    else:
+        with tarfile.open(archive, "w:gz") as bundle:
+            entry = tarfile.TarInfo("nested/" + filename)
+            entry.size = len(content)
+            bundle.addfile(entry, io.BytesIO(content))
+    asset = {
+        "url": archive.as_uri(),
+        "sha256": module.digest(archive),
+        "binary_sha256": module.hashlib.sha256(content).hexdigest(),
+    }
+    target = tmp_path / "installed/bin" / filename
+    with pytest.raises(RuntimeError, match="CLI checksum failed"):
+        module.install_cli_asset({**asset, "sha256": "0" * 64}, target)
+    assert not target.exists()
+    with pytest.raises(RuntimeError, match="binary checksum"):
+        module.install_cli_asset({**asset, "binary_sha256": "0" * 64}, target)
+    assert not target.exists()
+    module.install_cli_asset(asset, target)
+    assert target.read_bytes() == content
+    target.write_bytes(b"manual replacement")
+    with pytest.raises(RuntimeError, match="binary checksum"):
+        module.install_cli_asset(asset, target)
+    assert target.read_bytes() == b"manual replacement"
+
+
+@pytest.mark.parametrize(
+    "system,machine,expected",
+    [
+        ("linux", "x86_64", "linux-x64"),
+        ("win32", "AMD64", "windows-x64"),
+        ("win32", "ARM64", None),
+        ("darwin", "x86_64", None),
+    ],
+)
+def test_native_platform_selection_does_not_package_a_foreign_python_runtime(
+    prepared_source, monkeypatch, system, machine, expected
+):
+    module, _, _ = prepared_source
+    monkeypatch.setattr(module.platform, "machine", lambda: machine)
+    monkeypatch.setattr(module.sys, "platform", system)
+    if expected:
+        assert module.host_target() == expected
+    else:
+        with pytest.raises(RuntimeError, match="Native desktop builds"):
+            module.host_target()
