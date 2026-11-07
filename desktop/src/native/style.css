@@ -1,0 +1,179 @@
+.markov-workbench {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--text-base);
+  background: var(--background-base);
+  font-family: var(--font-family-sans);
+  font-size: 13px;
+  line-height: var(--line-height-base, 20px);
+}
+.markov-heading,
+.markov-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.markov-heading h2,
+.markov-card h4,
+.markov-workspace h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: var(--font-weight-medium);
+}
+.markov-heading p,
+.markov-note {
+  color: var(--text-weak);
+  margin: 4px 0;
+}
+.markov-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.markov-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.markov-field {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0;
+  min-width: 0;
+}
+.markov-field > span {
+  font-weight: var(--font-weight-medium);
+}
+.markov-field input,
+.markov-field select,
+.markov-field textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-base);
+  border-radius: 6px;
+  background: var(--surface-base);
+  color: var(--text-base);
+  font: inherit;
+}
+.markov-field textarea {
+  resize: vertical;
+}
+.markov-field input:focus,
+.markov-field select:focus,
+.markov-field textarea:focus {
+  outline: 2px solid var(--border-interactive-base);
+  outline-offset: 1px;
+}
+.markov-card,
+.markov-editor,
+.markov-workspace {
+  border: 1px solid var(--border-base);
+  padding: 14px;
+  border-radius: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.markov-card p,
+.markov-workspace p {
+  margin: 0;
+}
+.markov-card pre,
+.markov-editor pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 380px;
+  overflow: auto;
+  font-family: var(--font-family-mono);
+}
+.markov-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  border-bottom: 1px solid var(--border-base);
+  padding-bottom: 8px;
+}
+.markov-tabs button {
+  padding: 6px 9px;
+  border-radius: 5px;
+  color: var(--text-weak);
+}
+.markov-tabs button.active {
+  color: var(--text-base);
+  background: var(--surface-raised-base);
+  font-weight: var(--font-weight-medium);
+}
+.markov-error {
+  padding: 10px;
+  border: 1px solid var(--border-critical-base);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.markov-check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 10px 0;
+}
+.markov-check input {
+  width: 16px;
+  height: 16px;
+}
+.markov-embed {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 650px;
+  gap: 8px;
+}
+.markov-research-view {
+  flex: 1;
+  min-height: 600px;
+}
+.markov-embed-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.markov-embedded {
+  overflow: hidden;
+}
+.markov-embedded > :not(.markov-embed) {
+  display: none;
+}
+.markov-embedded .markov-embed,
+.markov-embedded .markov-research-view {
+  min-height: 0;
+}
+.markov-capabilities {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.markov-category,
+.markov-session-label {
+  color: var(--text-weak);
+  font-size: 12px;
+}
+.markov-session-label {
+  padding-inline: 8px;
+}
+@media (max-width: 600px) {
+  .markov-grid {
+    grid-template-columns: 1fr;
+  }
+  .markov-heading {
+    flex-wrap: wrap;
+  }
+}
