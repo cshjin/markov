@@ -75,6 +75,7 @@ nav:
       - MarkovStudio 中文验收: studio.zh-CN.md
       - OpenCode-native workbench: opencode-desktop.md
       - OpenCode 原生桌面: opencode-desktop.zh-CN.md
+      - Windows 客户端试用: windows-client.zh-CN.md
       - CLI, MCP, and runners: connectors.md
       - Personal agent fleets: fleets.md
       - Operations and deployment: operations.md

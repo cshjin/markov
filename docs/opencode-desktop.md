@@ -48,7 +48,7 @@ team-hub device authorization is a separate action.
 
 ## Build and open
 
-The native distribution workflow targets **Linux x86-64**. Source builds require
+The native distribution workflow targets **Linux x86-64** and **Windows x64**. Source builds require
 Git, uv/Python 3.11+, Node 24+ and **Bun 1.4.4**. Electron is pinned to 44.9.1.
 
 ```bash
@@ -76,13 +76,18 @@ tar -xzf .markov/releases/native/MarkovStudio-0.2.0-alpha.2-linux-x64.tar.gz \
 .markov/native-app/markovstudio
 ```
 
+On Windows, run the same Python build script from PowerShell with `--target zip`.
+It uses the separately pinned Windows CLI and freezes the sidecar on Windows.
+The portable ZIP contains `MarkovStudio.exe` and its resources. See the
+[Windows trial guide](windows-client.zh-CN.md) for downloads and first launch.
+
 The AppImage is another Linux entry point. Desktop state uses the
 `org.markovstudio.desktop` identity; development builds use
 `org.markovstudio.desktop.dev`. The upstream automatic updater is disabled for this
 downstream distribution. Install subsequent MarkovStudio builds explicitly.
 
 For an incremental source build, prepare with
-`uv run python scripts/prepare_opencode.py --source SOURCE --download-linux-cli`,
+`uv run python scripts/prepare_opencode.py --source SOURCE --download-cli`,
 run `bun install --frozen-lockfile` in that source, and run
 `OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.2.5 bun run build` in `packages/desktop`.
 Point `MARKOV_DESKTOP_BACKEND_COMMAND` at a JSON argv array such as

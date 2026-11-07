@@ -27,8 +27,9 @@ uv run --all-extras --group desktop-build python scripts/build_desktop.py \
   --source .markov/opencode-source
 ```
 
-The Linux x64 archive/AppImage includes the standalone personal service, migrations
-and research web assets. Outputs and source/lockfile fingerprints are written to
+The Linux x64 archive/AppImage and Windows x64 portable ZIP include the standalone
+personal service, migrations and research web assets. Windows builds run on Windows;
+use `--target zip`. Outputs and source/lockfile fingerprints are written to
 `.markov/releases/native/`.
 
 ```bash
@@ -41,7 +42,7 @@ MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:d
 The Node contracts exercise decoded native IPC with real HTTP services. The native
 transport scenario uses an isolated real OpenCode server and localhost model fixture;
 the Electron smoke exercises the actual native panel and main-process bridge. Set
-`MARKOV_DESKTOP_EXECUTABLE` to an unpacked `markovstudio` executable to run that smoke
+`MARKOV_DESKTOP_EXECUTABLE` to an unpacked `markovstudio` or `MarkovStudio.exe` executable to run that smoke
 against the packaged sidecar instead of the development Python command.
 
 `overlay.json` also keeps upstream's source-checked plugin documentation synchronized.

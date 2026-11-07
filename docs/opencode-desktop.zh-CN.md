@@ -4,9 +4,11 @@
 运行端继续由 OpenCode 管理；MarkovStudio 加入个人研究、团队协作、Agent
 交接和科研能力目录。总追踪为 [#40](https://github.com/cshjin/markov/issues/40)。
 
+Windows x64 的便携包与下载说明见 [Windows 客户端试用](windows-client.zh-CN.md)。
+
 ## 构建并打开桌面
 
-当前打包流程面向 Linux x86-64，需要 Git、uv、Python 3.11+、Node 24+ 和
+以下命令面向 Linux x86-64，需要 Git、uv、Python 3.11+、Node 24+ 和
 **Bun 1.4.4**：
 
 ```bash
@@ -27,8 +29,8 @@ tar -xzf .markov/releases/native/MarkovStudio-0.2.0-alpha.2-linux-x64.tar.gz \
 ```
 
 完整的固定版本、源码准备和增量开发命令见
-[英文构建指南](opencode-desktop.md#build-and-open)。Windows / macOS 的桌面发行包
-仍需各自平台验证。
+[英文构建指南](opencode-desktop.md#build-and-open)。Windows x64 使用独立的 Windows
+构建与验证流程；macOS 桌面发行包仍需对应平台验证。
 
 ## 第一次使用
 
