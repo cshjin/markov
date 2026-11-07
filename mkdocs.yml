@@ -73,6 +73,7 @@ nav:
   - Guides:
       - MarkovStudio research: studio.md
       - MarkovStudio 中文验收: studio.zh-CN.md
+      - OpenCode-native workbench: opencode-desktop.md
       - CLI, MCP, and runners: connectors.md
       - Personal agent fleets: fleets.md
       - Operations and deployment: operations.md
@@ -92,6 +93,7 @@ nav:
           - Personal agent fleets: adr/0003-personal-agent-fleet.md
           - Research publications: adr/0004-versioned-research-publications.md
           - Event cursor recovery: adr/0005-reset-aware-event-cursors.md
+          - OpenCode-native workbench: adr/0006-opencode-native-workbench.md
   - Development:
       - Contributing: contributing.md
       - Testing and verification: testing.md

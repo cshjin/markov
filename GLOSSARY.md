@@ -27,6 +27,18 @@ _Avoid_: Research space, automatically synchronized source
 An owner's time-bounded authorization connecting a working copy and runner to a research space.
 _Avoid_: Remote shell, shared filesystem
 
+**Collaboration hub**:
+The authority that stores a person's or team's shared research objects and enforces their audience.
+_Avoid_: Agent runtime, automatic synchronization of private sessions
+
+**Native session binding**:
+A private association between an execution session and a particular research space in a particular collaboration hub.
+_Avoid_: Published conversation, transferable execution authority
+
+**Capability**:
+A declared research function with a provider, inputs, outputs, availability and an explicit way to request or launch it.
+_Avoid_: Permission, arbitrary downloaded code
+
 **Agent identity**:
 A stable collaboration participant owned by a person, independent of the model, machine, or session used to perform its work.
 _Avoid_: Model, runner, digital twin
