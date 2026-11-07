@@ -887,6 +887,14 @@ def mcp() -> None:
     server.run(transport="stdio")
 
 
+@app.command("desktop-service")
+def desktop_service(data_dir: Annotated[Path, typer.Option()]) -> None:
+    """Run the desktop-owned personal API using its private stdio lifecycle."""
+    from markov.desktop_service import serve_personal
+
+    serve_personal(data_dir)
+
+
 @app.command()
 def doctor() -> None:
     """Inspect local configuration and probe the configured model catalog."""
