@@ -202,7 +202,14 @@ export default function Page(props: Props) {
   const refresh = () => set("revision", (value) => value + 1)
 
   const timer = setInterval(() => {
-    if (connection() && !state.dialog && !state.embed) refresh()
+    // Let a slow read finish or reach its deadline instead of aborting it every poll.
+    if (
+      connection() &&
+      !state.dialog &&
+      !state.embed &&
+      ![projects, project, space, catalog, inbox, research, details].some((resource) => resource.loading)
+    )
+      refresh()
   }, 5000)
 
   onCleanup(() => clearInterval(timer))
