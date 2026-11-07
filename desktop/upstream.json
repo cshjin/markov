@@ -7,6 +7,12 @@
   "electron_version": "44.9.1",
   "gui_api": "gui-experimental",
   "license": "MIT",
+  "linux_cli": {
+    "url": "https://github.com/anomalyco/opencode/releases/download/v2.2.5/opencode-linux-x64-baseline.tar.gz",
+    "sha256": "09f44302c10fd036912f59c81fd1aef5df45dd06f649197f9dfc9bbe2a79614e",
+    "binary_sha256": "8d060e1d2fbb9bb44cf09ae6ed1f3f6a7cff070b5227e2f90970132b23a92050",
+    "package": "cli-linux-x64-baseline"
+  },
   "verified_sources": [
     "https://opencode.ai/v2/docs/cli",
     "https://opencode.ai/v2/docs/cli/web",

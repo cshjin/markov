@@ -1,0 +1,60 @@
+[
+  {
+    "path": "packages/gui-plugins/src/main.ts",
+    "replacements": [
+      ["import goal from \"./goal\"", "import goal from \"./goal\"\nimport markovstudio from \"./markovstudio\""],
+      [
+        "  goal,\n})",
+        "  goal,\n  markovstudio: { ...markovstudio, mainEntry: () => import(\"./markovstudio/main\") },\n})"
+      ]
+    ]
+  },
+  {
+    "path": "packages/gui-plugins/src/renderer.ts",
+    "replacements": [
+      [
+        "import goalRenderer from \"./goal/renderer\"",
+        "import goalRenderer from \"./goal/renderer\"\nimport markovstudio from \"./markovstudio\"\nimport markovstudioRenderer from \"./markovstudio/renderer\""
+      ],
+      [
+        "  goal: { ...goal, windowEntry: eager(goalRenderer) },",
+        "  goal: { ...goal, windowEntry: eager(goalRenderer) },\n  markovstudio: { ...markovstudio, windowEntry: eager(markovstudioRenderer) },"
+      ]
+    ]
+  },
+  {
+    "path": "packages/gui-plugins/README.md",
+    "replacements": [
+      [
+        "  goal,\n})",
+        "  goal,\n  markovstudio: { ...markovstudio, mainEntry: () => import(\"./markovstudio/main\") },\n})"
+      ],
+      [
+        "  goal: { ...goal, windowEntry: eager(goalRenderer) },",
+        "  goal: { ...goal, windowEntry: eager(goalRenderer) },\n  markovstudio: { ...markovstudio, windowEntry: eager(markovstudioRenderer) },"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/src/main/constants.ts",
+    "replacements": [
+      ["\"OpenCode Dev\"", "\"MarkovStudio Dev\""],
+      ["\"OpenCode Beta\"", "\"MarkovStudio Beta\""],
+      ["\"OpenCode\"", "\"MarkovStudio\""],
+      ["\"ai.opencode.desktop.dev\"", "\"org.markovstudio.desktop.dev\""],
+      ["\"ai.opencode.desktop.beta\"", "\"org.markovstudio.desktop.beta\""],
+      ["\"ai.opencode.desktop\"", "\"org.markovstudio.desktop\""],
+      ["const appNames: Record<string, string> = {", "const appNames = {\n  local: \"MarkovStudio Dev\","],
+      ["const appIDs: Record<string, string> = {", "const appIDs = {\n  local: \"org.markovstudio.desktop.dev\","]
+    ]
+  },
+  {
+    "path": "packages/gui-plugins/src/updater/main.ts",
+    "replacements": [
+      [
+        "const enabled = build.packaged",
+        "const enabled = false // Downstream builds update through MarkovStudio releases."
+      ]
+    ]
+  }
+]

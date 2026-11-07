@@ -54,6 +54,7 @@ def create_app(
 ) -> FastAPI:
     config = settings or get_settings()
     storage = database or Database(config.database_url)
+    web_dist = (config.web_dist or WEB_DIST).resolve()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -254,10 +255,10 @@ def create_app(
                 status_code=404,
                 content={"error": {"code": "NOT_FOUND", "message": "Unknown API endpoint."}},
             )
-        candidate = (WEB_DIST / path).resolve()
-        if candidate.is_relative_to(WEB_DIST.resolve()) and candidate.is_file():
+        candidate = (web_dist / path).resolve()
+        if candidate.is_relative_to(web_dist) and candidate.is_file():
             return FileResponse(candidate)
-        index = WEB_DIST / "index.html"
+        index = web_dist / "index.html"
         if index.is_file():
             return FileResponse(index, headers={"Cache-Control": "no-cache"})
         return JSONResponse(

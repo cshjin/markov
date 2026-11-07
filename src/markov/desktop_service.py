@@ -221,6 +221,7 @@ def serve_personal(data_dir: Path) -> None:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
+        bundle_root = getattr(sys, "_MEIPASS", None)
         settings = Settings(
             _env_file=None,
             database_url=f"sqlite:///{root / 'personal.sqlite3'}",
@@ -234,6 +235,7 @@ def serve_personal(data_dir: Path) -> None:
             model_name="OpenCode managed",
             model_base_url="http://127.0.0.1:1/v1",
             model_api_key="",
+            web_dist=Path(bundle_root) / "web" / "dist" if bundle_root else None,
         )
         server = uvicorn.Server(
             uvicorn.Config(
