@@ -217,6 +217,14 @@ try {
     caller,
   )
   const run = { connection: connection.id, project: project.id, agent: agent.id, runtime: "isolated-native" }
+  const unrelated = await alice.client.request("/projects", Schema.JsonObject, {
+    method: "POST",
+    data: { tenant_id: me.teams[0].id, name: "Another project" },
+  })
+  await assert.rejects(
+    async () => workbench.handlers.runAgent({ ...run, project: unrelated.id }, caller),
+    /NATIVE_AGENT_SCOPE_MISMATCH/,
+  )
   const requestWork = async (title, target = agent.id) =>
     (
       await bob.client.request(`/workspaces/${space.id}/requests`, Schema.JsonObject, {
@@ -233,6 +241,10 @@ try {
       })
     ).task
   await workbench.handlers.runAgent(run, caller)
+  await assert.rejects(
+    async () => workbench.handlers.runAgent({ ...run, project: randomBytes(16).toString("hex") }, caller),
+    /NATIVE_AGENT_SCOPE_MISMATCH/,
+  )
   stage = "two-person native handoff"
   const first = await requestWork("Two-person native handoff")
   const completed = await eventually(
@@ -372,6 +384,7 @@ try {
         two_person_handoff: true,
         actual_native_transport: true,
         shared_only_prompt: true,
+        native_agent_project_scope: true,
         private_session_unchanged: true,
         result_outbox: ["lost_before_commit", "lost_after_commit"],
         cancellation_acknowledged: true,

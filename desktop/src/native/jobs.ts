@@ -3,7 +3,7 @@ import { setTimeout } from "node:timers/promises"
 import { OpenCode } from "@opencode/client"
 import type { ServerEndpoint } from "@opencode/plugin/gui/main"
 import { Option, Schema } from "effect"
-import { Id, Task, type PendingResult, type Persistent, type WorkbenchState } from "./contract.ts"
+import { Id, ProjectState, Task, type PendingResult, type Persistent, type WorkbenchState } from "./contract.ts"
 import { Connections, type CredentialCipher, type StateStore } from "./connections.ts"
 import { HubClient, HubError } from "./http.ts"
 
@@ -40,7 +40,7 @@ const ModelReply = Schema.Struct({
 
 type Job = {
   -readonly [Key in keyof WorkbenchState["jobs"][number]]: WorkbenchState["jobs"][number][Key]
-} & { stopping: boolean; controller: AbortController }
+} & { project: string; stopping: boolean; controller: AbortController }
 
 export type RunInput = {
   connection: string
@@ -97,6 +97,8 @@ export class NativeJobs {
     )
 
     if (active) {
+      if (active.project !== input.project) throw new HubError("NATIVE_AGENT_SCOPE_MISMATCH")
+
       if (active.runtime !== input.runtime) throw new HubError("WORKER_ALREADY_RUNNING_ON_ANOTHER_RUNTIME")
 
       return active.id
@@ -107,6 +109,7 @@ export class NativeJobs {
       connection: input.connection,
       agent: input.agent,
       runtime: input.runtime,
+      project: input.project,
       status: "starting",
       stopping: false,
       controller: new AbortController(),
@@ -134,6 +137,12 @@ export class NativeJobs {
 
       const me = await this.connections.verify(input.connection, signal)
       const hub = this.connections.client(input.connection)
+      const project = await hub.request(`/projects/${input.project}`, ProjectState, { signal })
+      const agent = project.agents.find((agent) => agent.id === input.agent)
+
+      if (!agent || agent.owner_id !== me.user.id || agent.execution_mode !== "opencode")
+        throw new HubError("NATIVE_AGENT_SCOPE_MISMATCH")
+
       const key = `${input.connection}:${input.agent}:${input.runtime}`
       const stored = this.store.value.runners.find((runner) => runner.key === key)
       const credential = this.credential(key)

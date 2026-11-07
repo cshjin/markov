@@ -133,7 +133,7 @@ export class PersonalService {
     child.stdin.end()
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
-        child.kill()
+        child.kill("SIGKILL")
         resolve()
       }, 2000)
 
