@@ -5,6 +5,9 @@
 [#25](https://github.com/cshjin/markov/issues/25)，实现拆分及提交见
 [版本说明](releases/v0.2.0a1.md)。
 
+后续直接扩展 OpenCode V2 的开发线见
+[原生桌面使用与验收](opencode-desktop.zh-CN.md)。本页保留浏览器 / CLI 研究预览流程。
+
 ## 一键打开独立预览
 
 在验收 worktree `.worktree/studio-v0.2` 中运行：

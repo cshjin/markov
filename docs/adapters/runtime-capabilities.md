@@ -10,6 +10,7 @@ an active desktop session.
 | MCP stdio | Authorized scientific and collaboration objects | Analysis, definitions, annotations, campaign proposals | No approval or scheduler tool | Delegated MCP client |
 | Hosted OpenAI-compatible runtime | Bounded published task package | Bounded existing collaboration loop | Shared analysis only | `shared_context`; fixture mode is `synthetic` |
 | OpenAI outbound connector | Same frozen task package | Existing task protocol | Shared analysis only | Self-reported model output |
+| Native OpenCode 2.2.5 desktop worker | Frozen shared prompt; private native sessions excluded | Existing task protocol | Stateless generation on a selected native runtime | `self_reported`, validation `not_run`; native provider token policy |
 | Named recipe runner | Selected sources and enrolled argv | Existing approved task protocol | Owner-managed named commands | Self-reported execution |
 | Science runner | Fixed problem/candidate/metric/spec package | Receives finite approved plans | Installed bounded decay plugin | `owner_managed`; analytic check is separate |
 | Slurm runner | Own paired job manifests | Receives approved plans | Reviewed local facility profile | Owner-managed scheduler observations |
@@ -29,6 +30,8 @@ credential sharing across researchers is not provided by this preview.
 | Windows Slurm execution endpoint | Unsupported; use a Linux facility endpoint with Windows Web/CLI interaction |
 | macOS Slurm execution endpoint | Experimental only with an actual supported site installation |
 | Arbitrary private-session resumption | Unsupported |
+| Linux OpenCode-native desktop | Pinned source/SDK, native IPC, personal service and controlled-model integration; [build and verification](../opencode-desktop.md) |
+| Windows / macOS OpenCode-native desktop | Packaging and OS-specific credential/process behavior await actual platform validation |
 | OS/container-enforced isolated runner | Not shipped; owner-managed mode only |
 
 Configured CI coverage is not evidence that a particular OS/deployment has passed.
@@ -47,3 +50,8 @@ Read caches are in browser memory. Mutation retries are disabled and offline wri
 fail immediately. No approval, cancellation or compute submission is silently
 replayed after reconnect. Numerical uploads have a private durable outbox;
 retrying it never re-executes computation.
+
+The native OpenCode worker also has a main-process durable result outbox. Explicit
+delivery retries reuse the original attempt and payload. Missing memory-only runner
+credentials or expired leases require hub reconciliation; local archival preserves
+the saved result. Native sessions and personal research do not require a team hub.

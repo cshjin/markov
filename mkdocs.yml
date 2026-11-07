@@ -74,6 +74,7 @@ nav:
       - MarkovStudio research: studio.md
       - MarkovStudio 中文验收: studio.zh-CN.md
       - OpenCode-native workbench: opencode-desktop.md
+      - OpenCode 原生桌面: opencode-desktop.zh-CN.md
       - CLI, MCP, and runners: connectors.md
       - Personal agent fleets: fleets.md
       - Operations and deployment: operations.md
@@ -101,5 +102,6 @@ nav:
       - Paired collaboration trial: paired-trial.md
       - Documentation site: documentation.md
   - Releases:
+      - OpenCode-native preview: releases/v0.2.0a2.md
       - v0.2 research preview: releases/v0.2.0a1.md
       - v0.1.0: releases/v0.1.0.md

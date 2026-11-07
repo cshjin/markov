@@ -82,6 +82,25 @@ disposable local database named `markov_test_studio`, runs the suite, then stops
 removes it. It is a test-only dependency. No deployment database is used. The CI
 PostgreSQL service remains an alternative.
 
+## Native desktop contracts
+
+The [OpenCode-native guide](opencode-desktop.md#verification-and-acceptance) describes
+source preparation and the two native verification commands. `desktop/test/` checks
+the typed IPC boundary against real personal/team HTTP services. It covers explicit
+publication, mention/request separation, per-window selection, native-session keys,
+sign-out/sign-in identity preservation and continued personal use after a hub outage.
+
+`desktop/scripts/verify-runtime.mjs` runs a real isolated OpenCode 2.2.5 service with a
+controlled local model. It checks private-session isolation, two-person/Agent
+attribution, cancellation, lease uncertainty, lost result delivery before/after commit,
+and retained outbox payloads after a memory-only restart. It does not evaluate model
+quality or independently verify science.
+
+`desktop/scripts/smoke-desktop.mjs` drives the real Electron panel through selected
+publication, capability registration, native analysis and the authenticated research
+embed. On headless Linux it uses Xvfb. Both harnesses isolate HOME, XDG paths, the native
+database and service registration. They stop only their owned fixture processes.
+
 ## Traceable collaboration evaluation
 
 ```bash

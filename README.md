@@ -19,6 +19,11 @@ for a real decision, and keep the inputs and evidence attached to the result.
 
 **Private contexts stay independent. Shared work stays connected.**
 
+**OpenCode-native MarkovStudio** extends the pinned OpenCode V2 desktop directly:
+private local/remote sessions, personal research, optional team hubs, native Agent
+handoffs and a research capability directory share one workbench.
+[Desktop guide](docs/opencode-desktop.md) · [原生桌面使用与验收](docs/opencode-desktop.zh-CN.md).
+
 **MarkovStudio v0.2 preview** adds versioned experiments, explicit local/remote
 pairing, finite compute plans, traceable figures and scientific decisions.
 [Research guide](docs/studio.md) · [Preview release](docs/releases/v0.2.0a1.md).
@@ -157,6 +162,10 @@ The preview remains local until the explicit publish command. Only selected text
 files are captured. [Full connector walkthrough →](docs/connectors.md)
 
 ### Desktop / MCP
+
+For the native OpenCode workbench, use the
+[desktop build and launch workflow](docs/opencode-desktop.md#build-and-open).
+The MCP configuration below is a separate entrance for compatible clients.
 
 Install the standalone CLI with `uv tool install .`, create a dedicated personal
 token in **Settings & connections**, and configure your compatible MCP client:
