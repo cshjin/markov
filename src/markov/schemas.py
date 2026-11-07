@@ -101,7 +101,7 @@ class AgentCreate(Input):
     handle: Handle
     description: str = Field(default="", max_length=2000)
     instructions: str = Field(default="", max_length=6000)
-    execution_mode: Literal["hosted", "connector"] = "hosted"
+    execution_mode: Literal["hosted", "connector", "opencode"] = "hosted"
     policy: Literal["auto", "manual"] = "auto"
 
 
@@ -291,7 +291,7 @@ class RunnerEnroll(Input):
     enrollment_token: str = Field(min_length=20, max_length=100)
     name: Name
     platform: str = Field(min_length=1, max_length=100)
-    adapter: Literal["openai", "recipes", "science", "slurm"] = "openai"
+    adapter: Literal["openai", "recipes", "science", "slurm", "opencode"] = "openai"
     recipes: list[Recipe] = Field(default_factory=list, max_length=20)
     facility_profiles: list[FacilityProfile] = Field(default_factory=list, max_length=10)
 

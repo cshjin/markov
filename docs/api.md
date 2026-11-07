@@ -37,6 +37,9 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `GET /v1/me` | Current person, teams, model and instance limits |
 | `GET /v1/projects` | Accessible projects |
 | `GET /v1/projects/{id}` | Authorized project overview |
+| `GET /v1/projects/{id}/capabilities` | Member-visible built-in and registered capability catalog |
+| `POST /v1/projects/{id}/capabilities` | Owner publishes a new immutable application descriptor version |
+| `GET /v1/capabilities/{id}` | Read an exact descriptor under current project membership |
 | `POST /v1/projects/{id}/workspaces` | Create an exploration |
 | `GET /v1/workspaces/{id}` | Shared state with bounded recent history |
 | `GET /v1/search?project_id=…&q=…` | Literal, case-insensitive search of authorized shared work |
@@ -54,6 +57,44 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/tasks/{id}/cancel` | Immediate cancellation or request a stop |
 | `POST /v1/tasks/{id}/reconcile` | Owner records an uncertain outcome |
 | `GET /v1/workspaces/{id}/export` | Complete observable history and contents |
+
+## Capability descriptors
+
+Current project members can read the catalog and any exact descriptor version.
+Only the project owner can publish a descriptor. A first version uses this body:
+
+```json
+{
+  "key": "research-portal",
+  "title": "Research portal",
+  "category": "application",
+  "provider": "Bohrium",
+  "description": "External research application with its own sign-in.",
+  "launch_url": "https://www.bohrium.com/"
+}
+```
+
+Categories are `analysis`, `compute`, `visualization`, `knowledge`, `notebook` and
+`application`. Later versions include the current `previous_id`; `enabled: false`
+publishes a disabled edition. A stale base is rejected, and an exact retry returns
+the existing version. Stable HTTPS addresses cannot include credentials, query
+parameters or fragments. Registration does not fetch or execute the application.
+Built-in availability additionally reports configured and observed-online runners.
+
+## Native OpenCode analysis
+
+Agents created with `execution_mode: opencode` freeze analysis operations with
+`runtime: opencode` and protocol `v2.2.5-stateless-generation`. Their owners enroll
+separate runner credentials with `adapter: opencode`. Generic OpenAI runners cannot
+claim this native contract, and OpenCode runners cannot claim a different runtime's
+analysis contract.
+
+Successful claims include `native_runtime`: the bounded shared prompt, its SHA-256,
+permitted citation paths, omission count, runtime/output-character limits and the
+explicit native-provider token policy. The native generation call accepts only the
+prompt and optional model. `max_output_tokens` is null for this adapter; usage/cost
+remain unknown unless actually reported. Existing task acknowledgment, heartbeat,
+cancellation, result idempotency and reconciliation endpoints remain authoritative.
 
 ## Checkpoint archives
 

@@ -145,7 +145,7 @@ def post_message(
             workspace_id,
             data,
             key,
-            source if source in {"web", "cli", "mcp"} else "api",
+            source if source in {"web", "cli", "mcp", "opencode"} else "api",
         )
     )
 
@@ -197,7 +197,7 @@ def post_request(
         data,
         key,
         config,
-        source if source in {"web", "cli", "mcp"} else "api",
+        source if source in {"web", "cli", "mcp", "opencode"} else "api",
     )
     task = db.get(Task, request.task_id) if request.task_id else None
     return {"request": record(request), "task": task_view(db, task, detail=True) if task else None}

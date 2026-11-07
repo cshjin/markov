@@ -122,6 +122,13 @@ def make_task(
             "INVALID_REQUEST",
             "Runner recipes are only valid for explicit experiment requests.",
         )
+    if operation["kind"] == "analyze" and agent.execution_mode == "opencode":
+        operation = {
+            "kind": "analyze",
+            "runtime": "opencode",
+            "profile": "shared_only",
+            "protocol": "v2.2.5-stateless-generation",
+        }
     if data.peer_agent_id:
         peer = agent_access(db, request.requester_id, data.peer_agent_id)
         workspace_access(db, peer.owner_id, workspace.id)
@@ -309,7 +316,13 @@ def make_task(
         "limits": {
             "max_runtime_seconds": min(max_runtime, 1800),
             "max_agent_rounds": 3 if peer else 1,
-            "max_output_tokens": settings.model_max_tokens,
+            "max_output_tokens": None
+            if operation.get("runtime") == "opencode"
+            else settings.model_max_tokens,
+            "output_token_policy": "native_provider_configuration"
+            if operation.get("runtime") == "opencode"
+            else "request_enforced",
+            "max_output_chars": 100000,
             "context_max_chars": settings.context_max_chars,
         },
     }
@@ -550,6 +563,9 @@ def runner_matches_task(runner: Runner, task: Task) -> bool:
             and operation["runner_id"] == runner.id
             and any(recipe == operation["recipe"] for recipe in runner.recipes)
         )
+    native = task.manifest.get("operation", {}).get("runtime") == "opencode"
+    if native != (runner.adapter == "opencode"):
+        return False
     return "analyze" in runner.capabilities and (
         not task.peer_agent_id or runner.adapter == "hosted"
     )

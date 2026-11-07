@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Markov Collaboration API",
+    "title": "MarkovStudio Collaboration and Research API",
     "description": "Version-bound shared work for people and their independent agents.",
-    "version": "0.1.0"
+    "version": "0.2.0a1"
   },
   "paths": {
     "/v1/config": {
@@ -3568,6 +3568,2953 @@
         }
       }
     },
+    "/v1/working-copies": {
+      "get": {
+        "tags": [
+          "research pairings"
+        ],
+        "summary": "List Copies",
+        "operationId": "list_copies_v1_working_copies_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Copies V1 Working Copies Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "research pairings"
+        ],
+        "summary": "Create Copy",
+        "operationId": "create_copy_v1_working_copies_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkingCopyCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create Copy V1 Working Copies Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pairings/preview": {
+      "post": {
+        "tags": [
+          "research pairings"
+        ],
+        "summary": "Preview Pairing",
+        "operationId": "preview_pairing_v1_pairings_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingPreview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Preview Pairing V1 Pairings Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pairings": {
+      "post": {
+        "tags": [
+          "research pairings"
+        ],
+        "summary": "Create Pairing",
+        "operationId": "create_pairing_v1_pairings_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Create Pairing V1 Pairings Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/pairings": {
+      "get": {
+        "tags": [
+          "research pairings"
+        ],
+        "summary": "List Pairings",
+        "operationId": "list_pairings_v1_workspaces__workspace_id__pairings_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Pairings V1 Workspaces  Workspace Id  Pairings Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pairings/{pairing_id}/{action}": {
+      "post": {
+        "tags": [
+          "research pairings"
+        ],
+        "summary": "Change Pairing",
+        "operationId": "change_pairing_v1_pairings__pairing_id___action__post",
+        "parameters": [
+          {
+            "name": "pairing_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pairing Id"
+            }
+          },
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "pause",
+                "resume",
+                "revoke"
+              ],
+              "type": "string",
+              "title": "Action"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Change Pairing V1 Pairings  Pairing Id   Action  Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/pairings/{pairing_id}": {
+      "get": {
+        "tags": [
+          "research pairings"
+        ],
+        "summary": "Runner Pairing",
+        "operationId": "runner_pairing_v1_runner_pairings__pairing_id__get",
+        "parameters": [
+          {
+            "name": "pairing_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pairing Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Runner Pairing V1 Runner Pairings  Pairing Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/pairings/{pairing_id}/stopped": {
+      "post": {
+        "tags": [
+          "research pairings"
+        ],
+        "summary": "Acknowledge Stop",
+        "operationId": "acknowledge_stop_v1_runner_pairings__pairing_id__stopped_post",
+        "parameters": [
+          {
+            "name": "pairing_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pairing Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Acknowledge Stop V1 Runner Pairings  Pairing Id  Stopped Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/research/publications": {
+      "post": {
+        "tags": [
+          "research publications"
+        ],
+        "summary": "Post Publication",
+        "operationId": "post_publication_v1_workspaces__workspace_id__research_publications_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicationCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Post Publication V1 Workspaces  Workspace Id  Research Publications Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "research publications"
+        ],
+        "summary": "List Publications",
+        "operationId": "list_publications_v1_workspaces__workspace_id__research_publications_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Publications V1 Workspaces  Workspace Id  Research Publications Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/publications/{publication_id}": {
+      "get": {
+        "tags": [
+          "research publications"
+        ],
+        "summary": "Get Publication",
+        "operationId": "get_publication_v1_research_publications__publication_id__get",
+        "parameters": [
+          {
+            "name": "publication_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Publication Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Publication V1 Research Publications  Publication Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/publications/{publication_id}/download": {
+      "get": {
+        "tags": [
+          "research publications"
+        ],
+        "summary": "Download Publication",
+        "operationId": "download_publication_v1_research_publications__publication_id__download_get",
+        "parameters": [
+          {
+            "name": "publication_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Publication Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/publications/{publication_id}/confirm": {
+      "post": {
+        "tags": [
+          "research publications"
+        ],
+        "summary": "Confirm Publication",
+        "operationId": "confirm_publication_v1_research_publications__publication_id__confirm_post",
+        "parameters": [
+          {
+            "name": "publication_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Publication Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicationConfirm"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Confirm Publication V1 Research Publications  Publication Id  Confirm Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/research/runs": {
+      "post": {
+        "tags": [
+          "research runs"
+        ],
+        "summary": "Post Run",
+        "operationId": "post_run_v1_workspaces__workspace_id__research_runs_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Post Run V1 Workspaces  Workspace Id  Research Runs Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "research runs"
+        ],
+        "summary": "List Runs",
+        "operationId": "list_runs_v1_workspaces__workspace_id__research_runs_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Runs V1 Workspaces  Workspace Id  Research Runs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "research runs"
+        ],
+        "summary": "Get Run",
+        "operationId": "get_run_v1_research_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Run V1 Research Runs  Run Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/runs/{run_id}/imports": {
+      "post": {
+        "tags": [
+          "research runs"
+        ],
+        "summary": "Import Result",
+        "operationId": "import_result_v1_research_runs__run_id__imports_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunImport"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Import Result V1 Research Runs  Run Id  Imports Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/runs/{run_id}/assess": {
+      "post": {
+        "tags": [
+          "research runs"
+        ],
+        "summary": "Assess Run",
+        "operationId": "assess_run_v1_research_runs__run_id__assess_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunAssessment"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Assess Run V1 Research Runs  Run Id  Assess Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/research/campaigns": {
+      "post": {
+        "tags": [
+          "research campaigns"
+        ],
+        "summary": "Post Campaign",
+        "operationId": "post_campaign_v1_workspaces__workspace_id__research_campaigns_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Post Campaign V1 Workspaces  Workspace Id  Research Campaigns Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "research campaigns"
+        ],
+        "summary": "List Campaigns",
+        "operationId": "list_campaigns_v1_workspaces__workspace_id__research_campaigns_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Campaigns V1 Workspaces  Workspace Id  Research Campaigns Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/campaigns/{campaign_id}": {
+      "get": {
+        "tags": [
+          "research campaigns"
+        ],
+        "summary": "Get Campaign",
+        "operationId": "get_campaign_v1_research_campaigns__campaign_id__get",
+        "parameters": [
+          {
+            "name": "campaign_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Campaign Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Campaign V1 Research Campaigns  Campaign Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/campaigns/{campaign_id}/approve": {
+      "post": {
+        "tags": [
+          "research campaigns"
+        ],
+        "summary": "Approve",
+        "operationId": "approve_v1_research_campaigns__campaign_id__approve_post",
+        "parameters": [
+          {
+            "name": "campaign_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Campaign Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignApprove"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Approve V1 Research Campaigns  Campaign Id  Approve Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/campaigns/{campaign_id}/{action}": {
+      "post": {
+        "tags": [
+          "research campaigns"
+        ],
+        "summary": "Control Campaign",
+        "operationId": "control_campaign_v1_research_campaigns__campaign_id___action__post",
+        "parameters": [
+          {
+            "name": "campaign_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Campaign Id"
+            }
+          },
+          {
+            "name": "action",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "pause",
+                "resume",
+                "stop"
+              ],
+              "type": "string",
+              "title": "Action"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Control Campaign V1 Research Campaigns  Campaign Id   Action  Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/research/figures/preview": {
+      "post": {
+        "tags": [
+          "research figures"
+        ],
+        "summary": "Preview",
+        "operationId": "preview_v1_workspaces__workspace_id__research_figures_preview_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FigureCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Preview V1 Workspaces  Workspace Id  Research Figures Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/research/figures": {
+      "post": {
+        "tags": [
+          "research figures"
+        ],
+        "summary": "Publish",
+        "operationId": "publish_v1_workspaces__workspace_id__research_figures_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FigurePublish"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Publish V1 Workspaces  Workspace Id  Research Figures Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/figures/{figure_id}/annotations": {
+      "post": {
+        "tags": [
+          "research figures"
+        ],
+        "summary": "Post Annotation",
+        "operationId": "post_annotation_v1_research_figures__figure_id__annotations_post",
+        "parameters": [
+          {
+            "name": "figure_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Figure Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnotationCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Post Annotation V1 Research Figures  Figure Id  Annotations Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "research figures"
+        ],
+        "summary": "List Annotations",
+        "operationId": "list_annotations_v1_research_figures__figure_id__annotations_get",
+        "parameters": [
+          {
+            "name": "figure_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Figure Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Annotations V1 Research Figures  Figure Id  Annotations Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/figures/{figure_id}/export.json": {
+      "get": {
+        "tags": [
+          "research figures"
+        ],
+        "summary": "Export Data",
+        "operationId": "export_data_v1_research_figures__figure_id__export_json_get",
+        "parameters": [
+          {
+            "name": "figure_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Figure Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/figures/{figure_id}/export.svg": {
+      "get": {
+        "tags": [
+          "research figures"
+        ],
+        "summary": "Export Svg",
+        "operationId": "export_svg_v1_research_figures__figure_id__export_svg_get",
+        "parameters": [
+          {
+            "name": "figure_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Figure Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/annotations/{annotation_id}/requests": {
+      "post": {
+        "tags": [
+          "research collaboration"
+        ],
+        "summary": "Annotation Request",
+        "operationId": "annotation_request_v1_research_annotations__annotation_id__requests_post",
+        "parameters": [
+          {
+            "name": "annotation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Annotation Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Annotation Request V1 Research Annotations  Annotation Id  Requests Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/research/decisions": {
+      "post": {
+        "tags": [
+          "research collaboration"
+        ],
+        "summary": "Post Decision",
+        "operationId": "post_decision_v1_workspaces__workspace_id__research_decisions_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchDecisionCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Post Decision V1 Workspaces  Workspace Id  Research Decisions Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/research/checkpoints/preview": {
+      "post": {
+        "tags": [
+          "research collaboration"
+        ],
+        "summary": "Preview",
+        "operationId": "preview_v1_workspaces__workspace_id__research_checkpoints_preview_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchCheckpointCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Preview V1 Workspaces  Workspace Id  Research Checkpoints Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/research/checkpoints": {
+      "post": {
+        "tags": [
+          "research collaboration"
+        ],
+        "summary": "Publish",
+        "operationId": "publish_v1_workspaces__workspace_id__research_checkpoints_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchCheckpointPublish"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Publish V1 Workspaces  Workspace Id  Research Checkpoints Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/capabilities": {
+      "get": {
+        "tags": [
+          "paired research execution"
+        ],
+        "summary": "Capabilities",
+        "operationId": "capabilities_v1_research_capabilities_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Capabilities V1 Research Capabilities Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/research/claim": {
+      "post": {
+        "tags": [
+          "paired research execution"
+        ],
+        "summary": "Claim",
+        "operationId": "claim_v1_runner_research_claim_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Claim V1 Runner Research Claim Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/research/runs/{run_id}/attempts/{attempt_id}/heartbeat": {
+      "post": {
+        "tags": [
+          "paired research execution"
+        ],
+        "summary": "Heartbeat",
+        "operationId": "heartbeat_v1_runner_research_runs__run_id__attempts__attempt_id__heartbeat_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunLease"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Heartbeat V1 Runner Research Runs  Run Id  Attempts  Attempt Id  Heartbeat Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/research/runs/{run_id}/attempts/{attempt_id}/result": {
+      "post": {
+        "tags": [
+          "paired research execution"
+        ],
+        "summary": "Result",
+        "operationId": "result_v1_runner_research_runs__run_id__attempts__attempt_id__result_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairedRunOutput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Result V1 Runner Research Runs  Run Id  Attempts  Attempt Id  Result Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/runs/{run_id}/cancel": {
+      "post": {
+        "tags": [
+          "paired research execution"
+        ],
+        "summary": "Cancel Run",
+        "operationId": "cancel_run_v1_research_runs__run_id__cancel_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Cancel Run V1 Research Runs  Run Id  Cancel Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/runs/{run_id}/reconcile": {
+      "post": {
+        "tags": [
+          "paired research execution"
+        ],
+        "summary": "Reconcile",
+        "operationId": "reconcile_v1_research_runs__run_id__reconcile_post",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunReconcile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Reconcile V1 Research Runs  Run Id  Reconcile Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/research/facility-jobs": {
+      "get": {
+        "tags": [
+          "facility jobs"
+        ],
+        "summary": "List Jobs",
+        "operationId": "list_jobs_v1_workspaces__workspace_id__research_facility_jobs_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Jobs V1 Workspaces  Workspace Id  Research Facility Jobs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/facility-jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "facility jobs"
+        ],
+        "summary": "Get Job",
+        "operationId": "get_job_v1_research_facility_jobs__job_id__get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Job V1 Research Facility Jobs  Job Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/facility/jobs": {
+      "get": {
+        "tags": [
+          "facility jobs"
+        ],
+        "summary": "Runner Jobs",
+        "operationId": "runner_jobs_v1_runner_facility_jobs_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Runner Jobs V1 Runner Facility Jobs Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/facility/jobs/{job_id}/inputs": {
+      "get": {
+        "tags": [
+          "facility jobs"
+        ],
+        "summary": "Job Inputs",
+        "operationId": "job_inputs_v1_runner_facility_jobs__job_id__inputs_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Job Inputs V1 Runner Facility Jobs  Job Id  Inputs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/facility/claim": {
+      "post": {
+        "tags": [
+          "facility jobs"
+        ],
+        "summary": "Claim",
+        "operationId": "claim_v1_runner_facility_claim_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Claim V1 Runner Facility Claim Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/facility/jobs/{job_id}/begin-submission": {
+      "post": {
+        "tags": [
+          "facility jobs"
+        ],
+        "summary": "Begin",
+        "operationId": "begin_v1_runner_facility_jobs__job_id__begin_submission_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FacilityAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Begin V1 Runner Facility Jobs  Job Id  Begin Submission Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/facility/jobs/{job_id}/observations": {
+      "post": {
+        "tags": [
+          "facility jobs"
+        ],
+        "summary": "Observation",
+        "operationId": "observation_v1_runner_facility_jobs__job_id__observations_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FacilityObservation"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Observation V1 Runner Facility Jobs  Job Id  Observations Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/facility-jobs/{job_id}/cancel-requests": {
+      "post": {
+        "tags": [
+          "facility jobs"
+        ],
+        "summary": "Cancel Request",
+        "operationId": "cancel_request_v1_research_facility_jobs__job_id__cancel_requests_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Cancel Request V1 Research Facility Jobs  Job Id  Cancel Requests Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/facility/jobs/{job_id}/begin-cancel": {
+      "post": {
+        "tags": [
+          "facility jobs"
+        ],
+        "summary": "Begin Cancel",
+        "operationId": "begin_cancel_v1_runner_facility_jobs__job_id__begin_cancel_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Begin Cancel V1 Runner Facility Jobs  Job Id  Begin Cancel Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/runner/facility/jobs/{job_id}/outputs": {
+      "post": {
+        "tags": [
+          "facility jobs"
+        ],
+        "summary": "Collect",
+        "operationId": "collect_v1_runner_facility_jobs__job_id__outputs_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairedRunOutput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Collect V1 Runner Facility Jobs  Job Id  Outputs Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/research/facility-jobs/{job_id}/reconcile": {
+      "post": {
+        "tags": [
+          "facility jobs"
+        ],
+        "summary": "Reconcile",
+        "operationId": "reconcile_v1_research_facility_jobs__job_id__reconcile_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunReconcile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Reconcile V1 Research Facility Jobs  Job Id  Reconcile Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/events": {
+      "get": {
+        "tags": [
+          "resumable events"
+        ],
+        "summary": "Events",
+        "operationId": "events_v1_workspaces__workspace_id__events_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Events V1 Workspaces  Workspace Id  Events Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/events/stream": {
+      "get": {
+        "tags": [
+          "resumable events"
+        ],
+        "summary": "Stream",
+        "operationId": "stream_v1_workspaces__workspace_id__events_stream_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{project_id}/capabilities": {
+      "get": {
+        "tags": [
+          "research capabilities"
+        ],
+        "summary": "Catalog",
+        "operationId": "catalog_v1_projects__project_id__capabilities_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Catalog V1 Projects  Project Id  Capabilities Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "research capabilities"
+        ],
+        "summary": "Publish",
+        "operationId": "publish_v1_projects__project_id__capabilities_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CapabilityCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Publish V1 Projects  Project Id  Capabilities Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/capabilities/{capability_id}": {
+      "get": {
+        "tags": [
+          "research capabilities"
+        ],
+        "summary": "Detail",
+        "operationId": "detail_v1_capabilities__capability_id__get",
+        "parameters": [
+          {
+            "name": "capability_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Capability Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Detail V1 Capabilities  Capability Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -3627,7 +6574,8 @@
             "type": "string",
             "enum": [
               "hosted",
-              "connector"
+              "connector",
+              "opencode"
             ],
             "title": "Execution Mode",
             "default": "hosted"
@@ -3796,6 +6744,41 @@
         "type": "object",
         "title": "AgentUpdate"
       },
+      "AnnotationCreate": {
+        "properties": {
+          "body": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Body"
+          },
+          "selection": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PointSelection"
+              },
+              {
+                "$ref": "#/components/schemas/RegionSelection"
+              }
+            ],
+            "title": "Selection",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "points": "#/components/schemas/PointSelection",
+                "region": "#/components/schemas/RegionSelection"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "body",
+          "selection"
+        ],
+        "title": "AnnotationCreate"
+      },
       "ApprovalResolve": {
         "properties": {
           "manifest_sha256": {
@@ -3907,6 +6890,270 @@
           "result"
         ],
         "title": "AttemptResult"
+      },
+      "CampaignApprove": {
+        "properties": {
+          "manifest_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Manifest Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "manifest_sha256"
+        ],
+        "title": "CampaignApprove"
+      },
+      "CampaignCreate": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "pairing_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Pairing Id"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/PlannedRun"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Runs"
+          },
+          "budget_limits": {
+            "additionalProperties": {
+              "type": "number",
+              "maximum": 1000000000000.0,
+              "minimum": 0.0
+            },
+            "propertyNames": {
+              "enum": [
+                "cpu_seconds",
+                "node_hours",
+                "gpu_hours",
+                "usd"
+              ]
+            },
+            "type": "object",
+            "maxProperties": 4,
+            "minProperties": 1,
+            "title": "Budget Limits"
+          },
+          "max_concurrent": {
+            "type": "integer",
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "Max Concurrent",
+            "default": 1
+          },
+          "max_failure_fraction": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Max Failure Fraction",
+            "default": 1
+          },
+          "expires_at": {
+            "type": "number",
+            "title": "Expires At"
+          },
+          "allow_superseded_inputs": {
+            "type": "boolean",
+            "title": "Allow Superseded Inputs",
+            "default": false
+          },
+          "facility": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FacilityResources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "pairing_id",
+          "runs",
+          "budget_limits",
+          "expires_at"
+        ],
+        "title": "CampaignCreate"
+      },
+      "CandidateContent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "candidate",
+            "title": "Type",
+            "default": "candidate"
+          },
+          "problem_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Problem Id"
+          },
+          "method": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Method"
+          },
+          "configuration": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Configuration"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "problem_id",
+          "method",
+          "configuration"
+        ],
+        "title": "CandidateContent"
+      },
+      "CapabilityCreate": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{1,79}$",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "analysis",
+              "compute",
+              "visualization",
+              "knowledge",
+              "notebook",
+              "application"
+            ],
+            "title": "Category"
+          },
+          "provider": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Provider"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Description"
+          },
+          "launch_url": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Launch Url"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "category",
+          "provider",
+          "description",
+          "launch_url"
+        ],
+        "title": "CapabilityCreate"
+      },
+      "ContractContent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "contract",
+            "title": "Type",
+            "default": "contract"
+          },
+          "plugin": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+            "title": "Plugin"
+          },
+          "input_schema": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Input Schema"
+          },
+          "required_outputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Required Outputs"
+          },
+          "parser": {
+            "type": "string",
+            "const": "json-metrics-v1",
+            "title": "Parser",
+            "default": "json-metrics-v1"
+          },
+          "validator": {
+            "type": "string",
+            "enum": [
+              "finite-metrics-v1",
+              "decay-euler-v1"
+            ],
+            "title": "Validator",
+            "default": "finite-metrics-v1"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Description"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plugin",
+          "description"
+        ],
+        "title": "ContractContent"
       },
       "CriterionAssessment": {
         "properties": {
@@ -4044,6 +7291,467 @@
         "additionalProperties": false,
         "type": "object",
         "title": "DeviceStart"
+      },
+      "EnvironmentRef": {
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Description"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "description",
+          "sha256"
+        ],
+        "title": "EnvironmentRef"
+      },
+      "FacilityAction": {
+        "properties": {
+          "manifest_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Manifest Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "manifest_sha256"
+        ],
+        "title": "FacilityAction"
+      },
+      "FacilityObservation": {
+        "properties": {
+          "scheduler_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduler Id"
+          },
+          "operation_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Operation Id"
+          },
+          "raw_state": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Raw State"
+          },
+          "observed_at": {
+            "type": "number",
+            "title": "Observed At"
+          },
+          "usage": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "maximum": 1000000000000.0,
+                  "minimum": 0.0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "propertyNames": {
+              "enum": [
+                "cpu_seconds",
+                "node_hours",
+                "gpu_hours",
+                "usd"
+              ]
+            },
+            "type": "object",
+            "title": "Usage"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "raw_state",
+          "observed_at"
+        ],
+        "title": "FacilityObservation"
+      },
+      "FacilityProfile": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,60}$",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "facility": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,100}$",
+            "title": "Facility"
+          },
+          "cluster": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,100}$",
+            "title": "Cluster"
+          },
+          "account": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$",
+            "title": "Account"
+          },
+          "qos": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$",
+            "title": "Qos"
+          },
+          "constraint": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_&-]{1,100}$",
+            "title": "Constraint"
+          },
+          "execution_profile_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Execution Profile Sha256"
+          },
+          "max_nodes": {
+            "type": "integer",
+            "maximum": 1024.0,
+            "minimum": 1.0,
+            "title": "Max Nodes",
+            "default": 1
+          },
+          "max_walltime_seconds": {
+            "type": "integer",
+            "maximum": 172800.0,
+            "minimum": 60.0,
+            "title": "Max Walltime Seconds",
+            "default": 1800
+          },
+          "max_gpus_per_node": {
+            "type": "integer",
+            "maximum": 8.0,
+            "minimum": 0.0,
+            "title": "Max Gpus Per Node",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "facility",
+          "cluster",
+          "account",
+          "qos",
+          "constraint",
+          "execution_profile_sha256"
+        ],
+        "title": "FacilityProfile"
+      },
+      "FacilityResources": {
+        "properties": {
+          "profile_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,60}$",
+            "title": "Profile Id"
+          },
+          "nodes": {
+            "type": "integer",
+            "maximum": 1024.0,
+            "minimum": 1.0,
+            "title": "Nodes"
+          },
+          "tasks_per_node": {
+            "type": "integer",
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Tasks Per Node",
+            "default": 1
+          },
+          "gpus_per_node": {
+            "type": "integer",
+            "maximum": 8.0,
+            "minimum": 0.0,
+            "title": "Gpus Per Node",
+            "default": 0
+          },
+          "walltime_seconds": {
+            "type": "integer",
+            "maximum": 172800.0,
+            "minimum": 60.0,
+            "title": "Walltime Seconds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "profile_id",
+          "nodes",
+          "walltime_seconds"
+        ],
+        "title": "FacilityResources"
+      },
+      "FigureCreate": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "result_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Result Ids"
+          },
+          "chart": {
+            "type": "string",
+            "enum": [
+              "scatter",
+              "line"
+            ],
+            "title": "Chart",
+            "default": "scatter"
+          },
+          "x_metric_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "X Metric Id"
+          },
+          "y_metric_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Y Metric Id"
+          },
+          "x_scale": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "log"
+            ],
+            "title": "X Scale",
+            "default": "linear"
+          },
+          "y_scale": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "log"
+            ],
+            "title": "Y Scale",
+            "default": "linear"
+          },
+          "include_unreviewed": {
+            "type": "boolean",
+            "title": "Include Unreviewed",
+            "default": false
+          },
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/FigureFilter"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Filters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "result_ids",
+          "x_metric_id",
+          "y_metric_id"
+        ],
+        "title": "FigureCreate"
+      },
+      "FigureFilter": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "enum": [
+              "origin",
+              "validity_status",
+              "candidate_id",
+              "series"
+            ],
+            "title": "Field"
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field",
+          "value"
+        ],
+        "title": "FigureFilter"
+      },
+      "FigurePublish": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "result_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Result Ids"
+          },
+          "chart": {
+            "type": "string",
+            "enum": [
+              "scatter",
+              "line"
+            ],
+            "title": "Chart",
+            "default": "scatter"
+          },
+          "x_metric_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "X Metric Id"
+          },
+          "y_metric_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Y Metric Id"
+          },
+          "x_scale": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "log"
+            ],
+            "title": "X Scale",
+            "default": "linear"
+          },
+          "y_scale": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "log"
+            ],
+            "title": "Y Scale",
+            "default": "linear"
+          },
+          "include_unreviewed": {
+            "type": "boolean",
+            "title": "Include Unreviewed",
+            "default": false
+          },
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/FigureFilter"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Filters"
+          },
+          "manifest_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Manifest Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "result_ids",
+          "x_metric_id",
+          "y_metric_id",
+          "manifest_sha256"
+        ],
+        "title": "FigurePublish"
       },
       "FleetCreate": {
         "properties": {
@@ -4476,6 +8184,275 @@
         ],
         "title": "MessageCreate"
       },
+      "MetricContent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "metric",
+            "title": "Type",
+            "default": "metric"
+          },
+          "unit": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Unit"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "minimize",
+              "maximize",
+              "descriptive"
+            ],
+            "title": "Direction",
+            "default": "descriptive"
+          },
+          "definition": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Definition"
+          },
+          "reference": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reference"
+          },
+          "implementation": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "absolute-error-decay-v1",
+              "euler-step-count-v1"
+            ],
+            "title": "Implementation",
+            "default": "manual"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "unit",
+          "definition",
+          "reference"
+        ],
+        "title": "MetricContent"
+      },
+      "PairedRunOutput": {
+        "properties": {
+          "epoch": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Epoch"
+          },
+          "spec_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Spec Sha256"
+          },
+          "output": {
+            "$ref": "#/components/schemas/RunOutput"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "epoch",
+          "spec_sha256",
+          "output"
+        ],
+        "title": "PairedRunOutput"
+      },
+      "PairingCreate": {
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Workspace Id"
+          },
+          "working_copy_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Working Copy Id"
+          },
+          "actions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "analyze",
+                "local_compute",
+                "submit_job",
+                "cancel_job",
+                "publish_result"
+              ]
+            },
+            "type": "array",
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Actions"
+          },
+          "expires_at": {
+            "type": "number",
+            "title": "Expires At"
+          },
+          "manifest_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Manifest Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "workspace_id",
+          "working_copy_id",
+          "actions",
+          "expires_at",
+          "manifest_sha256"
+        ],
+        "title": "PairingCreate"
+      },
+      "PairingPreview": {
+        "properties": {
+          "workspace_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Workspace Id"
+          },
+          "working_copy_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Working Copy Id"
+          },
+          "actions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "analyze",
+                "local_compute",
+                "submit_job",
+                "cancel_job",
+                "publish_result"
+              ]
+            },
+            "type": "array",
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Actions"
+          },
+          "expires_at": {
+            "type": "number",
+            "title": "Expires At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "workspace_id",
+          "working_copy_id",
+          "actions",
+          "expires_at"
+        ],
+        "title": "PairingPreview"
+      },
+      "PlannedRun": {
+        "properties": {
+          "spec_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Spec Id"
+          },
+          "estimates": {
+            "additionalProperties": {
+              "type": "number",
+              "maximum": 1000000000000.0,
+              "minimum": 0.0
+            },
+            "propertyNames": {
+              "enum": [
+                "cpu_seconds",
+                "node_hours",
+                "gpu_hours",
+                "usd"
+              ]
+            },
+            "type": "object",
+            "maxProperties": 4,
+            "minProperties": 1,
+            "title": "Estimates"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "spec_id",
+          "estimates"
+        ],
+        "title": "PlannedRun"
+      },
+      "PointSelection": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "points",
+            "title": "Kind",
+            "default": "points"
+          },
+          "result_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Result Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "result_ids"
+        ],
+        "title": "PointSelection"
+      },
+      "ProblemContent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "problem",
+            "title": "Type",
+            "default": "problem"
+          },
+          "definition": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Definition"
+          },
+          "unit_system": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Unit System"
+          },
+          "comparison_key": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Comparison Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "definition",
+          "unit_system",
+          "comparison_key"
+        ],
+        "title": "ProblemContent"
+      },
       "ProjectCreate": {
         "properties": {
           "tenant_id": {
@@ -4519,6 +8496,93 @@
           "name"
         ],
         "title": "ProjectCreate"
+      },
+      "PublicationConfirm": {
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Sha256"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sha256",
+          "note"
+        ],
+        "title": "PublicationConfirm"
+      },
+      "PublicationCreate": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "content": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ContractContent"
+              },
+              {
+                "$ref": "#/components/schemas/ProblemContent"
+              },
+              {
+                "$ref": "#/components/schemas/CandidateContent"
+              },
+              {
+                "$ref": "#/components/schemas/MetricContent"
+              },
+              {
+                "$ref": "#/components/schemas/SpecContent"
+              }
+            ],
+            "title": "Content",
+            "discriminator": {
+              "propertyName": "type",
+              "mapping": {
+                "candidate": "#/components/schemas/CandidateContent",
+                "contract": "#/components/schemas/ContractContent",
+                "metric": "#/components/schemas/MetricContent",
+                "problem": "#/components/schemas/ProblemContent",
+                "spec": "#/components/schemas/SpecContent"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "content"
+        ],
+        "title": "PublicationCreate"
       },
       "PublishDraft": {
         "properties": {
@@ -4641,6 +8705,49 @@
           "note"
         ],
         "title": "Reconcile"
+      },
+      "RegionSelection": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "region",
+            "title": "Kind",
+            "default": "region"
+          },
+          "x_min": {
+            "type": "number",
+            "title": "X Min"
+          },
+          "x_max": {
+            "type": "number",
+            "title": "X Max"
+          },
+          "y_min": {
+            "type": "number",
+            "title": "Y Min"
+          },
+          "y_max": {
+            "type": "number",
+            "title": "Y Max"
+          },
+          "filters": {
+            "items": {
+              "$ref": "#/components/schemas/FigureFilter"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Filters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "x_min",
+          "x_max",
+          "y_min",
+          "y_max"
+        ],
+        "title": "RegionSelection"
       },
       "Register": {
         "properties": {
@@ -4779,6 +8886,25 @@
               }
             ],
             "title": "Source Task Id"
+          },
+          "research_publication_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Research Publication Ids"
+          },
+          "source_annotation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Annotation Id"
           }
         },
         "additionalProperties": false,
@@ -4822,6 +8948,223 @@
         ],
         "title": "RequestResolve"
       },
+      "ResearchCheckpointCreate": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "publication_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Publication Ids"
+          },
+          "campaign_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Campaign Ids"
+          },
+          "open_questions": {
+            "items": {
+              "type": "string",
+              "maxLength": 2000,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Open Questions"
+          },
+          "evaluation_rules": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Evaluation Rules"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "publication_ids",
+          "evaluation_rules"
+        ],
+        "title": "ResearchCheckpointCreate"
+      },
+      "ResearchCheckpointPublish": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "publication_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Publication Ids"
+          },
+          "campaign_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Campaign Ids"
+          },
+          "open_questions": {
+            "items": {
+              "type": "string",
+              "maxLength": 2000,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Open Questions"
+          },
+          "evaluation_rules": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Evaluation Rules"
+          },
+          "manifest_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Manifest Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "publication_ids",
+          "evaluation_rules",
+          "manifest_sha256"
+        ],
+        "title": "ResearchCheckpointPublish"
+      },
+      "ResearchDecisionCreate": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "previous_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Id"
+          },
+          "checkpoint_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Checkpoint Id"
+          },
+          "publication_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "minItems": 1,
+            "title": "Publication Ids"
+          },
+          "choice": {
+            "type": "string",
+            "enum": [
+              "keep",
+              "discard",
+              "recompute",
+              "other"
+            ],
+            "title": "Choice"
+          },
+          "rationale": {
+            "type": "string",
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Rationale"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "checkpoint_id",
+          "publication_ids",
+          "choice",
+          "rationale"
+        ],
+        "title": "ResearchDecisionCreate"
+      },
       "ResultPayload": {
         "properties": {
           "summary": {
@@ -4859,6 +9202,256 @@
         ],
         "title": "ResultPayload"
       },
+      "RunAssessment": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "accepted_with_risk",
+              "rejected"
+            ],
+            "title": "Status"
+          },
+          "result_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Result Id"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "result_id",
+          "note"
+        ],
+        "title": "RunAssessment"
+      },
+      "RunCreate": {
+        "properties": {
+          "spec_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Spec Id"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "spec_id",
+          "title"
+        ],
+        "title": "RunCreate"
+      },
+      "RunImport": {
+        "properties": {
+          "raw_output": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Output"
+          },
+          "execution_status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "cancelled",
+              "unknown",
+              "not_observed"
+            ],
+            "title": "Execution Status"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "environment": {
+            "$ref": "#/components/schemas/EnvironmentRef"
+          },
+          "usage": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0.0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "maxProperties": 10,
+            "title": "Usage"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Note",
+            "default": ""
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "human_upload",
+              "synthetic"
+            ],
+            "title": "Origin",
+            "default": "human_upload"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "execution_status",
+          "environment",
+          "reason"
+        ],
+        "title": "RunImport"
+      },
+      "RunLease": {
+        "properties": {
+          "epoch": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Epoch"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "epoch"
+        ],
+        "title": "RunLease"
+      },
+      "RunOutput": {
+        "properties": {
+          "raw_output": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Output"
+          },
+          "execution_status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "cancelled",
+              "unknown",
+              "not_observed"
+            ],
+            "title": "Execution Status"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
+          },
+          "environment": {
+            "$ref": "#/components/schemas/EnvironmentRef"
+          },
+          "usage": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0.0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "maxProperties": 10,
+            "title": "Usage"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "execution_status",
+          "environment"
+        ],
+        "title": "RunOutput"
+      },
+      "RunReconcile": {
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "failed",
+              "cancelled"
+            ],
+            "title": "Outcome"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "outcome",
+          "note"
+        ],
+        "title": "RunReconcile"
+      },
       "RunnerEnroll": {
         "properties": {
           "enrollment_token": {
@@ -4883,7 +9476,10 @@
             "type": "string",
             "enum": [
               "openai",
-              "recipes"
+              "recipes",
+              "science",
+              "slurm",
+              "opencode"
             ],
             "title": "Adapter",
             "default": "openai"
@@ -4895,6 +9491,14 @@
             "type": "array",
             "maxItems": 20,
             "title": "Recipes"
+          },
+          "facility_profiles": {
+            "items": {
+              "$ref": "#/components/schemas/FacilityProfile"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Facility Profiles"
           }
         },
         "additionalProperties": false,
@@ -5046,6 +9650,91 @@
         ],
         "title": "SnapshotFile"
       },
+      "SpecContent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "spec",
+            "title": "Type",
+            "default": "spec"
+          },
+          "contract_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Contract Id"
+          },
+          "problem_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Problem Id"
+          },
+          "candidate_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Candidate Id"
+          },
+          "metric_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Metric Ids"
+          },
+          "metric_bindings": {
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "object",
+            "maxProperties": 20,
+            "title": "Metric Bindings"
+          },
+          "checkpoint_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Checkpoint Id"
+          },
+          "environment": {
+            "$ref": "#/components/schemas/EnvironmentRef"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Parameters"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "comparison_notes": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Comparison Notes",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "contract_id",
+          "problem_id",
+          "candidate_id",
+          "metric_ids",
+          "checkpoint_id",
+          "environment"
+        ],
+        "title": "SpecContent"
+      },
       "TaskReview": {
         "properties": {
           "status": {
@@ -5138,6 +9827,40 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WorkingCopyCreate": {
+        "properties": {
+          "runner_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Runner Id"
+          },
+          "opaque_ref": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{8,100}$",
+            "title": "Opaque Ref"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "baseline": {
+            "type": "string",
+            "pattern": "^([a-f0-9]{40,64})?$",
+            "title": "Baseline",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "runner_id",
+          "opaque_ref",
+          "label"
+        ],
+        "title": "WorkingCopyCreate"
       },
       "WorkspaceCreate": {
         "properties": {
