@@ -222,8 +222,10 @@ published excerpt with your private conversation, inspect result attribution and
 unknowns, then open a figure in the full research view. Real scientific/facility
 acceptance remains tracked in [#38](https://github.com/cshjin/markov/issues/38);
 heterogeneous OS and deployment acceptance remains in
-[#39](https://github.com/cshjin/markov/issues/39). Windows/macOS desktop packages and
-production signing/updating have not been validated by the Linux workflow.
+[#39](https://github.com/cshjin/markov/issues/39). Windows x64 packaging and extracted-ZIP
+native interaction have their own successful Windows validation recorded in
+[#48](https://github.com/cshjin/markov/issues/48). macOS packaging and production
+signing/updating still require their own validation.
 
 ## Verified reference behavior
 

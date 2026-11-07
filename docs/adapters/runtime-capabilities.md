@@ -31,7 +31,8 @@ credential sharing across researchers is not provided by this preview.
 | macOS Slurm execution endpoint | Experimental only with an actual supported site installation |
 | Arbitrary private-session resumption | Unsupported |
 | Linux OpenCode-native desktop | Pinned source/SDK, native IPC, personal service and controlled-model integration; [build and verification](../opencode-desktop.md) |
-| Windows / macOS OpenCode-native desktop | Packaging and OS-specific credential/process behavior await actual platform validation |
+| Windows x64 OpenCode-native desktop | Windows-runner build, extracted-ZIP native UI, personal service, IPC and controlled native transport verified; [trial guide](../windows-client.zh-CN.md) |
+| macOS OpenCode-native desktop | Packaging and OS-specific credential/process behavior await actual platform validation |
 | OS/container-enforced isolated runner | Not shipped; owner-managed mode only |
 
 Configured CI coverage is not evidence that a particular OS/deployment has passed.

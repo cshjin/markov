@@ -6,17 +6,24 @@ MarkovStudio 原生界面、个人研究服务和研究页面资源。试用包�
 
 ## 下载并打开
 
+已验证的试用版：
+[直接下载 Windows x64 ZIP](https://github.com/cshjin/markov/releases/download/v0.2.0a2-windows-preview.1/MarkovStudio-0.2.0-alpha.2-win-x64.zip)
+（约 352 MiB）。[发行页](https://github.com/cshjin/markov/releases/tag/v0.2.0a2-windows-preview.1)
+提供校验文件和构建来源。
+
 Windows 构建和原生窗口检查由
 [Windows desktop preview 工作流](https://github.com/cshjin/markov/actions/workflows/desktop-windows.yml)
 执行。构建记录和试用交付见 [#48](https://github.com/cshjin/markov/issues/48)。
 
 仓库为私有仓库，下载时使用有仓库访问权限的 GitHub 账号登录。
 
-1. 在工作流中打开一次成功的 Windows 构建，下载 **MarkovStudio-Windows-x64** artifact。
-2. 解压下载的 artifact，其中包含 `MarkovStudio-0.2.0-alpha.2-win-x64.zip`、
-   对应的 `.sha256` 文件和 `build.json`。
-3. 把便携版 ZIP 完整解压到自己的文件夹，保留里面的 `resources` 等资源目录。
-4. 双击 `MarkovStudio.exe`。
+1. 从上面的发行页下载 `MarkovStudio-0.2.0-alpha.2-win-x64.zip`。
+2. 把便携版 ZIP 完整解压到自己的文件夹，保留里面的 `resources` 等资源目录。
+3. 双击 `MarkovStudio.exe`。
+
+[Windows 验证运行 42396777779](https://github.com/cshjin/markov/actions/runs/42396777779)
+已经从最终 ZIP 解压到带空格的目录并跑通原生窗口流程。该运行的
+**MarkovStudio-Windows-x64** artifact 也保留了同一 ZIP、`.sha256` 和 `build.json`。
 
 也可以在 PowerShell 中核对便携版 ZIP 的 SHA-256：
 
