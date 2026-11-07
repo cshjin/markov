@@ -43,6 +43,8 @@ const display = xvfb
   : process.env.DISPLAY
 let application
 let stage = "native startup"
+let failure
+let serviceEnv = environment
 try {
   const launchEnv = {
     ...environment,
@@ -209,8 +211,24 @@ try {
     "Native desktop panel: capabilities, publication, OpenCode result and authenticated research view verified.",
   )
 } catch (error) {
+  failure = error
   console.error(`Native desktop verification failed at: ${stage}`)
+  console.error(error instanceof Error ? error.message : "Native desktop verification failed")
   if (application) {
+    const paths = await application
+      .evaluate(({ app }) =>
+        Object.fromEntries(
+          ["home", "appData", "userData", "documents", "desktop", "downloads"].map((name) => {
+            try {
+              return [name, app.getPath(name)]
+            } catch {
+              return [name, "unavailable"]
+            }
+          }),
+        ),
+      )
+      .catch(() => undefined)
+    if (paths) await writeFile(join(output, "native-paths.json"), JSON.stringify(paths, null, 2))
     const page = await application.firstWindow()
     await page.screenshot({ path: join(output, "native-failure.png") }).catch(() => undefined)
     await writeFile(
@@ -223,9 +241,48 @@ try {
   }
   throw error
 } finally {
-  if (application) await bounded(application.close(), 5000).catch(() => application.process().kill("SIGKILL"))
-  await command(cli, ["service", "stop"], environment, 10000).catch(() => undefined)
+  if (application) {
+    const paths = await bounded(
+      application.evaluate(() =>
+        Object.fromEntries(
+          [
+            "HOME",
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+            "OPENCODE_DB",
+            "OPENCODE_TEST_HOME",
+          ].map((key) => [key, process.env[key] ?? null]),
+        ),
+      ),
+      5000,
+    ).catch(() => undefined)
+    if (paths) {
+      serviceEnv = { ...environment }
+      for (const [key, value] of Object.entries(paths)) {
+        if (value === null) delete serviceEnv[key]
+        else serviceEnv[key] = value
+      }
+    }
+  }
+  if (application)
+    await bounded(application.close(), 5000).catch(async () => {
+      const child = application.process()
+      if (process.platform === "win32" && child.pid) {
+        await command("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], process.env, 10000).catch(
+          () => undefined,
+        )
+      } else child.kill("SIGKILL")
+    })
+  await command(cli, ["service", "stop"], serviceEnv, 10000).catch(() => undefined)
   xvfb?.kill()
   await model.close()
-  await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch((error) => {
+    if (!failure) throw error
+    console.error("The failed fixture profile remains for runner cleanup:", temporary)
+  })
 }

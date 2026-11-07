@@ -54,6 +54,7 @@ jobs:
       - name: Check Windows personal-service and preparation contracts
         run: uv run --no-sync pytest tests/test_desktop_service.py tests/test_desktop_prepare.py tests/test_opencode_contract.py
       - name: Build Windows x64 portable distribution
+        id: build
         run: uv run --no-sync python scripts/build_desktop.py --source "$env:MARKOV_OPENCODE_SOURCE" --target zip
       - name: Check native TypeScript and IPC
         run: |
@@ -64,7 +65,15 @@ jobs:
         run: npm --prefix desktop run test:native
       - name: Verify packaged Electron workbench
         run: |
-          $env:MARKOV_DESKTOP_EXECUTABLE = Join-Path $env:MARKOV_OPENCODE_SOURCE 'packages\desktop\dist\win-unpacked\MarkovStudio.exe'
+          [void][Environment]::GetFolderPath('MyDocuments', [Environment+SpecialFolderOption]::Create)
+          [void][Environment]::GetFolderPath('DesktopDirectory', [Environment+SpecialFolderOption]::Create)
+          $archives = @(Get-ChildItem .markov/releases/native/MarkovStudio-*-win-x64.zip)
+          if ($archives.Count -ne 1) { throw 'Expected one Windows ZIP' }
+          $installed = Join-Path $env:RUNNER_TEMP 'MarkovStudio trial'
+          Expand-Archive -Path $archives[0].FullName -DestinationPath $installed
+          $executables = @(Get-ChildItem -Path $installed -Recurse -Filter MarkovStudio.exe)
+          if ($executables.Count -ne 1) { throw 'Expected one packaged client executable' }
+          $env:MARKOV_DESKTOP_EXECUTABLE = $executables[0].FullName
           npm --prefix desktop run test:desktop
       - name: Check archive checksum
         run: |
@@ -81,6 +90,15 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.build.outcome == 'success'
+        with:
+          name: Windows-unverified-build
+          path: .markov/releases/native/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

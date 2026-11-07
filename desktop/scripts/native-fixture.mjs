@@ -119,7 +119,18 @@ export async function isolatedEnvironment(root, model) {
       ].includes(key.toUpperCase()),
     ),
   )
-  for (const path of ["data", "config", "cache", "state", "home", "project"])
+  // Windows Known Folder lookups require the directories of the isolated profile to exist.
+  for (const path of [
+    "data",
+    "config",
+    "cache",
+    "state",
+    "home",
+    "home/Documents",
+    "home/Desktop",
+    "home/Downloads",
+    "project",
+  ])
     await mkdir(join(root, path), { recursive: true })
   const configuration = {
     $schema: "https://opencode.ai/config.json",
