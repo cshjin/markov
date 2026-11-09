@@ -6,7 +6,7 @@ facility submission is part of the automated suite or bundled preview.
 
 | Backend | Implementation | Evidence / release status |
 | --- | --- | --- |
-| Installed local decay plugin | Real bounded Python computation | Tested through actual HTTP runner and analytic checks on Linux |
+| Installed local decay plugin | Real bounded Python computation | Tested through actual HTTP runner and analytic checks on Linux, macOS and Windows; [OS evidence](../adapters/runtime-capabilities.md#os-evidence-for-this-delivery) |
 | Slurm CLI | Explicit profile, local staging, submit, query, cancel, collect | Fixture protocol tests; real site/version/allocation verification pending |
 | NERSC SFAPI | Extension point | Not implemented or claimed available |
 | DOE IRI | Extension point | No demo endpoint is treated as real facility evidence |

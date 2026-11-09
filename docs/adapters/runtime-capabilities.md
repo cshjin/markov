@@ -26,7 +26,8 @@ credential sharing across researchers is not provided by this preview.
 | --- | --- |
 | Linux x86-64, Python 3.12 | Tested: HTTP, numerical connector, MCP stdio, database recovery, SSE and Chromium flows |
 | Linux PostgreSQL 16.2 | Tested with an isolated disposable server; CI also defines a PostgreSQL contract job |
-| Windows / macOS CLI and science runner | Experimental for v0.2: CI matrix configured, actual v0.2 OS trial pending |
+| macOS arm64, Python 3.12 CLI and science runner | Tested on an actual macOS CI runner: HTTP, numerical connector, MCP stdio, personal service and recovery contracts |
+| Windows x64, Python 3.12 CLI and science runner | Tested on an actual Windows CI runner: HTTP, numerical connector, MCP stdio, personal service and recovery contracts; privileged symlink-creation test skipped |
 | Windows Slurm execution endpoint | Unsupported; use a Linux facility endpoint with Windows Web/CLI interaction |
 | macOS Slurm execution endpoint | Experimental only with an actual supported site installation |
 | Arbitrary private-session resumption | Unsupported |
@@ -34,6 +35,13 @@ credential sharing across researchers is not provided by this preview.
 | Windows x64 OpenCode-native desktop | Windows-runner build, extracted-ZIP native UI, personal service, IPC and controlled native transport verified; [trial guide](../windows-client.zh-CN.md) |
 | macOS OpenCode-native desktop | Packaging and OS-specific credential/process behavior await actual platform validation |
 | OS/container-enforced isolated runner | Not shipped; owner-managed mode only |
+
+The [cross-platform candidate run](https://github.com/cshjin/markov/actions/runs/42560171335)
+tested source `94a0253`: Linux and macOS each passed 235 Python tests; Windows passed
+234 with one symlink-privilege skip; PostgreSQL passed 233 with two SQLite-only
+backup skips. All 27 Chromium journeys also passed. These checks use fictional
+participants and deterministic model fixtures. Packaged native desktop evidence is
+recorded separately in the platform rows above.
 
 Configured CI coverage is not evidence that a particular OS/deployment has passed.
 The [production gate](https://github.com/cshjin/markov/issues/39) collects actual
