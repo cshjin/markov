@@ -327,7 +327,11 @@ export interface Task extends RecordBase {
     operation: { kind: string; runner_id?: string; recipe?: Recipe }
     constraints: string[]
     output_contract: string[]
-    limits: { max_runtime_seconds: number; max_agent_rounds: number; max_output_tokens: number | null }
+    limits: {
+      max_runtime_seconds: number
+      max_agent_rounds: number
+      max_output_tokens: number | null
+    }
     agent: { id: string; name: string }
   }
   attempts?: Attempt[]

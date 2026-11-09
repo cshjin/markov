@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -163,7 +164,7 @@ class SlurmAdapter:
             )
             stream.flush()
             os.fsync(stream.fileno())
-        if os.name == "posix":
+        if sys.platform != "win32":
             directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(directory)

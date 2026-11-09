@@ -47,7 +47,8 @@ def test_cli_runs_actual_bounded_example_and_preserves_private_bindings(
             f"/v1/workspaces/{report['workspace_id']}/pairings", headers=team["bob"]["headers"]
         ).text
     )
-    assert profile.stat().st_mode & 0o077 == 0
+    if os.name != "nt":
+        assert profile.stat().st_mode & 0o077 == 0
     assert "token" not in result.output
 
 
