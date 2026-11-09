@@ -142,6 +142,15 @@ The [CI workflow](https://github.com/cshjin/markov/actions/workflows/ci.yml) run
 Python checks on Linux, macOS, and Windows, a PostgreSQL contract job, and browser
 tests on Linux. It uses deterministic model fixtures.
 
+Run the workflow on a candidate branch from **Actions → CI → Run workflow**, or
+use `gh workflow run ci.yml --ref BRANCH`. Each Python platform job retains its
+JUnit report as `python-contracts-Linux`, `python-contracts-macOS`, or
+`python-contracts-Windows`; the PostgreSQL job retains `postgres-contracts`.
+Reports are available for 14 days. Record the run URL and source revision when
+using these results as compatibility evidence. These jobs exercise the CLI and
+connectors; packaged desktop interaction has its own
+[native verification](opencode-desktop.md#verification-and-acceptance).
+
 The [Docs workflow](https://github.com/cshjin/markov/actions/workflows/docs.yml)
 builds the documentation in strict mode and saves the generated site. See
 [Documentation site](documentation.md) for local preview and publishing.
