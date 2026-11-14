@@ -41,6 +41,8 @@ import {
 } from '../components'
 import { useAction } from '../hooks'
 import { useApp } from '../context'
+import { AgentRuntime } from '../DesktopActions'
+import { desktop } from '../desktop'
 import type { Agent, Runner } from '../types'
 
 export function TeamPage() {
@@ -158,7 +160,11 @@ export function TeamPage() {
                     {agent.paused ? 'Paused' : online ? 'Ready for work' : 'Waiting for a runner'}
                   </span>
                   <Badge>
-                    {agent.execution_mode === 'hosted' ? 'Shared-context runtime' : 'Own connector'}
+                    {agent.execution_mode === 'hosted'
+                      ? 'Shared-context runtime'
+                      : agent.execution_mode === 'opencode'
+                        ? 'MarkovStudio runtime'
+                        : 'Own connector'}
                   </Badge>
                 </div>
                 <dl className="agent-properties">
@@ -208,6 +214,9 @@ export function TeamPage() {
                       </div>
                     ))}
                   </div>
+                )}
+                {owned && agent.execution_mode === 'opencode' && (
+                  <AgentRuntime agent={agent.id} project={project.project.id} />
                 )}
                 {owned && (
                   <div className="agent-card-footer">
@@ -352,7 +361,7 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
   const [handle, setHandle] = useState(existing?.handle ?? `${me.user.handle}-agent`)
   const [description, setDescription] = useState(existing?.description ?? '')
   const [instructions, setInstructions] = useState(existing?.instructions ?? '')
-  const [mode, setMode] = useState(existing?.execution_mode ?? 'hosted')
+  const [mode, setMode] = useState(existing?.execution_mode ?? (desktop ? 'opencode' : 'hosted'))
   const [policy, setPolicy] = useState(existing?.policy ?? 'auto')
   const action = useAction(
     () =>
@@ -415,8 +424,13 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
           <Field label="Where will it work?">
             <select
               value={mode}
-              onChange={(e) => setMode(e.target.value as 'hosted' | 'connector')}
+              onChange={(e) => setMode(e.target.value as 'hosted' | 'connector' | 'opencode')}
             >
+              {desktop && (
+                <option value="opencode">
+                  MarkovStudio · my own engine, on this location's runtime
+                </option>
+              )}
               <option value="hosted">Markov hosted · shared-context analysis</option>
               <option value="connector">My own environment · enroll a connector</option>
             </select>

@@ -451,3 +451,32 @@ export interface SearchResult {
   checkpoint_id: string | null
   checkpoint_sequence: number | null
 }
+
+export type CapabilityCategory =
+  'analysis' | 'compute' | 'visualization' | 'knowledge' | 'notebook' | 'application'
+
+export interface Capability {
+  id: string
+  key: string
+  title: string
+  category: CapabilityCategory
+  provider: string
+  description: string
+  builtin: boolean
+  enabled: boolean
+  version: number
+  previous_id?: string | null
+  execution:
+    'analysis_request' | 'research_panel' | 'campaign_request' | 'evidence_panel' | 'external_link'
+  availability: 'available' | 'configured' | 'connection_required' | 'disabled'
+  launch_url: string | null
+  verification: string
+  configured_endpoints?: number
+  online_endpoints?: number
+}
+
+export interface CapabilityCatalog {
+  project_id: string
+  capabilities: Capability[]
+  scope: string
+}

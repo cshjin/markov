@@ -15,6 +15,7 @@ import {
   ArrowRight,
   Bot,
   Beaker,
+  Blocks,
   Check,
   ChevronDown,
   CircleHelp,
@@ -50,12 +51,14 @@ import {
   Logo,
 } from './components'
 import { useAction } from './hooks'
+import { desktop } from './desktop'
 import { AppContext, useApp } from './context'
 import type { InboxItem, Me, Project, ProjectState, SearchResult } from './types'
 import { Dashboard, Explorations, ActivityPage, InboxPage } from './pages/Dashboard'
 import { WorkspacePage } from './pages/Workspace'
 import { SettingsPage, TeamPage } from './pages/Team'
 import { FleetsPage } from './pages/Fleets'
+import { CapabilitiesPage } from './pages/Capabilities'
 import { NewExplorationModal, NewProjectModal } from './forms'
 
 const ResearchSpacesPage = lazy(() =>
@@ -367,6 +370,7 @@ function Shell({ me }: { me: Me }) {
     '/studio': 'Research studio',
     '/team': 'People & agents',
     '/fleets': 'Agent fleets',
+    '/capabilities': 'Capabilities',
     '/activity': 'Activity',
     '/settings': 'Settings',
     '/connect': 'Connect a device',
@@ -434,6 +438,10 @@ function Shell({ me }: { me: Me }) {
             <NavLink to="/fleets">
               <Network size={18} />
               Agent fleets
+            </NavLink>
+            <NavLink to="/capabilities">
+              <Blocks size={18} />
+              Capabilities
             </NavLink>
             <NavLink to="/activity">
               <Activity size={18} />
@@ -507,12 +515,15 @@ function Shell({ me }: { me: Me }) {
               <strong>{me.user.name}</strong>
               <small>@{me.user.handle}</small>
             </div>
-            <IconButton
-              label="Sign out"
-              icon={LogOut}
-              disabled={logout.isPending}
-              onClick={() => logout.mutate()}
-            />
+            {/* MarkovStudio owns this credential; it signs out from its own location settings. */}
+            {!desktop && (
+              <IconButton
+                label="Sign out"
+                icon={LogOut}
+                disabled={logout.isPending}
+                onClick={() => logout.mutate()}
+              />
+            )}
           </div>
         </aside>
         <div className="app-body">
@@ -575,6 +586,7 @@ function Shell({ me }: { me: Me }) {
                 <Route path="/team" element={<TeamPage />} />
                 <Route path="/fleets" element={<FleetsPage />} />
                 <Route path="/fleets/:fleetId" element={<FleetsPage />} />
+                <Route path="/capabilities" element={<CapabilitiesPage />} />
                 <Route path="/activity" element={<ActivityPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/join" element={<JoinProject />} />

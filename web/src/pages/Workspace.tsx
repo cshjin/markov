@@ -49,6 +49,7 @@ import { useAction, useToast } from '../hooks'
 import { useApp } from '../context'
 import { DecisionModal, NewCheckpointModal, NewRequestModal } from '../forms'
 import { Discussion, MessageCard } from '../Discussion'
+import { SessionLink, UseInSession } from '../DesktopActions'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { EventList } from './Dashboard'
 import { DiffViewer } from '../DiffViewer'
@@ -166,6 +167,7 @@ export function WorkspacePage() {
           <p>{workspace.goal}</p>
         </div>
         <div className="workspace-heading-actions">
+          <SessionLink workspace={workspace.id} />
           <Button variant="secondary" icon={Bot} onClick={() => askAgent()} disabled={!checkpoint}>
             Ask an agent
           </Button>
@@ -327,6 +329,15 @@ export function WorkspacePage() {
                       <Badge tone="sage">c{checkpoint.sequence} · published</Badge>
                     </div>
                     <h2>{checkpoint.title}</h2>
+                    <UseInSession
+                      variant="ghost"
+                      item={{
+                        workspace: workspace.id,
+                        kind: 'checkpoint',
+                        target: checkpoint.id,
+                        label: `c${checkpoint.sequence} · ${checkpoint.title}`,
+                      }}
+                    />
                     <Markdown>{checkpoint.summary}</Markdown>
                     <div className="checkpoint-byline">
                       <Avatar
@@ -1070,6 +1081,15 @@ function CheckpointsView({
             <span className="muted text-small">{fullDate(selected.created_at)}</span>
           </div>
           <h2>{selected.title}</h2>
+          <UseInSession
+            variant="ghost"
+            item={{
+              workspace: selected.workspace_id,
+              kind: 'checkpoint',
+              target: selected.id,
+              label: `c${selected.sequence} · ${selected.title}`,
+            }}
+          />
           <Markdown>{selected.summary}</Markdown>
           <div className="checkpoint-properties">
             <div>

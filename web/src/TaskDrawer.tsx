@@ -24,6 +24,7 @@ import {
   Status,
 } from './components'
 import { useAction } from './hooks'
+import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
 import type { CriterionAssessment, Task, WorkRequest, WorkspaceState } from './types'
 
@@ -380,6 +381,14 @@ export function TaskDrawer({
                 <Button className="full-width" icon={Upload} onClick={() => onPublish(task)}>
                   Use in a new checkpoint
                 </Button>
+                <UseInSession
+                  item={{
+                    workspace: task.workspace_id,
+                    kind: 'task',
+                    target: task.id,
+                    label: task.title,
+                  }}
+                />
               </section>
             )}
             <section className="task-inputs">
