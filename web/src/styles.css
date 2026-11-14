@@ -442,6 +442,10 @@ pre {
   padding: 26px 17px 0;
   display: flex;
   flex-direction: column;
+  /* Short windows, including MarkovStudio's side panel, scroll instead of clipping the account menu. */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 .sidebar-brand {
   display: block;
@@ -6823,7 +6827,7 @@ input[type='checkbox'] {
     margin-top: 25px;
   }
 }
-@media (max-height: 820px) and (min-width: 901px) {
+@media (max-height: 1070px) and (min-width: 901px) {
   .sidebar-guide {
     margin-top: 22px;
     padding: 11px;
@@ -6848,10 +6852,13 @@ input[type='checkbox'] {
     margin-top: 23px;
   }
 }
-@media (max-height: 690px) and (min-width: 901px) {
+/* The guide card repeats the Quick guide action; it gives way before the account menu does. */
+@media (max-height: 990px) and (min-width: 901px) {
   .sidebar-guide {
     display: none;
   }
+}
+@media (max-height: 690px) and (min-width: 901px) {
   .auth-story-content {
     padding-top: 30px;
     padding-bottom: 25px;
