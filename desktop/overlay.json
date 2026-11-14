@@ -49,6 +49,15 @@
     ]
   },
   {
+    "path": "packages/desktop/electron.vite.config.ts",
+    "replacements": [
+      [
+        "\"import.meta.env.OPENCODE_VERSION\": JSON.stringify(process.env.OPENCODE_VERSION),",
+        "\"import.meta.env.OPENCODE_VERSION\": JSON.stringify(process.env.OPENCODE_VERSION),\n        \"import.meta.env.MARKOV_STUDIO_VERSION\": JSON.stringify(process.env.MARKOV_STUDIO_VERSION),"
+      ]
+    ]
+  },
+  {
     "path": "packages/gui-plugins/src/updater/main.ts",
     "replacements": [
       [
@@ -56,5 +65,205 @@
         "const enabled = false // Downstream builds update through MarkovStudio releases."
       ]
     ]
+  },
+  {
+    "path": "packages/desktop/src/main/windows/appearance.ts",
+    "replacements": [["title: \"OpenCode\",", "title: \"MarkovStudio\","]]
+  },
+  {
+    "path": "packages/desktop/src/main/windows/early.ts",
+    "replacements": [["title: \"OpenCode\",", "title: \"MarkovStudio\","]]
+  },
+  {
+    "path": "packages/desktop/src/renderer/index.html",
+    "replacements": [["<title data-sm>OpenCode</title>", "<title data-sm>MarkovStudio</title>"]]
+  },
+  {
+    "path": "packages/app/index.html",
+    "replacements": [["<title data-sm>OpenCode</title>", "<title data-sm>MarkovStudio</title>"]]
+  },
+  {
+    "path": "packages/desktop/src/renderer/platform/notifications.ts",
+    "replacements": [["\"https://opencode.ai/favicon-96x96-v3.png\"", "\"./favicon-96x96-v3.png\""]]
+  },
+  {
+    "path": "packages/app/src/runtime/platform/web.ts",
+    "replacements": [["\"https://opencode.ai/favicon-96x96-v3.png\"", "\"/favicon-96x96-v3.png\""]]
+  },
+  {
+    "path": "packages/app/src/app.tsx",
+    "replacements": [["<Title>OpenCode</Title>", "<Title>MarkovStudio</Title>"]]
+  },
+  {
+    "path": "packages/app/src/session/route.tsx",
+    "replacements": [["`${value} · OpenCode`", "`${value} · MarkovStudio`"]]
+  },
+  {
+    "path": "packages/app/src/shell/titlebar/windows-menu.tsx",
+    "replacements": [
+      [
+        "<Menu.GroupLabel class=\"desktop-app-menu-heading\">OpenCode</Menu.GroupLabel>",
+        "<Menu.GroupLabel class=\"desktop-app-menu-heading\">MarkovStudio</Menu.GroupLabel>"
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/servers/connect/screen.tsx",
+    "replacements": [["aria-label=\"OpenCode\"", "aria-label=\"MarkovStudio\""]]
+  },
+  {
+    "path": "packages/ui/src/components/favicon.tsx",
+    "replacements": [["content=\"OpenCode\"", "content=\"MarkovStudio\""]]
+  },
+  {
+    "path": "packages/ui/src/theme/context.tsx",
+    "replacements": [["\"oc-2\": \"OpenCode\",", "\"oc-2\": \"MarkovStudio\","]]
+  },
+  {
+    "path": "packages/app/src/voice/spec.ts",
+    "replacements": [
+      ["You are OpenCode's voice assistant", "You are MarkovStudio's voice assistant"],
+      ["behind OpenCode's Desktop voice assistant", "behind MarkovStudio's desktop voice assistant"]
+    ]
+  },
+  {
+    "path": "packages/app/src/shell/commands/desktop-menu.ts",
+    "replacements": [
+      ["      { type: \"item\", labelKey: \"desktop.menu.installCli\", action: \"app.installCli\" },\n", ""],
+      ["href: \"https://opencode.ai/v2/docs\"", "href: \"https://cshjin.github.io/markov/opencode-desktop/\""],
+      [
+        "      { type: \"item\", labelKey: \"desktop.menu.supportForum\", href: \"https://discord.com/invite/opencode\" },\n",
+        ""
+      ],
+      [
+        "https://github.com/anomalyco/opencode/issues/new?template=feature_request.yml",
+        "https://github.com/cshjin/markov/issues/new"
+      ],
+      [
+        "https://github.com/anomalyco/opencode/issues/new?template=bug_report.yml",
+        "https://github.com/cshjin/markov/issues/new"
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/home/projects/controller.tsx",
+    "replacements": [["\"https://opencode.ai/desktop-feedback\"", "\"https://github.com/cshjin/markov/issues/new\""]]
+  },
+  {
+    "path": "packages/app/src/shell/errors/error.tsx",
+    "replacements": [["\"https://opencode.ai/desktop-feedback\"", "\"https://github.com/cshjin/markov/issues/new\""]]
+  },
+  {
+    "path": "packages/app/src/shell/titlebar/titlebar.tsx",
+    "replacements": [["\"https://opencode.ai/desktop-feedback\"", "\"https://github.com/cshjin/markov/issues/new\""]]
+  },
+  {
+    "path": "packages/app/src/settings/appearance/appearance.tsx",
+    "replacements": [
+      [
+        "\"https://opencode.ai/v2/docs/themes\"",
+        "\"https://cshjin.github.io/markov/opencode-desktop/#engine-configuration\""
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/settings/providers/extensions.tsx",
+    "replacements": [
+      [
+        "\"https://opencode.ai/v2/docs/skills\"",
+        "\"https://cshjin.github.io/markov/opencode-desktop/#engine-configuration\""
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/settings/workspaces/project-extensions.tsx",
+    "replacements": [
+      [
+        "\"https://opencode.ai/v2/docs/skills\"",
+        "\"https://cshjin.github.io/markov/opencode-desktop/#engine-configuration\""
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/providers/catalog/order.ts",
+    "replacements": [["  \"opencode-go\",\n  \"opencode\",\n", ""]]
+  },
+  {
+    "path": "packages/app/src/providers/connect/dialog.tsx",
+    "replacements": [
+      [
+        "const POPULAR = [\"opencode\", \"opencode-go\", \"openai\", \"github-copilot\", \"anthropic\", \"google\"]",
+        "const POPULAR = [\"openai\", \"anthropic\", \"google\", \"github-copilot\"]"
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/settings/providers/providers.tsx",
+    "replacements": [
+      [
+        "<Show when={item.id === \"opencode\" || item.id === \"opencode-go\"}>\n                          <Badge>{language.t(\"dialog.provider.tag.recommended\")}</Badge>",
+        "<Show when={false}>\n                          <Badge>{language.t(\"dialog.provider.tag.recommended\")}</Badge>"
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/session/usage-exceeded-dialogs.tsx",
+    "replacements": [
+      [
+        "if (error.type === \"provider.free-limit\") return whenGoUpsellReady(showFreeLimitDialog, evt)",
+        "if (error.type === \"provider.free-limit\") return void [whenGoUpsellReady, showFreeLimitDialog] // MarkovStudio does not upsell OpenCode Go."
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/runtime/i18n/en.ts",
+    "replacements": [
+      [
+        "\"command.provider.connect.description\": \"Sign in to OpenCode Go, OpenCode Console, or another model provider\"",
+        "\"command.provider.connect.description\": \"Connect a model provider such as OpenAI, Anthropic, or a local endpoint\""
+      ],
+      ["\"server.thisComputer\": \"This computer\"", "\"server.thisComputer\": \"Local\""],
+      ["\"settings.tab.servers\": \"Servers\"", "\"settings.tab.servers\": \"Engines\""],
+      ["\"settings.section.server\": \"Server\"", "\"settings.section.server\": \"Engine\""],
+      [
+        "\"settings.servers.description\": \"Manage server connections\"",
+        "\"settings.servers.description\": \"The engines that run your sessions and agents\""
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/runtime/i18n/zh.ts",
+    "replacements": [
+      ["\"settings.tab.servers\": \"服务器\"", "\"settings.tab.servers\": \"引擎\""],
+      ["\"settings.section.server\": \"服务器\"", "\"settings.section.server\": \"引擎\""],
+      [
+        "\"settings.servers.description\": \"管理服务器连接\"",
+        "\"settings.servers.description\": \"运行会话与 Agent 的引擎\""
+      ]
+    ]
+  },
+  {
+    "name": "app and desktop-native locales",
+    "glob": ["packages/app/src/runtime/i18n/*.ts"],
+    "rebrand": {
+      "pattern": "(?<![A-Za-z0-9])OpenCode(?![A-Za-z0-9])(?!\\s+(?:Go|Console|Zen|Free)\\b)",
+      "replacement": "MarkovStudio",
+      "exclude_keys": "^(?:server\\.|session\\.error\\.incompatible|provider\\.connect\\.(?:opencode|console)\\.|dialog\\.model\\.unpaid\\.|usage\\.|command\\.usage\\.|settings\\.about\\.(?!notices))"
+    },
+    "expected": 1080
+  },
+  {
+    "name": "plugin locales",
+    "glob": [
+      "packages/gui-plugins/src/details/i18n/*.ts",
+      "packages/gui-plugins/src/pairing/i18n/*.ts",
+      "packages/gui-plugins/src/updater/i18n/*.ts"
+    ],
+    "rebrand": {
+      "pattern": "(?<![A-Za-z0-9])OpenCode(?![A-Za-z0-9])(?!\\s+(?:Go|Console|Zen|Free)\\b)",
+      "replacement": "MarkovStudio",
+      "exclude_keys": "\\.prompt$"
+    },
+    "expected": 326
   }
 ]
