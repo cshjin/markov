@@ -125,9 +125,18 @@ test("import applies a configuration and only directories the scan offered", asy
   assert.equal(existsSync(target), true)
   assert.equal(await readFile(target, "utf8"), '{\n  // MarkovStudio fixture\n  "model": "fixture/model",\n}\n')
   assert.deepEqual(result.projects, [{ source: "claude", directory: alpha }])
-  const ledger = await readFile(join(fixture_.markovHome, "imports", "imports.jsonl"), "utf8")
-  assert.equal(ledger.includes(alpha), true)
-  assert.equal(ledger.includes("/not/listed"), false)
+  const ledger: { projects: { directory: string }[] }[] = (
+    await readFile(join(fixture_.markovHome, "imports", "imports.jsonl"), "utf8")
+  )
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line))
+  const imported = ledger.flatMap((entry) => entry.projects.map((project) => project.directory))
+  assert.deepEqual(imported, [alpha])
+  assert.equal(
+    ledger.some((entry) => JSON.stringify(entry).includes("/not/listed")),
+    false,
+  )
 
   const second = applyImport(
     { config: true, projects: [{ source: "opencode", directory: join(fixture_.projects, "delta") }] },

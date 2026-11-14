@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { mkdtemp, readFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { test } from "node:test"
 import {
   engineEnvironment,
@@ -23,7 +23,7 @@ test("the Markov home is ~/.markov unless MARKOV_HOME overrides it", () => {
   assert.equal(resolveMarkovHome({ home: "/home/researcher", env: {} }), join("/home/researcher", ".markov"))
   assert.equal(
     resolveMarkovHome({ home: "/home/researcher", env: { MARKOV_HOME: "/data/markov" } }),
-    join("/data/markov"),
+    resolve("/data/markov"),
   )
 })
 
