@@ -99,10 +99,15 @@ attribution, cancellation, lease uncertainty, lost result delivery before/after 
 and retained outbox payloads after a memory-only restart. It does not evaluate model
 quality or independently verify science.
 
-`desktop/scripts/smoke-desktop.mjs` checks the MarkovStudio window, status bar and About
-page, then drives the embedded Local workspace through a session link, selected
-publication, an evidence attachment, the capability directory and agent analysis on this
-computer. On headless Linux it uses Xvfb. Both harnesses isolate HOME, XDG paths, the native
+`npm --prefix desktop test` also covers the MarkovStudio home and its migration from the
+previous profile, and the import scanner and writer: only project names, folders and an
+OpenCode configuration are read, and one directory is offered once across sources.
+
+`desktop/scripts/smoke-desktop.mjs` runs with a fresh `MARKOV_HOME`, asserts that the app
+profile, engine service registration and engine database are under it, then checks the
+MarkovStudio window, status bar and About page and drives the embedded Local workspace
+through a session link, selected publication, an evidence attachment, the capability
+directory and agent analysis on this computer. On headless Linux it uses Xvfb. Both harnesses isolate HOME, XDG paths, the native
 database and service registration. They stop only their owned fixture processes.
 
 ## Traceable collaboration evaluation

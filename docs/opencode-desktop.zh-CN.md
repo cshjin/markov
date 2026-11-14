@@ -10,7 +10,7 @@ MarkovStudio 的；协作直接使用服务器在浏览器中显示的同一套 
 
 [English guide](opencode-desktop.md) ·
 [Windows 客户端试用](windows-client.zh-CN.md) ·
-[发行说明](releases/v0.2.0a3.md)
+[发行说明](releases/v0.2.0a4.md)
 
 下文按中文界面标注桌面端的按钮名称；界面语言为英文时，分别显示为
 **Local & servers**、**Open MarkovStudio workspace**、**Switch MarkovStudio location**
@@ -33,6 +33,27 @@ MarkovStudio 面板顶部：
 服务器的运行端可以是本机，也可以是你在 **设置 → 引擎** 中添加的远程引擎（例如通过
 SSH 连接的集群节点）。“引擎”页就是上游的服务器列表，改名是为了把“引擎”和“位置”
 区分开。运行端在“本机与服务器”中更改；更改前先停止该服务器上的 Agent 工作。
+
+### 数据放在哪里
+
+MarkovStudio 使用自己的数据，不再读取某个 OpenCode 安装中的项目和会话。所有内容放在
+`~/.markov`（Windows 为 `%USERPROFILE%\.markov`）：
+
+| 目录 | 内容 |
+| --- | --- |
+| `desktop/` | 窗口与布局状态、本地存储和桌面 profile |
+| `engine/` | 内置引擎的配置、数据库、服务注册、缓存和临时文件 |
+| `personal/` | 个人研究服务的身份与数据库 |
+| `imports/` | `imports.jsonl`，每次导入的记录 |
+
+启动前设置 `MARKOV_HOME` 可以使用其他目录。引擎以这些目录作为自己的 XDG 根目录，因此它的
+项目、会话、配置和服务注册都属于 MarkovStudio；在 MarkovStudio 内启动的命令会继承这些
+目录，而 MarkovStudio 之外的 shell 仍使用原来的 XDG 目录。引擎还会在自己的隔离配置中写入
+一个空闲的服务端口，因此可以和正在运行的 OpenCode 服务并存，不争用默认端口。
+
+第一次启动这一版时，会把旧的 MarkovStudio profile（`org.markovstudio.desktop` 应用目录）
+复制到新的数据目录一次，旧目录保留。OpenCode 自己的项目、会话和引擎数据库不会被读取或
+复制；引擎从 MarkovStudio 自己的数据库开始。
 
 私有会话留在启动它的引擎上，不会上传。会话可以**关联**到一个探索：之后打开这个会话，
 面板会在探索所属的位置打开它；如果当前选的是另一个位置，面板会提示切换回去。
@@ -68,6 +89,27 @@ Activity 和 Settings。名称、结构和设计与在浏览器中打开这台�
 
 退出登录在“本机与服务器”中进行，而不是在嵌入的网页里，由桌面端掌控凭据。
 
+## 从其他 agent 导入项目
+
+首页的项目列表从 MarkovStudio 自己的项目开始。要引入其他 agent 的工作，点击 **Projects**
+旁边的 **Import from another agent**（项目菜单和空状态中也有同一入口）：
+
+| 来源 | 读取内容 |
+| --- | --- |
+| OpenCode | `$XDG_CONFIG_HOME/opencode/opencode.json(c)`，以及 `$XDG_DATA_HOME/opencode` 数据库中的项目表 |
+| Claude Code | `~/.claude.json`，以及 `~/.claude/projects` 中的对话数量 |
+| Antigravity | `~/.gemini/projects.json` 及其项目历史目录 |
+
+只读取项目名称、目录，以及是否存在 OpenCode 配置。对话、凭据和会话内容仍留在原应用。
+勾选的项目会像手动打开目录一样加入首页列表，仍然只在本机，不会上传。**Import OpenCode
+configuration** 会把 `opencode.json(c)` 复制到 `<home>/engine/config/opencode/`，备份原文件；
+提供商登录仍需你自己完成：重新登录各提供商并重启 MarkovStudio 后生效。每次导入都会向
+`<home>/imports/imports.jsonl` 追加一条记录。
+
+扫描会遵循 `CLAUDE_CONFIG_DIR`、`GEMINI_HOME` 和 XDG 变量。shell 中的 `OPENCODE_CONFIG`
+或 `OPENCODE_CONFIG_DIR` 只会被记录用于导入，内置引擎不会使用它们，因此 shell 里的
+OpenCode 设置不会决定 MarkovStudio 读取什么。
+
 ## 名称、品牌与引擎配置
 
 应用名、窗口标题、菜单、图标、起始页字标、启动画面、关于页、设置说明、默认主题和帮助
@@ -76,10 +118,11 @@ Activity 和 Settings。名称、结构和设计与在浏览器中打开这台�
 引擎安装、`opencode.json` 配置和第三方模型提供商名称。**关于**页保留 OpenCode 的
 MIT 署名和开源许可。
 
-内置的 OpenCode 2.2.5 引擎照常读取原有配置，已有的模型提供商、模型、MCP、skill、
-主题和快捷键设置继续有效，格式见
-[OpenCode V2 文档](https://opencode.ai/v2/docs)。引擎 CLI 以 `opencode-cli` 随应用
-提供，MarkovStudio 不会在 `PATH` 中安装 `opencode` 命令。
+内置的 OpenCode 2.2.5 引擎从 `<home>/engine/config/opencode/opencode.json(c)` 读取配置，
+已有的模型提供商、模型、MCP、skill、主题和快捷键设置继续有效，格式见
+[OpenCode V2 文档](https://opencode.ai/v2/docs)。可以用首页的导入功能引入已有的 OpenCode
+配置，也可以直接把文件放在这里。引擎 CLI 以 `opencode-cli` 随应用提供，MarkovStudio 不会在
+`PATH` 中安装 `opencode` 命令。
 
 ## 构建并打开桌面
 
@@ -98,7 +141,7 @@ uv run --all-extras --group desktop-build python scripts/build_desktop.py \
 
 ```bash
 mkdir -p .markov/native-app
-tar -xzf .markov/releases/native/MarkovStudio-0.2.0-alpha.3-linux-x64.tar.gz \
+tar -xzf .markov/releases/native/MarkovStudio-0.2.0-alpha.4-linux-x64.tar.gz \
   -C .markov/native-app --strip-components=1
 .markov/native-app/markovstudio
 ```
@@ -165,10 +208,10 @@ runner、Slurm、版本化图表、共享知识，以及项目所有者登记的
 
 成功执行、科学验证与人的接受是三件不同的事。
 
-Linux 个人数据位于
-`~/.config/org.markovstudio.desktop/markovstudio/personal/`；开发版使用
-`org.markovstudio.desktop.dev`。备份前先关闭桌面，并保留整个 profile，尤其是
-`identity.json`、`personal.sqlite3` 和上层的 `drafts.sqlite`。
+个人研究服务把 `identity.json` 和 `personal.sqlite3` 放在 `<home>/personal/`（Linux 为
+`~/.markov/personal/`，Windows 为 `%USERPROFILE%\.markov\personal\`）。会话关联、加密
+凭据和结果投递使用 `<home>/desktop/` 中的应用 profile（`drafts.sqlite`）。备份前先关闭桌面，
+并保留整个数据目录，尤其是身份标记和个人数据库。
 
 ## 自动检查与人工验收
 
@@ -179,14 +222,16 @@ MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:n
 MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:desktop
 ```
 
-`npm test` 用真实的 HTTP 服务检查 IPC 边界：Local 与服务器位置、持久的位置选择、
-服务器运行端、移除、会话关联和按窗口隔离的附件。`test:native` 使用真正的固定版本
-OpenCode 服务和受控的本机模型 fixture，检查两人交接、私有会话隔离、提交前后断线重传、
-取消和恢复。`test:desktop` 在隔离的 Electron profile 中依次检查 MarkovStudio 窗口
-标题、状态栏和关于页，私有会话，面板中的 Local 工作区，Link to my session，用
-Use in my session 附加已发表的 checkpoint，能力目录，在本机接收请求的 Agent 及其结果，
-并确认私有会话内容没有进入共享提示。无显示器的 Linux 使用 Xvfb；报告和截图保存在
-`.markov/verification/`。
+`npm test` 除了用真实 HTTP 服务检查 IPC 边界（Local 与服务器位置、持久的位置选择、
+服务器运行端、移除、会话关联和按窗口隔离的附件），还检查 Markov 数据目录与旧 profile 的
+迁移，以及导入扫描与写入：只读取项目名称、目录和 OpenCode 配置，同一目录只会出现一次。
+`test:native` 使用真正的固定版本 OpenCode 服务和受控的本机模型 fixture，检查两人交接、
+私有会话隔离、提交前后断线重传、取消和恢复。`test:desktop` 使用设置为全新生产数据目录的
+`MARKOV_HOME`，先确认应用 profile、引擎服务注册和引擎数据库都在该目录下，再依次检查
+MarkovStudio 窗口标题、状态栏和关于页，私有会话，面板中的 Local 工作区，
+Link to my session，用 Use in my session 附加已发表的 checkpoint，能力目录，在本机接收
+请求的 Agent 及其结果，并确认私有会话内容没有进入共享提示。无显示器的 Linux 使用 Xvfb；
+报告和截图保存在 `.markov/verification/`。
 
 人工验收请换成你自己的模型、两个人的账号、一台运行端为远程引擎的服务器，以及一台
 故意断开的服务器，检查所选摘录、结果归属、断线行为以及图表到研究证据的追溯。真实
@@ -194,7 +239,7 @@ Use in my session 附加已发表的 checkpoint，能力目录，在本机接收
 [#38](https://github.com/cshjin/markov/issues/38) 和
 [#39](https://github.com/cshjin/markov/issues/39) 跟踪。
 
-上一个原生候选版本是 `v0.2.0a2-windows-preview.1`（`a14a798`）；更早的浏览器 / CLI
+上一个原生候选版本是 `v0.2.0a3-windows-preview.1`（`62c3e33`）；更早的浏览器 / CLI
 预览保留在 `studio/v0.2` 的 `3f68425`。代码回退与恢复旧数据库是不同操作，已发表的
 研究状态和新的桌面 profile 应保留。旧版本保存的会话关联和服务器条目会被沿用；旧的
 按窗口选择改为全局位置，并从 Local 开始。

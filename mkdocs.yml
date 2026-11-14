@@ -103,6 +103,7 @@ nav:
       - Paired collaboration trial: paired-trial.md
       - Documentation site: documentation.md
   - Releases:
+      - MarkovStudio desktop alpha.4: releases/v0.2.0a4.md
       - MarkovStudio desktop alpha.3: releases/v0.2.0a3.md
       - OpenCode-native preview: releases/v0.2.0a2.md
       - v0.2 research preview: releases/v0.2.0a1.md

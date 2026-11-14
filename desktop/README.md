@@ -41,6 +41,23 @@ The upstream OpenCode code is MIT-licensed; its notice is retained in
 license. No OpenCode private database, user config, provider credential or session
 export is part of this source tree.
 
+## Data home and imports
+
+MarkovStudio keeps its own data under `~/.markov` (Windows: `%USERPROFILE%\.markov`;
+`MARKOV_HOME` overrides it): `desktop/` for the app profile, `engine/` for the bundled
+engine's XDG roots, `personal/` for the personal research service and `imports/` for the
+import record. The engine also selects a free service port in its isolated configuration,
+so it can run beside a normal OpenCode service. The first launch copies the previous
+`org.markovstudio.desktop` profile once and leaves the old directory; OpenCode's own engine
+data is not read.
+
+The Home project list imports projects from OpenCode, Claude Code and Antigravity on
+request (`src/native/importing.ts`), and can copy an OpenCode `opencode.json(c)` into the
+engine configuration. Only project names, folders and the configuration are read; the
+ledger records each import. The renderer side lives in
+`upstream/packages/app/src/home/projects/import.tsx` and the main window's preload bridge
+in `overlay.json`.
+
 ## Build and verification
 
 Use the maintained [desktop guide](../docs/opencode-desktop.md#build-and-open) or
@@ -65,9 +82,10 @@ MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:n
 MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:desktop
 ```
 
-The Node contracts exercise decoded native IPC with real HTTP services. The native
-transport scenario uses an isolated real OpenCode server and localhost model fixture;
-the Electron smoke checks the MarkovStudio identity and drives the embedded Local
-workspace through the main-process bridge. Set `MARKOV_DESKTOP_EXECUTABLE` to an
+The Node contracts exercise decoded native IPC with real HTTP services, and cover the
+Markov home/migration and the import scanner/writer. The native transport scenario uses an
+isolated real OpenCode server and localhost model fixture; the Electron smoke runs with a
+fresh production `MARKOV_HOME`, asserts the profile and engine data are under it, and drives
+the embedded Local workspace through the main-process bridge. Set `MARKOV_DESKTOP_EXECUTABLE` to an
 unpacked `markovstudio` or `MarkovStudio.exe` executable to run that smoke against the
 packaged sidecar instead of the development Python command.

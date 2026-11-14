@@ -7,28 +7,28 @@ Windows 便携版面向 Intel / AMD 的 Windows x64 电脑，包含 MarkovStudio
 ## 下载并打开
 
 当前试用版：
-[直接下载 Windows x64 ZIP](https://github.com/cshjin/markov/releases/download/v0.2.0a3-windows-preview.1/MarkovStudio-0.2.0-alpha.3-win-x64.zip)
-（约 349 MiB）。[发行页](https://github.com/cshjin/markov/releases/tag/v0.2.0a3-windows-preview.1)
-提供校验文件、构建来源和截图，改动说明见 [v0.2.0-alpha.3 发行说明](releases/v0.2.0a3.md)。
+[直接下载 Windows x64 ZIP](https://github.com/cshjin/markov/releases/download/v0.2.0a4-windows-preview.1/MarkovStudio-0.2.0-alpha.4-win-x64.zip)。
+[发行页](https://github.com/cshjin/markov/releases/tag/v0.2.0a4-windows-preview.1)
+提供校验文件、构建来源和截图，改动说明见 [v0.2.0-alpha.4 发行说明](releases/v0.2.0a4.md)。
 
 Windows 构建和原生窗口检查由
 [Windows desktop preview 工作流](https://github.com/cshjin/markov/actions/workflows/desktop-windows.yml)
-执行，试用反馈和交付记录见 [#48](https://github.com/cshjin/markov/issues/48)。
-[Windows 验证运行 43568833150](https://github.com/cshjin/markov/actions/runs/43568833150)
-从最终 ZIP 解压到带空格的目录，跑通了完整的 MarkovStudio 窗口流程；该运行的
-**MarkovStudio-Windows-x64** artifact 保留了同一 ZIP、`.sha256` 和 `build.json`。
+执行，试用反馈和交付记录见 [#48](https://github.com/cshjin/markov/issues/48)。验证运行把最终
+ZIP 解压到带空格的目录，跑通完整的 MarkovStudio 窗口流程，并在新的生产数据目录中确认应用
+profile、引擎服务注册和引擎数据库都在 `%USERPROFILE%\.markov` 下；该运行的
+**MarkovStudio-Windows-x64** artifact 保留同一 ZIP、`.sha256` 和 `build.json`。
 
 仓库为私有仓库，下载时使用有仓库访问权限的 GitHub 账号登录。
 
-1. 从上面的发行页下载 `MarkovStudio-0.2.0-alpha.3-win-x64.zip`。
+1. 从上面的发行页下载 `MarkovStudio-0.2.0-alpha.4-win-x64.zip`。
 2. 把便携版 ZIP 完整解压到自己的文件夹，保留里面的 `resources` 等资源目录。
 3. 双击 `MarkovStudio.exe`。
 
 可以在 PowerShell 中核对 ZIP 的 SHA-256：
 
 ```powershell
-Get-FileHash .\MarkovStudio-0.2.0-alpha.3-win-x64.zip -Algorithm SHA256
-Get-Content .\MarkovStudio-0.2.0-alpha.3-win-x64.zip.sha256
+Get-FileHash .\MarkovStudio-0.2.0-alpha.4-win-x64.zip -Algorithm SHA256
+Get-Content .\MarkovStudio-0.2.0-alpha.4-win-x64.zip.sha256
 ```
 
 这是尚未配置代码签名的开发试用包，Windows 可能提示来自未知发布者。构建来源、具体
@@ -41,9 +41,11 @@ Get-Content .\MarkovStudio-0.2.0-alpha.3-win-x64.zip.sha256
 面板中的 Markov 工作区目前只有英文界面。
 
 1. 打开后，窗口标题、图标和起始页都是 MarkovStudio。底部状态栏显示当前位置
-   **Local**，以及 Agent 运行于本机。
-2. 按引导选择工作目录，在 **设置 → 提供商** 中配置自己的模型。已有的 OpenCode 配置
-   （例如 `opencode.json`）会被内置引擎继续使用。
+   **Local**，以及 Agent 运行于本机。MarkovStudio 使用自己的数据目录
+   `%USERPROFILE%\.markov`，不会直接列出你原有 OpenCode 安装中的项目或会话。
+2. 要使用原来的模型配置，点击首页 **Projects** 旁的 **Import from another agent**，
+   勾选 **Import OpenCode configuration**；重启后按提示在 **设置 → 提供商** 中重新登录
+   各提供商。也可以直接在这里配置新的模型。
 3. 开始一个私有会话，然后点击状态栏的 **打开 MarkovStudio 工作区**，或会话旁固定的
    **MarkovStudio** 面板标签。面板中就是 Markov 网页界面：Overview、Explorations、
    People & agents、Capabilities 等，和在浏览器中打开服务器看到的一样。
@@ -54,6 +56,8 @@ Get-Content .\MarkovStudio-0.2.0-alpha.3-win-x64.zip.sha256
    **MarkovStudio**，创建后点击 **Receive requests here**；再回到探索中
    **Ask an agent**，查看 Agent 的结果。
 6. 在 **Capabilities** 中查看分析、计算、图表、知识和外部应用入口。
+7. 同一个导入窗口还会列出本机 OpenCode、Claude Code 和 Antigravity 的项目目录；勾选后
+   像手动打开文件夹一样加入首页。只读取项目名称和目录，对话内容仍留在原应用。
 
 本机研究不需要账号。所有私有会话都留在本机引擎上，不会上传。
 
@@ -78,19 +82,27 @@ ssh -J YOUR_USER@perlmutter.nersc.gov -N -L 8012:127.0.0.1:8012 YOUR_USER@EXACT_
 
 ## 数据和更新
 
-Windows 的个人研究和客户端设置保存在：
+Windows 的全部 MarkovStudio 数据保存在：
 
 ```text
-%APPDATA%\org.markovstudio.desktop\
-    drafts.sqlite
-    markovstudio\personal\identity.json
-    markovstudio\personal\personal.sqlite3
+%USERPROFILE%\.markov\
+    desktop\           客户端 profile（drafts.sqlite、窗口与布局、本地存储）
+    engine\            内置引擎的配置、数据库、服务注册、缓存和临时文件
+    personal\          个人研究服务的 identity.json 与 personal.sqlite3
+    imports\           imports.jsonl，每次导入的记录
 ```
 
+内置引擎以这个目录作为自己的 XDG 根目录，因此不会读取原有 OpenCode 安装中的项目与数据库；
+在 MarkovStudio 内启动的命令会继承这些目录，而 MarkovStudio 之外的终端不受影响。引擎会在
+自己的配置中选一个空闲服务端口，可以和正在运行的 OpenCode 服务并存。可用 `MARKOV_HOME`
+指定其他目录。
+
 客户端不会自动更新。更新试用包时先退出客户端，解压新版后运行。从
-v0.2.0-alpha.2 升级时使用同一个数据目录：本机研究、已添加的服务器和会话关联都会
-保留，首次启动时位置为 **Local**。备份时保留整个 profile，确保身份标记、研究数据库和
-客户端存储一起保留。任务执行结果与人的接受仍分别记录。
+v0.2.0-alpha.3 升级时，第一次启动会把旧的 `%APPDATA%\org.markovstudio.desktop` profile
+复制到 `%USERPROFILE%\.markov`（旧目录保留）：个人研究、已添加的服务器和本地设置都会
+保留；内置引擎从新的数据库开始，原有 OpenCode 项目不会自动出现，请在首页用
+**Import from another agent** 选择需要的项目。备份时保留整个 `.markov` 目录，确保身份
+标记、研究数据库和客户端存储一起保留。任务执行结果与人的接受仍分别记录。
 
 ## 从源码构建
 

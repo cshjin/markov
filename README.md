@@ -22,7 +22,9 @@ for a real decision, and keep the inputs and evidence attached to the result.
 **MarkovStudio desktop** is the Markov client, built on the pinned OpenCode V2 engine.
 Work in **Local** (this computer, no account) or on a team **Server**: the same Markov
 workspace opens beside your private agent sessions, and your agents receive requests on
-the runtime you choose. [Desktop guide](docs/opencode-desktop.md) ·
+the runtime you choose. MarkovStudio keeps its own data in `~/.markov` and imports
+projects and configuration from OpenCode, Claude Code or Antigravity only when asked.
+[Desktop guide](docs/opencode-desktop.md) ·
 [桌面端使用与验收](docs/opencode-desktop.zh-CN.md) ·
 [Windows 试用](docs/windows-client.zh-CN.md).
 
