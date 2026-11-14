@@ -133,9 +133,9 @@ def commit_upstream(module, source, files: dict[str, bytes]) -> str:
         ],
         check=True,
     )
-    pin = json.loads((module.ROOT / "desktop/upstream.json").read_text())
+    pin = json.loads((module.ROOT / "desktop/upstream.json").read_text(encoding="utf-8"))
     pin["commit"] = module.git(source, "rev-parse", "HEAD")
-    (module.ROOT / "desktop/upstream.json").write_text(json.dumps(pin))
+    (module.ROOT / "desktop/upstream.json").write_text(json.dumps(pin), encoding="utf-8")
     return pin["commit"]
 
 
@@ -167,9 +167,9 @@ def test_product_rebrand_skips_excluded_keys_and_pins_its_count(prepared_source)
         "expected": 2,
     }
     overlay = module.ROOT / "desktop/overlay.json"
-    overlay.write_text(json.dumps([rule]))
+    overlay.write_text(json.dumps([rule]), encoding="utf-8")
     module.prepare(source)
-    assert (source / "i18n/en.ts").read_text() == (
+    assert (source / "i18n/en.ts").read_text(encoding="utf-8") == (
         "export const dict = {\n"
         '  "app.title": "MarkovStudio",\n'
         '  "provider.name": "OpenCode Console",\n'
@@ -178,7 +178,7 @@ def test_product_rebrand_skips_excluded_keys_and_pins_its_count(prepared_source)
         '  help: "Ask MarkovStudio是 the agent, not opencode.json",\n'
         "}\n"
     )
-    overlay.write_text(json.dumps([{**rule, "expected": 3}]))
+    overlay.write_text(json.dumps([{**rule, "expected": 3}]), encoding="utf-8")
     with pytest.raises(RuntimeError, match="rebrand count changed"):
         module.prepare(source)
 
@@ -195,14 +195,17 @@ def test_locked_replacements_verify_the_pinned_original_and_restore_it_when_rele
     lock = module.ROOT / "desktop/upstream.lock.json"
     with pytest.raises(RuntimeError, match="must list exactly"):
         module.prepare(source)
-    lock.write_text(json.dumps({"icons/icon.png": "0" * 64}))
+    lock.write_text(json.dumps({"icons/icon.png": "0" * 64}), encoding="utf-8")
     with pytest.raises(RuntimeError, match="Upstream changed under a downstream replacement"):
         module.prepare(source)
-    lock.write_text(json.dumps({"icons/icon.png": module.hashlib.sha256(original).hexdigest()}))
+    lock.write_text(
+        json.dumps({"icons/icon.png": module.hashlib.sha256(original).hexdigest()}),
+        encoding="utf-8",
+    )
     module.prepare(source)
     assert (source / "icons/icon.png").read_bytes() == b"\x89PNG markov mark"
     replacement.unlink()
-    lock.write_text("{}")
+    lock.write_text("{}", encoding="utf-8")
     module.prepare(source)
     assert (source / "icons/icon.png").read_bytes() == original
     assert not module.git(source, "status", "--porcelain", "icons")
