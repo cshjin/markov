@@ -10,7 +10,7 @@ MarkovStudio 的；协作直接使用服务器在浏览器中显示的同一套 
 
 [English guide](opencode-desktop.md) ·
 [Windows 客户端试用](windows-client.zh-CN.md) ·
-[发行说明](releases/v0.2.0a4.md)
+[发行说明](releases/v0.2.0a5.md)
 
 下文按中文界面标注桌面端的按钮名称；界面语言为英文时，分别显示为
 **Local & servers**、**Open MarkovStudio workspace**、**Switch MarkovStudio location**
@@ -46,10 +46,11 @@ MarkovStudio 使用自己的数据，不再读取某个 OpenCode 安装中的项
 | `personal/` | 个人研究服务的身份与数据库 |
 | `imports/` | `imports.jsonl`，每次导入的记录 |
 
-启动前设置 `MARKOV_HOME` 可以使用其他目录。引擎以这些目录作为自己的 XDG 根目录，因此它的
-项目、会话、配置和服务注册都属于 MarkovStudio；在 MarkovStudio 内启动的命令会继承这些
-目录，而 MarkovStudio 之外的 shell 仍使用原来的 XDG 目录。引擎还会在自己的隔离配置中写入
-一个空闲的服务端口，因此可以和正在运行的 OpenCode 服务并存，不争用默认端口。
+启动前设置 `MARKOV_HOME` 可以使用其他目录。引擎由固定版本源码构建，使用
+`MARKOV_ENGINE_ROOT`：它的配置、数据库、项目、服务注册、缓存和临时文件都在这些目录中。
+引擎进程以及它启动的命令仍使用宿主真实的 XDG 和临时目录，因此终端、git、gh、uv/pip
+缓存和 MCP 服务都能看到用户正常的 `~/.config`、缓存和 home。引擎还会在自己的隔离配置中
+写入一个空闲的服务端口，因此可以和正在运行的 OpenCode 服务并存，不争用默认端口。
 
 第一次启动这一版时，会把旧的 MarkovStudio profile（`org.markovstudio.desktop` 应用目录）
 复制到新的数据目录一次，旧目录保留。OpenCode 自己的项目、会话和引擎数据库不会被读取或
@@ -98,13 +99,16 @@ Activity 和 Settings。名称、结构和设计与在浏览器中打开这台�
 | --- | --- |
 | OpenCode | `$XDG_CONFIG_HOME/opencode/opencode.json(c)`，以及 `$XDG_DATA_HOME/opencode` 数据库中的项目表 |
 | Claude Code | `~/.claude.json`，以及 `~/.claude/projects` 中的对话数量 |
-| Antigravity | `~/.gemini/projects.json` 及其项目历史目录 |
+| Antigravity / agy | `~/.gemini/antigravity-cli/conversation_summaries.db` 中的工作区与最近时间；`~/.gemini/projects.json` 作为回退 |
 
-只读取项目名称、目录，以及是否存在 OpenCode 配置。对话、凭据和会话内容仍留在原应用。
-勾选的项目会像手动打开目录一样加入首页列表，仍然只在本机，不会上传。**Import OpenCode
-configuration** 会把 `opencode.json(c)` 复制到 `<home>/engine/config/opencode/`，备份原文件；
-提供商登录仍需你自己完成：重新登录各提供商并重启 MarkovStudio 后生效。每次导入都会向
-`<home>/imports/imports.jsonl` 追加一条记录。
+只读取项目名称、目录，以及是否存在 OpenCode 配置。对话历史、凭据和会话内容不会被导入，
+默认首页不会混入其他 agent 的会话。勾选的项目会像手动打开目录一样加入首页列表，仍然只在
+本机，不会上传；已在项目列表中的目录会标记为“已添加”且默认不勾选。
+
+**Import OpenCode configuration** 会把 `opencode.json(c)` 复制到
+`<home>/engine/config/opencode/`，并备份原文件。MarkovStudio 已有配置时该选项默认不勾选；
+勾选后会提示当前文件将被替换。复制完成后本地引擎会立即重新加载；提供商登录仍需你自己完成。
+每次导入都会向 `<home>/imports/imports.jsonl` 追加一条记录。
 
 扫描会遵循 `CLAUDE_CONFIG_DIR`、`GEMINI_HOME` 和 XDG 变量。shell 中的 `OPENCODE_CONFIG`
 或 `OPENCODE_CONFIG_DIR` 只会被记录用于导入，内置引擎不会使用它们，因此 shell 里的
@@ -116,7 +120,8 @@ OpenCode 设置不会决定 MarkovStudio 读取什么。
 链接都已换成 MarkovStudio。OpenCode Go / Console / Zen 不再作为推荐的模型提供商出现，
 上游自动更新已关闭。只有确实指引擎的地方仍写 OpenCode：引擎版本和兼容性提示、远程
 引擎安装、`opencode.json` 配置和第三方模型提供商名称。**关于**页保留 OpenCode 的
-MIT 署名和开源许可。
+MIT 署名和开源许可。MarkovStudio 注册自己的 `markovstudio://` 协议，不再占用或替换系统中
+已安装 OpenCode 的 `opencode://`。
 
 内置的 OpenCode 2.2.5 引擎从 `<home>/engine/config/opencode/opencode.json(c)` 读取配置，
 已有的模型提供商、模型、MCP、skill、主题和快捷键设置继续有效，格式见
@@ -141,7 +146,7 @@ uv run --all-extras --group desktop-build python scripts/build_desktop.py \
 
 ```bash
 mkdir -p .markov/native-app
-tar -xzf .markov/releases/native/MarkovStudio-0.2.0-alpha.4-linux-x64.tar.gz \
+tar -xzf .markov/releases/native/MarkovStudio-0.2.0-alpha.5-linux-x64.tar.gz \
   -C .markov/native-app --strip-components=1
 .markov/native-app/markovstudio
 ```
@@ -224,7 +229,9 @@ MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:d
 
 `npm test` 除了用真实 HTTP 服务检查 IPC 边界（Local 与服务器位置、持久的位置选择、
 服务器运行端、移除、会话关联和按窗口隔离的附件），还检查 Markov 数据目录与旧 profile 的
-迁移，以及导入扫描与写入：只读取项目名称、目录和 OpenCode 配置，同一目录只会出现一次。
+迁移、宿主 shell 环境清洗，以及导入扫描与写入：自定义 `OPENCODE_DB`、Antigravity 真实
+`conversation_summaries.db`、回退路径、临时数据库清理、Windows 路径身份和已有目标配置。
+只读取项目名称、目录和 OpenCode 配置，同一目录只会出现一次。
 `test:native` 使用真正的固定版本 OpenCode 服务和受控的本机模型 fixture，检查两人交接、
 私有会话隔离、提交前后断线重传、取消和恢复。`test:desktop` 使用设置为全新生产数据目录的
 `MARKOV_HOME`，先确认应用 profile、引擎服务注册和引擎数据库都在该目录下，再依次检查
@@ -239,7 +246,7 @@ Link to my session，用 Use in my session 附加已发表的 checkpoint，能�
 [#38](https://github.com/cshjin/markov/issues/38) 和
 [#39](https://github.com/cshjin/markov/issues/39) 跟踪。
 
-上一个原生候选版本是 `v0.2.0a3-windows-preview.1`（`62c3e33`）；更早的浏览器 / CLI
+上一个原生候选版本是 `v0.2.0a4-windows-preview.1`（`67f582b`）；更早的浏览器 / CLI
 预览保留在 `studio/v0.2` 的 `3f68425`。代码回退与恢复旧数据库是不同操作，已发表的
 研究状态和新的桌面 profile 应保留。旧版本保存的会话关联和服务器条目会被沿用；旧的
 按窗口选择改为全局位置，并从 Local 开始。

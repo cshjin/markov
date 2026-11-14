@@ -7,29 +7,28 @@ Windows 便携版面向 Intel / AMD 的 Windows x64 电脑，包含 MarkovStudio
 ## 下载并打开
 
 当前试用版：
-[直接下载 Windows x64 ZIP](https://github.com/cshjin/markov/releases/download/v0.2.0a4-windows-preview.1/MarkovStudio-0.2.0-alpha.4-win-x64.zip)
-（约 348.9 MiB）。[发行页](https://github.com/cshjin/markov/releases/tag/v0.2.0a4-windows-preview.1)
-提供校验文件、构建来源和截图，改动说明见 [v0.2.0-alpha.4 发行说明](releases/v0.2.0a4.md)。
+[直接下载 Windows x64 ZIP](https://github.com/cshjin/markov/releases/download/v0.2.0a5-windows-preview.1/MarkovStudio-0.2.0-alpha.5-win-x64.zip)。
+[发行页](https://github.com/cshjin/markov/releases/tag/v0.2.0a5-windows-preview.1)
+提供校验文件、构建来源和截图，改动说明见 [v0.2.0-alpha.5 发行说明](releases/v0.2.0a5.md)。
 
 Windows 构建和原生窗口检查由
 [Windows desktop preview 工作流](https://github.com/cshjin/markov/actions/workflows/desktop-windows.yml)
 执行，试用反馈和交付记录见 [#48](https://github.com/cshjin/markov/issues/48)。
-[Windows 验证运行 43616466671](https://github.com/cshjin/markov/actions/runs/43616466671)
-把最终 ZIP 解压到带空格的目录，跑通完整的 MarkovStudio 窗口流程，并在新的生产数据目录中确认
-应用 profile、引擎服务注册和引擎数据库都在 `%USERPROFILE%\.markov` 下；该运行的
-**MarkovStudio-Windows-x64** artifact 保留同一 ZIP、`.sha256` 和 `build.json`。
+Windows 验证运行把最终 ZIP 解压到带空格的目录，跑通完整的 MarkovStudio 窗口流程，并在新的
+生产数据目录中确认应用 profile、引擎服务注册和引擎数据库都在 `%USERPROFILE%\.markov` 下；
+该运行的 **MarkovStudio-Windows-x64** artifact 保留同一 ZIP、`.sha256` 和 `build.json`。
 
 仓库为私有仓库，下载时使用有仓库访问权限的 GitHub 账号登录。
 
-1. 从上面的发行页下载 `MarkovStudio-0.2.0-alpha.4-win-x64.zip`。
+1. 从上面的发行页下载 `MarkovStudio-0.2.0-alpha.5-win-x64.zip`。
 2. 把便携版 ZIP 完整解压到自己的文件夹，保留里面的 `resources` 等资源目录。
 3. 双击 `MarkovStudio.exe`。
 
 可以在 PowerShell 中核对 ZIP 的 SHA-256：
 
 ```powershell
-Get-FileHash .\MarkovStudio-0.2.0-alpha.4-win-x64.zip -Algorithm SHA256
-Get-Content .\MarkovStudio-0.2.0-alpha.4-win-x64.zip.sha256
+Get-FileHash .\MarkovStudio-0.2.0-alpha.5-win-x64.zip -Algorithm SHA256
+Get-Content .\MarkovStudio-0.2.0-alpha.5-win-x64.zip.sha256
 ```
 
 这是尚未配置代码签名的开发试用包，Windows 可能提示来自未知发布者。构建来源、具体
@@ -45,8 +44,9 @@ Get-Content .\MarkovStudio-0.2.0-alpha.4-win-x64.zip.sha256
    **Local**，以及 Agent 运行于本机。MarkovStudio 使用自己的数据目录
    `%USERPROFILE%\.markov`，不会直接列出你原有 OpenCode 安装中的项目或会话。
 2. 要使用原来的模型配置，点击首页 **Projects** 旁的 **Import from another agent**，
-   勾选 **Import OpenCode configuration**；重启后按提示在 **设置 → 提供商** 中重新登录
-   各提供商。也可以直接在这里配置新的模型。
+   勾选 **Import OpenCode configuration**；导入后本地引擎会自动重新加载，再按提示在
+   **设置 → 提供商** 中重新登录各提供商。也可以直接在这里配置新的模型。已有配置时该选项
+   默认不勾选，勾选后会先备份并替换。
 3. 开始一个私有会话，然后点击状态栏的 **打开 MarkovStudio 工作区**，或会话旁固定的
    **MarkovStudio** 面板标签。面板中就是 Markov 网页界面：Overview、Explorations、
    People & agents、Capabilities 等，和在浏览器中打开服务器看到的一样。
@@ -93,17 +93,18 @@ Windows 的全部 MarkovStudio 数据保存在：
     imports\           imports.jsonl，每次导入的记录
 ```
 
-内置引擎以这个目录作为自己的 XDG 根目录，因此不会读取原有 OpenCode 安装中的项目与数据库；
-在 MarkovStudio 内启动的命令会继承这些目录，而 MarkovStudio 之外的终端不受影响。引擎会在
-自己的配置中选一个空闲服务端口，可以和正在运行的 OpenCode 服务并存。可用 `MARKOV_HOME`
-指定其他目录。
+引擎由固定版本源码构建，并只对引擎进程使用 `MARKOV_ENGINE_ROOT`：配置、数据库、项目、
+服务注册、缓存和临时文件都在这个目录中。引擎进程以及它启动的命令仍使用宿主真实的 XDG 和
+临时目录，因此终端、git、gh、uv/pip 缓存和 MCP 服务都能看到正常的 `~/.config`、缓存和
+home。引擎会在自己的配置中选一个空闲服务端口，可以和正在运行的 OpenCode 服务并存；它注册
+自己的 `markovstudio://` 协议，不再占用 `opencode://`。可用 `MARKOV_HOME` 指定其他目录。
 
-客户端不会自动更新。更新试用包时先退出客户端，解压新版后运行。从
-v0.2.0-alpha.3 升级时，第一次启动会把旧的 `%APPDATA%\org.markovstudio.desktop` profile
-复制到 `%USERPROFILE%\.markov`（旧目录保留）：个人研究、已添加的服务器和本地设置都会
-保留；内置引擎从新的数据库开始，原有 OpenCode 项目不会自动出现，请在首页用
-**Import from another agent** 选择需要的项目。备份时保留整个 `.markov` 目录，确保身份
-标记、研究数据库和客户端存储一起保留。任务执行结果与人的接受仍分别记录。
+客户端不会自动更新。更新试用包时先退出客户端，解压新版后运行。从 v0.2.0-alpha.4 升级时
+继续使用同一个 `%USERPROFILE%\.markov`：个人研究、已添加的服务器、会话关联和已导入的
+项目都会保留，只替换内置引擎二进制。若从 alpha.3 升级，第一次启动会把旧的
+`%APPDATA%\org.markovstudio.desktop` profile 复制到 `.markov`（旧目录保留）；引擎从新的
+数据库开始，原有 OpenCode 项目请在首页用 **Import from another agent** 选择。备份时保留
+整个 `.markov` 目录。任务执行结果与人的接受仍分别记录。
 
 ## 从源码构建
 

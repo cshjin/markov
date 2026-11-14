@@ -13,7 +13,7 @@ version-pinned.
 
 [中文使用与验收](opencode-desktop.zh-CN.md) ·
 [Windows 试用](windows-client.zh-CN.md) ·
-[Release notes](releases/v0.2.0a4.md)
+[Release notes](releases/v0.2.0a5.md)
 
 ## Local and servers
 
@@ -45,12 +45,14 @@ sessions. Everything lives under `~/.markov` (Windows: `%USERPROFILE%\.markov`):
 | `personal/` | The personal research service's identity and database |
 | `imports/` | `imports.jsonl`, the record of every import |
 
-Set `MARKOV_HOME` before starting MarkovStudio to use another directory. The engine runs
-with these directories as its XDG roots, so its projects, sessions, configuration and
-service registration are MarkovStudio's; commands started inside MarkovStudio inherit
-them, while a shell outside MarkovStudio keeps your usual XDG directories. The engine
-also writes a free service port into its isolated configuration, so it can run beside an
-OpenCode service without competing for the default port.
+Set `MARKOV_HOME` before starting MarkovStudio to use another directory. The engine is
+built from the pinned source with `MARKOV_ENGINE_ROOT`, so its configuration, database,
+projects, service registration, cache and temporary files are these directories. The
+engine process and the commands it starts keep the host's real XDG directories and temp
+directory; terminals, git, gh, uv/pip caches and MCP servers therefore see the user's
+normal `~/.config`, caches and home. The engine also writes a free service port into its
+isolated configuration, so it can run beside an OpenCode service without competing for the
+default port.
 
 The first launch of this version copies the previous MarkovStudio profile from the
 `org.markovstudio.desktop` application directory into the new home once, and keeps the old
@@ -109,13 +111,16 @@ the project menu and in the empty state):
 | Antigravity | `~/.gemini/projects.json` and its project history folders |
 
 Only project names and folders — and whether an OpenCode configuration exists — are read.
-Conversations, credentials and session contents stay in the other application. Selected
-projects are added to the Home list exactly as opening their folders would; they remain
-local and nothing is uploaded. **Import OpenCode configuration** copies
-`opencode.json(c)` into `<home>/engine/config/opencode/`, backs up the previous file and
-leaves provider sign-in to you: sign in to each provider again and restart MarkovStudio to
-use the imported providers. Each import appends an entry to
-`<home>/imports/imports.jsonl`.
+Conversation history, credentials and session contents are deliberately not imported, so
+the default Home view never mixes in another agent's sessions. Selected projects are added
+to the Home list exactly as opening their folders would; they remain local and nothing is
+uploaded. Directories already in the project list are marked and not selected again.
+
+**Import OpenCode configuration** copies `opencode.json(c)` into
+`<home>/engine/config/opencode/` and backs up the previous file. The option starts cleared
+when MarkovStudio already has a configuration; enabling it shows that the current file is
+replaced. After the copy the local engine reloads immediately; provider sign-in is separate.
+Each import appends an entry to `<home>/imports/imports.jsonl`.
 
 The scan honors `CLAUDE_CONFIG_DIR`, `GEMINI_HOME` and the XDG variables. A shell
 `OPENCODE_CONFIG` or `OPENCODE_CONFIG_DIR` is recorded for the import and is not used by
@@ -129,7 +134,8 @@ Console and Zen are no longer promoted as recommended providers, and the upstrea
 updater is disabled. OpenCode remains named where it is literally the engine: engine
 version and compatibility messages, remote engine installation, `opencode.json`
 configuration and third-party provider names. **About** keeps OpenCode's MIT attribution
-and the open source notices.
+and the open source notices. MarkovStudio registers its own `markovstudio://` scheme; it
+never claims or replaces an installed OpenCode's `opencode://` handler.
 
 ## Engine configuration
 
@@ -154,8 +160,8 @@ uv run --all-extras --group desktop-build python scripts/build_desktop.py \
 ```
 
 The script checks the exact upstream commit, prepares the native contributions,
-verifies the upstream CLI archive and binary SHA-256, builds the research web
-assets, freezes the Python sidecar, and packages the desktop. It also builds the
+builds the pinned engine from source (with the engine-root patch) and records its SHA-256,
+builds the research web assets, freezes the Python sidecar, and packages the desktop. It also builds the
 optional `desktop/dist/gui-experimental.cjs` compatibility bundle. The distribution
 contains its own personal service and web assets, so running it does not require
 Python or Node on the destination machine.
@@ -166,7 +172,7 @@ portable archive, add `--target tar.gz`. To unpack and launch it:
 
 ```bash
 mkdir -p .markov/native-app
-tar -xzf .markov/releases/native/MarkovStudio-0.2.0-alpha.4-linux-x64.tar.gz \
+tar -xzf .markov/releases/native/MarkovStudio-0.2.0-alpha.5-linux-x64.tar.gz \
   -C .markov/native-app --strip-components=1
 .markov/native-app/markovstudio
 ```
@@ -326,9 +332,11 @@ service with a controlled localhost model fixture. It checks two-person attribut
 frozen-only prompts, unchanged private sessions, delivery loss before/after commit,
 cancellation, uncertain outcomes and memory-only restart recovery.
 
-`npm --prefix desktop test` also covers the Markov home and its migration, and the import
-scanner and writer: only project names, folders and an OpenCode configuration are read,
-and one directory is offered once across sources.
+`npm --prefix desktop test` also covers the Markov home and its migration, the host shell
+environment sanitizer, and the import scanner and writer: a custom `OPENCODE_DB`,
+Antigravity's real `conversation_summaries.db`, fallbacks, temporary-copy cleanup, Windows
+path identity and the target configuration. Only project names, folders and an OpenCode
+configuration are read, and one directory is offered once across sources.
 
 The Electron scenario runs with `MARKOV_HOME` set to a fresh production home, and Xvfb on
 headless Linux. It first asserts that the app profile, the engine service registration and
@@ -395,7 +403,7 @@ Each boundary receives a focused commit and concrete checks. Generated upstream
 checkouts, private app profiles and packaged binaries are build/runtime artifacts.
 Actual OS packaging and scientific/facility acceptance are recorded separately.
 
-The previous native candidate is the `v0.2.0a3-windows-preview.1` release (`62c3e33`);
+The previous native candidate is the `v0.2.0a4-windows-preview.1` release (`67f582b`);
 the earlier browser/CLI preview remains at `3f68425` on `studio/v0.2`. Switching back is
 a code rollback. Keep the newer desktop profile and published server database intact;
 restoring an older database is a separate recovery decision. Saved session links and
