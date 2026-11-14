@@ -39,7 +39,7 @@ test(
       endpoint: () => undefined,
       changed() {},
       signal: controller.signal,
-      openResearch: async () => {
+      showWorkspace: async () => {
         throw new Error("Desktop web views require the native host")
       },
     })
@@ -136,13 +136,48 @@ test(
         caller,
       )
       assert.equal(stillLocal.workspace.title, "Independent local work")
+      // One location for every window: it persists and decides where agent work runs.
+      await workbench.handlers.select({ connection: team.id }, caller)
+      assert.equal(workbench.handlers.state(1).selected, team.id)
+      assert.equal(workbench.handlers.state(2).selected, team.id)
+      assert.equal(persisted.selected, team.id)
+      assert.equal(workbench.handlers.state(1).connections.find((c) => c.id === team.id)?.runtime, "sidecar")
+      await invoke("setRuntime", { connection: team.id, runtime: "remote-native" })
+      assert.equal(persisted.connections[0].runtime, "remote-native")
+      assert.equal(workbench.handlers.state(1).connections.find((c) => c.id === team.id)?.runtime, "remote-native")
+      await assert.rejects(() => invoke("setRuntime", { connection: personal.id, runtime: "remote-native" }))
+      await assert.rejects(() => invoke("select", { connection: "not-a-location" }))
       await workbench.handlers.select({ connection: personal.id }, caller)
-      assert.equal(workbench.handlers.state(1).selected, personal.id)
-      assert.equal(workbench.handlers.state(2).selected, undefined)
+      assert.equal(workbench.handlers.state(2).selected, personal.id)
+      // The embedded workspace links and attaches only to the session its own window shows.
+      await assert.rejects(async () => workbench.desktop.link(3, personal.id, localSpace.id), /NATIVE_SESSION_REQUIRED/)
+      await invoke("context", {
+        session: { server: "sidecar", session: "session-b", title: "Draft" },
+        runtimes: [{ id: "remote-native", name: "Cluster engine" }],
+      })
+      await workbench.desktop.link(1, personal.id, localSpace.id)
+      assert.equal(workbench.desktop.context(1, personal.id).session?.workspace, localSpace.id)
+      assert.equal(workbench.desktop.context(2, personal.id).session, null)
+      workbench.desktop.attach(1, personal.id, {
+        workspace: localSpace.id,
+        kind: "exploration",
+        target: localSpace.id,
+        label: "Independent local work",
+      })
+      const [attachment] = workbench.handlers.state(1).attachments
+      assert.equal(attachment.connection, personal.id)
+      assert.deepEqual(workbench.handlers.state(2).attachments, [])
+      await invoke("settleAttachment", { id: attachment.id })
+      assert.deepEqual(workbench.handlers.state(1).attachments, [])
       await workbench.handlers.disconnect({ connection: team.id }, caller)
       assert.equal(workbench.handlers.state(1).connections.find((c) => c.id === team.id)?.status, "auth_required")
-      assert.equal(persisted.bindings.length, 1)
+      assert.equal(persisted.bindings.length, 2)
       assert.throws(() => workbench.connections.client(team.id), /SIGN_IN_REQUIRED/)
+      await invoke("select", { connection: team.id })
+      await invoke("forget", { connection: team.id })
+      assert.equal(persisted.connections.length, 0)
+      assert.equal(persisted.selected, "personal")
+      assert.equal(workbench.handlers.state(1).selected, personal.id)
     } finally {
       controller.abort()
       await Promise.all([workbench.close(), remote.close()])
@@ -170,7 +205,7 @@ test("native publication preview preserves only selected content and request int
     endpoint: () => undefined,
     changed() {},
     signal: controller.signal,
-    openResearch: async () => "unavailable",
+    showWorkspace: async () => "unavailable",
   })
   const caller = { window: 1, signal: controller.signal }
   try {

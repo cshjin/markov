@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import contextlib
+import getpass
 import json
 import os
 import secrets
@@ -115,6 +116,15 @@ def personal_identity(root: Path) -> PersonalIdentity:
     return identity
 
 
+def local_owner_name() -> str:
+    """The signed-in OS account names the Local owner; nothing leaves this computer."""
+    try:
+        name = getpass.getuser().strip()
+    except (KeyError, OSError):
+        name = ""
+    return name[:100] if name.isprintable() and name else "Local owner"
+
+
 def initialize_personal(database: Database, identity: PersonalIdentity) -> tuple[str, str]:
     upgrade_database(database.engine)
     with database.session(write=True) as db:
@@ -126,11 +136,11 @@ def initialize_personal(database: Database, identity: PersonalIdentity) -> tuple
                     id=identity.user_id,
                     email="owner@personal.markov.local",
                     handle="local-owner",
-                    name="Personal owner",
+                    name=local_owner_name(),
                     password_hash=password_hash(secrets.token_urlsafe(40)),
                 ),
             )
-            persist(db, Team(id=identity.tenant_id, name="Personal research", owner_id=user.id))
+            persist(db, Team(id=identity.tenant_id, name="Local", owner_id=user.id))
             persist(db, Membership(tenant_id=identity.tenant_id, user_id=user.id, role="owner"))
             persist(
                 db,
@@ -232,7 +242,7 @@ def serve_personal(data_dir: Path) -> None:
             demo_enabled=False,
             embedded_worker=False,
             model_provider="openai",
-            model_name="OpenCode managed",
+            model_name="MarkovStudio engine",
             model_base_url="http://127.0.0.1:1/v1",
             model_api_key="",
             web_dist=Path(bundle_root) / "web" / "dist" if bundle_root else None,

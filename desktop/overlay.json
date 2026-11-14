@@ -52,6 +52,10 @@
     "path": "packages/desktop/electron.vite.config.ts",
     "replacements": [
       [
+        "input: { index: \"src/preload/index.ts\" },",
+        "input: {\n            index: \"src/preload/index.ts\",\n            // MarkovStudio: the narrow bridge for its embedded workspace view.\n            markovstudio: \"../gui-plugins/src/markovstudio/embed-preload.ts\",\n          },"
+      ],
+      [
         "\"import.meta.env.OPENCODE_VERSION\": JSON.stringify(process.env.OPENCODE_VERSION),",
         "\"import.meta.env.OPENCODE_VERSION\": JSON.stringify(process.env.OPENCODE_VERSION),\n        \"import.meta.env.MARKOV_STUDIO_VERSION\": JSON.stringify(process.env.MARKOV_STUDIO_VERSION),"
       ]

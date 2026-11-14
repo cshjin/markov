@@ -52,7 +52,10 @@ try {
     OPENCODE_DESKTOP_REMOTE_DEBUGGING_PORT: "0",
   }
   if (display) launchEnv.DISPLAY = display
-  if (!packaged)
+  // A packaged run uses its bundled personal service unless a development command is given explicitly.
+  if (process.env.MARKOV_DESKTOP_BACKEND_COMMAND)
+    launchEnv.MARKOV_DESKTOP_BACKEND_COMMAND = process.env.MARKOV_DESKTOP_BACKEND_COMMAND
+  else if (!packaged)
     launchEnv.MARKOV_DESKTOP_BACKEND_COMMAND = JSON.stringify([
       join(root, process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python"),
       "-m",
@@ -66,110 +69,115 @@ try {
   })
   const page = await application.firstWindow()
   assert.equal(await application.evaluate(({ app }) => app.isPackaged), packaged)
-  if (process.platform === "win32")
-    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize())
+  await application.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows()[0]
+    if (process.platform === "win32") window.maximize()
+    else window.setSize(1440, 1000)
+  })
   await page.waitForLoadState("domcontentloaded")
   page.setDefaultTimeout(20000)
   // The initial Home surface is replaced by the default draft after native startup.
   await page.getByText("Controlled local fixture", { exact: true }).waitFor({ timeout: 45000 })
+  stage = "MarkovStudio identity"
+  assert.equal(
+    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle()),
+    "MarkovStudio",
+  )
+  const status = page.locator(".markov-status")
+  await expect(status).toContainText("Local")
+  await expect(status).toContainText("Agent work runs on this computer")
   await page.screenshot({ path: join(output, "native-start.png") })
   await writeFile(join(output, "native-start.txt"), await page.locator("body").innerText())
-  stage = "private native session and collaboration panel"
-  const privateMarker = "private-desktop-" + randomBytes(16).toString("hex")
-  await page.getByRole("textbox").fill(privateMarker)
-  await page.getByRole("button", { name: "Send", exact: true }).click()
-  await page.getByText("Private OpenCode session", { exact: true }).waitFor()
-  await page.getByRole("button", { name: "Open research collaboration", exact: true }).click()
-  const studio = page.locator(".markov-workbench")
-  await studio.getByRole("button", { name: "Open personal research", exact: true }).click()
-  await studio
-    .getByText("Personal research is local. Your native sessions remain private.", { exact: true })
-    .waitFor({ timeout: 20000 })
-  stage = "native capability directory"
-  await studio.getByRole("button", { name: "Capabilities", exact: true }).click()
-  await studio.getByText("Computational experiments", { exact: true }).waitFor({ timeout: 15000 })
-  await studio.getByRole("button", { name: "Register an application capability", exact: true }).click()
-  const editor = studio.locator(".markov-editor")
-  await editor.getByLabel("Name", { exact: true }).fill("Bohrium research portal")
-  await editor.getByLabel("Stable HTTPS application URL").fill("https://www.bohrium.com/")
-  await editor.getByLabel("Capability key").fill("bohrium-portal")
-  await editor.getByLabel("Provider", { exact: true }).fill("Bohrium")
-  await editor
-    .getByLabel("Description and access requirements")
-    .fill("External research portal, with its own sign-in. Link registration only.")
-  await editor.getByRole("button", { name: "Register an application capability", exact: true }).click()
-  await studio.getByText("Bohrium research portal", { exact: true }).waitFor()
-  await page.screenshot({ path: join(output, "native-capabilities.png") })
-
-  stage = "selected publication and native agent"
-  await studio.getByRole("button", { name: "People & agents", exact: true }).click()
-  await studio.getByRole("button", { name: "Connect an OpenCode agent identity", exact: true }).click()
-  await editor.getByLabel("Name", { exact: true }).fill("Desktop reviewer")
-  await editor.getByLabel("Stable @handle").fill("desktop-reviewer")
-  await editor.getByRole("button", { name: "Connect an OpenCode agent identity", exact: true }).click()
-  await expect(editor).toHaveCount(0)
-  await studio.getByRole("button", { name: "Start receiving shared analysis requests", exact: true }).click()
-  await studio.getByText("waiting", { exact: true }).waitFor()
-  await studio.getByRole("button", { name: "Discussion", exact: true }).click()
-  await studio.getByRole("button", { name: "Preview selected publication", exact: true }).click()
-  await editor.getByLabel("Checkpoint title").fill("Selected desktop checkpoint")
-  await editor.getByLabel("Findings and summary").fill("An explicitly selected observation for the research team.")
-  await editor.getByLabel("Explicitly selected excerpt").fill("shared-evidence-ui-marker")
-  await editor.getByRole("button", { name: "Preview selected publication", exact: true }).click()
-  await expect(editor.locator("pre")).toContainText("selected-excerpt.md")
-  await expect(editor.locator("pre")).not.toContainText(privateMarker)
-  await editor.getByRole("button", { name: "Publish this exact checkpoint", exact: true }).click()
-  await expect(editor).toHaveCount(0)
-  await studio
-    .getByRole("button", { name: "Link this native session to the selected research space", exact: true })
+  const visible = await page.locator("body").innerText()
+  assert.ok(!/\bOpenCode\b/.test(visible), "The start screen still names OpenCode")
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Comma" : "Control+Comma")
+  await page.getByText("About", { exact: true }).last().click()
+  await expect(page.locator(".settings-about-content")).toContainText("MarkovStudio")
+  await expect(page.locator(".settings-about-content")).toContainText("Built on the OpenCode engine")
+  await page.screenshot({ path: join(output, "native-about.png") })
+  await page.keyboard.press("Escape")
+  await page
+    .getByText("Back to app", { exact: true })
     .click()
-  await studio.getByRole("button", { name: "Request agent analysis", exact: true }).click()
-  await editor.getByLabel("Work request title").fill("Native desktop result")
-  await editor
-    .getByLabel("Question and expected output")
-    .fill("Analyze the selected shared-evidence-ui-marker and report uncertainty.")
-  await editor.getByRole("button", { name: "Request agent analysis", exact: true }).click()
-  await expect(editor).toHaveCount(0)
-  await studio.getByRole("button", { name: "Work queue", exact: true }).click()
-  await studio.getByText("succeeded", { exact: true }).waitFor({ timeout: 30000 })
-  await studio.getByRole("button", { name: "Inspect exact data", exact: true }).click()
-  await studio
-    .getByText("Controlled OpenCode runtime fixture: shared evidence was received. No experiment was run.", {
-      exact: true,
-    })
-    .waitFor()
-  const sharedCalls = model.requests.filter((body) => JSON.stringify(body).includes("shared-evidence-ui-marker"))
-  assert.equal(sharedCalls.length, 1)
-  assert.ok(!JSON.stringify(sharedCalls).includes(privateMarker))
-  await page.screenshot({ path: join(output, "native-result.png") })
+    .catch(() => undefined)
 
-  stage = "authenticated embedded research workbench"
-  await studio.getByRole("button", { name: "Evidence & checkpoints", exact: true }).click()
-  await studio.getByRole("button", { name: "Attach shared evidence to the native composer", exact: true }).click()
-  await studio.getByRole("button", { name: "Open full research workbench", exact: true }).click()
-  await expect
-    .poll(
-      () =>
-        application.evaluate(async ({ webContents }) => {
-          const view = webContents.getAllWebContents().find((contents) => contents.getURL().includes("/explorations/"))
-          return view ? view.executeJavaScript("document.body.innerText") : ""
-        }),
-      { timeout: 30000 },
-    )
-    .toContain("Fixed inputs. Explainable decisions.")
-  await expect
-    .poll(
-      () =>
-        application.evaluate(({ BrowserWindow, WebContentsView }) => {
-          const window = BrowserWindow.getAllWindows()[0]
-          const view = window.contentView.children.find(
-            (child) => child instanceof WebContentsView && child.webContents.getURL().includes("/explorations/"),
-          )
-          return !!view?.getVisible() && view.getBounds().height > 400 && view.getBounds().width > 400
-        }),
-      { timeout: 10000 },
-    )
-    .toBe(true)
+  stage = "private native session"
+  const privateMarker = "private-desktop-" + randomBytes(16).toString("hex")
+  await page.getByRole("textbox").first().fill(privateMarker)
+  await page.getByRole("button", { name: "Send", exact: true }).click()
+  await page.getByText("Private session fixture response", { exact: false }).first().waitFor({ timeout: 30000 })
+  await page.getByText("Private session", { exact: true }).waitFor()
+
+  stage = "embedded Local workspace"
+  const opened = application.waitForEvent("window", { predicate: (item) => item.url().startsWith("http://127.0.0.1") })
+  await status.getByRole("button", { name: "Open MarkovStudio workspace", exact: true }).click()
+  const workspace = await bounded(opened, 45000)
+  workspace.setDefaultTimeout(20000)
+  await workspace.getByText("Active explorations", { exact: true }).first().waitFor({ timeout: 30000 })
+  const studio = page.locator(".markov-studio")
+  await expect(studio.locator(".markov-location")).toContainText("Local")
+  await workspace.locator('a[href^="/explorations/"]').first().click()
+  await workspace.getByRole("button", { name: "Link to my session", exact: true }).click()
+  await workspace
+    .getByText(/^Linked to /)
+    .first()
+    .waitFor()
+  await expect(studio.locator(".markov-link-state")).toHaveText("Linked to an exploration")
+
+  stage = "selected publication and evidence attachment"
+  await workspace.getByRole("button", { name: "Publish checkpoint", exact: true }).first().click()
+  await workspace.getByLabel("Checkpoint title").fill("Selected desktop checkpoint")
+  await workspace
+    .getByLabel("Where does the work stand?")
+    .fill("An explicitly selected observation: shared-evidence-ui-marker.")
+  await workspace.getByRole("button", { name: "Review checkpoint", exact: true }).click()
+  const preview = workspace.getByRole("dialog")
+  const review = preview.getByRole("checkbox", { name: /I reviewed the flagged content/ })
+  if (await review.isVisible().catch(() => false)) await review.check()
+  await preview.getByRole("button", { name: "Publish checkpoint", exact: true }).click()
+  await workspace.getByText("Selected desktop checkpoint", { exact: true }).first().waitFor()
+  await workspace.getByRole("button", { name: "Use in my session", exact: true }).first().click()
+  await page.getByText("c1 · Selected desktop checkpoint", { exact: false }).first().waitFor()
+  await expect(workspace.locator("body")).not.toContainText(privateMarker)
+
+  stage = "capability directory"
+  const exploration = workspace.url()
+  await workspace.goto(new URL("/capabilities", exploration).href)
+  await workspace.getByRole("heading", { name: "Agent analysis", exact: true }).waitFor()
+  await workspace.getByRole("button", { name: "Register an application", exact: true }).waitFor()
+
+  stage = "agent work on the location runtime"
+  await workspace.goto(new URL("/team", exploration).href)
+  await workspace.getByRole("button", { name: "Add your agent", exact: true }).click()
+  await workspace.getByLabel("Agent name").fill("Desktop reviewer")
+  await workspace.getByLabel("@handle").fill("desktop-reviewer")
+  await workspace.getByRole("button", { name: "Create agent identity", exact: true }).click()
+  await workspace.getByRole("button", { name: "Receive requests here", exact: true }).click()
+  await workspace
+    .getByText(/Receiving requests on this computer/)
+    .first()
+    .waitFor({ timeout: 30000 })
+  await workspace.goto(exploration)
+  await workspace.getByRole("button", { name: "Ask an agent", exact: true }).first().click()
+  await workspace.getByLabel("Request title").fill("Native desktop result")
+  await workspace
+    .getByLabel("Goal & expected outcome")
+    .fill("Analyze the selected shared-evidence-ui-marker and report uncertainty.")
+  await workspace.getByRole("button", { name: "Hand off work", exact: true }).click()
+  await workspace
+    .getByText("Controlled OpenCode runtime fixture: shared evidence was received", { exact: false })
+    .first()
+    .waitFor({ timeout: 90000 })
+  const shared = model.requests
+    .map((request) => JSON.stringify(request))
+    .filter((request) => request.includes("You are a named personal agent"))
+  assert.ok(shared.length > 0 && shared.some((request) => request.includes("shared-evidence-ui-marker")))
+  assert.ok(
+    shared.every((request) => !request.includes(privateMarker)),
+    "A private native session reached a shared prompt",
+  )
+
+  stage = "screen capture"
   const nativeScreen = await application.evaluate(async ({ desktopCapturer, webContents }) => {
     const screens = await desktopCapturer.getSources({
       types: ["screen"],
@@ -177,13 +185,12 @@ try {
     })
     if (screens[0] && !screens[0].thumbnail.isEmpty())
       return { surface: "screen", png: screens[0].thumbnail.toPNG().toString("base64") }
-    const view = webContents.getAllWebContents().find((contents) => contents.getURL().includes("/explorations/"))
-    if (!view) throw new Error("Research web view disappeared before capture")
-    return { surface: "research-view", png: (await view.capturePage()).toPNG().toString("base64") }
+    const view = webContents.getAllWebContents().find((contents) => contents.getURL().startsWith("http://127.0.0.1"))
+    if (!view) throw new Error("The workspace view disappeared before capture")
+    return { surface: "workspace-view", png: (await view.capturePage()).toPNG().toString("base64") }
   })
   assert.ok(nativeScreen.png)
-  await writeFile(join(output, "native-research.png"), Buffer.from(nativeScreen.png, "base64"))
-  await studio.locator(".markov-embed").getByRole("button", { name: "Close", exact: true }).click()
+  await writeFile(join(output, "native-workspace.png"), Buffer.from(nativeScreen.png, "base64"))
   await writeFile(
     join(output, "native-smoke.json"),
     JSON.stringify(
@@ -191,16 +198,17 @@ try {
         upstream: "2.2.5",
         platform: process.platform,
         architecture: process.arch,
-        research_capture_surface: nativeScreen.surface,
-        native_window: true,
-        personal_research: true,
-        capability_catalog: true,
         packaged,
-        native_panel: true,
-        selected_publication: true,
+        workspace_capture_surface: nativeScreen.surface,
+        markovstudio_identity: true,
+        local_location: true,
+        embedded_workspace: true,
+        session_link: true,
+        evidence_attachment: true,
+        capability_directory: true,
+        location_runtime_agent: true,
         native_result: true,
         private_context_excluded: true,
-        authenticated_research_embed: true,
         fixture_model_calls: model.requests.length,
       },
       null,
@@ -208,7 +216,7 @@ try {
     ),
   )
   console.log(
-    "Native desktop panel: capabilities, publication, OpenCode result and authenticated research view verified.",
+    "MarkovStudio desktop: identity, Local workspace, session link, evidence, capabilities and agent result verified.",
   )
 } catch (error) {
   failure = error

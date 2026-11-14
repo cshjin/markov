@@ -165,7 +165,7 @@ try {
       endpoint: (id) => (id === "isolated-native" ? endpoint : undefined),
       changed: () => events.emit("change"),
       signal,
-      openResearch: async () => {
+      showWorkspace: async () => {
         throw new Error("Native web view is verified by smoke-desktop")
       },
     })
