@@ -6,9 +6,19 @@ import { Schema } from "effect"
 import type { Plugin } from "@opencode/plugin/gui/main"
 import { DesktopRequest, PersistentState, Studio, WorkspaceState } from "./contract.ts"
 import { HubError } from "./http.ts"
+import { applyImport, ImportRequestSchema, scanImports } from "./importing.ts"
 import { createWorkbench } from "./workbench.ts"
 
 const DESKTOP = "markovstudio:desktop"
+
+const IMPORT = "markovstudio:import"
+
+const ImportCall = Schema.Struct({
+  action: Schema.Literals(["scan", "apply"]),
+  input: Schema.optional(Schema.Json),
+})
+
+type JsonValue = typeof Schema.Json.Type
 
 const CHANGED = "markovstudio:changed"
 
@@ -176,7 +186,9 @@ const setup: Plugin.MainSetup = (ctx) => {
         }
       },
     },
-    directory: join(app.getPath("userData"), "markovstudio", "personal"),
+    directory: process.env.MARKOV_HOME
+      ? join(process.env.MARKOV_HOME, "personal")
+      : join(app.getPath("userData"), "markovstudio", "personal"),
     command,
     endpoint: (id) => ctx.serverEndpoints.get(id),
     changed: () => notifications.changed(),
@@ -220,6 +232,24 @@ const setup: Plugin.MainSetup = (ctx) => {
   }
 
   ipcMain.handle(DESKTOP, (event, request) => answer(event, Schema.decodeUnknownSync(DesktopRequest)(request)))
+
+  // The main window asks to add projects or import configuration from another agent. Only its own
+  // renderer may call, and only directories the scan found can be added.
+  ipcMain.handle(IMPORT, (event, request: JsonValue) => {
+    const call = Schema.decodeUnknownSync(ImportCall)(request)
+
+    if (!ctx.windows.list().some((window) => window.webContents.id === event.sender.id))
+      throw new HubError("MARKOVSTUDIO_WINDOW_ONLY")
+    const home = process.env.MARKOV_HOME
+
+    if (!home) throw new HubError("MARKOV_HOME_UNAVAILABLE")
+
+    const scan = () => scanImports({ home: app.getPath("home"), markovHome: home })
+
+    if (call.action === "scan") return scan()
+
+    return applyImport(Schema.decodeUnknownSync(ImportRequestSchema)(call.input), scan(), { markovHome: home })
+  })
 
   const close = (id: string, claim: string, caller: number) => {
     const item = embedded.get(id)
@@ -266,6 +296,7 @@ const setup: Plugin.MainSetup = (ctx) => {
   })
   ctx.onCleanup(() => {
     ipcMain.removeHandler(DESKTOP)
+    ipcMain.removeHandler(IMPORT)
     embedded.forEach((value) => value.close())
 
     return workbench.close()

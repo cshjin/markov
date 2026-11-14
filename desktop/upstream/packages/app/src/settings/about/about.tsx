@@ -19,6 +19,7 @@ const COPY = {
   en: {
     description: "MarkovStudio is a local-first workbench where people and their agents share versioned research.",
     local: "Local keeps your personal research and private sessions on this computer. A server adds a team.",
+    data: "Settings, history and engine data stay in MarkovStudio's own home (~/.markov).",
     docs: "Documentation",
     source: "Source and issues",
     engine: "Built on the OpenCode engine",
@@ -29,6 +30,7 @@ const COPY = {
   zh: {
     description: "MarkovStudio 是本地优先的研究工作台，人与各自的 Agent 在这里共享有版本的研究成果。",
     local: "Local 把个人研究和私有会话保存在这台电脑上；连接服务器即可与团队协作。",
+    data: "设置、历史和引擎数据保存在 MarkovStudio 自己的目录（~/.markov）中。",
     docs: "使用文档",
     source: "源代码与问题反馈",
     engine: "基于 OpenCode 引擎",
@@ -118,6 +120,7 @@ export function SettingsAbout(props: { active: boolean }) {
         </div>
         <p>{text().description}</p>
         <p>{text().local}</p>
+        <p>{text().data}</p>
       </div>
 
       <div class="settings-about-details">

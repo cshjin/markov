@@ -1,4 +1,5 @@
 {
+  "packages/app/src/home/projects/import.tsx": null,
   "packages/app/src/new-session/wordmark.tsx": "316f5fadcc4c448ad9e973b59db7779f969595f2006afbd9cf29890879456631",
   "packages/app/src/settings/about/about.tsx": "fe7f2c9cc7bd4db4803116efb47254d57c02561dfb90db21b1188733c3a24fb4",
   "packages/desktop/icons/dev/128x128.png": "b976ca975540f9740ff39dd720c4266aa88541bac7fdb1b8e3136dc6a6d66117",
@@ -104,6 +105,8 @@
   "packages/desktop/icons/prod/ios/AppIcon-76x76@1x.png": "ae349513e17882b133f9139c16069142647351a4a53f52cf82c303006b4326b9",
   "packages/desktop/icons/prod/ios/AppIcon-76x76@2x.png": "cb0706f9ef7f3e72010220dd693ce218646b8304a27b14487f4843069e714b53",
   "packages/desktop/icons/prod/ios/AppIcon-83.5x83.5@2x.png": "17c911fd256f9c7287d76bf63c700728680b6e1711da5dde6460e38c3a5827a3",
+  "packages/desktop/src/main/lifecycle/markov-home.ts": null,
+  "packages/desktop/src/main/service/markov-engine.ts": null,
   "packages/identity/mark-192x192.png": "351e8cf08f883380d3272c6c752d98682a2325a2973207d5e1d99991ffba8c5c",
   "packages/identity/mark-512x512-light.png": "a6163f7f3467b102415a01573352cc4b7bb0c9b8334e5f4a22fd79bc8175f494",
   "packages/identity/mark-512x512.png": "155f9d13398adbe2725934c15c64d043c73422da9766c15def587dd72090f240",

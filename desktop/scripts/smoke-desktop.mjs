@@ -1,10 +1,11 @@
 import { createRequire } from "node:module"
-import { mkdir, writeFile, rm } from "node:fs/promises"
+import { copyFile, mkdir, writeFile, rm } from "node:fs/promises"
+import { existsSync } from "node:fs"
 import { resolve, join } from "node:path"
 import { spawn } from "node:child_process"
 import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
-import { fixtureModel, freePort, isolatedEnvironment, command, bounded, temporaryDirectory } from "./native-fixture.mjs"
+import { fixtureModel, isolatedEnvironment, command, bounded, temporaryDirectory } from "./native-fixture.mjs"
 
 const root = resolve(import.meta.dirname, "../..")
 const upstream = resolve(process.env.MARKOV_OPENCODE_SOURCE || join(root, ".markov/opencode-source"))
@@ -23,8 +24,13 @@ await mkdir(output, { recursive: true })
 const temporary = await temporaryDirectory("markov-desktop-")
 const model = await fixtureModel()
 const environment = await isolatedEnvironment(temporary, model.url)
-const port = await freePort()
-await command(cli, ["service", "set", "port", String(port)], environment)
+// The desktop keeps its own home, so the engine must read the fixture configuration from there.
+const markovHome = join(temporary, "markov")
+await mkdir(join(markovHome, "engine", "config", "opencode"), { recursive: true })
+await copyFile(
+  join(temporary, "config", "opencode.json"),
+  join(markovHome, "engine", "config", "opencode", "opencode.json"),
+)
 const xvfb =
   process.platform === "linux" && !process.env.DISPLAY
     ? spawn("Xvfb", ["-displayfd", "1", "-screen", "0", "1440x1100x24", "-nolisten", "tcp"], {
@@ -48,7 +54,7 @@ let serviceEnv = environment
 try {
   const launchEnv = {
     ...environment,
-    OPENCODE_DESKTOP_TEST_ROOT: temporary,
+    MARKOV_HOME: markovHome,
     OPENCODE_DESKTOP_REMOTE_DEBUGGING_PORT: "0",
   }
   if (display) launchEnv.DISPLAY = display
@@ -83,6 +89,16 @@ try {
     await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getTitle()),
     "MarkovStudio",
   )
+  const data = await application.evaluate(({ app }) => ({
+    userData: app.getPath("userData"),
+    markov: process.env.MARKOV_HOME,
+  }))
+  assert.equal(data.markov, markovHome)
+  assert.equal(data.userData, join(markovHome, "desktop"))
+  await expect
+    .poll(() => existsSync(join(markovHome, "engine", "state", "opencode", "service.json")), { timeout: 30000 })
+    .toBe(true)
+  assert.equal(existsSync(join(markovHome, "engine", "data", "opencode", "opencode.db")), true)
   const status = page.locator(".markov-status")
   await expect(status).toContainText("Local")
   await expect(status).toContainText("Agent work runs on this computer")
@@ -94,6 +110,7 @@ try {
   await page.getByText("About", { exact: true }).last().click()
   await expect(page.locator(".settings-about-content")).toContainText("MarkovStudio")
   await expect(page.locator(".settings-about-content")).toContainText("Built on the OpenCode engine")
+  await expect(page.locator(".settings-about-content")).toContainText("~/.markov")
   await page.screenshot({ path: join(output, "native-about.png") })
   await page.keyboard.press("Escape")
   await page
@@ -201,6 +218,7 @@ try {
         packaged,
         workspace_capture_surface: nativeScreen.surface,
         markovstudio_identity: true,
+        markov_home: true,
         local_location: true,
         embedded_workspace: true,
         session_link: true,
@@ -286,7 +304,18 @@ try {
         )
       } else child.kill("SIGKILL")
     })
-  await command(cli, ["service", "stop"], serviceEnv, 10000).catch(() => undefined)
+  await command(
+    cli,
+    ["service", "stop"],
+    {
+      ...serviceEnv,
+      XDG_DATA_HOME: join(markovHome, "engine", "data"),
+      XDG_CONFIG_HOME: join(markovHome, "engine", "config"),
+      XDG_STATE_HOME: join(markovHome, "engine", "state"),
+      XDG_CACHE_HOME: join(markovHome, "engine", "cache"),
+    },
+    10000,
+  ).catch(() => undefined)
   xvfb?.kill()
   await model.close()
   await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch((error) => {
