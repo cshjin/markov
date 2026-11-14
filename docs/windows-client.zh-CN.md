@@ -7,15 +7,16 @@ Windows 便携版面向 Intel / AMD 的 Windows x64 电脑，包含 MarkovStudio
 ## 下载并打开
 
 当前试用版：
-[直接下载 Windows x64 ZIP](https://github.com/cshjin/markov/releases/download/v0.2.0a4-windows-preview.1/MarkovStudio-0.2.0-alpha.4-win-x64.zip)。
-[发行页](https://github.com/cshjin/markov/releases/tag/v0.2.0a4-windows-preview.1)
+[直接下载 Windows x64 ZIP](https://github.com/cshjin/markov/releases/download/v0.2.0a4-windows-preview.1/MarkovStudio-0.2.0-alpha.4-win-x64.zip)
+（约 348.9 MiB）。[发行页](https://github.com/cshjin/markov/releases/tag/v0.2.0a4-windows-preview.1)
 提供校验文件、构建来源和截图，改动说明见 [v0.2.0-alpha.4 发行说明](releases/v0.2.0a4.md)。
 
 Windows 构建和原生窗口检查由
 [Windows desktop preview 工作流](https://github.com/cshjin/markov/actions/workflows/desktop-windows.yml)
-执行，试用反馈和交付记录见 [#48](https://github.com/cshjin/markov/issues/48)。验证运行把最终
-ZIP 解压到带空格的目录，跑通完整的 MarkovStudio 窗口流程，并在新的生产数据目录中确认应用
-profile、引擎服务注册和引擎数据库都在 `%USERPROFILE%\.markov` 下；该运行的
+执行，试用反馈和交付记录见 [#48](https://github.com/cshjin/markov/issues/48)。
+[Windows 验证运行 43616466671](https://github.com/cshjin/markov/actions/runs/43616466671)
+把最终 ZIP 解压到带空格的目录，跑通完整的 MarkovStudio 窗口流程，并在新的生产数据目录中确认
+应用 profile、引擎服务注册和引擎数据库都在 `%USERPROFILE%\.markov` 下；该运行的
 **MarkovStudio-Windows-x64** artifact 保留同一 ZIP、`.sha256` 和 `build.json`。
 
 仓库为私有仓库，下载时使用有仓库访问权限的 GitHub 账号登录。
