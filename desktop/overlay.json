@@ -289,19 +289,12 @@
       ],
       [
         "  const testRoot = createTestRoot()\n  app.setPath(\"userData\", testRoot ? path.join(testRoot, \"desktop\") : path.join(app.getPath(\"appData\"), APP_ID))",
-        "  const testRoot = createTestRoot()\n\n  // MarkovStudio keeps its own settings, history, engine data and imports, separate from an OpenCode install.\n  console.error(\"[markov-startup] testRoot\", Boolean(testRoot))\n  const markov = testRoot\n    ? undefined\n    : prepareMarkovHome({ home: homedir(), appData: appDataDirectory({ home: homedir() }), appId: APP_ID })\n\n  if (markov) {\n    process.env.MARKOV_HOME = markov.layout.home\n\n    // The bundled engine reads MarkovStudio's own configuration, never the shell's OpenCode overrides.\n    for (const key of [\"OPENCODE_CONFIG\", \"OPENCODE_CONFIG_DIR\", \"OPENCODE_CONFIG_CONTENT\", \"OPENCODE_DB\"]) {\n      const value = process.env[key]\n\n      if (!value || value === \":memory:\") continue\n      process.env[`MARKOV_IMPORT_${key}`] = value\n      delete process.env[key]\n    }\n  }\n\n  const userData = testRoot ? path.join(testRoot, \"desktop\") : markov?.layout.desktop\n\n  if (!userData) throw new Error(\"MarkovStudio could not resolve its data directory.\")\n\n  app.setPath(\"userData\", userData)"
+        "  const testRoot = createTestRoot()\n\n  // MarkovStudio keeps its own settings, history, engine data and imports, separate from an OpenCode install.\n  const markov = testRoot\n    ? undefined\n    : prepareMarkovHome({ home: homedir(), appData: appDataDirectory({ home: homedir() }), appId: APP_ID })\n\n  if (markov) {\n    process.env.MARKOV_HOME = markov.layout.home\n\n    // The bundled engine reads MarkovStudio's own configuration, never the shell's OpenCode overrides.\n    for (const key of [\"OPENCODE_CONFIG\", \"OPENCODE_CONFIG_DIR\", \"OPENCODE_CONFIG_CONTENT\", \"OPENCODE_DB\"]) {\n      const value = process.env[key]\n\n      if (!value || value === \":memory:\") continue\n      process.env[`MARKOV_IMPORT_${key}`] = value\n      delete process.env[key]\n    }\n  }\n\n  const userData = testRoot ? path.join(testRoot, \"desktop\") : markov?.layout.desktop\n\n  if (!userData) throw new Error(\"MarkovStudio could not resolve its data directory.\")\n\n  app.setPath(\"userData\", userData)"
       ],
-      [
-        "export function configureApplication() {",
-        "export function configureApplication() {\n  console.error(\"[markov-startup] configure\")"
-      ],
-      [
-        "  app.setPath(\"userData\", userData)",
-        "  app.setPath(\"userData\", userData)\n  console.error(\"[markov-startup] userData\", userData)"
-      ],
+      ["  app.setPath(\"userData\", userData)", "  app.setPath(\"userData\", userData)"],
       [
         "  enableCompileCache(path.join(app.getPath(\"userData\"), \"compile-cache\"))",
-        "  enableCompileCache(path.join(app.getPath(\"userData\"), \"compile-cache\"))\n  console.error(\"[markov-startup] configured\")"
+        "  enableCompileCache(path.join(app.getPath(\"userData\"), \"compile-cache\"))"
       ]
     ]
   },
@@ -388,20 +381,6 @@
       [
         "  getPathForFile: (file: File) => webUtils.getPathForFile(file),\n})",
         "  getPathForFile: (file: File) => webUtils.getPathForFile(file),\n})\n\ntype ImportRequest = {\n  readonly config?: boolean\n  readonly projects?: readonly { readonly source: string; readonly directory: string }[]\n}\n\n// The Home project list talks to the MarkovStudio plugin in the main process; only these two requests.\ncontextBridge.exposeInMainWorld(\"markovImport\", {\n  scan: () => ipcRenderer.invoke(\"markovstudio:import\", { action: \"scan\" }),\n  apply: (request: ImportRequest) =>\n    ipcRenderer.invoke(\"markovstudio:import\", { action: \"apply\", input: request }),\n})"
-      ]
-    ]
-  },
-  {
-    "path": "packages/desktop/src/main/index.ts",
-    "replacements": [
-      ["configureApplication()", "configureApplication()\nconsole.error(\"[markov-startup] entry\")"],
-      [
-        "  void app.whenReady().then(async () => {\n    marks.ready = Date.now()",
-        "  void app.whenReady().then(async () => {\n    console.error(\"[markov-startup] ready\")\n    marks.ready = Date.now()"
-      ],
-      [
-        "    createEarlyWindow()\n    marks.window = Date.now()",
-        "    createEarlyWindow()\n    console.error(\"[markov-startup] window\")\n    marks.window = Date.now()"
       ]
     ]
   }

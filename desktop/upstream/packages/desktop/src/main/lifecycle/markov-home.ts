@@ -166,12 +166,9 @@ export function prepareMarkovHome(input: {
   now?: number
 }) {
   const layout = markovLayout(resolveMarkovHome({ home: input.home, env: input.env }))
-  console.error("[markov-startup] prepare", layout.home)
 
   for (const directory of [layout.home, layout.desktop, layout.engine, layout.personal, layout.imports, layout.cache])
     fs.mkdirSync(directory, { recursive: true })
-
-  console.error("[markov-startup] prepared dirs")
 
   return {
     layout,
