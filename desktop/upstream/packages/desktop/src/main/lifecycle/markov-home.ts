@@ -14,23 +14,16 @@ export type MarkovLayout = {
 }
 
 /** The profile directory Electron used before MarkovStudio owned its home. */
-const PROFILE_SKIP = new Set([
-  "Cache",
-  "Code Cache",
-  "GPUCache",
-  "DawnCache",
-  "DawnGraphiteCache",
-  "DawnWebGPUCache",
-  "ShaderCache",
-  "GrShaderCache",
-  "GraphiteDawnCache",
-  "compile-cache",
-  "logs",
-  "Crashpad",
-  "SingletonCookie",
-  "SingletonLock",
-  "SingletonSocket",
-])
+// Chromium's caches and live files are not MarkovStudio state; copying them can block on Windows.
+const PROFILE_ENTRIES = [
+  "drafts.sqlite",
+  "drafts.sqlite-wal",
+  "drafts.sqlite-shm",
+  "Preferences",
+  "Local Storage",
+  "Session Storage",
+  "markovstudio",
+]
 
 export function resolveMarkovHome(input: { home: string; env?: NodeJS.ProcessEnv }): string {
   const override = (input.env ?? process.env)[MARKOV_HOME_ENV]?.trim()
@@ -73,20 +66,41 @@ export function engineServiceFile(layout: MarkovLayout): string {
   return path.join(layout.engine, "state", "opencode", "service.json")
 }
 
-/** Copy entries that do not exist yet; an interrupted migration resumes without overwriting work. */
-function copyMissing(source: string, target: string): boolean {
-  if (!fs.existsSync(source)) return false
-  fs.mkdirSync(target, { recursive: true })
+function copyFileIfMissing(source: string, target: string): boolean {
+  if (fs.existsSync(target)) return false
+
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.copyFileSync(source, target)
+
+    return true
+  } catch {
+    // A live or protected file is not worth blocking the first launch for.
+    return false
+  }
+}
+
+function copyTree(source: string, target: string): boolean {
+  let stat: fs.Stats
+
+  try {
+    stat = fs.lstatSync(source)
+  } catch {
+    return false
+  }
+  if (stat.isSymbolicLink()) return false
+  if (stat.isFile()) return copyFileIfMissing(source, target)
+  if (!stat.isDirectory()) return false
+
   let copied = false
-
-  for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
-    if (PROFILE_SKIP.has(entry.name)) continue
-    const from = path.join(source, entry.name)
-    const to = path.join(target, entry.name)
-
-    if (fs.existsSync(to)) continue
-    fs.cpSync(from, to, { recursive: true, force: false, errorOnExist: false })
-    copied = true
+  try {
+    fs.mkdirSync(target, { recursive: true })
+    for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue
+      copied = copyTree(path.join(source, entry.name), path.join(target, entry.name)) || copied
+    }
+  } catch {
+    return copied
   }
 
   return copied
@@ -110,9 +124,14 @@ export function migrateProfile(input: {
 
   if (fs.existsSync(marker)) return undefined
 
-  const profile = copyMissing(source, input.layout.desktop)
-  // The personal research service lived under userData/markovstudio/personal before it moved next to the profile.
-  const personal = copyMissing(path.join(source, "markovstudio", "personal"), input.layout.personal)
+  let profile = false
+  for (const entry of PROFILE_ENTRIES) {
+    const from = path.join(source, entry)
+
+    if (!fs.existsSync(from)) continue
+    profile = copyTree(from, path.join(input.layout.desktop, entry)) || profile
+  }
+  const personal = copyTree(path.join(source, "markovstudio", "personal"), input.layout.personal)
 
   if (!profile && !personal) return undefined
 
@@ -134,9 +153,12 @@ export function prepareMarkovHome(input: {
   now?: number
 }) {
   const layout = markovLayout(resolveMarkovHome({ home: input.home, env: input.env }))
+  console.error("[markov-startup] prepare", layout.home)
 
   for (const directory of [layout.home, layout.desktop, layout.engine, layout.personal, layout.imports, layout.cache])
     fs.mkdirSync(directory, { recursive: true })
+
+  console.error("[markov-startup] prepared dirs")
 
   return {
     layout,
