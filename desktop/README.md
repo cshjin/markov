@@ -1,19 +1,45 @@
-# OpenCode-native MarkovStudio
+# MarkovStudio desktop
 
-This directory owns MarkovStudio's native OpenCode V2 extension and downstream
-desktop overlay. `upstream.json` pins the exact upstream source and SDK contract.
-The fork retains OpenCode's session, provider, local-service and remote-runtime
-experience, and adds collaboration through native GUI contributions.
+This directory owns MarkovStudio, the downstream distribution of the OpenCode V2
+desktop. `upstream.json` pins the exact upstream source and SDK contract. The bundled
+OpenCode engine keeps its sessions, providers, configuration and remote runtimes;
+MarkovStudio supplies the visible identity, the Local/Server location model and the
+embedded Markov workspace. See the [desktop guide](../docs/opencode-desktop.md).
 
-The maintained integration belongs here rather than in a copied upstream tree.
-The prepared upstream checkout is a build artifact. Changes to upstream source
-are narrow, version-checked overlays; an installed plugin bundle is also useful
-for compatibility testing. See the [architecture and scope](../docs/opencode-desktop.md).
+The maintained integration belongs here rather than in a copied upstream tree. The
+prepared upstream checkout is a build artifact:
+
+| Source | Applied to the pinned checkout as |
+| --- | --- |
+| `src/native/` | The MarkovStudio GUI plugin in `packages/gui-plugins/src/markovstudio` |
+| `overlay.json` replacements | Exact anchored edits; preparation stops when an anchor changes |
+| `overlay.json` rebrand rules | Product-name changes across locale files, skipping excluded keys, with a pinned total count |
+| `upstream/` | Whole-file replacements and additions at the same upstream path |
+| `upstream.lock.json` | The SHA-256 of each pinned original that `upstream/` replaces (`null` for additions) |
+| `packaging.config.ts` | The electron-builder identity, copied to `packages/desktop/markov.config.ts` |
+
+`upstream/` holds the generated brand assets (application icons, favicons and identity
+marks) and owned source files: the wordmark, logo and splash marks, the new-session
+wordmark, the About page and the default theme. Generate the assets from the Markov mark
+and record the replaced originals from the repository root:
+
+```bash
+uv run --with pillow python scripts/brand_assets.py --source .markov/opencode-source
+uv run python scripts/prepare_opencode.py --source .markov/opencode-source --lock
+```
+
+An upstream upgrade fails on a changed anchor, a different rebrand count or a changed
+original under a replacement until the downstream change is reviewed. Preparation
+records ownership hashes in the checkout's Git metadata, rejects unrelated edits, and
+restores the pinned original when a replacement is released. Its only native-source
+normalization removes relative TS extensions for upstream's declaration-emitting
+compiler. `overlay.json` also keeps upstream's source-checked plugin documentation
+synchronized.
 
 The upstream OpenCode code is MIT-licensed; its notice is retained in
-`UPSTREAM-LICENSE`. Markov-specific source keeps this repository's license.
-No OpenCode private database, user config, provider credential or session export
-is part of this source tree.
+`UPSTREAM-LICENSE` and on the About page. Markov-specific source keeps this repository's
+license. No OpenCode private database, user config, provider credential or session
+export is part of this source tree.
 
 ## Build and verification
 
@@ -41,11 +67,7 @@ MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:d
 
 The Node contracts exercise decoded native IPC with real HTTP services. The native
 transport scenario uses an isolated real OpenCode server and localhost model fixture;
-the Electron smoke exercises the actual native panel and main-process bridge. Set
-`MARKOV_DESKTOP_EXECUTABLE` to an unpacked `markovstudio` or `MarkovStudio.exe` executable to run that smoke
-against the packaged sidecar instead of the development Python command.
-
-`overlay.json` also keeps upstream's source-checked plugin documentation synchronized.
-The preparation script records ownership hashes in the checkout's Git metadata and
-rejects unrelated edits. Its only native-source normalization removes relative TS
-extensions for upstream's declaration-emitting compiler.
+the Electron smoke checks the MarkovStudio identity and drives the embedded Local
+workspace through the main-process bridge. Set `MARKOV_DESKTOP_EXECUTABLE` to an
+unpacked `markovstudio` or `MarkovStudio.exe` executable to run that smoke against the
+packaged sidecar instead of the development Python command.

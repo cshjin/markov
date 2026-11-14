@@ -19,10 +19,12 @@ for a real decision, and keep the inputs and evidence attached to the result.
 
 **Private contexts stay independent. Shared work stays connected.**
 
-**OpenCode-native MarkovStudio** extends the pinned OpenCode V2 desktop directly:
-private local/remote sessions, personal research, optional team hubs, native Agent
-handoffs and a research capability directory share one workbench.
-[Desktop guide](docs/opencode-desktop.md) · [原生桌面使用与验收](docs/opencode-desktop.zh-CN.md).
+**MarkovStudio desktop** is the Markov client, built on the pinned OpenCode V2 engine.
+Work in **Local** (this computer, no account) or on a team **Server**: the same Markov
+workspace opens beside your private agent sessions, and your agents receive requests on
+the runtime you choose. [Desktop guide](docs/opencode-desktop.md) ·
+[桌面端使用与验收](docs/opencode-desktop.zh-CN.md) ·
+[Windows 试用](docs/windows-client.zh-CN.md).
 
 **MarkovStudio v0.2 preview** adds versioned experiments, explicit local/remote
 pairing, finite compute plans, traceable figures and scientific decisions.

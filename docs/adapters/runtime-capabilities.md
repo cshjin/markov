@@ -31,9 +31,9 @@ credential sharing across researchers is not provided by this preview.
 | Windows Slurm execution endpoint | Unsupported; use a Linux facility endpoint with Windows Web/CLI interaction |
 | macOS Slurm execution endpoint | Experimental only with an actual supported site installation |
 | Arbitrary private-session resumption | Unsupported |
-| Linux OpenCode-native desktop | Pinned source/SDK, native IPC, personal service and controlled-model integration; [build and verification](../opencode-desktop.md) |
-| Windows x64 OpenCode-native desktop | Windows-runner build, extracted-ZIP native UI, personal service, IPC and controlled native transport verified; [trial guide](../windows-client.zh-CN.md) |
-| macOS OpenCode-native desktop | Packaging and OS-specific credential/process behavior await actual platform validation |
+| Linux MarkovStudio desktop (OpenCode V2 engine) | Pinned source/SDK, native IPC, personal service and controlled-model integration; [build and verification](../opencode-desktop.md) |
+| Windows x64 MarkovStudio desktop | Windows-runner build, extracted-ZIP native UI, personal service, IPC and controlled native transport verified; [trial guide](../windows-client.zh-CN.md) |
+| macOS MarkovStudio desktop | Packaging and OS-specific credential/process behavior await actual platform validation |
 | OS/container-enforced isolated runner | Not shipped; owner-managed mode only |
 
 The [cross-platform candidate run](https://github.com/cshjin/markov/actions/runs/42560171335)

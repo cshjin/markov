@@ -14,7 +14,7 @@ Private contexts stay independent. Shared work stays connected.
 
 | Goal | Guide |
 | --- | --- |
-| Work inside OpenCode V2 | [Native MarkovStudio](opencode-desktop.md) · [原生桌面指南](opencode-desktop.zh-CN.md) |
+| Use the desktop client | [MarkovStudio desktop](opencode-desktop.md) · [桌面端指南](opencode-desktop.zh-CN.md) · [Windows 试用](windows-client.zh-CN.md) |
 | Run your first workspace | [Quick start](quickstart.md) · [中文上手指南](quickstart.zh-CN.md) |
 | Share selected files or connect an agent | [CLI, MCP, and independent runners](connectors.md) |
 | Coordinate your own agents | [Personal agent fleets](fleets.md) |

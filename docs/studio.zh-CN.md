@@ -5,8 +5,8 @@
 [#25](https://github.com/cshjin/markov/issues/25)，实现拆分及提交见
 [版本说明](releases/v0.2.0a1.md)。
 
-后续直接扩展 OpenCode V2 的开发线见
-[原生桌面使用与验收](opencode-desktop.zh-CN.md)。本页保留浏览器 / CLI 研究预览流程。
+基于 OpenCode V2 引擎的桌面客户端见
+[MarkovStudio 桌面端使用与验收](opencode-desktop.zh-CN.md)。本页保留浏览器 / CLI 研究预览流程。
 
 ## 一键打开独立预览
 
