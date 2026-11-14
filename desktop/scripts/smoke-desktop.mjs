@@ -55,6 +55,7 @@ try {
   const launchEnv = {
     ...environment,
     MARKOV_HOME: markovHome,
+    ELECTRON_ENABLE_LOGGING: "1",
     OPENCODE_DESKTOP_REMOTE_DEBUGGING_PORT: "0",
   }
   if (display) launchEnv.DISPLAY = display
