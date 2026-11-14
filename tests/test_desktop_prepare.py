@@ -112,6 +112,102 @@ def test_repreparation_is_repeatable_and_updates_only_verified_owned_sources(pre
     assert (source / "other.txt").read_text() == "Unrelated source.\n"
 
 
+def commit_upstream(module, source, files: dict[str, bytes]) -> str:
+    for relative, content in files.items():
+        target = source / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    subprocess.run(["git", "-C", str(source), "add", "."], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(source),
+            "-c",
+            "user.name=Build fixture",
+            "-c",
+            "user.email=fixture@example.org",
+            "commit",
+            "-qm",
+            "Pinned upstream assets",
+        ],
+        check=True,
+    )
+    pin = json.loads((module.ROOT / "desktop/upstream.json").read_text())
+    pin["commit"] = module.git(source, "rev-parse", "HEAD")
+    (module.ROOT / "desktop/upstream.json").write_text(json.dumps(pin))
+    return pin["commit"]
+
+
+def test_product_rebrand_skips_excluded_keys_and_pins_its_count(prepared_source):
+    module, source, _ = prepared_source
+    commit_upstream(
+        module,
+        source,
+        {
+            "i18n/en.ts": (
+                "export const dict = {\n"
+                '  "app.title": "OpenCode",\n'
+                '  "provider.name": "OpenCode Console",\n'
+                '  "about.trademark":\n'
+                '    "OpenCode is a trademark of its owner.",\n'
+                '  help: "Ask OpenCode是 the agent, not opencode.json",\n'
+                "}\n"
+            ).encode()
+        },
+    )
+    rule = {
+        "name": "fixture locales",
+        "glob": ["i18n/*.ts"],
+        "rebrand": {
+            "pattern": r"(?<![A-Za-z0-9])OpenCode(?![A-Za-z0-9])(?!\s+(?:Go|Console)\b)",
+            "replacement": "MarkovStudio",
+            "exclude_keys": r"^about\.",
+        },
+        "expected": 2,
+    }
+    overlay = module.ROOT / "desktop/overlay.json"
+    overlay.write_text(json.dumps([rule]))
+    module.prepare(source)
+    assert (source / "i18n/en.ts").read_text() == (
+        "export const dict = {\n"
+        '  "app.title": "MarkovStudio",\n'
+        '  "provider.name": "OpenCode Console",\n'
+        '  "about.trademark":\n'
+        '    "OpenCode is a trademark of its owner.",\n'
+        '  help: "Ask MarkovStudio是 the agent, not opencode.json",\n'
+        "}\n"
+    )
+    overlay.write_text(json.dumps([{**rule, "expected": 3}]))
+    with pytest.raises(RuntimeError, match="rebrand count changed"):
+        module.prepare(source)
+
+
+def test_locked_replacements_verify_the_pinned_original_and_restore_it_when_released(
+    prepared_source,
+):
+    module, source, _ = prepared_source
+    original = b"\x89PNG upstream mark"
+    commit_upstream(module, source, {"icons/icon.png": original})
+    replacement = module.ROOT / "desktop/upstream/icons/icon.png"
+    replacement.parent.mkdir(parents=True)
+    replacement.write_bytes(b"\x89PNG markov mark")
+    lock = module.ROOT / "desktop/upstream.lock.json"
+    with pytest.raises(RuntimeError, match="must list exactly"):
+        module.prepare(source)
+    lock.write_text(json.dumps({"icons/icon.png": "0" * 64}))
+    with pytest.raises(RuntimeError, match="Upstream changed under a downstream replacement"):
+        module.prepare(source)
+    lock.write_text(json.dumps({"icons/icon.png": module.hashlib.sha256(original).hexdigest()}))
+    module.prepare(source)
+    assert (source / "icons/icon.png").read_bytes() == b"\x89PNG markov mark"
+    replacement.unlink()
+    lock.write_text("{}")
+    module.prepare(source)
+    assert (source / "icons/icon.png").read_bytes() == original
+    assert not module.git(source, "status", "--porcelain", "icons")
+
+
 @pytest.mark.parametrize("archive_format,filename", [("tar", "opencode"), ("zip", "opencode.exe")])
 def test_cli_assets_verify_both_archive_and_executable_before_installing(
     prepared_source, tmp_path, archive_format, filename
