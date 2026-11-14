@@ -1,16 +1,19 @@
 import {
   appendFileSync,
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   statSync,
-  chmodSync,
 } from "node:fs"
-import { join, basename, resolve } from "node:path"
+import { randomUUID } from "node:crypto"
+import { basename, isAbsolute, join, resolve } from "node:path"
 import { DatabaseSync } from "node:sqlite"
+import { fileURLToPath } from "node:url"
 import { Option, Schema } from "effect"
 
 export type ImportSource = "opencode" | "claude" | "antigravity"
@@ -37,6 +40,8 @@ export type SourceScan = {
 export type ImportScan = {
   /** MarkovStudio's own home: where configuration and import history are written. */
   readonly home: string
+  /** A MarkovStudio configuration already exists and would be backed up and replaced. */
+  readonly targetConfigExists: boolean
   readonly sources: readonly SourceScan[]
 }
 
@@ -64,6 +69,8 @@ export const ImportRequestSchema = Schema.Struct({
 })
 
 const LIMIT = 500
+
+const ANTIGRAVITY_LIMIT = 2000
 
 const MAX_JSON = 20 * 1024 * 1024
 
@@ -142,6 +149,82 @@ function opencodeData(env: NodeJS.ProcessEnv, home: string): string {
   return join(dataHome, "opencode")
 }
 
+/** Deduplicate and match directories the way the host platform compares them, while keeping display paths. */
+export function projectKey(directory: string, platform: NodeJS.Platform = process.platform): string {
+  const resolved = resolve(directory)
+
+  return platform === "win32" ? resolved.toLowerCase() : resolved
+}
+
+function engineConfigTarget(home: string): string | undefined {
+  const directory = join(home, "engine", "config", "opencode")
+
+  return ["opencode.json", "opencode.jsonc"].map((name) => join(directory, name)).find((file) => existsSync(file))
+}
+
+function opencodeDatabases(env: NodeJS.ProcessEnv, home: string): string[] {
+  const dataDir = opencodeData(env, home)
+  const custom = env.MARKOV_IMPORT_OPENCODE_DB
+
+  const names = [
+    "opencode.db",
+    "opencode-next.db",
+    "opencode-dev.db",
+    "opencode-beta.db",
+    "opencode-latest.db",
+    "opencode-prod.db",
+  ]
+
+  const files = names.map((name) => join(dataDir, name))
+
+  if (custom && custom !== ":memory:")
+    files.unshift(isAbsolute(custom) ? custom : resolve(dataDir, custom))
+
+  return [...new Set(files)]
+    .filter((file) => existsSync(file))
+    .sort((left, right) => {
+      try {
+        return statSync(right).mtimeMs - statSync(left).mtimeMs
+      } catch {
+        return 0
+      }
+    })
+}
+
+/** A running agent may hold its database; read a private copy and remove it before returning. */
+function queryWithCopy<T>(
+  file: string,
+  cache: string,
+  query: (file: string) => T | undefined,
+): T | undefined {
+  const direct = query(file)
+
+  if (direct !== undefined) return direct
+
+  let copy: string | undefined
+
+  try {
+    mkdirSync(cache, { recursive: true })
+    copy = join(cache, `import-${randomUUID()}.db`)
+    copyFileSync(file, copy)
+
+    for (const suffix of ["-wal", "-shm"]) if (existsSync(file + suffix)) copyFileSync(file + suffix, copy + suffix)
+
+    return query(copy)
+  } catch {
+    return undefined
+  } finally {
+    if (copy)
+      for (const suffix of ["", "-wal", "-shm"]) {
+        try {
+          rmSync(copy + suffix, { force: true })
+        } catch {
+          // A copy that another process still holds is left to the operating system.
+        }
+      }
+  }
+}
+
 function queryProjects(file: string): readonly ScannedProject[] | undefined {
   let database: DatabaseSync | undefined
 
@@ -175,32 +258,9 @@ function queryProjects(file: string): readonly ScannedProject[] | undefined {
   }
 }
 
-function sqliteProjects(dataDir: string, cache: string): readonly ScannedProject[] {
-  const names = [
-    "opencode.db",
-    "opencode-next.db",
-    "opencode-dev.db",
-    "opencode-beta.db",
-    "opencode-latest.db",
-    "opencode-prod.db",
-  ]
-
-  const candidates = names
-    .flatMap((name) => {
-      const file = join(dataDir, name)
-
-      return existsSync(file) ? [file] : []
-    })
-    .sort((left, right) => {
-      try {
-        return statSync(right).mtimeMs - statSync(left).mtimeMs
-      } catch {
-        return 0
-      }
-    })
-
-  for (const candidate of candidates) {
-    const found = queryProjects(candidate) ?? queryCopy(candidate, cache)
+function sqliteProjects(env: NodeJS.ProcessEnv, home: string, cache: string): readonly ScannedProject[] {
+  for (const candidate of opencodeDatabases(env, home)) {
+    const found = queryWithCopy(candidate, cache, queryProjects)
 
     if (found) return found
   }
@@ -208,24 +268,9 @@ function sqliteProjects(dataDir: string, cache: string): readonly ScannedProject
   return []
 }
 
-/** A running engine may hold its database; read a private copy without touching the original. */
-function queryCopy(file: string, cache: string): readonly ScannedProject[] | undefined {
-  try {
-    mkdirSync(cache, { recursive: true })
-    const copy = join(cache, `opencode-project-${Date.now()}.db`)
-    copyFileSync(file, copy)
-
-    for (const suffix of ["-wal", "-shm"]) if (existsSync(file + suffix)) copyFileSync(file + suffix, copy + suffix)
-
-    return queryProjects(copy)
-  } catch {
-    return undefined
-  }
-}
-
 function readOpenCode(env: NodeJS.ProcessEnv, home: string, cache: string): SourceScan {
   const config = opencodeConfig(env, home)
-  const projects = sqliteProjects(opencodeData(env, home), cache)
+  const projects = sqliteProjects(env, home, cache)
 
   return {
     source: "opencode",
@@ -296,30 +341,125 @@ function countTranscripts(root: string, directory: string): number | undefined {
   return undefined
 }
 
-/** Antigravity lists its projects in ~/.gemini/projects.json; history folders carry the names. */
-function readAntigravity(env: NodeJS.ProcessEnv, home: string): SourceScan {
-  const root = env.GEMINI_HOME || join(home, ".gemini")
-  const file = join(root, "projects.json")
-  const data = record(readJson(file))
-  const projects = record(data?.projects)
-  const history = join(root, "history")
+type AntigravityProject = {
+  readonly directory: string
+  readonly name: string
+  readonly lastUsed?: number
+  readonly sessions?: number
+}
 
-  const found: ScannedProject[] = []
+const AntigravityRow = Schema.Struct({
+  workspace_uris: Schema.String,
+  last_modified_time: Schema.String,
+})
 
-  for (const [directory, value] of Object.entries(projects ?? {})) {
-    if (!directoryExists(directory)) continue
-    const name = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.String)(value)) || nameOf(directory)
-    const lastUsed = modified(join(history, name)) ?? modified(join(history, nameOf(directory)))
-
-    found.push({ source: "antigravity", directory, name, lastUsed })
+function workspaceUris(value: string): readonly string[] {
+  try {
+    return Option.getOrUndefined(Schema.decodeUnknownOption(Schema.Array(Schema.String))(JSON.parse(value))) ?? []
+  } catch {
+    return []
   }
+}
+
+function modifiedTime(value: string): number | undefined {
+  const time = Date.parse(value.replace(" ", "T").replace(/(\.\d{3})\d+/, "$1"))
+
+  return Number.isFinite(time) ? time : undefined
+}
+
+/** Antigravity records conversations, their workspaces and recency in conversation_summaries.db. */
+function antigravityDatabaseProjects(file: string): ReadonlyMap<string, AntigravityProject> | undefined {
+  let database: DatabaseSync | undefined
+
+  try {
+    database = new DatabaseSync(file, { readOnly: true })
+
+    const rows = Schema.decodeUnknownSync(Schema.Array(AntigravityRow))(
+      database
+        .prepare("select workspace_uris, last_modified_time from conversation_summaries limit ?")
+        .all(ANTIGRAVITY_LIMIT),
+    )
+
+    const found = new Map<string, AntigravityProject>()
+
+    for (const row of rows) {
+      const lastUsed = modifiedTime(row.last_modified_time)
+      const seen = new Set<string>()
+
+      for (const uri of workspaceUris(row.workspace_uris)) {
+        let directory: string
+
+        try {
+          const url = new URL(uri)
+
+          if (url.protocol !== "file:") continue
+          directory = fileURLToPath(url)
+        } catch {
+          continue
+        }
+
+        if (!directoryExists(directory)) continue
+        const key = projectKey(directory)
+
+        if (seen.has(key)) continue
+        seen.add(key)
+        const current = found.get(key) ?? { directory, name: nameOf(directory), sessions: 0 }
+
+        found.set(key, {
+          ...current,
+          sessions: (current.sessions ?? 0) + 1,
+          lastUsed: lastUsed && (!current.lastUsed || lastUsed > current.lastUsed) ? lastUsed : current.lastUsed,
+        })
+      }
+    }
+
+    return found
+  } catch {
+    return undefined
+  } finally {
+    database?.close()
+  }
+}
+
+function readAntigravity(env: NodeJS.ProcessEnv, home: string, cache: string): SourceScan {
+  const root = env.GEMINI_HOME || join(home, ".gemini")
+
+  const databases = [
+    join(root, "antigravity-cli", "conversation_summaries.db"),
+    join(root, "antigravity", "conversation_summaries.db"),
+  ].filter((file) => existsSync(file))
+
+  const found = new Map<string, AntigravityProject>()
+
+  for (const file of databases) {
+    const rows = queryWithCopy(file, cache, antigravityDatabaseProjects)
+
+    if (rows) for (const [key, project] of rows) found.set(key, project)
+  }
+
+  const projectsFile = join(root, "projects.json")
+  const fallback = record(record(readJson(projectsFile))?.projects)
+
+  if (found.size === 0 && fallback) {
+    for (const [directory, value] of Object.entries(fallback)) {
+      if (!directoryExists(directory)) continue
+      const name = Option.getOrUndefined(Schema.decodeUnknownOption(Schema.String)(value)) || nameOf(directory)
+      const lastUsed = modified(join(root, "history", name)) ?? modified(join(root, "history", nameOf(directory)))
+
+      found.set(projectKey(directory), { directory, name, lastUsed })
+    }
+  }
+
+  const detected = databases.length > 0 || existsSync(projectsFile)
 
   return {
     source: "antigravity",
     label: LABELS.antigravity,
-    detected: existsSync(file),
-    projects: found.sort(byRecent),
-    note: file ? undefined : "No Antigravity project list was found.",
+    detected,
+    projects: [...found.values()]
+      .map((project) => ({ source: "antigravity" as const, ...project }))
+      .sort(byRecent),
+    note: detected ? undefined : "No Antigravity project list was found.",
   }
 }
 
@@ -341,7 +481,7 @@ function uniqueAcross(sources: readonly SourceScan[]): SourceScan[] {
   return sources.map((source) => ({
     ...source,
     projects: source.projects.filter((project) => {
-      const key = resolve(project.directory)
+      const key = projectKey(project.directory)
 
       if (seen.has(key)) return false
       seen.add(key)
@@ -359,10 +499,14 @@ export function scanImports(options: { home: string; markovHome: string; env?: N
   const sources = uniqueAcross([
     readOpenCode(env, homeOf(env, options.home), cache),
     readClaude(env, homeOf(env, options.home)),
-    readAntigravity(env, homeOf(env, options.home)),
+    readAntigravity(env, homeOf(env, options.home), cache),
   ])
 
-  return { home: options.markovHome, sources }
+  return {
+    home: options.markovHome,
+    targetConfigExists: engineConfigTarget(options.markovHome) !== undefined,
+    sources,
+  }
 }
 
 function ledgerFile(home: string): string {
@@ -448,11 +592,11 @@ export function applyImport(
   }
 
   const allowed = new Map(
-    scan.sources.flatMap((source) => source.projects.map((project) => [resolve(project.directory), project])),
+    scan.sources.flatMap((source) => source.projects.map((project) => [projectKey(project.directory), project])),
   )
 
   for (const project of request.projects ?? []) {
-    const match = allowed.get(resolve(project.directory))
+    const match = allowed.get(projectKey(project.directory))
 
     if (match) imported.push({ source: match.source, directory: match.directory })
   }

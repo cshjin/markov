@@ -93,9 +93,19 @@ try {
   const data = await application.evaluate(({ app }) => ({
     userData: app.getPath("userData"),
     markov: process.env.MARKOV_HOME,
+    opencodeConfig: process.env.OPENCODE_CONFIG ?? null,
+    opencodeConfigDir: process.env.OPENCODE_CONFIG_DIR ?? null,
+    opencodeDb: process.env.OPENCODE_DB ?? null,
+    importDb: process.env.MARKOV_IMPORT_OPENCODE_DB ?? null,
+    opencodeProtocol: app.isDefaultProtocolClient("opencode"),
   }))
   assert.equal(data.markov, markovHome)
   assert.equal(data.userData, join(markovHome, "desktop"))
+  assert.equal(data.opencodeConfig, null)
+  assert.equal(data.opencodeConfigDir, null)
+  assert.equal(data.opencodeDb, null)
+  assert.notEqual(data.importDb, null)
+  assert.equal(data.opencodeProtocol, false)
   await expect
     .poll(() => existsSync(join(markovHome, "engine", "state", "opencode", "service.json")), { timeout: 30000 })
     .toBe(true)
@@ -111,13 +121,13 @@ try {
   await page.getByText("About", { exact: true }).last().click()
   await expect(page.locator(".settings-about-content")).toContainText("MarkovStudio")
   await expect(page.locator(".settings-about-content")).toContainText("Built on the OpenCode engine")
-  await expect(page.locator(".settings-about-content")).toContainText("~/.markov")
+  await expect(page.locator(".settings-about-content")).toContainText(markovHome)
   await page.screenshot({ path: join(output, "native-about.png") })
   await page.keyboard.press("Escape")
-  await page
-    .getByText("Back to app", { exact: true })
-    .click()
-    .catch(() => undefined)
+  const back = page.getByRole("button", { name: "Back to app", exact: true })
+
+  if (await back.isVisible().catch(() => false)) await back.click()
+  await page.getByRole("textbox").first().waitFor()
 
   stage = "private native session"
   const privateMarker = "private-desktop-" + randomBytes(16).toString("hex")
@@ -220,6 +230,8 @@ try {
         workspace_capture_surface: nativeScreen.surface,
         markovstudio_identity: true,
         markov_home: true,
+        engine_environment_isolated: true,
+        protocol_isolated: true,
         local_location: true,
         embedded_workspace: true,
         session_link: true,

@@ -1,6 +1,6 @@
 {
   "name": "@markovstudio/opencode",
-  "version": "0.2.0-alpha.4",
+  "version": "0.2.0-alpha.5",
   "private": true,
   "type": "module",
   "description": "MarkovStudio desktop plugin and downstream overlay for the OpenCode v2.2.5 engine",

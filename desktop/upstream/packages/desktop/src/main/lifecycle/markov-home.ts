@@ -32,6 +32,36 @@ export function resolveMarkovHome(input: { home: string; env?: NodeJS.ProcessEnv
   return override ? path.resolve(override) : path.join(input.home, ".markov")
 }
 
+const IMPORTED_OPENCODE = new Set(["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DB"])
+
+const DROPPED_SHELL = new Set(["MARKOV_HOME", "MARKOV_ENGINE_ROOT", "OPENCODE_TEST_HOME", "OPENCODE_DESKTOP_TEST_ROOT"])
+
+/**
+ * The login-shell probe must not re-inject paths that point MarkovStudio's engine at a real OpenCode
+ * installation, or move the already resolved home. Its OpenCode locations are kept for the explicit import.
+ */
+export function sanitizeShellEnvironment(input: { shellEnv: Record<string, string> | null; env?: NodeJS.ProcessEnv }) {
+  const env = input.env ?? process.env
+  const imported: Record<string, string> = {}
+  const adopt: Record<string, string> = {}
+
+  for (const [key, value] of Object.entries(env))
+    if (key.startsWith("MARKOV_IMPORT_") && value !== undefined) imported[key] = value
+
+  for (const [key, value] of Object.entries(input.shellEnv ?? {})) {
+    if (key.startsWith("MARKOV_IMPORT_") || DROPPED_SHELL.has(key)) continue
+
+    if (IMPORTED_OPENCODE.has(key)) {
+      imported[`MARKOV_IMPORT_${key}`] = value
+      continue
+    }
+
+    adopt[key] = value
+  }
+
+  return { adopt, imported, markovHome: env.MARKOV_HOME }
+}
+
 /** The application data directory the previous profile lived in, without asking Electron before it is ready. */
 export function appDataDirectory(input: { home?: string; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {}) {
   const env = input.env ?? process.env
@@ -39,6 +69,7 @@ export function appDataDirectory(input: { home?: string; env?: NodeJS.ProcessEnv
   const platform = input.platform ?? process.platform
 
   if (platform === "win32") return env.APPDATA?.trim() || path.join(home, "AppData", "Roaming")
+
   if (platform === "darwin") return path.join(home, "Library", "Application Support")
 
   return env.XDG_CONFIG_HOME?.trim() || path.join(home, ".config")
@@ -53,30 +84,6 @@ export function markovLayout(home: string): MarkovLayout {
     imports: path.join(home, "imports"),
     cache: path.join(home, "imports", "cache"),
   }
-}
-
-/**
- * The bundled OpenCode engine is an official binary, so it moves by its XDG roots. Only the engine
- * process receives these; commands run outside MarkovStudio keep the user's own directories.
- */
-export function engineEnvironment(layout: MarkovLayout) {
-  const root = layout.engine
-  const tmp = path.join(root, "tmp")
-
-  return {
-    XDG_DATA_HOME: path.join(root, "data"),
-    XDG_CONFIG_HOME: path.join(root, "config"),
-    XDG_STATE_HOME: path.join(root, "state"),
-    XDG_CACHE_HOME: path.join(root, "cache"),
-    TMPDIR: tmp,
-    TMP: tmp,
-    TEMP: tmp,
-  }
-}
-
-/** The engine's registration file, under the isolated state root. */
-export function engineServiceFile(layout: MarkovLayout): string {
-  return path.join(layout.engine, "state", "opencode", "service.json")
 }
 
 function copyFileIfMissing(source: string, target: string): boolean {
@@ -101,13 +108,18 @@ function copyTree(source: string, target: string): boolean {
   } catch {
     return false
   }
+
   if (stat.isSymbolicLink()) return false
+
   if (stat.isFile()) return copyFileIfMissing(source, target)
+
   if (!stat.isDirectory()) return false
 
   let copied = false
+
   try {
     fs.mkdirSync(target, { recursive: true })
+
     for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
       if (entry.isSymbolicLink()) continue
       copied = copyTree(path.join(source, entry.name), path.join(target, entry.name)) || copied
@@ -138,12 +150,14 @@ export function migrateProfile(input: {
   if (fs.existsSync(marker)) return undefined
 
   let profile = false
+
   for (const entry of PROFILE_ENTRIES) {
     const from = path.join(source, entry)
 
     if (!fs.existsSync(from)) continue
     profile = copyTree(from, path.join(input.layout.desktop, entry)) || profile
   }
+
   const personal = copyTree(path.join(source, "markovstudio", "personal"), input.layout.personal)
 
   if (!profile && !personal) return undefined

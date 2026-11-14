@@ -5,12 +5,12 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { test } from "node:test"
 import {
-  engineEnvironment,
-  engineServiceFile,
   markovLayout,
   prepareMarkovHome,
   resolveMarkovHome,
+  sanitizeShellEnvironment,
 } from "../upstream/packages/desktop/src/main/lifecycle/markov-home.ts"
+import { markovEngine } from "../upstream/packages/desktop/src/main/service/markov-engine.ts"
 
 const appId = "org.markovstudio.desktop"
 const temporary = existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir()
@@ -27,18 +27,51 @@ test("the Markov home is ~/.markov unless MARKOV_HOME overrides it", () => {
   )
 })
 
+test("the shell environment cannot re-inject OpenCode paths or move the resolved home", () => {
+  const result = sanitizeShellEnvironment({
+    shellEnv: {
+      PATH: "/usr/bin",
+      XDG_CONFIG_HOME: "/home/researcher/.config",
+      MARKOV_HOME: "/tmp/evil",
+      MARKOV_IMPORT_OPENCODE_DB: "/tmp/evil.db",
+      MARKOV_ENGINE_ROOT: "/tmp/engine",
+      OPENCODE_DB: "/home/researcher/real.db",
+      OPENCODE_CONFIG: "/home/researcher/config.json",
+      OPENCODE_CONFIG_DIR: "/home/researcher/config",
+      OPENCODE_CONFIG_CONTENT: "{}",
+      OPENCODE_TEST_HOME: "/tmp/home",
+    },
+    env: {
+      MARKOV_HOME: "/home/researcher/.markov",
+      MARKOV_IMPORT_OPENCODE_DB: "/home/researcher/old.db",
+      PATH: "/bin",
+    },
+  })
+
+  assert.deepEqual(result.adopt, { PATH: "/usr/bin", XDG_CONFIG_HOME: "/home/researcher/.config" })
+  assert.equal(result.markovHome, "/home/researcher/.markov")
+  assert.equal(result.imported.MARKOV_IMPORT_OPENCODE_DB, "/home/researcher/real.db")
+  assert.equal(result.imported.MARKOV_IMPORT_OPENCODE_CONFIG, "/home/researcher/config.json")
+  assert.equal(result.imported.MARKOV_IMPORT_OPENCODE_CONFIG_DIR, "/home/researcher/config")
+  assert.equal(result.imported.MARKOV_IMPORT_OPENCODE_CONFIG_CONTENT, "{}")
+  assert.equal(Object.hasOwn(result.adopt, "MARKOV_HOME"), false)
+  assert.equal(Object.hasOwn(result.adopt, "OPENCODE_DB"), false)
+})
+
 test("the layout keeps settings, engine data, personal research and imports apart", () => {
   const layout = markovLayout(join("/data", "markov"))
 
   assert.equal(layout.desktop, join("/data", "markov", "desktop"))
   assert.equal(layout.personal, join("/data", "markov", "personal"))
   assert.equal(layout.cache, join("/data", "markov", "imports", "cache"))
-  const env = engineEnvironment(layout)
-  assert.equal(env.XDG_DATA_HOME, join("/data", "markov", "engine", "data"))
-  assert.equal(env.XDG_CONFIG_HOME, join("/data", "markov", "engine", "config"))
-  assert.equal(env.XDG_STATE_HOME, join("/data", "markov", "engine", "state"))
-  assert.equal(env.TMPDIR, join("/data", "markov", "engine", "tmp"))
-  assert.equal(engineServiceFile(layout), join("/data", "markov", "engine", "state", "opencode", "service.json"))
+  const engine = markovEngine(join("/data", "markov"))
+  assert.ok(engine)
+  assert.equal(engine.file, join("/data", "markov", "engine", "state", "opencode", "service.json"))
+  assert.equal(engine.env.MARKOV_ENGINE_ROOT, join("/data", "markov", "engine"))
+  assert.equal(engine.env.OPENCODE_CONFIG_DIR, join("/data", "markov", "engine", "config", "opencode"))
+  assert.equal(engine.env.OPENCODE_DB, join("/data", "markov", "engine", "data", "opencode", "opencode.db"))
+  for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR", "TMP", "TEMP"])
+    assert.equal(Object.hasOwn(engine.env, key), false)
 })
 
 test("preparation copies the previous MarkovStudio profile once and leaves OpenCode alone", async () => {

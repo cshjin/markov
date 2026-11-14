@@ -80,20 +80,15 @@ export function markovEngine(home = process.env.MARKOV_HOME): MarkovEngine | und
   if (!home) return undefined
 
   const root = path.join(home, "engine")
-  const tmp = path.join(root, "tmp")
 
   return {
     home,
     root,
     file: path.join(root, "state", "opencode", "service.json"),
     env: {
-      XDG_DATA_HOME: path.join(root, "data"),
-      XDG_CONFIG_HOME: path.join(root, "config"),
-      XDG_STATE_HOME: path.join(root, "state"),
-      XDG_CACHE_HOME: path.join(root, "cache"),
-      TMPDIR: tmp,
-      TMP: tmp,
-      TEMP: tmp,
+      MARKOV_ENGINE_ROOT: root,
+      OPENCODE_CONFIG_DIR: path.join(root, "config", "opencode"),
+      OPENCODE_DB: path.join(root, "data", "opencode", "opencode.db"),
     },
   }
 }

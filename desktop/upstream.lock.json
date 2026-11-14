@@ -129,5 +129,6 @@
   "packages/ui/src/components/logo.tsx": "eaa160ae3d3e54f184694f361185c6b0f5a923a5b23bc5fbffd810cfef37838a",
   "packages/ui/src/components/markov-brand.tsx": null,
   "packages/ui/src/theme/themes/oc-2.json": "768835833d70aa4a047b5dcd492b0c16fbdebbc0e2e25fc9c66f70369b66a6e6",
-  "packages/ui/src/typography/wordmark/wordmark.tsx": "f4002b46b618176d0f3b754369919068725e150968c31339428f237491d75785"
+  "packages/ui/src/typography/wordmark/wordmark.tsx": "f4002b46b618176d0f3b754369919068725e150968c31339428f237491d75785",
+  "packages/util/src/global-roots.ts": "6cdc234ac155e308dadeb62682c687468ba656fd463482d00fce025c9dc819b6"
 }

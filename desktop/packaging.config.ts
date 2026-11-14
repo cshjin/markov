@@ -12,8 +12,8 @@ export default {
   artifactName: "MarkovStudio-${version}-${os}-${arch}.${ext}",
   copyright: "Copyright © 2026 Markov contributors. Includes OpenCode (MIT).",
   publish: null,
-  // The engine keeps its opencode:// scheme for compatibility; the registered name is MarkovStudio's.
-  protocols: { name: "MarkovStudio", schemes: ["opencode"] },
+  // MarkovStudio registers its own scheme; it never takes over an installed OpenCode's opencode:// handler.
+  protocols: { name: "MarkovStudio", schemes: ["markovstudio"] },
   extraMetadata: {
     ...upstream.extraMetadata,
     name: "markovstudio",

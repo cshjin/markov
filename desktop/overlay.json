@@ -155,7 +155,7 @@
       ["\"https://opencode.ai/desktop-feedback\"", "\"https://github.com/cshjin/markov/issues/new\""],
       [
         "  function choose(conn: ServerConnection.Any) {",
-        "  function importFrom(conn: ServerConnection.Any) {\n    void import(\"./import\").then(({ DialogImportProjects }) =>\n      dialog.show(() => (\n        <DialogImportProjects server={conn} add={(directories) => home.project.add(conn, directories)} />\n      )),\n    )\n  }\n\n  function choose(conn: ServerConnection.Any) {"
+        "  function importFrom(conn: ServerConnection.Any) {\n    void import(\"./import\").then(({ DialogImportProjects }) =>\n      dialog.show(() => (\n        <DialogImportProjects\n          server={conn}\n          add={(directories) => home.project.add(conn, directories)}\n          reload={() => home.server.context(conn).sdk.api.location.reload()}\n          existing={home.project.forServer(conn).map((project) => project.worktree)}\n        />\n      )),\n    )\n  }\n\n  function choose(conn: ServerConnection.Any) {"
       ],
       [
         "      choose: (conn: ServerConnection.Any) => {\n        if (authenticate(conn, (next) => choose(next))) return\n\n        if (home.server.health(conn)?.healthy === false) return\n        choose(conn)\n      },",
@@ -348,22 +348,37 @@
         "  onChooseProject: (server: ServerConnection.Any) => void\n  onImportProjects: (server: ServerConnection.Any) => void"
       ],
       [
-        "                aria-label={props.language.t(\"home.project.add\")}\n              />\n            </Tooltip>",
-        "                aria-label={props.language.t(\"home.project.add\")}\n              />\n            </Tooltip>\n            <Tooltip placement=\"bottom\" value=\"Import from another agent\">\n              <IconButton\n                data-action=\"home-import-projects\"\n                variant=\"ghost-muted\"\n                size=\"large\"\n                class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                icon={<Icon name=\"download\" />}\n                disabled={props.serverHealth(props.servers[0])?.healthy === false}\n                onClick={() => props.onImportProjects(props.servers[0])}\n                aria-label=\"Import from another agent\"\n              />\n            </Tooltip>"
+        "          <Show when={props.servers.length === 1}>\n            <Tooltip placement=\"bottom\" value={props.language.t(\"home.project.add\")}>\n              <IconButton\n                data-action=\"home-add-project\"\n                variant=\"ghost-muted\"\n                size=\"large\"\n                class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                icon={<Icon name=\"folder-add-left\" />}\n                disabled={props.serverHealth(props.servers[0])?.healthy === false}\n                onClick={() => props.onChooseProject(props.servers[0])}\n                aria-label={props.language.t(\"home.project.add\")}\n              />\n            </Tooltip>\n          </Show>",
+        "          <div class=\"flex items-center gap-0.5\">\n            <Show when={props.servers.length === 1}>\n              <Tooltip placement=\"bottom\" value={props.language.t(\"home.project.add\")}>\n                <IconButton\n                  data-action=\"home-add-project\"\n                  variant=\"ghost-muted\"\n                  size=\"large\"\n                  class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                  icon={<Icon name=\"folder-add-left\" />}\n                  disabled={props.serverHealth(props.servers[0])?.healthy === false}\n                  onClick={() => props.onChooseProject(props.servers[0])}\n                  aria-label={props.language.t(\"home.project.add\")}\n                />\n              </Tooltip>\n            </Show>\n            <Show when={localServer()}>\n              {(server) => (\n                <Tooltip placement=\"bottom\" value={importLabel()}>\n                  <IconButton\n                    data-action=\"home-import-projects\"\n                    variant=\"ghost-muted\"\n                    size=\"large\"\n                    class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                    icon={<Icon name=\"download\" />}\n                    disabled={props.serverHealth(server())?.healthy === false}\n                    onClick={() => props.onImportProjects(server())}\n                    aria-label={importLabel()}\n                  />\n                </Tooltip>\n              )}\n            </Show>\n          </div>"
       ],
       [
         "                          <Icon name=\"folder-add-left\" size=\"small\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n                        </HomeProjectNavButton>\n                      </Show>",
-        "                          <Icon name=\"folder-add-left\" size=\"small\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n                        </HomeProjectNavButton>\n                        <HomeProjectNavButton\n                          type=\"button\"\n                          data-action=\"home-import-projects-row\"\n                          class=\"mt-1 disabled:opacity-60\"\n                          disabled={props.serverHealth(server())?.healthy === false}\n                          onClick={() => props.onImportProjects(server())}\n                        >\n                          <Icon name=\"download\" size=\"small\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>Import from another agent…</span>\n                        </HomeProjectNavButton>\n                      </Show>"
+        "                          <Icon name=\"folder-add-left\" size=\"small\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n                        </HomeProjectNavButton>\n                        <HomeProjectNavButton\n                          type=\"button\"\n                          data-action=\"home-import-projects-row\"\n                          class=\"mt-1 disabled:opacity-60\"\n                          disabled={props.serverHealth(server())?.healthy === false}\n                          onClick={() => props.onImportProjects(server())}\n                        >\n                          <Icon name=\"download\" size=\"small\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{importLabel()}…</span>\n                        </HomeProjectNavButton>\n                      </Show>"
       ],
       [
         "    <HomeProjectNavButton\n      type=\"button\"\n      data-action=\"home-add-project-row\"\n      class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n      disabled={unreachable()}\n      onClick={() => props.onChooseProject(props.server)}\n    >\n      <Icon name=\"folder-add-left\" size=\"small\" />\n      <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n    </HomeProjectNavButton>\n  )",
-        "    <>\n      <HomeProjectNavButton\n        type=\"button\"\n        data-action=\"home-add-project-row\"\n        class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n        disabled={unreachable()}\n        onClick={() => props.onChooseProject(props.server)}\n      >\n        <Icon name=\"folder-add-left\" size=\"small\" />\n        <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n      </HomeProjectNavButton>\n      <HomeProjectNavButton\n        type=\"button\"\n        data-action=\"home-import-projects-empty\"\n        class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n        disabled={unreachable()}\n        onClick={() => props.onImportProjects(props.server)}\n      >\n        <Icon name=\"download\" size=\"small\" />\n        <span class={HOME_PROJECT_NAV_LABEL}>Import from another agent…</span>\n      </HomeProjectNavButton>\n    </>\n  )"
+        "    <>\n      <HomeProjectNavButton\n        type=\"button\"\n        data-action=\"home-add-project-row\"\n        class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n        disabled={unreachable()}\n        onClick={() => props.onChooseProject(props.server)}\n      >\n        <Icon name=\"folder-add-left\" size=\"small\" />\n        <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n      </HomeProjectNavButton>\n      <HomeProjectNavButton\n        type=\"button\"\n        data-action=\"home-import-projects-empty\"\n        class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n        disabled={unreachable()}\n        onClick={() => props.onImportProjects(props.server)}\n      >\n        <Icon name=\"download\" size=\"small\" />\n        <span class={HOME_PROJECT_NAV_LABEL}>\n          {props.language.locale().startsWith(\"zh\") ? \"从其他 agent 导入…\" : \"Import from another agent…\"}\n        </span>\n      </HomeProjectNavButton>\n    </>\n  )"
       ],
       [
         "  const [contextMenu, setContextMenu] = createStore<{ open: string | undefined }>({ open: undefined })\n  const updateFades = (element: HTMLDivElement) => {",
         "  const [contextMenu, setContextMenu] = createStore<{ open: string | undefined }>({ open: undefined })\n\n  const updateFades = (element: HTMLDivElement) => {"
       ],
-      ["  }\n  onCleanup(() => {\n    observer?.disconnect()", "  }\n\n  onCleanup(() => {\n    observer?.disconnect()"]
+      [
+        "  }\n  onCleanup(() => {\n    observer?.disconnect()",
+        "  }\n\n  onCleanup(() => {\n    observer?.disconnect()"
+      ],
+      [
+        "  const [contextMenu, setContextMenu] = createStore<{ open: string | undefined }>({ open: undefined })",
+        "  const [contextMenu, setContextMenu] = createStore<{ open: string | undefined }>({ open: undefined })\n  const localServer = () => props.servers.find((server) => server.type === \"sidecar\")\n  const importLabel = () => (props.language.locale().startsWith(\"zh\") ? \"从其他 agent 导入\" : \"Import from another agent\")"
+      ],
+      [
+        "              onChooseProject={(server) => {\n                setState(\"open\", false)\n                props.onChooseProject(server)\n              }}",
+        "              onChooseProject={(server) => {\n                setState(\"open\", false)\n                props.onChooseProject(server)\n              }}\n              onImportProjects={(server) => {\n                setState(\"open\", false)\n                props.onImportProjects(server)\n              }}"
+      ],
+      [
+        "                      <Show when={healthy() && !authentication() && !connecting() && hasProjects() && !collapsed()}>\n                        <div class=\"mx-3 h-px bg-v2-border-border-base\" />\n                        <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />\n                      </Show>",
+        "                      <Show when={healthy() && !authentication() && !connecting() && hasProjects() && !collapsed()}>\n                        <div class=\"mx-3 h-px bg-v2-border-border-base\" />\n                        <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />\n                        <Show when={item.type === \"sidecar\"}>\n                          <HomeProjectNavButton\n                            type=\"button\"\n                            data-action=\"home-import-projects-row\"\n                            class=\"mt-1 disabled:opacity-60\"\n                            onClick={() => props.onImportProjects(item)}\n                          >\n                            <Icon name=\"download\" size=\"small\" />\n                            <span class={HOME_PROJECT_NAV_LABEL}>{importLabel()}…</span>\n                          </HomeProjectNavButton>\n                        </Show>\n                      </Show>"
+      ]
     ]
   },
   {
@@ -380,7 +395,30 @@
     "replacements": [
       [
         "  getPathForFile: (file: File) => webUtils.getPathForFile(file),\n})",
-        "  getPathForFile: (file: File) => webUtils.getPathForFile(file),\n})\n\ntype ImportRequest = {\n  readonly config?: boolean\n  readonly projects?: readonly { readonly source: string; readonly directory: string }[]\n}\n\n// The Home project list talks to the MarkovStudio plugin in the main process; only these two requests.\ncontextBridge.exposeInMainWorld(\"markovImport\", {\n  scan: () => ipcRenderer.invoke(\"markovstudio:import\", { action: \"scan\" }),\n  apply: (request: ImportRequest) =>\n    ipcRenderer.invoke(\"markovstudio:import\", { action: \"apply\", input: request }),\n})"
+        "  getPathForFile: (file: File) => webUtils.getPathForFile(file),\n})\n\ntype ImportRequest = {\n  readonly config?: boolean\n  readonly projects?: readonly { readonly source: string; readonly directory: string }[]\n}\n\n// The Home project list talks to the MarkovStudio plugin in the main process; only these requests.\ncontextBridge.exposeInMainWorld(\"markovImport\", {\n  scan: () => ipcRenderer.invoke(\"markovstudio:import\", { action: \"scan\" }),\n  apply: (request: ImportRequest) =>\n    ipcRenderer.invoke(\"markovstudio:import\", { action: \"apply\", input: request }),\n  home: () => ipcRenderer.invoke(\"markovstudio:import\", { action: \"home\" }),\n})"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/src/main/lifecycle/environment.ts",
+    "replacements": [
+      [
+        "import { applySpellcheck, spellcheckMenuItems } from \"../native/spellcheck\"",
+        "import { applySpellcheck, spellcheckMenuItems } from \"../native/spellcheck\"\nimport { sanitizeShellEnvironment } from \"./markov-home\""
+      ],
+      [
+        "  yield* Effect.sync(() => {\n    if (!shellEnv?.XDG_STATE_HOME) delete process.env.XDG_STATE_HOME\n    Object.assign(process.env, {\n      ...shellEnv,\n      OPENCODE_EXPERIMENTAL_ICON_DISCOVERY: \"true\",\n      OPENCODE_EXPERIMENTAL_FILEWATCHER: \"true\",\n      OPENCODE_CLIENT: \"desktop\",\n    })\n  })",
+        "  yield* Effect.sync(() => {\n    const { adopt, imported, markovHome } = sanitizeShellEnvironment({ shellEnv })\n\n    if (!shellEnv?.XDG_STATE_HOME && !process.env.OPENCODE_DESKTOP_TEST_ROOT) delete process.env.XDG_STATE_HOME\n    Object.assign(process.env, adopt, imported, {\n      OPENCODE_EXPERIMENTAL_ICON_DISCOVERY: \"true\",\n      OPENCODE_EXPERIMENTAL_FILEWATCHER: \"true\",\n      OPENCODE_CLIENT: \"desktop\",\n    })\n\n    for (const key of [\n      \"OPENCODE_CONFIG\",\n      \"OPENCODE_CONFIG_DIR\",\n      \"OPENCODE_CONFIG_CONTENT\",\n      \"OPENCODE_DB\",\n      \"OPENCODE_TEST_HOME\",\n    ])\n      delete process.env[key]\n\n    if (markovHome === undefined) delete process.env.MARKOV_HOME\n    else process.env.MARKOV_HOME = markovHome\n  })"
+      ],
+      ["app.setAsDefaultProtocolClient(\"opencode\")", "app.setAsDefaultProtocolClient(\"markovstudio\")"]
+    ]
+  },
+  {
+    "path": "packages/desktop/src/main/lifecycle/index.ts",
+    "replacements": [
+      [
+        "const urls = argv.filter((arg) => arg.startsWith(\"opencode://\"))",
+        "const urls = argv.filter((arg) => arg.startsWith(\"markovstudio://\"))"
       ]
     ]
   }

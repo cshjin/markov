@@ -1,4 +1,4 @@
-import { createEffect, onCleanup } from "solid-js"
+import { createEffect, createResource, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Tooltip } from "@opencode/ui/tooltip"
@@ -19,7 +19,7 @@ const COPY = {
   en: {
     description: "MarkovStudio is a local-first workbench where people and their agents share versioned research.",
     local: "Local keeps your personal research and private sessions on this computer. A server adds a team.",
-    data: "Settings, history and engine data stay in MarkovStudio's own home (~/.markov).",
+    data: (home: string) => `Settings, history and engine data stay in ${home}.`,
     docs: "Documentation",
     source: "Source and issues",
     engine: "Built on the OpenCode engine",
@@ -30,7 +30,7 @@ const COPY = {
   zh: {
     description: "MarkovStudio 是本地优先的研究工作台，人与各自的 Agent 在这里共享有版本的研究成果。",
     local: "Local 把个人研究和私有会话保存在这台电脑上；连接服务器即可与团队协作。",
-    data: "设置、历史和引擎数据保存在 MarkovStudio 自己的目录（~/.markov）中。",
+    data: (home: string) => `设置、历史和引擎数据保存在 ${home}。`,
     docs: "使用文档",
     source: "源代码与问题反馈",
     engine: "基于 OpenCode 引擎",
@@ -46,6 +46,7 @@ export function SettingsAbout(props: { active: boolean }) {
   const dialog = useDialog()
   const [copy, setCopy] = createStore({ pending: false, copied: false, forceCopied: false })
   const text = () => (language.locale().startsWith("zh") ? COPY.zh : COPY.en)
+  const [home] = createResource<string | null>(() => window.markovImport?.home() ?? Promise.resolve(null))
   // Both are build-time constants of the desktop renderer; the web build has neither.
   const version = () => import.meta.env.MARKOV_STUDIO_VERSION ?? language.t("settings.about.devVersion")
   const versionLabel = () => `MarkovStudio ${version()}`
@@ -120,7 +121,7 @@ export function SettingsAbout(props: { active: boolean }) {
         </div>
         <p>{text().description}</p>
         <p>{text().local}</p>
-        <p>{text().data}</p>
+        <p>{text().data(home() ?? "~/.markov")}</p>
       </div>
 
       <div class="settings-about-details">

@@ -45,16 +45,22 @@ export is part of this source tree.
 
 MarkovStudio keeps its own data under `~/.markov` (Windows: `%USERPROFILE%\.markov`;
 `MARKOV_HOME` overrides it): `desktop/` for the app profile, `engine/` for the bundled
-engine's XDG roots, `personal/` for the personal research service and `imports/` for the
-import record. The engine also selects a free service port in its isolated configuration,
-so it can run beside a normal OpenCode service. The first launch copies the previous
-`org.markovstudio.desktop` profile once and leaves the old directory; OpenCode's own engine
-data is not read.
+engine, `personal/` for the personal research service and `imports/` for the import
+record. The engine is built from the pinned source with `MARKOV_ENGINE_ROOT`; only its
+process uses that root, while terminals, git, MCP servers and other commands keep the host
+XDG and temporary directories. The engine also selects a free service port in its isolated
+configuration, so it can run beside a normal OpenCode service, and MarkovStudio registers
+its own `markovstudio://` scheme instead of `opencode://`. The first launch copies the
+previous `org.markovstudio.desktop` profile once and leaves the old directory; OpenCode's
+own engine data is not read.
 
 The Home project list imports projects from OpenCode, Claude Code and Antigravity on
 request (`src/native/importing.ts`), and can copy an OpenCode `opencode.json(c)` into the
-engine configuration. Only project names, folders and the configuration are read; the
-ledger records each import. The renderer side lives in
+engine configuration. Only project names, folders and the configuration are read;
+conversations are never imported. The dialog marks directories already in the project
+list, clears the configuration option when one already exists (with an explicit replace
+warning), and reloads the local engine after a configuration import. The ledger records
+each import. The renderer side lives in
 `upstream/packages/app/src/home/projects/import.tsx` and the main window's preload bridge
 in `overlay.json`.
 
@@ -70,8 +76,9 @@ uv run --all-extras --group desktop-build python scripts/build_desktop.py \
   --source .markov/opencode-source
 ```
 
-The Linux x64 archive/AppImage and Windows x64 portable ZIP include the standalone
-personal service, migrations and research web assets. Windows builds run on Windows;
+The build compiles the pinned engine from source (the `cli_build` SHA-256 is recorded in
+`build.json`) and includes the standalone personal service, migrations and research web
+assets in the Linux x64 archive/AppImage and Windows x64 portable ZIP. Windows builds run on Windows;
 use `--target zip`. Outputs and source/lockfile fingerprints are written to
 `.markov/releases/native/`.
 
@@ -82,10 +89,13 @@ MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:n
 MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:desktop
 ```
 
-The Node contracts exercise decoded native IPC with real HTTP services, and cover the
-Markov home/migration and the import scanner/writer. The native transport scenario uses an
-isolated real OpenCode server and localhost model fixture; the Electron smoke runs with a
-fresh production `MARKOV_HOME`, asserts the profile and engine data are under it, and drives
-the embedded Local workspace through the main-process bridge. Set `MARKOV_DESKTOP_EXECUTABLE` to an
+The Node contracts exercise decoded native IPC with real HTTP services (14 tests), and
+cover the Markov home/migration, the host shell environment sanitizer and the import
+scanner/writer (a custom `OPENCODE_DB`, Antigravity's real summaries, temporary-copy
+cleanup and Windows path identity). The native transport scenario uses an isolated real
+OpenCode server and localhost model fixture; the Electron smoke runs with a fresh production
+`MARKOV_HOME`, asserts the profile and engine data are under it, the protocol and engine
+environment are isolated, and drives the embedded Local workspace through the
+main-process bridge. Set `MARKOV_DESKTOP_EXECUTABLE` to an
 unpacked `markovstudio` or `MarkovStudio.exe` executable to run that smoke against the
 packaged sidecar instead of the development Python command.

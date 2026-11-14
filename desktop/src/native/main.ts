@@ -14,7 +14,7 @@ const DESKTOP = "markovstudio:desktop"
 const IMPORT = "markovstudio:import"
 
 const ImportCall = Schema.Struct({
-  action: Schema.Literals(["scan", "apply"]),
+  action: Schema.Literals(["scan", "apply", "home"]),
   input: Schema.optional(Schema.Json),
 })
 
@@ -245,6 +245,8 @@ const setup: Plugin.MainSetup = (ctx) => {
     if (!home) throw new HubError("MARKOV_HOME_UNAVAILABLE")
 
     const scan = () => scanImports({ home: app.getPath("home"), markovHome: home })
+
+    if (call.action === "home") return home
 
     if (call.action === "scan") return scan()
 
