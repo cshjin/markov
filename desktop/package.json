@@ -1,9 +1,9 @@
 {
   "name": "@markovstudio/opencode",
-  "version": "0.2.0-alpha.2",
+  "version": "0.2.0-alpha.3",
   "private": true,
   "type": "module",
-  "description": "Native multi-person, multi-agent research capabilities for OpenCode v2.2.5",
+  "description": "MarkovStudio desktop plugin and downstream overlay for the OpenCode v2.2.5 engine",
   "exports": {
     ".": "./dist/server.mjs",
     "./gui-experimental": "./dist/gui-experimental.cjs"
