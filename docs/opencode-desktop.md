@@ -189,9 +189,13 @@ migrated once. The upstream automatic updater is disabled for this downstream
 distribution. Install subsequent MarkovStudio builds explicitly.
 
 For an incremental source build, prepare with
-`uv run python scripts/prepare_opencode.py --source SOURCE --download-cli`,
-run `bun install --frozen-lockfile` in that source, and run
-`OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.2.5 bun run build` in `packages/desktop`.
+`uv run python scripts/prepare_opencode.py --source SOURCE`, run
+`bun install --frozen-lockfile` in that source, and build the pinned engine from source:
+`cd packages/cli && OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.2.5
+OPENCODE_TARGET=linux-x64-baseline bun run script/build.ts --skip-web-ui` (use
+`windows-x64-baseline` on Windows). Then run
+`OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.2.5 bun run build` in `packages/desktop`; it
+copies the built engine and its version.
 Point `MARKOV_DESKTOP_BACKEND_COMMAND` at a JSON argv array such as
 `["/absolute/path/to/markov/.venv/bin/python", "-m", "markov.cli"]` when launching
 the development Electron app. This process-level setting is never accepted from a
