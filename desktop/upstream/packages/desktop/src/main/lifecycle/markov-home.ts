@@ -1,4 +1,5 @@
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 
 /** MarkovStudio's own data root: settings, history, engine data and imports live here. */
@@ -29,6 +30,18 @@ export function resolveMarkovHome(input: { home: string; env?: NodeJS.ProcessEnv
   const override = (input.env ?? process.env)[MARKOV_HOME_ENV]?.trim()
 
   return override ? path.resolve(override) : path.join(input.home, ".markov")
+}
+
+/** The application data directory the previous profile lived in, without asking Electron before it is ready. */
+export function appDataDirectory(input: { home?: string; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {}) {
+  const env = input.env ?? process.env
+  const home = input.home ?? env.HOME ?? os.homedir()
+  const platform = input.platform ?? process.platform
+
+  if (platform === "win32") return env.APPDATA?.trim() || path.join(home, "AppData", "Roaming")
+  if (platform === "darwin") return path.join(home, "Library", "Application Support")
+
+  return env.XDG_CONFIG_HOME?.trim() || path.join(home, ".config")
 }
 
 export function markovLayout(home: string): MarkovLayout {
