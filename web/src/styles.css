@@ -5338,9 +5338,10 @@ input[type='checkbox'] {
   }
   .topbar-new {
     font-size: 0;
-    width: 31px;
-    min-width: 31px;
-    padding: 8px;
+    width: 34px;
+    min-width: 34px;
+    padding: 0;
+    gap: 0;
   }
   .topbar-new svg {
     width: 15px;
@@ -5871,7 +5872,6 @@ input[type='checkbox'] {
     padding-bottom: 10px;
   }
 }
-/* The guide card repeats the Quick guide action; it gives way before the account menu does. */
 
 @media (max-height: 690px) and (min-width: 901px) {
   .auth-story-content {
@@ -7349,8 +7349,13 @@ body {
   font-size: 12px;
   color: var(--amber);
 }
+/* An empty live region stays in the accessibility tree but takes no space. */
 .research-live:empty {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
 }
 .research-live::before {
   content: '';
@@ -7479,5 +7484,105 @@ body {
   }
   .app-footer {
     padding: 14px 18px;
+  }
+}
+
+/* Meaningful states keep their signal colour after the neutral palette. */
+.green-node,
+.runner-dot.online,
+.findings-panel li > span {
+  background: var(--ok);
+}
+.avatar-sage {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+#root
+  .app-layout
+  :is(.agent-connection.online, .accepted-checkpoint, .validation-note, .validation-note strong) {
+  color: var(--ok);
+}
+#root .app-layout .findings-panel :is(h3, h3 svg) {
+  color: var(--ok);
+}
+#root .app-layout .findings-panel li p {
+  color: var(--ink-2);
+}
+.success-callout {
+  color: var(--ok);
+  border-color: #cfe6d7;
+  background: var(--ok-soft);
+}
+#root .success-callout :is(b, p) {
+  color: var(--ok);
+}
+#root .app-layout :is(.filter-tabs > button.active, .inbox-filters > button.active) {
+  background: var(--marker);
+  color: var(--ink);
+  font-weight: 620;
+}
+#root
+  :is(
+    .composer-modes button.active,
+    .segmented > button.active,
+    .audience-options > button.selected
+  ) {
+  color: var(--ink);
+  font-weight: 620;
+}
+.audience-options > button.selected {
+  border-color: var(--forest);
+}
+.checkpoint-versions > button.active .version-node {
+  border-color: var(--forest);
+  color: var(--forest);
+}
+.source-chips > button:disabled {
+  opacity: 0.5;
+}
+
+/* Results inside the run table */
+.run-results {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.run-table th[scope='row'] .research-actions {
+  margin-top: 8px;
+}
+.run-table th[scope='row'] > .run-actions {
+  display: flex;
+  margin-top: 6px;
+}
+
+/* Personal figure filters fold away until needed */
+.research-personal-view > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ink-2);
+}
+.research-personal-view[open] > summary {
+  margin-bottom: 12px;
+}
+
+@media (max-width: 680px) {
+  /* Long tab rows scroll; the fade shows there is more. */
+  .workspace-tabs {
+    mask-image: linear-gradient(to right, #000 85%, transparent);
+  }
+  /* Keep plot labels legible on phones: the plot scrolls instead of shrinking. */
+  .research-studio .research-plot {
+    overflow-x: auto;
+  }
+  .research-studio .research-plot svg {
+    min-width: 560px;
+  }
+  .research-studio .research-plot text {
+    font-size: 15px;
   }
 }

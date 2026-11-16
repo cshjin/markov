@@ -44,6 +44,7 @@ import {
   Status,
   TextLink,
 } from '../components'
+import { onTabKey } from '../tabs'
 import { useAction, useToast } from '../hooks'
 import { useApp } from '../context'
 import { DecisionModal, NewCheckpointModal, NewRequestModal } from '../forms'
@@ -287,13 +288,29 @@ export function WorkspacePage() {
           </button>
         </div>
       )}
-      <div className="workspace-tabs" role="tablist" aria-label="Exploration views">
+      <div
+        className="workspace-tabs"
+        role="tablist"
+        aria-label="Exploration views"
+        onKeyDown={(event) =>
+          onTabKey(
+            event,
+            tabs.map((item) => item.id),
+            tab,
+            (id) => selectParam('tab', id),
+            'exploration-tab',
+          )
+        }
+      >
         {tabs.map((item) => (
           <Fragment key={item.id}>
             {item.records && <span className="tab-divider" aria-hidden="true" />}
             <button
+              id={`exploration-tab-${item.id}`}
               role="tab"
               aria-selected={tab === item.id}
+              aria-controls="exploration-panel"
+              tabIndex={tab === item.id ? 0 : -1}
               className={tab === item.id ? 'active' : ''}
               onClick={() => selectParam('tab', item.id)}
             >
@@ -309,7 +326,12 @@ export function WorkspacePage() {
           The latest update could not be loaded. Showing the last successfully fetched state.
         </div>
       )}
-      <div className="workspace-tab-content" role="tabpanel">
+      <div
+        className="workspace-tab-content"
+        role="tabpanel"
+        id="exploration-panel"
+        aria-labelledby={`exploration-tab-${tab}`}
+      >
         {tab === 'research' && (
           <Suspense fallback={<Loading />}>
             <ResearchStudio state={state} onTask={openTask} />

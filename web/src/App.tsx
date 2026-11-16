@@ -164,7 +164,7 @@ function AuthScreen() {
           <p>
             {mode === 'login'
               ? 'Use your team account, or look around the demo first.'
-              : 'You get a personal workspace. Invite your team when you are ready.'}
+              : 'This creates your account and your own team. Invite colleagues when you are ready.'}
           </p>
           <div className="segmented auth-tabs">
             <button className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>

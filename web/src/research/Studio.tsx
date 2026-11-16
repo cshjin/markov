@@ -24,6 +24,7 @@ import {
   Loading,
   SectionHeading,
 } from '../components'
+import { onTabKey } from '../tabs'
 import { useAction } from '../hooks'
 import { useApp } from '../context'
 import type { WorkspaceState } from '../types'
@@ -39,6 +40,7 @@ import {
 } from './Forms'
 import { FigureViewer } from './Figure'
 import { useResearchEvents } from './useResearchEvents'
+import type { LiveState } from './useResearchEvents'
 import { isFigure } from './types'
 import type { Campaign, FacilityJob, Pairing, Publication, ResearchRun } from './types'
 
@@ -65,12 +67,7 @@ export function ResearchStudio({
   state: WorkspaceState
   onTask: (id: string) => void
 }) {
-  const { me } = useApp()
-  const eventConnected = useResearchEvents(state.workspace.id)
-  const [params, setParams] = useSearchParams()
-  const requested = params.get('studio')
-  const [modal, setModal] = useState('')
-  const [revision, setRevision] = useState<Publication>()
+  const live = useResearchEvents(state.workspace.id)
   const base = `/workspaces/${state.workspace.id}/research`
   const publications = useQuery({
     queryKey: ['research-publications', state.workspace.id],
@@ -98,17 +95,6 @@ export function ResearchStudio({
     refetchInterval: 10000,
   })
   const error = publications.error || runs.error || campaigns.error || pairings.error || jobs.error
-  const updateParams = (key: string, value?: string) =>
-    setParams(
-      (current) => {
-        const next = new URLSearchParams(current)
-        if (value) next.set(key, value)
-        else next.delete(key)
-        return next
-      },
-      { replace: true },
-    )
-  const inspect = (id?: string) => updateParams('research', id)
   if (error)
     return (
       <ErrorState
@@ -124,7 +110,59 @@ export function ResearchStudio({
     )
   if (!publications.data || !runs.data || !campaigns.data || !pairings.data || !jobs.data)
     return <Loading text="Opening the research state…" />
-  const records = publications.data
+  return (
+    <ResearchViews
+      state={state}
+      onTask={onTask}
+      live={live}
+      records={publications.data}
+      runs={runs.data}
+      campaigns={campaigns.data}
+      pairings={pairings.data}
+      jobs={jobs.data}
+    />
+  )
+}
+
+function ResearchViews({
+  state,
+  onTask,
+  live,
+  records,
+  runs,
+  campaigns,
+  pairings,
+  jobs,
+}: {
+  state: WorkspaceState
+  onTask: (id: string) => void
+  live: LiveState
+  records: Publication[]
+  runs: ResearchRun[]
+  campaigns: Campaign[]
+  pairings: Pairing[]
+  jobs: FacilityJob[]
+}) {
+  const { me } = useApp()
+  const [params, setParams] = useSearchParams()
+  const [modal, setModal] = useState('')
+  const [revision, setRevision] = useState<Publication>()
+  // Without an explicit choice, open on the evidence; a new space starts at its inputs.
+  // The default is fixed when the view opens, so a first published figure does not move it.
+  const [fallback] = useState<View>(() => (records.some(isFigure) ? 'figures' : 'definitions'))
+  const requested = params.get('studio')
+  const tab: View = isView(requested) ? requested : fallback
+  const updateParams = (key: string, value?: string) =>
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current)
+        if (value) next.set(key, value)
+        else next.delete(key)
+        return next
+      },
+      { replace: true },
+    )
+  const inspect = (id?: string) => updateParams('research', id)
   const figures = records.filter(isFigure)
   const inputs = records.filter((p) => !['figure', 'result'].includes(p.kind))
   const groups = [
@@ -135,9 +173,13 @@ export function ResearchStudio({
   ]
     .map(([kind, label]) => ({ kind, label, items: inputs.filter((p) => p.kind === kind) }))
     .filter((group) => group.items.length)
-  const activePairings = pairings.data.filter((p) => p.status === 'active' && !p.expired)
-  // Without an explicit choice, open the evidence first; a new space starts at its inputs.
-  const tab: View = isView(requested) ? requested : figures.length ? 'figures' : 'definitions'
+  const activePairings = pairings.filter((p) => p.status === 'active' && !p.expired)
+  const tabs = [
+    { id: 'figures', label: 'Figures & discussion', count: figures.length },
+    { id: 'runs', label: 'Runs & budgets', count: runs.length },
+    { id: 'definitions', label: 'Inputs & decisions', count: inputs.length },
+    { id: 'connections', label: 'Compute & facilities', count: activePairings.length },
+  ]
   const close = () => {
     setModal('')
     setRevision(undefined)
@@ -145,17 +187,28 @@ export function ResearchStudio({
   return (
     <div className="research-studio">
       <div className="research-toolbar">
-        <div className="segmented research-tabs" role="tablist" aria-label="Research views">
-          {[
-            { id: 'figures', label: 'Figures & discussion', count: figures.length },
-            { id: 'runs', label: 'Runs & budgets', count: runs.data.length },
-            { id: 'definitions', label: 'Inputs & decisions', count: inputs.length },
-            { id: 'connections', label: 'Compute & facilities', count: activePairings.length },
-          ].map((t) => (
+        <div
+          className="segmented research-tabs"
+          role="tablist"
+          aria-label="Research views"
+          onKeyDown={(event) =>
+            onTabKey(
+              event,
+              tabs.map((t) => t.id),
+              tab,
+              (id) => updateParams('studio', id),
+              'research-view',
+            )
+          }
+        >
+          {tabs.map((t) => (
             <button
               key={t.id}
+              id={`research-view-${t.id}`}
               role="tab"
               aria-selected={tab === t.id}
+              aria-controls="research-view-panel"
+              tabIndex={tab === t.id ? 0 : -1}
               className={tab === t.id ? 'active' : ''}
               onClick={() => updateParams('studio', t.id)}
             >
@@ -165,9 +218,9 @@ export function ResearchStudio({
           ))}
         </div>
         <div className="research-actions">
-          {/* Live updates are the normal state; only their absence needs attention. */}
+          {/* Live updates are the normal state; only their loss needs attention. */}
           <span className="research-live" role="status">
-            {eventConnected ? '' : 'Reconnecting live updates · refreshing every 5 s'}
+            {live === 'offline' ? 'Live updates unavailable · refreshing every 5 s' : ''}
           </span>
           <Button
             variant="secondary"
@@ -178,6 +231,7 @@ export function ResearchStudio({
             Research decision
           </Button>
           <Button
+            variant="secondary"
             icon={GitCommitHorizontal}
             onClick={() => setModal('checkpoint')}
             disabled={!records.length}
@@ -186,160 +240,163 @@ export function ResearchStudio({
           </Button>
         </div>
       </div>
-      {tab === 'definitions' && (
-        <section>
-          <SectionHeading
-            title="Inputs & decisions"
-            action={
-              <Button icon={Plus} variant="secondary" onClick={() => setModal('definition')}>
-                Publish definition
-              </Button>
-            }
-          />
-          {!inputs.length ? (
-            <Empty icon={Beaker} title="Start from a computational question.">
-              Publish the problem, the experiment contract, candidate methods and metrics, then
-              freeze an experiment specification. <code>markov studio example</code> creates a
-              complete, inspectable example.
-            </Empty>
-          ) : (
-            groups.map((group) => (
-              <div className="research-group" key={group.kind}>
-                <h3>
-                  {group.label}
-                  <span className="heading-count">{group.items.length}</span>
-                </h3>
-                <div className="research-publication-grid">
-                  {group.items.map((p) => (
-                    <button
-                      className="panel research-publication-card"
-                      key={p.id}
-                      onClick={() => inspect(p.id)}
-                    >
-                      <h4>{p.title}</h4>
-                      <div className="research-card-heading">
-                        <small>
-                          v{p.version} · {timeAgo(p.created_at)}
-                        </small>
-                        {p.possibly_stale ? (
-                          <Badge tone="amber">Inputs superseded</Badge>
-                        ) : p.confirmation ? (
-                          <Badge tone="sage">Confirmed</Badge>
-                        ) : (
-                          <Badge>Published</Badge>
-                        )}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))
-          )}
-        </section>
-      )}
-      {tab === 'runs' && (
-        <section>
-          <SectionHeading
-            title="Runs & budgets"
-            action={
-              <div className="research-actions">
-                <Button variant="secondary" onClick={() => setModal('import')}>
-                  Import result
+      <div role="tabpanel" id="research-view-panel" aria-labelledby={`research-view-${tab}`}>
+        {tab === 'definitions' && (
+          <section>
+            <SectionHeading
+              title="Inputs & decisions"
+              action={
+                <Button icon={Plus} variant="secondary" onClick={() => setModal('definition')}>
+                  Publish definition
                 </Button>
-                <Button icon={Plus} onClick={() => setModal('campaign')}>
-                  Plan campaign
-                </Button>
-              </div>
-            }
-          />
-          {campaigns.data.map((c) => (
-            <CampaignCard key={c.id} campaign={c} userId={me.user.id} />
-          ))}
-          {runs.data.length ? (
-            <RunTable
-              runs={runs.data}
-              onInspect={inspect}
-              owner={me.user.id === state.workspace.owner_id}
-              canControl={(run) =>
-                !jobs.data!.some((job) => job.run_id === run.id) &&
-                (me.user.id === run.requester_id ||
-                  campaigns.data!.some(
-                    (c) => c.owner_id === me.user.id && c.runs.some((r) => r.id === run.id),
-                  ))
               }
             />
-          ) : (
-            <Empty icon={Activity} title="No scientific runs yet.">
-              Plan bounded work or import existing output. A completed process, parsed metrics,
-              scientific validity and human acceptance are recorded separately.
-            </Empty>
-          )}
-        </section>
-      )}
-      {tab === 'figures' && (
-        <section>
-          <SectionHeading
-            title="Figures & discussion"
-            action={
-              <Button icon={ChartScatter} onClick={() => setModal('figure')}>
-                Create comparison
-              </Button>
-            }
-          />
-          {figures.length ? (
-            figures.map((f) => (
-              <FigureViewer
-                key={f.id}
-                figure={f}
-                state={state}
-                onInspect={inspect}
-                onTask={onTask}
-              />
-            ))
-          ) : (
-            <Empty icon={ChartScatter} title="Turn results into a shared comparison.">
-              Publish a scatter or line figure with fixed metric versions, units and an explicit
-              exclusion summary. Colleagues and agents can then discuss individual points.
-            </Empty>
-          )}
-        </section>
-      )}
-      {tab === 'connections' && (
-        <section>
-          <SectionHeading
-            title="Working copies & pairings"
-            action={
-              <Button icon={Link2} onClick={() => setModal('pairing')}>
-                Pair working copy
-              </Button>
-            }
-          />
-          <div className="research-publication-grid">
-            {pairings.data.map((p) => (
-              <PairingCard key={p.id} pairing={p} userId={me.user.id} />
+            {!inputs.length ? (
+              <Empty icon={Beaker} title="Start from a computational question.">
+                Publish the problem, the experiment contract, candidate methods and metrics, then
+                freeze an experiment specification. <code>markov studio example</code> creates a
+                complete, inspectable example.
+              </Empty>
+            ) : (
+              groups.map((group) => (
+                <div className="research-group" key={group.kind}>
+                  <h3>
+                    {group.label}
+                    <span className="heading-count">{group.items.length}</span>
+                  </h3>
+                  <div className="research-publication-grid">
+                    {group.items.map((p) => (
+                      <button
+                        className="panel research-publication-card"
+                        key={p.id}
+                        onClick={() => inspect(p.id)}
+                      >
+                        <h4>{p.title}</h4>
+                        <div className="research-card-heading">
+                          <small>
+                            v{p.version} · {timeAgo(p.created_at)}
+                          </small>
+                          {p.possibly_stale ? (
+                            <Badge tone="amber">Inputs superseded</Badge>
+                          ) : p.confirmation ? (
+                            <Badge tone="sage">Confirmed</Badge>
+                          ) : (
+                            <Badge>Published</Badge>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))
+            )}
+          </section>
+        )}
+        {tab === 'runs' && (
+          <section>
+            <SectionHeading
+              title="Runs & budgets"
+              action={
+                <div className="research-actions">
+                  <Button variant="secondary" onClick={() => setModal('import')}>
+                    Import result
+                  </Button>
+                  <Button icon={Plus} onClick={() => setModal('campaign')}>
+                    Plan campaign
+                  </Button>
+                </div>
+              }
+            />
+            {campaigns.map((c) => (
+              <CampaignCard key={c.id} campaign={c} userId={me.user.id} />
             ))}
-          </div>
-          {!pairings.data.length && (
-            <Empty icon={Link2} title="Connect your local or remote research copy.">
-              Enroll a science or Slurm runner with the CLI, register an opaque working-copy
-              reference, then preview and authorize its scope here.
-            </Empty>
-          )}
-          <SectionHeading
-            title="Facility jobs"
-            eyebrow="OWNER-MANAGED · LIVE FACILITY VERIFICATION PENDING"
-          />
-          {jobs.data.map((job) => (
-            <FacilityCard key={job.id} job={job} userId={me.user.id} />
-          ))}
-          {!jobs.data.length && (
-            <p className="muted">
-              No facility submissions. Use a reviewed facility profile and an approved campaign to
-              enter the job lifecycle.
-            </p>
-          )}
-        </section>
-      )}
+            {runs.length ? (
+              <RunTable
+                runs={runs}
+                records={records}
+                onInspect={inspect}
+                owner={me.user.id === state.workspace.owner_id}
+                canControl={(run) =>
+                  !jobs.some((job) => job.run_id === run.id) &&
+                  (me.user.id === run.requester_id ||
+                    campaigns.some(
+                      (c) => c.owner_id === me.user.id && c.runs.some((r) => r.id === run.id),
+                    ))
+                }
+              />
+            ) : (
+              <Empty icon={Activity} title="No scientific runs yet.">
+                Plan bounded work or import existing output. A completed process, parsed metrics,
+                scientific validity and human acceptance are recorded separately.
+              </Empty>
+            )}
+          </section>
+        )}
+        {tab === 'figures' && (
+          <section>
+            <SectionHeading
+              title="Figures & discussion"
+              action={
+                <Button icon={ChartScatter} variant="secondary" onClick={() => setModal('figure')}>
+                  Create comparison
+                </Button>
+              }
+            />
+            {figures.length ? (
+              figures.map((f) => (
+                <FigureViewer
+                  key={f.id}
+                  figure={f}
+                  state={state}
+                  onInspect={inspect}
+                  onTask={onTask}
+                />
+              ))
+            ) : (
+              <Empty icon={ChartScatter} title="Turn results into a shared comparison.">
+                Publish a scatter or line figure with fixed metric versions, units and an explicit
+                exclusion summary. Colleagues and agents can then discuss individual points.
+              </Empty>
+            )}
+          </section>
+        )}
+        {tab === 'connections' && (
+          <section>
+            <SectionHeading
+              title="Working copies & pairings"
+              action={
+                <Button icon={Link2} onClick={() => setModal('pairing')}>
+                  Pair working copy
+                </Button>
+              }
+            />
+            <div className="research-publication-grid">
+              {pairings.map((p) => (
+                <PairingCard key={p.id} pairing={p} userId={me.user.id} />
+              ))}
+            </div>
+            {!pairings.length && (
+              <Empty icon={Link2} title="Connect your local or remote research copy.">
+                Enroll a science or Slurm runner with the CLI, register an opaque working-copy
+                reference, then preview and authorize its scope here.
+              </Empty>
+            )}
+            <SectionHeading
+              title="Facility jobs"
+              eyebrow="OWNER-MANAGED · LIVE FACILITY VERIFICATION PENDING"
+            />
+            {jobs.map((job) => (
+              <FacilityCard key={job.id} job={job} userId={me.user.id} />
+            ))}
+            {!jobs.length && (
+              <p className="muted">
+                No facility submissions. Use a reviewed facility profile and an approved campaign to
+                enter the job lifecycle.
+              </p>
+            )}
+          </section>
+        )}
+      </div>
       <p className="research-limits">
         This view shows up to 500 publications, 200 runs and 100 campaigns or jobs. The exploration
         export contains the complete authorized state.
@@ -349,12 +406,7 @@ export function ResearchStudio({
       )}
       {modal === 'import' && <ImportForm state={state} publications={records} onClose={close} />}
       {modal === 'campaign' && (
-        <CampaignForm
-          state={state}
-          publications={records}
-          pairings={pairings.data}
-          onClose={close}
-        />
+        <CampaignForm state={state} publications={records} pairings={pairings} onClose={close} />
       )}
       {modal === 'figure' && <FigureForm state={state} publications={records} onClose={close} />}
       {modal === 'decision' && (
@@ -364,7 +416,7 @@ export function ResearchStudio({
         <CheckpointForm
           state={state}
           publications={records}
-          campaigns={campaigns.data}
+          campaigns={campaigns}
           onClose={close}
         />
       )}
@@ -387,8 +439,12 @@ export function ResearchStudio({
   )
 }
 
+// A plan past its expiry starts no new runs, so pausing or stopping it changes nothing.
+const isOpen = (campaign: Campaign) => campaign.expires_at * 1000 > Date.now()
+
 function CampaignCard({ campaign: c, userId }: { campaign: Campaign; userId: string }) {
   const [approve, setApprove] = useState(false)
+  const open = isOpen(c)
   const submit = useAction(
     () => post(`/research/campaigns/${c.id}/approve`, { manifest_sha256: c.manifest_sha256 }),
     () => setApprove(false),
@@ -444,7 +500,7 @@ function CampaignCard({ campaign: c, userId }: { campaign: Campaign; userId: str
           {c.status === 'proposed' && (
             <Button onClick={() => setApprove(true)}>Review & approve plan</Button>
           )}
-          {['active', 'paused'].includes(c.status) && (
+          {open && ['active', 'paused'].includes(c.status) && (
             <Button
               variant="secondary"
               loading={control.isPending}
@@ -453,7 +509,7 @@ function CampaignCard({ campaign: c, userId }: { campaign: Campaign; userId: str
               {c.status === 'active' ? 'Pause new runs' : 'Resume plan'}
             </Button>
           )}
-          {c.status !== 'stopped' && (
+          {open && c.status !== 'stopped' && (
             <Button
               variant="secondary"
               loading={control.isPending}
@@ -506,17 +562,29 @@ const stateTones: Record<string, string> = {
   rejected: 'red',
 }
 
+const formatValue = (value: unknown) =>
+  typeof value === 'number'
+    ? Number.isInteger(value)
+      ? value.toLocaleString()
+      : value.toPrecision(3)
+    : value === null || value === undefined
+      ? 'not reported'
+      : String(value)
+
 function RunTable({
   runs,
+  records,
   onInspect,
   owner,
   canControl,
 }: {
   runs: ResearchRun[]
+  records: Publication[]
   onInspect: (id: string) => void
   owner: boolean
   canControl: (run: ResearchRun) => boolean
 }) {
+  const byId = new Map(records.map((p) => [p.id, p]))
   return (
     <div className="research-table-wrap run-table-wrap">
       <table className="research-table run-table">
@@ -526,24 +594,37 @@ function RunTable({
         <thead>
           <tr>
             <th scope="col">Run</th>
+            <th scope="col">Method</th>
+            <th scope="col">Results</th>
             <th scope="col">Execution</th>
             <th scope="col">Collection</th>
             <th scope="col">Parsing</th>
             <th scope="col">Validity</th>
             <th scope="col">Human review</th>
-            <th scope="col">Inspect &amp; review</th>
           </tr>
         </thead>
         <tbody>
-          {runs.map((run) => (
-            <RunRow
-              key={run.id}
-              run={run}
-              onInspect={onInspect}
-              owner={owner}
-              canControl={canControl(run)}
-            />
-          ))}
+          {runs.map((run) => {
+            const spec = byId.get(run.spec_id)
+            const candidate = byId.get(String(spec?.content.candidate_id ?? ''))
+            const result = run.result_id ? byId.get(run.result_id) : undefined
+            const metrics = (result?.content.metrics ?? {}) as Record<string, unknown>
+            return (
+              <RunRow
+                key={run.id}
+                run={run}
+                method={candidate?.title ?? spec?.title ?? 'Specification not shown'}
+                results={Object.entries(metrics).map(([id, value]) => {
+                  const metric = byId.get(id)
+                  const unit = String(metric?.content.unit ?? '')
+                  return `${metric?.title ?? 'Metric'}: ${formatValue(value)}${unit && unit !== '1' ? ` ${unit}` : ''}`
+                })}
+                onInspect={onInspect}
+                owner={owner}
+                canControl={canControl(run)}
+              />
+            )
+          })}
         </tbody>
       </table>
     </div>
@@ -552,11 +633,15 @@ function RunTable({
 
 function RunRow({
   run,
+  method,
+  results,
   onInspect,
   owner,
   canControl,
 }: {
   run: ResearchRun
+  method: string
+  results: string[]
   onInspect: (id: string) => void
   owner: boolean
   canControl: boolean
@@ -572,26 +657,7 @@ function RunRow({
             {run.status.replaceAll('_', ' ')} · {run.attempts.length}{' '}
             {run.attempts.length === 1 ? 'attempt' : 'attempts'}
           </small>
-        </th>
-        {attempt ? (
-          [
-            attempt.execution_status,
-            attempt.collection_status,
-            attempt.parse_status,
-            attempt.validity_status,
-            attempt.review_status,
-          ].map((value, i) => (
-            <td key={i}>
-              <Badge tone={stateTones[value] ?? 'neutral'}>{value.replaceAll('_', ' ')}</Badge>
-            </td>
-          ))
-        ) : (
-          <td colSpan={5} className="muted">
-            No execution attempt has started.
-          </td>
-        )}
-        <td>
-          <div className="run-actions">
+          <span className="run-actions">
             <button
               className="text-link"
               aria-label={`Inspect the frozen spec of ${run.title}`}
@@ -616,13 +682,42 @@ function RunRow({
             >
               History
             </button>
-          </div>
+          </span>
           <RunControls run={run} owner={owner} canControl={canControl} />
+        </th>
+        <td>{method}</td>
+        <td>
+          {results.length ? (
+            <ul className="run-results">
+              {results.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          ) : (
+            <span className="muted">No parsed metrics</span>
+          )}
         </td>
+        {attempt ? (
+          [
+            attempt.execution_status,
+            attempt.collection_status,
+            attempt.parse_status,
+            attempt.validity_status,
+            attempt.review_status,
+          ].map((value, i) => (
+            <td key={i}>
+              <Badge tone={stateTones[value] ?? 'neutral'}>{value.replaceAll('_', ' ')}</Badge>
+            </td>
+          ))
+        ) : (
+          <td colSpan={5} className="muted">
+            No execution attempt has started.
+          </td>
+        )}
       </tr>
       {open && (
         <tr className="run-detail-row">
-          <td colSpan={7}>
+          <td colSpan={8}>
             {attempt && (
               <p className="muted text-small">
                 Latest attempt: {attempt.origin.replaceAll('_', ' ')} · {attempt.reason}

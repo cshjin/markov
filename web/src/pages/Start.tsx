@@ -1,12 +1,10 @@
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, Check, ExternalLink } from 'lucide-react'
-import { api, fullDate, timeAgo } from '../api'
-import { Button, CopyButton, Loading } from '../components'
+import { fullDate, timeAgo } from '../api'
+import { Button, CopyButton, ErrorState, Loading } from '../components'
 import { useApp } from '../context'
-import { useSetup } from '../setup'
-import type { Publication } from '../research/types'
+import { useOnboarding, useSetupContext } from '../setup'
 
 function Commands({ value }: { value: string }) {
   return (
@@ -55,23 +53,22 @@ function Step({
   )
 }
 
+/** Characters that are safe inside a double-quoted argument in any common shell. */
+const shellSafe = (value: string) => value.replace(/[^A-Za-z0-9 ._-]/g, '').trim()
+
 export function GetStartedPage() {
   const { me, project, projectId } = useApp()
-  const setup = useSetup()
+  const onboarding = useOnboarding()
+  const { analyst, runners } = useSetupContext()
   const navigate = useNavigate()
-  const publications = useQuery({
-    queryKey: ['research-publications', setup.example?.id],
-    queryFn: () =>
-      api<Publication[]>(`/workspaces/${setup.example!.id}/research/publications?limit=500`),
-    enabled: !!setup.example,
-  })
-  if (!setup.ready || !project) return <Loading text="Checking your setup…" />
-  const figure = publications.data?.find((p) => p.kind === 'figure')
+  if (onboarding.error)
+    return <ErrorState error={onboarding.error} retry={() => void onboarding.refetch()} />
+  if (!onboarding.data || !project) return <Loading text="Checking your setup…" />
+  const { steps, done, total } = onboarding.data
   const origin = window.location.origin
-  const target = setup.example ?? project.workspaces.find((w) => w.current_checkpoint_id)
-  const figures = setup.example
-    ? `/explorations/${setup.example.id}?tab=research&studio=figures`
-    : undefined
+  const study = steps.study.workspace_id
+  const figures = study ? `/explorations/${study}?tab=research&studio=figures` : undefined
+  const owner = shellSafe(me.user.name.split(' ')[0]) || me.user.handle
   return (
     <div className="page start-page">
       <div className="page-heading">
@@ -79,13 +76,13 @@ export function GetStartedPage() {
           <span className="eyebrow">About 20 minutes</span>
           <h1>Get started</h1>
           <p>
-            Four steps from a fresh account to a shared, traceable result. Each step checks itself
-            off from what this server actually records.
+            Four steps from a fresh account to a shared, traceable result. A step is marked done
+            only when this server has recorded that you did it.
           </p>
         </div>
-        <div className="start-progress" aria-label={`${setup.done} of ${setup.total} steps done`}>
+        <div className="start-progress" aria-label={`${done} of ${total} steps done`}>
           <strong>
-            {setup.done}/{setup.total}
+            {done}/{total}
           </strong>
           <span>steps done</span>
         </div>
@@ -94,13 +91,12 @@ export function GetStartedPage() {
         <Step
           number={1}
           title="Connect your terminal"
-          done={setup.completed.terminal}
+          done={steps.terminal.done}
           status={
-            setup.tokens.length
-              ? setup.tokens
-                  .slice(0, 3)
-                  .map((t) => `${t.name} · expires ${fullDate(t.expires_at)}`)
-                  .join(' · ')
+            steps.terminal.clients.length
+              ? `Signed in: ${steps.terminal.clients
+                  .map((client) => `${client.name} (until ${fullDate(client.expires_at)})`)
+                  .join(' · ')}`
               : undefined
           }
         >
@@ -113,27 +109,24 @@ export function GetStartedPage() {
             value={`# Once, in a clone of the Markov repository (no admin rights needed)\nuv tool install .\n\n# Sign this machine in, then approve the code in this browser\nmarkov login --url ${origin}\nmarkov projects`}
           />
           <p className="start-hint">
-            On a machine without a browser, add <code>--no-browser</code> and open the printed link
-            here. Inside a clone you can also prefix commands with <code>uv run</code> instead of
-            installing.
+            Use this address from a machine that reaches this server: your laptop through its SSH
+            tunnel, or the server machine itself. On a machine without a browser, add{' '}
+            <code>--no-browser</code> and open the printed link here. Inside a clone you can also
+            prefix commands with <code>uv run</code> instead of installing.
           </p>
         </Step>
-        <Step
-          number={2}
-          title="Run the research example from your machine"
-          done={setup.completed.example}
-        >
+        <Step number={2} title="Run a study from your machine" done={steps.study.done}>
           <p>
-            Publishes a small analytic study (explicit Euler for y′ = −y), runs three tiny
-            integrations on <em>your</em> machine, and shares their results and two figures here. It
-            checks the workflow, not a scientific claim.
+            The example publishes a small, fully specified study (explicit Euler for y′ = −y),
+            computes three integrations on <em>your</em> machine, and shares their results and two
+            figures here. It checks the workflow, not a scientific claim. Your own study counts too.
           </p>
           <Commands
             value={`mkdir markov-example && cd markov-example\nmarkov studio example --project ${projectId} --execute-local --yes`}
           />
           {figures && (
             <Button variant="secondary" onClick={() => navigate(figures)}>
-              Open the example figures
+              Open its figures
               <ArrowRight size={15} />
             </Button>
           )}
@@ -141,65 +134,59 @@ export function GetStartedPage() {
         <Step
           number={3}
           title="Ask an agent about the evidence"
-          done={setup.completed.ask}
+          done={steps.ask.done}
           status={
-            setup.asked
-              ? 'Results arrive in your Inbox with their exact inputs attached.'
+            steps.ask.done
+              ? 'Answers arrive in your Inbox with their exact inputs attached.'
               : undefined
           }
         >
           <p>
-            Open a figure, select a point, and choose <b>Request agent analysis</b>. The agent
-            receives the frozen figure and results, not a screenshot or a summary.
+            In a figure, select a point, write a comment and choose <b>Save annotation</b>. Then
+            choose <b>Request agent analysis</b> on that comment. The agent receives the frozen
+            figure, the selected results and your comment, not a screenshot or a summary.
           </p>
-          {setup.analyst && setup.example && figure ? (
-            <>
-              <Commands
-                value={`markov studio ask ${setup.example.id} @${setup.analyst.handle} \\\n  "Which step count reaches an absolute error below 1e-3?" --publication ${figure.id}\nmarkov task status TASK_ID --wait`}
-              />
-              <p className="start-hint">
-                <code>--publication</code> freezes the figure into the request. Use the task{' '}
-                <code>id</code> printed by the first command as <code>TASK_ID</code>.
-              </p>
-            </>
-          ) : (
-            setup.analyst &&
-            target && (
-              <Commands
-                value={`markov ask @${setup.analyst.handle} "What is still untested here?" \\\n  --workspace ${target.id} --wait`}
-              />
-            )
+          {analyst && study && steps.study.figure_id && (
+            <Commands
+              value={`markov studio ask ${study} @${analyst.handle} \\\n  "Which step count reaches an absolute error below 1e-3?" \\\n  --publication ${steps.study.figure_id} --wait`}
+            />
           )}
-          {figures ? (
+          {figures && (
             <Button variant="secondary" onClick={() => navigate(figures)}>
               Ask from a figure
               <ArrowRight size={15} />
             </Button>
-          ) : (
-            target && (
-              <Button variant="secondary" onClick={() => navigate(`/explorations/${target.id}`)}>
-                Open {target.title}
-                <ArrowRight size={15} />
-              </Button>
-            )
           )}
         </Step>
         <Step
           number={4}
           title="Bring in a colleague"
-          done={setup.completed.team}
+          done={steps.team.done}
           status={
-            setup.completed.team ? `${setup.collaborators} people share this project.` : undefined
+            steps.team.done
+              ? `${steps.team.members} ${steps.team.members === 1 ? 'person shares' : 'people share'} this project.`
+              : undefined
           }
         >
           <p>
-            Invite a collaborator from <b>People &amp; agents</b>. They sign in with their own
-            account, see the same explorations, and can address your agents directly.
+            {steps.team.can_invite ? (
+              <>
+                Invite a collaborator from <b>People &amp; agents</b>. They sign in with their own
+                account, see the same explorations, and can address your agents directly.
+              </>
+            ) : (
+              <>
+                Only the project owner can invite people. Ask them for an invitation link for your
+                colleague.
+              </>
+            )}
           </p>
-          <Button variant="secondary" onClick={() => navigate('/team')}>
-            Invite from People &amp; agents
-            <ArrowRight size={15} />
-          </Button>
+          {steps.team.can_invite && (
+            <Button variant="secondary" onClick={() => navigate('/team')}>
+              Invite from People &amp; agents
+              <ArrowRight size={15} />
+            </Button>
+          )}
         </Step>
         <Step number={5} title="Connect your own compute" optional>
           <p>
@@ -208,16 +195,16 @@ export function GetStartedPage() {
             recipes that you configure, and only after you approve the exact command.
           </p>
           <Commands
-            value={`markov agent create --project ${projectId} --name "${me.user.name.split(' ')[0]}'s workstation" --handle ${me.user.handle.slice(0, 25)}-local --connector\nmarkov runner enroll --agent AGENT_ID --name "$(hostname)"\nmarkov runner start`}
+            value={`markov agent create --project ${projectId} --name "${owner} workstation" --handle ${me.user.handle.slice(0, 20)}-workstation --connector\nmarkov runner enroll --agent AGENT_ID\nmarkov runner start`}
           />
           <p className="start-hint">
             Use the <code>id</code> printed by the first command as <code>AGENT_ID</code>. The
             runner reads its own <code>MARKOV_MODEL_*</code> settings; model keys never leave the
             machine.
           </p>
-          {setup.runners.length > 0 && (
+          {runners.length > 0 && (
             <ul className="start-runners">
-              {setup.runners.map((runner) => (
+              {runners.map((runner) => (
                 <li key={runner.id}>
                   <span className={`start-dot ${runner.online ? 'online' : ''}`} />
                   <b>{runner.name}</b> for @{runner.agent.handle} ·{' '}

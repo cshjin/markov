@@ -253,25 +253,29 @@ export function FigureViewer({
           Upstream inputs have newer versions. This published figure retains its original data.
         </p>
       )}
-      <div className="research-form-grid research-personal-view">
-        <Field label="Personal method filter">
-          <select value={series} onChange={(e) => setSeries(e.target.value)}>
-            <option value="">All methods</option>
-            {[...new Set(content.rows.map((r) => r.series))].map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
-        </Field>
-        <Field label={`Personal maximum ${content.x_axis.title}`}>
-          <input
-            type="number"
-            step="any"
-            value={maximum}
-            onChange={(e) => setMaximum(e.target.value)}
-            placeholder="All values"
-          />
-        </Field>
-      </div>
+      {/* Filters change only this person's view; they stay folded until needed. */}
+      <details className="research-personal-view">
+        <summary>Filter my view</summary>
+        <div className="research-form-grid">
+          <Field label="Personal method filter">
+            <select value={series} onChange={(e) => setSeries(e.target.value)}>
+              <option value="">All methods</option>
+              {[...new Set(content.rows.map((r) => r.series))].map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label={`Personal maximum ${content.x_axis.title}`}>
+            <input
+              type="number"
+              step="any"
+              value={maximum}
+              onChange={(e) => setMaximum(e.target.value)}
+              placeholder="All values"
+            />
+          </Field>
+        </div>
+      </details>
       <p className="muted text-small">
         Personal view · {rows.length} of {content.rows.length} published points ·{' '}
         {content.excluded.length} excluded at publication. Filtering reads existing results.

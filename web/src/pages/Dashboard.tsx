@@ -32,16 +32,16 @@ import {
 } from '../components'
 import { useAction } from '../hooks'
 import { useApp } from '../context'
-import { useSetup } from '../setup'
+import { nextStep, useOnboarding } from '../setup'
 import type { Event, InboxItem, Workspace } from '../types'
 
 export function Dashboard() {
   const { me, project, projectId, inbox, openNewExploration, openNewProject } = useApp()
   const navigate = useNavigate()
-  const setup = useSetup()
   const [setupHidden, setSetupHidden] = useState(
     () => localStorage.getItem(`markov.setup.hidden.${me.user.id}`) === '1',
   )
+  const setup = useOnboarding(!setupHidden).data
   const events = useQuery({
     queryKey: ['activity', projectId],
     queryFn: () => api<Event[]>(`/activity?project_id=${projectId}&limit=6`),
@@ -73,13 +73,6 @@ export function Dashboard() {
     `${working.length} agent ${working.length === 1 ? 'task' : 'tasks'} in progress`,
     `${activeWorkspaces.length} active ${activeWorkspaces.length === 1 ? 'exploration' : 'explorations'}`,
   ].join(' · ')
-  const next = !setup.completed.terminal
-    ? 'Connect your terminal'
-    : !setup.completed.example
-      ? 'Run the research example from your machine'
-      : !setup.completed.ask
-        ? 'Ask an agent about the evidence'
-        : 'Bring in a colleague'
   return (
     <div className="page home-page">
       <div className="page-heading">
@@ -91,7 +84,7 @@ export function Dashboard() {
           <p>{summary}</p>
         </div>
       </div>
-      {setup.ready && setup.done < setup.total && !setupHidden && (
+      {setup && setup.done < setup.total && !setupHidden && (
         <section className="setup-card" aria-label="Setup progress">
           <div className="setup-meter" aria-hidden="true">
             {Array.from({ length: setup.total }, (_, i) => (
@@ -102,7 +95,7 @@ export function Dashboard() {
             <strong>
               Setup · {setup.done} of {setup.total} done
             </strong>
-            <span>Next: {next}</span>
+            <span>Next: {nextStep(setup)}</span>
           </div>
           <Button variant="secondary" onClick={() => navigate('/start')}>
             Continue setup

@@ -1,67 +1,52 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from './api'
 import { useApp } from './context'
-import type { Agent, Runner, Workspace } from './types'
+import type { Agent, Runner } from './types'
 
-export interface ApiToken {
-  id: string
-  name: string
-  expires_at: number
-  created_at: number
-}
-
-// The exploration created by `markov studio example` (src/markov/research_example.py).
-const EXAMPLE_TITLE = 'Numerical convergence'
-
-export interface SetupState {
-  ready: boolean
-  /** Active CLI/MCP credentials of the signed-in person. */
-  tokens: ApiToken[]
-  example?: Workspace
-  /** A hosted analysis identity that can answer questions about shared evidence. */
-  analyst?: Agent
-  asked: boolean
-  collaborators: number
-  runners: (Runner & { agent: Agent })[]
-  completed: { terminal: boolean; example: boolean; ask: boolean; team: boolean }
+/** Setup progress computed by the server from recorded state (GET /projects/{id}/onboarding). */
+export interface Onboarding {
+  steps: {
+    terminal: { done: boolean; clients: { name: string; expires_at: number }[] }
+    study: { done: boolean; workspace_id: string | null; figure_id: string | null }
+    ask: { done: boolean }
+    team: { done: boolean; members: number; can_invite: boolean }
+  }
   done: number
   total: number
 }
 
-/** Setup progress derived only from state the server reports; nothing is assumed. */
-export function useSetup(): SetupState {
-  const { me, project } = useApp()
-  const tokens = useQuery({
-    queryKey: ['tokens'],
-    queryFn: () => api<ApiToken[]>('/auth/tokens'),
-    refetchInterval: 10000,
+export const nextStep = (progress: Onboarding) =>
+  !progress.steps.terminal.done
+    ? 'Connect your terminal'
+    : !progress.steps.study.done
+      ? 'Run a study from your machine'
+      : !progress.steps.ask.done
+        ? 'Ask an agent about the evidence'
+        : 'Bring in a colleague'
+
+export function useOnboarding(enabled = true) {
+  const { projectId } = useApp()
+  return useQuery({
+    queryKey: ['onboarding', projectId],
+    queryFn: () => api<Onboarding>(`/projects/${projectId}/onboarding`),
+    enabled: enabled && !!projectId,
+    // Poll only while something is left to do.
+    refetchInterval: (query) =>
+      query.state.data && query.state.data.done === query.state.data.total ? false : 5000,
   })
-  const now = Date.now() / 1000
-  const active = (tokens.data ?? []).filter((token) => token.expires_at > now)
-  const example = project?.workspaces.find((w) => w.title.startsWith(EXAMPLE_TITLE))
+}
+
+/** Context for the commands on Get started; it never marks a step done. */
+export function useSetupContext() {
+  const { me, project } = useApp()
   const mine = project?.agents.filter((agent) => agent.owner_id === me.user.id) ?? []
-  const analyst =
+  const analyst: Agent | undefined =
     mine.find((agent) => agent.execution_mode === 'hosted' && !agent.paused) ??
     project?.agents.find((agent) => agent.execution_mode === 'hosted' && !agent.paused)
-  const completed = {
-    terminal: active.length > 0,
-    example: !!example,
-    ask: project?.tasks.some((task) => task.requester_id === me.user.id) ?? false,
-    team: (project?.members.length ?? 0) > 1,
-  }
-  const done = Object.values(completed).filter(Boolean).length
-  return {
-    ready: !!project && !tokens.isPending,
-    tokens: active,
-    example,
-    analyst,
-    asked: completed.ask,
-    collaborators: project?.members.length ?? 0,
-    runners: mine
-      .filter((agent) => agent.execution_mode === 'connector')
-      .flatMap((agent) => agent.runners.map((runner) => ({ ...runner, agent }))),
-    completed,
-    done,
-    total: Object.keys(completed).length,
-  }
+  // The research example's one-shot runner is not "your own compute".
+  const runners: (Runner & { agent: Agent })[] = mine
+    .filter((agent) => agent.execution_mode === 'connector')
+    .flatMap((agent) => agent.runners.map((runner) => ({ ...runner, agent })))
+    .filter((runner) => runner.adapter !== 'science')
+  return { analyst, runners }
 }

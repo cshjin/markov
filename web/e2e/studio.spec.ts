@@ -138,6 +138,7 @@ test('two users discuss a traceable figure and hand a direct question to an agen
   page.on('request', (request) => {
     if (request.method() === 'POST') writes.push(request.url())
   })
+  await page.getByText('Filter my view', { exact: true }).click()
   await page.getByLabel('Personal maximum Step-count').fill('15')
   await expect(
     page.getByText('Personal view · 1 of 2 published points', { exact: false }),

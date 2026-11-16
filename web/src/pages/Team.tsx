@@ -515,8 +515,9 @@ function ConnectRunnerModal({ agent, onClose }: { agent: Agent; onClose: () => v
         {!enroll.data ? (
           <>
             <p className="muted">
-              Install the CLI from this repository with <code>uv sync</code>. Then create a one-use
-              authorization and enroll from the machine that will run your agent.
+              Install the CLI from a clone of this repository with <code>uv tool install .</code>.
+              Then create a one-use authorization and enroll from the machine that will run your
+              agent.
             </p>
             <Button icon={KeyRound} loading={enroll.isPending} onClick={() => enroll.mutate()}>
               Create one-use authorization
