@@ -21,9 +21,17 @@ from dotenv import set_key
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.table import Table
+from rich.text import Text
 from sqlalchemy.engine import make_url
 
 from markov import __version__
+from markov.access import (
+    browser_url,
+    free_port_near,
+    local_profile_overrides,
+    port_in_use,
+    tunnel_command,
+)
 from markov.capture import CaptureError, capture_snapshot
 from markov.client import (
     ClientError,
@@ -32,7 +40,7 @@ from markov.client import (
     read_private_json,
     write_private_json,
 )
-from markov.config import get_settings
+from markov.config import Settings, get_settings
 from markov.db import Database
 from markov.errors import Problem
 from markov.migration import upgrade_database
@@ -93,6 +101,11 @@ def init(
     ] = False,
 ) -> None:
     """Create local configuration, apply migrations, and optionally seed a demo."""
+    initialize(demo)
+    console.print("[green]Markov is initialized.[/green] Start with: uv run markov serve")
+
+
+def initialize(demo: bool) -> None:
     env = Path(".env")
     if not env.exists():
         example = Path(".env.example")
@@ -125,29 +138,110 @@ def init(
             )
     finally:
         database.close()
-    console.print("[green]Markov is initialized.[/green] Start with: uv run markov serve")
+
+
+HostOption = Annotated[
+    str | None, typer.Option(help="Interface to bind. Default: MARKOV_HOST (127.0.0.1).")
+]
+PortOption = Annotated[
+    int | None,
+    typer.Option(help="Port to serve. Default: MARKOV_PORT (8000). Pick another if it is taken."),
+]
+
+
+def bind_address(host: str | None, port: int | None) -> tuple[str, int]:
+    """Resolve the address to serve and fail early, with a suggestion, if it is taken."""
+    settings = get_settings()
+    host = host or settings.host
+    port = port or settings.port
+    if port_in_use(host, port):
+        suggestion = free_port_near(host, port) or port + 1
+        raise ClientError(
+            f"Port {port} is already in use on this machine, by another Markov server or "
+            f"another person's service. Choose a free port with --port {suggestion}."
+        )
+    return host, port
+
+
+def model_reachable(settings: Settings) -> bool:
+    headers = (
+        {"Authorization": f"Bearer {settings.model_api_key}"} if settings.model_api_key else {}
+    )
+    try:
+        response = httpx.get(
+            settings.model_base_url.rstrip("/") + "/models",
+            headers=headers,
+            timeout=3,
+            trust_env=False,
+        )
+        return response.is_success
+    except httpx.HTTPError:
+        return False
+
+
+def print_access(settings: Settings, host: str, port: int) -> None:
+    """Tell the person exactly how to open this server and connect a terminal client."""
+    url = browser_url(host, port)
+    rows: list[tuple[str, str, str]] = [("Open", url, "bold green")]
+    tunnel = tunnel_command(port)
+    if tunnel:
+        rows.append(("From a laptop", tunnel, ""))
+        rows.append(("", "Run it on your laptop and keep it open, then open the URL above.", "dim"))
+    rows.append(("Terminal client", f"markov login --url {url}", ""))
+    if settings.model_provider == "mock":
+        rows.append(("Hosted agents", "Deterministic mock adapter; no model is called.", ""))
+    elif model_reachable(settings):
+        rows.append(("Hosted agents", f"{settings.model_name} at {settings.model_base_url}", ""))
+    else:
+        rows.append(
+            (
+                "Hosted agents",
+                f"{settings.model_name} at {settings.model_base_url} is not reachable. "
+                "Agent tasks will fail visibly until it is; check with `markov doctor`.",
+                "yellow",
+            )
+        )
+    database = make_url(settings.database_url)
+    rows.append(
+        (
+            "Shared data",
+            str(Path(database.database).resolve())
+            if database.get_backend_name() == "sqlite" and database.database
+            else database.render_as_string(hide_password=True),
+            "",
+        )
+    )
+    console.print(f"\n[green]Markov {__version__}[/green] is serving {host}:{port}\n")
+    for label, value, style in rows:
+        # soft_wrap keeps each command on one line, so copying it never splits it.
+        console.print(
+            Text(f"  {label:<17}", style="bold") + Text(value, style=style), soft_wrap=True
+        )
+    console.print("\nStop with Ctrl+C. Shared work stays in the database between restarts.\n")
 
 
 @app.command()
-def serve(host: str | None = None, port: int | None = None, reload: bool = False) -> None:
+def serve(host: HostOption = None, port: PortOption = None, reload: bool = False) -> None:
     """Serve the built web app and API, with the optional embedded hosted worker."""
     import uvicorn
 
-    settings = get_settings()
-    console.print(f"[green]Markov[/green] → http://{host or settings.host}:{port or settings.port}")
-    uvicorn.run(
-        "markov.main:app",
-        host=host or settings.host,
-        port=port or settings.port,
-        reload=reload,
-        access_log=False,
-    )
+    host, port = bind_address(host, port)
+    overrides = local_profile_overrides(get_settings(), port)
+    if overrides:
+        # Child processes (uvicorn --reload) inherit the same, explicit environment.
+        os.environ.update(overrides)
+        get_settings.cache_clear()
+    print_access(get_settings(), host, port)
+    uvicorn.run("markov.main:app", host=host, port=port, reload=reload, access_log=False)
 
 
 @app.command()
-def up(demo: bool = False, rebuild: bool = False) -> None:
-    """One-command local startup: initialize, build the frontend if needed, serve."""
-    init(demo=demo)
+def up(
+    demo: bool = False, rebuild: bool = False, host: HostOption = None, port: PortOption = None
+) -> None:
+    """One command: create .env if needed, migrate, build the web app if needed, and serve."""
+    initialize(demo)
+    host, port = bind_address(host, port)
     web = Path(__file__).resolve().parents[2] / "web"
     if not (web / "dist" / "index.html").exists() or rebuild:
         if not shutil.which("npm") or not (web / "package.json").exists():
@@ -156,7 +250,7 @@ def up(demo: bool = False, rebuild: bool = False) -> None:
             )
         subprocess.run(["npm", "ci", "--no-audit", "--no-fund"], cwd=web, check=True)
         subprocess.run(["npm", "run", "build"], cwd=web, check=True)
-    serve()
+    serve(host=host, port=port)
 
 
 @app.command()
