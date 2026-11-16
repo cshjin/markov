@@ -78,7 +78,7 @@ def publish(
         db,
         space,
         f"research.{kind}.published",
-        f"Published {kind}: {title}",
+        f"Published {kind.replace('_', ' ')}: {title}",
         user_id,
         refs={"publication_id": publication.id, "sha256": digest, "version": publication.version},
     )
