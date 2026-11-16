@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, Check, ExternalLink } from 'lucide-react'
-import { fullDate, timeAgo } from '../api'
+import { api, fullDate, timeAgo } from '../api'
 import { Button, CopyButton, Loading } from '../components'
 import { useApp } from '../context'
 import { useSetup } from '../setup'
+import type { Publication } from '../research/types'
 
 function Commands({ value }: { value: string }) {
   return (
@@ -57,7 +59,14 @@ export function GetStartedPage() {
   const { me, project, projectId } = useApp()
   const setup = useSetup()
   const navigate = useNavigate()
+  const publications = useQuery({
+    queryKey: ['research-publications', setup.example?.id],
+    queryFn: () =>
+      api<Publication[]>(`/workspaces/${setup.example!.id}/research/publications?limit=500`),
+    enabled: !!setup.example,
+  })
   if (!setup.ready || !project) return <Loading text="Checking your setup…" />
+  const figure = publications.data?.find((p) => p.kind === 'figure')
   const origin = window.location.origin
   const target = setup.example ?? project.workspaces.find((w) => w.current_checkpoint_id)
   const figures = setup.example
@@ -143,10 +152,23 @@ export function GetStartedPage() {
             Open a figure, select a point, and choose <b>Request agent analysis</b>. The agent
             receives the frozen figure and results, not a screenshot or a summary.
           </p>
-          {setup.analyst && target && (
-            <Commands
-              value={`markov ask @${setup.analyst.handle} "Which step count is accurate enough, and why?" \\\n  --workspace ${target.id} --wait`}
-            />
+          {setup.analyst && setup.example && figure ? (
+            <>
+              <Commands
+                value={`markov studio ask ${setup.example.id} @${setup.analyst.handle} \\\n  "Which step count reaches an absolute error below 1e-3?" --publication ${figure.id}\nmarkov task status TASK_ID --wait`}
+              />
+              <p className="start-hint">
+                <code>--publication</code> freezes the figure into the request. Use the task{' '}
+                <code>id</code> printed by the first command as <code>TASK_ID</code>.
+              </p>
+            </>
+          ) : (
+            setup.analyst &&
+            target && (
+              <Commands
+                value={`markov ask @${setup.analyst.handle} "What is still untested here?" \\\n  --workspace ${target.id} --wait`}
+              />
+            )
           )}
           {figures ? (
             <Button variant="secondary" onClick={() => navigate(figures)}>

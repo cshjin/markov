@@ -7316,7 +7316,8 @@ body {
 #root .research-studio .research-tabs > button {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  padding: 8px 12px;
   color: var(--ink-2);
   font-size: 14px;
 }
