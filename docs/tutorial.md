@@ -2,8 +2,9 @@
 
 This tutorial takes about 20 minutes. You will start a Markov server, open it in a
 browser, connect the `markov` command on your own machine, run a small numerical study,
-ask an agent about its figure, and share your own files. Every command below was run
-as written against a fresh server.
+ask an agent about its figure, and share your own files. Every command was tested
+against a fresh server. Words in capitals, such as `PROJECT_ID`, are values you copy
+from an earlier step.
 
 Chinese version: [教程（中文）](tutorial.zh-CN.md).
 
@@ -12,21 +13,23 @@ Chinese version: [教程（中文）](tutorial.zh-CN.md).
 Markov has one **server** per team. Everyone else connects to it.
 
 ```text
- YOUR MACHINES                      THE SERVER (one per team)
- browser            ── SSH ──>      web app + API
- markov CLI         ── SSH ──>      shared data (.markov/markov.db)
- runner (optional)  ── polls ─>     hosted agents ──> model endpoint
+ your machines                     the server (one per team)
+ browser ──────┐
+ markov CLI ───┼── SSH tunnel ──>  web app + API
+ runner ───────┘   (if remote)     ├─ shared data: .markov/markov.db
+                                   └─ hosted agents ──> model endpoint
 ```
 
 - The **server** stores shared work and runs *hosted agents*, which call an
   OpenAI-compatible model endpoint that you configure.
-- The **browser** is where people read, discuss, decide and approve. When the server
-  runs on another machine, the browser and the CLI reach it through an SSH tunnel; on
-  your own laptop no tunnel is needed.
+- The **browser** is where people read, discuss, decide and approve.
 - The **`markov` command** (the CLI) works from any machine you sign in on. It publishes
   your files and results and can address agents.
 - A **runner** is optional. It does an agent's work on hardware you control, with that
   machine's own model or approved commands.
+
+When the server runs on another machine, all three reach it through an SSH tunnel; with
+everything on your own laptop no tunnel is needed.
 
 | Word | What it means for you |
 | --- | --- |
@@ -42,6 +45,8 @@ Markov has one **server** per team. Everyone else connects to it.
 You need [uv](https://docs.astral.sh/uv/), Python 3.11+, Node 22.12+ or 24 LTS and
 Git. Everything installs in user space; no `sudo`, Docker or GPU is required. The
 repository is private, so ask the maintainer for access first.
+
+On your own computer:
 
 ```bash
 gh repo clone cshjin/markov          # or: git clone git@github.com:cshjin/markov.git
@@ -70,32 +75,59 @@ Keep this terminal open; the server runs until you press Ctrl+C. Later starts on
 
 ### On a remote machine or an HPC node
 
-Run the same commands on that machine. The server only listens on `127.0.0.1`, so it is
-not exposed to the network; you reach it through an SSH tunnel. When you start it over
-SSH, the output contains the exact tunnel for that machine:
+The server listens only on the machine's loopback address, `127.0.0.1`. Other computers
+cannot reach it, but **other people logged in to the same machine can**. You reach it
+from your laptop through an SSH tunnel, and the server prints the exact command for that
+machine:
 
 ```text
   Open             http://localhost:8000
   From a laptop    ssh -J you@perlmutter.nersc.gov -N -L 8000:127.0.0.1:8000 you@nid001234
-                   Run it on your laptop and keep it open, then open the URL above.
+                   Run it on your laptop, keep it open, then open http://localhost:8000.
 ```
 
 Copy that line into a terminal **on your laptop** and leave it running. With `-N`, the
 terminal looks idle; that is expected. Then open `http://localhost:8000` in your laptop
 browser.
 
+!!! warning "Shared machines and the demo"
+    The demo sign-in has no password. On a machine that other people log in to — a
+    Perlmutter login node, or a compute node shared with other jobs — anyone there could
+    open your server as the demo user. Try the demo on your own computer or on a node
+    allocated to you alone. On a shared machine, start with `uv run markov up` (without
+    `--demo`), choose **Create an account** in the browser and use a password. The server
+    prints this warning whenever it applies.
+
 !!! tip "On Perlmutter"
-    - On a **login node**, the tunnel jumps through `perlmutter.nersc.gov` to the exact
-      login node you are on, not a random one.
-    - For longer sessions, start the server inside a job, for example
+    - **Tools.** Install uv in your home directory with
+      `curl -LsSf https://astral.sh/uv/install.sh | sh`. Node is not installed by default;
+      for example `module load python` and then
+      `conda create -y -p /global/cfs/cdirs/<project>/<you>/node22 -c conda-forge --override-channels nodejs=22`
+      and `conda activate` that path. `gh` is optional; `git clone` works.
+    - **Where.** Keep the checkout and `.markov/` on CFS, for example
+      `/global/cfs/cdirs/<project>/<you>/markov`. `$HOME` is small (40 GB) and `$SCRATCH`
+      is purged after eight weeks. Back up with `uv run markov backup`.
+    - **Which node.** A login node is shared. For a node of your own, start an interactive
+      job, for example
       `salloc --nodes 1 --qos interactive --time 02:00:00 --constraint cpu --account <project>`,
-      then run `uv run markov serve` on the node. The printed tunnel names that compute
-      node. The server stops when the job ends.
-    - Nodes are shared. If port 8000 is taken, Markov stops before starting and suggests
-      a free port: rerun with `--port 8017` and use the tunnel it prints.
-    - `$SCRATCH` is purged. Keep a team server's checkout and `.markov/` on a
-      persistent file system and use `markov backup`; see
-      [operations](operations.md#perlmutter-remote-access).
+      and run `uv run markov serve` there. It is charged as a whole node and the server stops
+      when the job ends. A `shared` QOS job shares the node and its loopback address with
+      other people. A team server that must stay up belongs on a service host, such as a lab
+      VM or NERSC Spin.
+    - **SSH from your laptop.** Run NERSC's `sshproxy` script once a day; it writes
+      `~/.ssh/nersc`, valid for 24 hours. Then add to `~/.ssh/config` on your laptop:
+
+        ```text
+        Host perlmutter.nersc.gov login* nid*
+            User <your NERSC user name>
+            IdentityFile ~/.ssh/nersc
+        ```
+
+        The printed `ssh -J …` tunnel then authenticates both hops without asking for MFA
+        twice. An SSH session can only reach a compute node while you have a job on it.
+    - **Ports.** Nodes are shared, so port 8000 may be taken. Markov stops before starting
+      and suggests a free port: rerun with, for example, `--port 8017` and use the tunnel
+      it prints.
 
 When you pick another port with `--port`, the browser sign-in and device-login links
 follow it automatically. Use the same number on both sides of the tunnel.
@@ -118,24 +150,27 @@ uv run markov doctor
 ```
 
 `Configured model is available.` means agent tasks can run. If the startup message says
-the model is not reachable, agent tasks fail visibly until it is; Markov never replaces
-a failed call with an invented answer. To look around without a model, set
-`MARKOV_MODEL_PROVIDER=mock`; answers are then labeled deterministic test responses.
-Restart the server after editing `.env`.
+the model is not reachable, or that the endpoint does not list this model, agent tasks
+fail visibly until it is fixed; Markov never replaces a failed call with an invented
+answer. To look around without a model, set `MARKOV_MODEL_PROVIDER=mock`; answers are
+then labeled deterministic test responses. Restart the server after editing `.env`.
 
 ## Step 2 — Look around in the browser
 
-Open `http://localhost:8000` and choose **Explore the demo workspace**. You are Hongwei,
-a researcher in a demo project. To see the other side of a handoff, open a private
-window and choose **Or join as Maya, your teammate**.
+Open `http://localhost:8000`.
+
+- With the demo, choose **Explore the demo workspace**. You are Hongwei, a researcher in a
+  demo project. To see the other side of a handoff, open a private window and choose
+  **Or join as Maya, your teammate**.
+- Without the demo, choose **Create an account**, then **Create your first project**.
 
 ![Home: what needs you, explorations in progress, agent work and recent activity](assets/overview.png)
 
 - **Home** shows what needs your judgment, the explorations in progress, agent work and
   recent activity.
 - **Get started** (bottom left) is a live checklist of the next steps in this tutorial.
-  Its commands already contain this server's address and your project ID, and each step
-  turns *Done* only when the server has recorded it.
+  Its commands already contain this server's address and your project ID, and a step is
+  marked done only when the server has recorded that you did it.
 - **Explorations** lists the research questions. Open one: **Overview** summarizes the
   current checkpoint, **Research** holds figures and runs, **Discussion** is the shared
   conversation and **Decisions** records what people chose. The tabs after the divider
@@ -145,28 +180,36 @@ window and choose **Or join as Maya, your teammate**.
 
 ## Step 3 — Connect your terminal
 
-Install the command once on the machine where you work, from a clone of the repository:
+Use the `markov` command on a machine that can reach the server.
+
+**On your laptop** (recommended). Install uv and Git, clone the repository, and install
+the command once:
 
 ```bash
-cd markov
+gh repo clone cshjin/markov && cd markov
 uv tool install .
 markov --version
-```
-
-If `markov` is not found, run `uv tool update-shell` and open a new terminal, or prefix
-every command with `uv run` inside the clone instead of installing.
-
-Sign in. Use the address you open in your browser:
-
-```bash
 markov login --url http://localhost:8000
 ```
 
-The terminal shows a one-time code and opens the browser's **Connect a device** page.
-Check the device name, enter the code and choose **Authorize this device**. The terminal
-then prints `Connected as @you`. On a machine without a browser, add `--no-browser` and
-open the printed link in your laptop browser. Your password never passes through the
-terminal, and the credential can be revoked under **Settings & connections**.
+If the server is remote, keep its tunnel running. `login` shows a one-time code and
+opens the browser's **Connect a device** page. Check the device name, enter the code and
+choose **Authorize this device**. The terminal then prints `Connected as @you`. If
+`markov` is not found, run `uv tool update-shell` and open a new terminal.
+
+**In a shell on the server machine itself**, use the clone you started the server from
+and add `--no-browser`:
+
+```bash
+uv run markov login --url http://localhost:8000 --no-browser
+```
+
+Open the printed link in your laptop browser. Prefix the other commands in this tutorial
+with `uv run` there. A different cluster node cannot reach the server's loopback
+address; use the node the server runs on.
+
+Your password never passes through the terminal, and the credential can be revoked
+under **Settings & connections**.
 
 ```bash
 markov projects
@@ -193,17 +236,19 @@ Open the `url`. The **Research** tab opens on the figures.
 
 ![The Research tab of an exploration: views with counts and a published figure](assets/exploration.png)
 
-- **Figures & discussion**: hover or select points, filter your personal view (this never
-  starts a computation), and download the SVG or the data with its definition.
-- **Runs & budgets**: each run keeps execution, collection, parsing, validity and human
-  review as separate states. A completed process is not a valid or accepted result.
-  **Spec** and **Result** open the exact inputs and raw output.
+- **Figures & discussion**: hover over or select points, use **Filter my view** for a
+  personal filter (it never starts a computation), and download the SVG or the data with
+  its definition.
+- **Runs & budgets**: each run shows its method and parsed results, and keeps execution,
+  collection, parsing, validity and human review as separate states. A completed process
+  is not a valid or accepted result. **Spec** and **Result** open the exact inputs and raw
+  output.
 - **Inputs & decisions**: the study as you would state it — problem, experiment contract,
   candidate methods, metrics and frozen specifications — plus research decisions and
   checkpoints.
 - **Compute & facilities**: the working copies and runners allowed to compute here.
 
-![Runs listed as a table with each state recorded separately](assets/research-runs.png)
+![Runs listed as a table with method, results and each state recorded separately](assets/research-runs.png)
 
 ## Step 5 — Ask about the evidence
 
@@ -211,32 +256,35 @@ In the browser, under **Figures & discussion**:
 
 1. Select a point (for example, 100 steps) and write a **Scientific comment**.
 2. Choose **Save annotation**. Annotations are discussion; they create no work.
-3. Choose **Request agent analysis**, pick an agent such as `@hongwei-agent`, give the
-   request a title and send it.
+3. On the saved comment, choose **Request agent analysis**, pick an agent such as
+   `@hongwei-agent`, give the request a title and send it.
 
 The agent receives the frozen figure, the selected results and your annotation, not a
-screenshot or a summary. The answer arrives in the task panel and in your **Inbox**. Reviewing and
-accepting it are separate, explicit steps.
+screenshot or a summary. The answer arrives in the task panel and in your **Inbox**.
+Reviewing and accepting it are separate, explicit steps.
 
-The same question from the terminal:
+The same question from the terminal, waiting for the answer:
 
 ```bash
 markov studio ask WORKSPACE_ID @hongwei-agent \
-  "Which step count reaches an absolute error below 1e-3?" --publication FIGURE_ID
-markov task status TASK_ID --wait
+  "Which step count reaches an absolute error below 1e-3?" --publication FIGURE_ID --wait
 ```
 
-`--publication` attaches the figure. Use the task `id` printed by the first command.
-With a real model the answer takes about a minute.
+`--publication` attaches the figure. The command prints `Handed off → task …` and then
+the answer; with a real model that takes about a minute. Without `--wait` it returns at
+once, and `markov task status TASK_ID --wait` follows the task later.
 
 ## Step 6 — Share your own work
 
-Markov shares only the files you name, without pushing anything to Git. From your own
-project directory:
+Markov shares only the files you name, without pushing anything to Git. Use your own
+project directory, or create two small files to follow along:
 
 ```bash
+mkdir -p ~/threshold-study && cd ~/threshold-study
+printf '# Threshold sweep\nThe 1e-3 absolute error is reached near 185 Euler steps.\n' > notes.md
+printf 'import math\nfor n in (100, 185, 200, 1000):\n    print(n, abs((1 - 1 / n) ** n - math.exp(-1)))\n' > sweep.py
 markov checkpoint preview --root . --file notes.md --file sweep.py \
-  --title "Threshold sweep" --summary "Error for 100–1000 Euler steps; 1e-3 is near 185."
+  --title "Threshold sweep" --summary "Error for 100 to 1000 Euler steps; 1e-3 is near 185."
 markov checkpoint publish --workspace WORKSPACE_ID
 ```
 
@@ -257,18 +305,20 @@ To record what the team decided, use **Research decision** in the Research tab o
 ## Step 7 — Bring your own compute (optional)
 
 A runner does an agent's work on a machine you control. Create an agent that uses your
-own environment, enroll this machine as its runner, and start it:
+own environment, enroll this machine as its runner, and start it. Handles are unique
+within a project, so put your name in it:
 
 ```bash
-markov agent create --project PROJECT_ID --name "My workstation" --handle my-workstation --connector
-markov runner enroll --agent AGENT_ID --name my-workstation
+markov agent create --project PROJECT_ID --name "Ada workstation" --handle ada-workstation --connector
+markov runner enroll --agent AGENT_ID
 markov runner start
 ```
 
-Use the `id` printed by the first command as `AGENT_ID`. Leave `runner start` running;
-it picks up work addressed to `@my-workstation`, one task at a time, and calls the model
-configured by that machine's own `MARKOV_MODEL_*` variables. Model keys never leave the
-machine. `markov runner start --once` handles at most one task and exits.
+Use the `id` printed by the first command as `AGENT_ID`. `runner start` prints
+`Runner … is waiting for work …` and then one line for each task it claims; leave it
+running. It handles work addressed to `@ada-workstation`, one task at a time, and calls
+the model configured by that machine's own `MARKOV_MODEL_*` variables. Model keys never
+leave the machine. `markov runner start --once` handles at most one task and exits.
 
 To run commands — tests, simulations or analysis scripts — configure named recipes; their
 owner approves the exact command before it runs. See
@@ -277,12 +327,12 @@ pairings and Slurm jobs, see [MarkovStudio research](studio.md#pairing-and-finit
 
 ## Invite your team
 
-Under **People & agents**, choose **Invite a teammate** and send the link. Each person
-opens the server through their own tunnel, signs in with their own account and runs
-`markov login` on their own machines. Explorations are visible to project members, or to
-the selected people you choose.
+Under **People & agents**, the project owner chooses **Invite a teammate** and sends the
+link. Each person opens the server through their own tunnel, signs in with their own
+account and runs `markov login` on their own machines. Explorations are visible to
+project members, or to the selected people you choose.
 
-For real work, start a clean instance with `uv run markov up` (without `--demo`), set
+For real work, start a clean instance with `uv run markov up` (without `--demo`), keep
 `MARKOV_DEMO_ENABLED=false` in `.env`, and host it where it can keep running. Backups,
 upgrades and PostgreSQL are covered in [operations](operations.md).
 
@@ -292,15 +342,16 @@ upgrades and PostgreSQL are covered in [operations](operations.md).
 | --- | --- | --- |
 | `Port 8000 is already in use on this machine…` | Another server, possibly another person's, uses the port. | Rerun with the suggested `--port`, then use the tunnel the server prints. |
 | The browser cannot reach `localhost:8000`. | The tunnel is not running, or it points to another node. | Keep the printed `ssh … -N -L …` command running on your laptop; it names the exact node. |
+| `ssh` asks for your password and one-time code twice. | Both hops of `-J` authenticate separately. | Run `sshproxy` and use the `~/.ssh/config` entry from Step 1. |
 | `ssh` says `Address already in use` on your laptop. | Something on your laptop uses that port. | Start the server with another `--port` and tunnel that number. |
 | Sign-in fails: *This browser origin is not allowed.* | The browser port differs from the served port, or `MARKOV_APP_URL` points elsewhere. | Use the same port on both sides of the tunnel, or add the address to `MARKOV_ALLOWED_ORIGINS`. |
 | The startup message says the model is not reachable. | The endpoint is down or not reachable from the server machine. | Run `uv run markov doctor`, fix `MARKOV_MODEL_*`, or use `MARKOV_MODEL_PROVIDER=mock` to try things out. |
 | An agent task failed. | The real model call failed; Markov shows this instead of inventing an answer. | Open the task for the error, check `markov doctor`, then ask again. |
 | `markov: command not found` | uv's tool directory is not on your `PATH`. | Run `uv tool update-shell`, or use `uv run markov` inside the clone. |
-| The CLI says *Cannot reach Markov at … Check the server or SSH tunnel.* | The server is stopped or the tunnel is closed. | Start the server and keep the tunnel open. |
+| The CLI says *Cannot reach Markov at … Check the server or SSH tunnel.* | The server is stopped, the tunnel is closed, or the CLI runs on another node. | Start the server and keep the tunnel open; on a cluster, use the server's node. |
 | The CLI says *Your session has expired or was revoked. Sign in again.* | The 30-day device credential ended, or it was revoked. | Run `markov login --url …` again. |
-| A runner prints `No eligible work is queued.` | No task is addressed to that runner's agent. | Ask that agent (`@handle`) in the browser or with `markov ask`. |
-| The server stopped on Perlmutter. | The job ended or the login session closed. | Start it again; data in `.markov/` remains unless scratch was purged. |
+| `markov runner start --once` prints `No eligible work is queued.` | No task is addressed to that runner's agent. | Ask that agent (`@handle`) in the browser or with `markov ask`. |
+| The server stopped on Perlmutter. | The job ended or the login session closed. | Start it again; data in `.markov/` remains unless it was on purged scratch. |
 
 ## Command cheat sheet
 
@@ -311,7 +362,7 @@ upgrades and PostgreSQL are covered in [operations](operations.md).
 | Install and sign in | `uv tool install .` · `markov login --url http://localhost:8000` |
 | Find IDs | `markov projects` · `markov workspace list --project ID` |
 | Run the example study | `markov studio example --project ID --execute-local --yes` |
-| Ask about a figure | `markov studio ask WS @agent "…" --publication FIGURE_ID` |
+| Ask about a figure | `markov studio ask WS @agent "…" --publication FIGURE_ID --wait` |
 | Ask about the current checkpoint | `markov ask @agent "…" --workspace WS --wait` |
 | Follow a task | `markov task status TASK_ID --wait` |
 | Share files | `markov checkpoint preview …` · `markov checkpoint publish --workspace WS` |

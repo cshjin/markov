@@ -16,7 +16,7 @@ npm --prefix web run build
 uv run python scripts/studio_preview.py
 ```
 
-Open **http://127.0.0.1:8012**, sign in through the Jin or Maya demo entrance, open
+Open **http://localhost:8012**, sign in through the Jin or Maya demo entrance, open
 **Numerical convergence · MarkovStudio example** under **Explorations**, and choose its
 **Research** tab. The script creates an isolated database under
 `.markov/studio-preview/` and preserves it on subsequent starts. Its three numerical
