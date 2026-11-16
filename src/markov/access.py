@@ -153,10 +153,17 @@ def _addresses(host: str, port: int) -> list[tuple[int, tuple[Any, ...]]]:
     return list(dict.fromkeys(found))
 
 
+def _reuse_address(sock: socket.socket) -> None:
+    # On POSIX a lingering TIME_WAIT connection must not block a restart (as in
+    # uvicorn). On Windows SO_REUSEADDR would let a bind share a port that another
+    # server is listening on, so it is left off there.
+    if os.name != "nt":
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+
 def _occupied(family: int, address: tuple[Any, ...]) -> bool:
     with socket.socket(family, socket.SOCK_STREAM) as probe:
-        # Match uvicorn: a lingering TIME_WAIT connection does not block a restart.
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        _reuse_address(probe)
         try:
             probe.bind(address)
         except OSError as error:
@@ -190,7 +197,7 @@ def bind_listener(host: str, port: int) -> socket.socket:
         raise PortInUse(port)
     family, address = _addresses(host, port)[0]
     sock = socket.socket(family, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    _reuse_address(sock)
     try:
         sock.bind(address)
     except OSError as error:
