@@ -40,8 +40,8 @@ const AVAILABILITY: Record<Capability['availability'], [string, string]> = {
 // Built-in capabilities open the part of the workspace that does the work.
 const DESTINATION: Record<Exclude<Capability['execution'], 'external_link'>, [string, string]> = {
   analysis_request: ['/team', 'Choose an agent'],
-  research_panel: ['/studio', 'Open research studio'],
-  campaign_request: ['/studio', 'Plan a campaign'],
+  research_panel: ['/explorations', 'Open an exploration'],
+  campaign_request: ['/explorations', 'Plan a campaign'],
   evidence_panel: ['/explorations', 'Browse explorations'],
 }
 
@@ -86,8 +86,7 @@ export function CapabilitiesPage() {
     <div className="page">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">ONE PLACE FOR WHAT YOUR TEAM CAN DO</span>
-          <h1>Research capabilities.</h1>
+          <h1>Capabilities</h1>
           <p>
             Analysis, compute, figures, knowledge and your team's own applications. Listing a
             capability grants no execution authority.

@@ -81,9 +81,11 @@ export function TeamPage() {
     <div className="page team-page">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">INDEPENDENT MINDS. CONNECTED WORK.</span>
-          <h1>The people. And their agents.</h1>
-          <p>A stable identity for every collaborator. Whatever model or machine they use.</p>
+          <h1>People &amp; agents</h1>
+          <p>
+            Everyone in this project and the agents they own. An agent keeps the same identity
+            whichever model or machine does its work.
+          </p>
         </div>
         {isOwner && (
           <Button icon={UserPlus} onClick={() => setInvite(true)}>
@@ -592,14 +594,15 @@ export function SettingsPage() {
     null,
     2,
   )
-  const cliCode = `# In the cloned Markov repository\nuv sync\n\n# Sign in from your local machine or remote server\nuv run markov login --url ${window.location.origin}\n\n# Pick up your shared work\nuv run markov inbox\nuv run markov projects`
+  const cliCode = `# Once, in a clone of the Markov repository\nuv tool install .\n\n# Sign this machine in, then approve the code in your browser\nmarkov login --url ${window.location.origin}\n\n# Pick up your shared work\nmarkov inbox\nmarkov projects`
   return (
     <div className="page settings-page">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">YOUR WORKSPACE, YOUR TOOLS</span>
-          <h1>Connected on your terms.</h1>
-          <p>Manage access, connect a client, and keep the boundaries clear.</p>
+          <h1>Settings &amp; connections</h1>
+          <p>
+            Your account, the tools signed in as you, and how to connect a terminal or desktop app.
+          </p>
         </div>
         <span className="page-heading-icon">
           <Settings2 size={26} />

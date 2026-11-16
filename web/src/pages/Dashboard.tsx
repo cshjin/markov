@@ -9,17 +9,14 @@ import {
   CheckCheck,
   CheckCircle2,
   CircleDot,
-  Compass,
-  FileText,
+  FlaskConical,
   GitCommitHorizontal,
   Inbox,
   Layers3,
   MessageSquare,
-  Network,
   Plus,
   Search,
   ShieldCheck,
-  Users,
 } from 'lucide-react'
 import { api, personName, post, timeAgo } from '../api'
 import {
@@ -35,11 +32,16 @@ import {
 } from '../components'
 import { useAction } from '../hooks'
 import { useApp } from '../context'
+import { useSetup } from '../setup'
 import type { Event, InboxItem, Workspace } from '../types'
 
 export function Dashboard() {
   const { me, project, projectId, inbox, openNewExploration, openNewProject } = useApp()
   const navigate = useNavigate()
+  const setup = useSetup()
+  const [setupHidden, setSetupHidden] = useState(
+    () => localStorage.getItem(`markov.setup.hidden.${me.user.id}`) === '1',
+  )
   const events = useQuery({
     queryKey: ['activity', projectId],
     queryFn: () => api<Event[]>(`/activity?project_id=${projectId}&limit=6`),
@@ -48,331 +50,240 @@ export function Dashboard() {
   })
   if (!projectId) return <FirstProject onCreate={openNewProject} />
   if (!project) return <Loading />
-  const activeWorkspaces = project.workspaces.filter((w) => w.status !== 'archived')
+  const activeWorkspaces = project.workspaces.filter(
+    (w) => w.status !== 'archived' && w.status !== 'accepted',
+  )
   const attention = inbox.filter(
     (item) =>
       item.project_id === projectId &&
       !item.resolved_at &&
       ['approval', 'human_request', 'blocked'].includes(item.kind),
   )
-  const activeTasks = project.tasks.filter((t) => ['queued', 'running'].includes(t.status))
-  const completedTasks = project.tasks.filter((t) => t.status === 'succeeded')
-  const greeting =
-    new Date().getHours() < 12
-      ? 'Good morning'
-      : new Date().getHours() < 18
-        ? 'Good afternoon'
-        : 'Good evening'
+  const working = project.tasks.filter((t) =>
+    ['queued', 'running', 'approval_required', 'cancellation_requested', 'reconciling'].includes(
+      t.status,
+    ),
+  )
+  const hour = new Date().getHours()
+  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
+  const summary = [
+    attention.length
+      ? `${attention.length} ${attention.length === 1 ? 'item needs' : 'items need'} you`
+      : 'Nothing needs your judgment',
+    `${working.length} agent ${working.length === 1 ? 'task' : 'tasks'} in progress`,
+    `${activeWorkspaces.length} active ${activeWorkspaces.length === 1 ? 'exploration' : 'explorations'}`,
+  ].join(' · ')
+  const next = !setup.completed.terminal
+    ? 'Connect your terminal'
+    : !setup.completed.example
+      ? 'Run the research example from your machine'
+      : !setup.completed.ask
+        ? 'Ask an agent about the evidence'
+        : 'Bring in a colleague'
   return (
-    <div className="page dashboard-page">
+    <div className="page home-page">
       <div className="page-heading">
         <div>
-          <div className="eyebrow">YOUR WORKSPACE, AT A GLANCE</div>
+          <span className="eyebrow">{project.project.name}</span>
           <h1>
-            {greeting}, {me.user.name.split(' ')[0]}
-            <span className="greeting-dot">.</span>
+            {greeting}, {me.user.name.split(' ')[0]}.
           </h1>
-          <p>Here's where the work stands. And where it can go next.</p>
-        </div>
-        <div className="date-label">
-          <span className="date-line" />
-          {new Date().toLocaleDateString('en-US', {
-            weekday: 'long',
-            month: 'long',
-            day: 'numeric',
-          })}
+          <p>{summary}</p>
         </div>
       </div>
-      <div className="dashboard-hero">
-        <div className="hero-copy">
-          <span className="hero-eyebrow">
-            <span />
-            THE SPACE BETWEEN GREAT IDEAS & GOOD WORK
-          </span>
-          <h2>
-            Shared state.
-            <br />
-            Independent minds.
-          </h2>
-          <p>
-            Keep your own context. Give the team a clear place to pick up, contribute, and move
-            forward.
-          </p>
-          <button
-            onClick={() =>
-              activeWorkspaces[0]
-                ? navigate(`/explorations/${activeWorkspaces[0].id}`)
-                : openNewExploration()
-            }
-          >
-            {activeWorkspaces[0]
-              ? 'Pick up the latest exploration'
-              : 'Start your first exploration'}
-            <ArrowRight size={16} />
-          </button>
-        </div>
-        <div className="hero-visual" aria-hidden="true">
-          <svg className="hero-lines" viewBox="0 0 440 220">
-            <path d="M100 62 C180 62 140 112 220 112 S300 62 345 62 M100 168 C180 168 140 112 220 112 S290 168 345 168" />
-            <circle cx="220" cy="112" r="68" />
-            <circle cx="220" cy="112" r="96" />
-          </svg>
-          <div className="hero-person hp-one">
-            <Avatar name={me.user.name} />
-            <div>
-              <b>{me.user.name.split(' ')[0]}</b>
-              <small>Human judgment</small>
-            </div>
-          </div>
-          <div className="hero-person hp-two">
-            <Avatar name={project.members.find((m) => m.id !== me.user.id)?.name ?? 'Your team'} />
-            <div>
-              <b>
-                {project.members.find((m) => m.id !== me.user.id)?.name.split(' ')[0] ??
-                  'Your team'}
-              </b>
-              <small>A shared direction</small>
-            </div>
-          </div>
-          <div className="hero-center">
-            <img src="/markov.svg" width={46} alt="" />
-            <span>Connected work</span>
-          </div>
-          <div className="hero-agent ha-one">
-            <Bot size={21} />
-            <span>Your agent</span>
-            <span className="little-node" />
-          </div>
-          <div className="hero-agent ha-two">
-            <Bot size={21} />
-            <span>Their agent</span>
-            <span className="little-node" />
-          </div>
-          <div className="hero-footnote">
-            <LockKeyholeSmall />
-            Private contexts stay independent.
-          </div>
-        </div>
-      </div>
-      <div className="stat-grid">
-        {[
-          {
-            icon: Compass,
-            label: 'Active explorations',
-            value: activeWorkspaces.length,
-            detail: 'Ideas with a shared starting point',
-            tone: 'sage',
-            path: '/explorations',
-          },
-          {
-            icon: Bot,
-            label: 'Work in motion',
-            value: activeTasks.length,
-            detail: `${project.tasks.filter((t) => t.status === 'running').length} running · ${project.tasks.filter((t) => t.status === 'queued').length} queued`,
-            tone: 'blue',
-            path: '/explorations',
-          },
-          {
-            icon: CircleDot,
-            label: 'Needs your input',
-            value: attention.length,
-            detail: 'A decision, a review, or a next step',
-            tone: 'amber',
-            path: '/inbox',
-          },
-          {
-            icon: CheckCircle2,
-            label: 'Results to build on',
-            value: completedTasks.length,
-            detail: 'With sources & a traceable handoff',
-            tone: 'lavender',
-            path: '/activity',
-          },
-        ].map((stat) => (
-          <button className="stat-card" key={stat.label} onClick={() => navigate(stat.path)}>
-            <div>
-              <span>{stat.label}</span>
-              <span className={`stat-icon tone-${stat.tone}`}>
-                <stat.icon size={17} />
-              </span>
-            </div>
-            <strong>{stat.value.toString().padStart(2, '0')}</strong>
-            <small>{stat.detail}</small>
-          </button>
-        ))}
-      </div>
-      {attention.length > 0 && (
-        <section className="attention-strip">
-          <div className="attention-mark">
-            <CircleDot size={19} />
+      {setup.ready && setup.done < setup.total && !setupHidden && (
+        <section className="setup-card" aria-label="Setup progress">
+          <div className="setup-meter" aria-hidden="true">
+            {Array.from({ length: setup.total }, (_, i) => (
+              <span key={i} className={i < setup.done ? 'filled' : ''} />
+            ))}
           </div>
           <div>
-            <strong>A little human judgment goes a long way.</strong>
-            <span>
-              {attention.length} {attention.length === 1 ? 'item is' : 'items are'} waiting for your
-              input. Specific questions, with their context already attached.
-            </span>
+            <strong>
+              Setup · {setup.done} of {setup.total} done
+            </strong>
+            <span>Next: {next}</span>
           </div>
-          <Button variant="secondary" onClick={() => navigate('/inbox')}>
-            Open your inbox
+          <Button variant="secondary" onClick={() => navigate('/start')}>
+            Continue setup
             <ArrowRight size={15} />
           </Button>
+          <button
+            className="setup-hide"
+            onClick={() => {
+              localStorage.setItem(`markov.setup.hidden.${me.user.id}`, '1')
+              setSetupHidden(true)
+            }}
+          >
+            Hide
+          </button>
         </section>
       )}
-      <section className="section-block">
-        <SectionHeading
-          title="Active explorations"
-          count={activeWorkspaces.length}
-          action={
-            <TextLink onClick={() => navigate('/explorations')}>View all explorations</TextLink>
-          }
-        />
-        {activeWorkspaces.length ? (
-          <div className="exploration-grid">
-            {activeWorkspaces.slice(0, 3).map((workspace) => (
-              <ExplorationCard key={workspace.id} workspace={workspace} />
-            ))}
-            <button className="new-exploration-card" onClick={openNewExploration}>
-              <span>
-                <Plus size={23} />
-              </span>
-              <strong>Room for your next idea.</strong>
-              <small>
-                Start an exploration
-                <ArrowRight size={13} />
-              </small>
-            </button>
-          </div>
-        ) : (
-          <Empty
-            icon={Compass}
-            title="An idea deserves a starting point."
-            action={
-              <Button icon={Plus} onClick={openNewExploration}>
-                Start an exploration
-              </Button>
-            }
-          >
-            Define a goal, share a checkpoint, and invite your people and agents to build on it.
-          </Empty>
-        )}
-      </section>
-      <div className="dashboard-bottom">
-        <section className="panel activity-panel">
-          <SectionHeading
-            title="The latest handoffs"
-            action={<TextLink onClick={() => navigate('/activity')}>All activity</TextLink>}
-          />
-          {events.data?.length ? (
-            <EventList events={events.data.slice(0, 5)} compact />
-          ) : (
-            <Empty icon={Activity} title="The story starts here.">
-              Your team's checkpoints, decisions, and handoffs will appear here.
-            </Empty>
-          )}
-        </section>
-        <section className="panel team-panel">
-          <SectionHeading
-            title="People behind the progress"
-            action={
-              <button
-                className="icon-button"
-                aria-label="View people and agents"
-                onClick={() => navigate('/team')}
-              >
-                <ArrowUpRight size={18} />
-              </button>
-            }
-          />
-          <div className="team-preview">
-            {project.members.slice(0, 3).map((member) => {
-              const agent = project.agents.find((a) => a.owner_id === member.id)
-              return (
-                <div className="team-preview-row" key={member.id}>
-                  <Avatar name={member.name} />
-                  <div>
-                    <strong>
-                      {member.name}
-                      {member.id === me.user.id && <span className="you-label">you</span>}
-                    </strong>
-                    <small>{agent ? `@${agent.handle}` : `@${member.handle}`}</small>
-                  </div>
-                  {agent && (
-                    <span
-                      className={`agent-connection ${agent.paused ? 'paused' : agent.runners.some((r) => r.online) ? 'online' : ''}`}
-                    >
-                      <Bot size={14} />
-                      {agent.paused
-                        ? 'Paused'
-                        : agent.runners.some((r) => r.online)
-                          ? 'Ready'
-                          : 'Offline'}
+      <div className="home-grid">
+        <div className="home-main">
+          <section className="home-section">
+            <SectionHeading
+              title="Needs you"
+              count={attention.length}
+              action={<TextLink onClick={() => navigate('/inbox')}>Open inbox</TextLink>}
+            />
+            {attention.length ? (
+              <div className="home-list">
+                {attention.slice(0, 5).map((item) => (
+                  <button
+                    key={item.id}
+                    className="home-row needs-row"
+                    onClick={() => navigate(inboxDestination(item))}
+                  >
+                    <Badge tone="amber">{inboxKinds[item.kind] ?? item.kind}</Badge>
+                    <span className="home-row-main">
+                      <strong>{item.title}</strong>
+                      <small>
+                        {project.workspaces.find((w) => w.id === item.workspace_id)?.title ??
+                          'Project update'}{' '}
+                        · {timeAgo(item.created_at)}
+                      </small>
                     </span>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-          <div className="team-panel-note">
-            <Network size={18} />
-            <p>
-              Different tools. Different contexts.
-              <br />
-              <strong>One place to move forward.</strong>
-            </p>
-          </div>
-          <TextLink onClick={() => navigate('/team')}>Manage people & agents</TextLink>
-        </section>
+                    <ArrowRight size={16} />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="home-quiet">
+                <CheckCircle2 size={16} />
+                Nothing is waiting for your decision, review or approval.
+              </p>
+            )}
+          </section>
+          <section className="home-section">
+            <SectionHeading
+              title="Explorations in progress"
+              count={activeWorkspaces.length}
+              action={
+                <TextLink onClick={() => navigate('/explorations')}>All explorations</TextLink>
+              }
+            />
+            {activeWorkspaces.length ? (
+              <div className="home-list">
+                {activeWorkspaces.slice(0, 6).map((workspace) => (
+                  <ExplorationRow key={workspace.id} workspace={workspace} />
+                ))}
+              </div>
+            ) : (
+              <Empty
+                icon={FlaskConical}
+                title="Start with a question."
+                action={
+                  <Button icon={Plus} onClick={openNewExploration}>
+                    Start your first exploration
+                  </Button>
+                }
+              >
+                An exploration holds one research question: its goal, published versions, results,
+                discussion and decisions.
+              </Empty>
+            )}
+          </section>
+        </div>
+        <aside className="home-aside">
+          <section className="panel home-panel">
+            <SectionHeading title="Agent work" count={working.length} />
+            {working.length ? (
+              <div className="home-list compact">
+                {working.slice(0, 5).map((task) => (
+                  <button
+                    key={task.id}
+                    className="home-row"
+                    onClick={() => navigate(`/explorations/${task.workspace_id}?task=${task.id}`)}
+                  >
+                    <span className="home-row-main">
+                      <strong>{task.title}</strong>
+                      <small>
+                        @{project.agents.find((a) => a.id === task.agent_id)?.handle ?? 'agent'} · c
+                        {task.checkpoint_sequence}
+                      </small>
+                    </span>
+                    <Status value={task.status} />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="home-quiet">
+                <Bot size={16} />
+                No agent work in progress.
+              </p>
+            )}
+          </section>
+          <section className="panel home-panel">
+            <SectionHeading
+              title="Recent activity"
+              action={<TextLink onClick={() => navigate('/activity')}>All activity</TextLink>}
+            />
+            {events.data?.length ? (
+              <EventList events={events.data.slice(0, 6)} compact />
+            ) : (
+              <p className="home-quiet">
+                <Activity size={16} />
+                Published versions, results and decisions will appear here.
+              </p>
+            )}
+          </section>
+        </aside>
       </div>
     </div>
   )
 }
 
-function LockKeyholeSmall() {
-  return <ShieldCheck size={12} />
+const inboxKinds: Record<string, string> = {
+  approval: 'Approval',
+  human_request: 'Question',
+  blocked: 'Blocked',
+}
+
+function ExplorationRow({ workspace }: { workspace: Workspace }) {
+  const { project, me } = useApp()
+  const name = personName(workspace.owner_id, project?.members ?? [])
+  const open =
+    project?.tasks.filter(
+      (t) =>
+        t.workspace_id === workspace.id &&
+        ['queued', 'running', 'approval_required'].includes(t.status),
+    ).length ?? 0
+  return (
+    <Link className="home-row exploration-row" to={`/explorations/${workspace.id}`}>
+      <span className="home-row-main">
+        <strong>{workspace.title}</strong>
+        <small>{workspace.goal}</small>
+      </span>
+      <span className="exploration-row-meta">
+        <Status value={workspace.status} />
+        <span title={`${workspace.checkpoint_seq} published checkpoints`}>
+          {workspace.checkpoint_seq ? `c${workspace.checkpoint_seq}` : 'No checkpoint'}
+        </span>
+        <span>{workspace.owner_id === me.user.id ? 'You' : name.split(' ')[0]}</span>
+        <time>{timeAgo(workspace.updated_at)}</time>
+        {open > 0 && (
+          <Badge tone="blue">
+            {open} agent {open === 1 ? 'task' : 'tasks'}
+          </Badge>
+        )}
+      </span>
+    </Link>
+  )
 }
 
 function FirstProject({ onCreate }: { onCreate: () => void }) {
   return (
     <div className="first-project">
-      <div className="onboarding-art">
-        <Network size={50} strokeWidth={1.2} />
-        <span className="onboarding-node one">
-          <Users size={22} />
-        </span>
-        <span className="onboarding-node two">
-          <Bot size={22} />
-        </span>
-        <span className="onboarding-node three">
-          <FileText size={22} />
-        </span>
-      </div>
-      <span className="eyebrow">A BETTER WAY TO WORK TOGETHER</span>
-      <h1>
-        Good ideas need
-        <br />a shared starting point.
-      </h1>
+      <span className="eyebrow">WELCOME</span>
+      <h1>Create a project for your team's research.</h1>
       <p>
-        Create your first project. Bring your people, connect their agents, and keep the work moving
-        without relaying every message.
+        A project groups the people, agents and explorations of one research effort. You can invite
+        colleagues and connect your own compute afterwards.
       </p>
       <Button icon={Plus} onClick={onCreate}>
         Create your first project
       </Button>
-      <div className="onboarding-pillars">
-        <span>
-          <Compass size={17} />
-          Share an exploration
-        </span>
-        <span>
-          <Bot size={17} />
-          Hand off directly
-        </span>
-        <span>
-          <ShieldCheck size={17} />
-          Keep the evidence
-        </span>
-      </div>
     </div>
   )
 }
@@ -390,7 +301,7 @@ export function ExplorationCard({ workspace }: { workspace: Workspace }) {
     <Link className="exploration-card" to={`/explorations/${workspace.id}`}>
       <div className="exploration-card-top">
         <span className="exploration-icon">
-          <Compass size={20} strokeWidth={1.7} />
+          <FlaskConical size={20} strokeWidth={1.7} />
         </span>
         <Status value={workspace.status} />
         <ArrowUpRight size={17} className="card-arrow" />
@@ -447,9 +358,11 @@ export function Explorations() {
     <div className="page">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">IDEAS WITH ROOM TO GROW</span>
           <h1>Explorations</h1>
-          <p>Working states your team can read, question, and build on.</p>
+          <p>
+            Each exploration is one research question with its published versions, results,
+            discussion and decisions.
+          </p>
         </div>
         <Button icon={Plus} onClick={openNewExploration}>
           New exploration
@@ -490,8 +403,8 @@ export function Explorations() {
         </div>
       ) : (
         <Empty
-          icon={Compass}
-          title={query ? 'No exploration matches that search.' : 'Room for your next idea.'}
+          icon={FlaskConical}
+          title={query ? 'No exploration matches that search.' : 'Start with a question.'}
           action={
             !query ? (
               <Button icon={Plus} onClick={openNewExploration}>
@@ -502,7 +415,7 @@ export function Explorations() {
         >
           {query
             ? 'Try a different title or goal.'
-            : 'An exploration starts with a clear goal. Share the first checkpoint when you are ready.'}
+            : 'Describe the goal, then publish a first checkpoint of the inputs you want others to see.'}
         </Empty>
       )}
     </div>
@@ -570,8 +483,7 @@ export function ActivityPage() {
     <div className="page narrow-page">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">THE STORY BEHIND THE STATE</span>
-          <h1>Every handoff has a history.</h1>
+          <h1>Activity</h1>
           <p>Who acted, what changed, and which version it was based on.</p>
         </div>
         <span className="page-heading-icon">
@@ -604,7 +516,7 @@ export function ActivityPage() {
           <EventList events={filtered} />
         ) : (
           <Empty icon={Activity} title="No events in this view yet.">
-            Shared work leaves a trail here as it moves forward.
+            Published versions, requests, results and decisions are recorded here.
           </Empty>
         )}
       </section>
@@ -649,9 +561,8 @@ export function InboxPage() {
     <div className="page inbox-page">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">THE WORK THAT NEEDS YOU</span>
-          <h1>A little human input.</h1>
-          <p>Clear questions, meaningful decisions. Your agents can handle the relay.</p>
+          <h1>Inbox</h1>
+          <p>Questions, reviews and approvals addressed to you or your agents.</p>
         </div>
         <Button
           variant="secondary"
@@ -688,11 +599,8 @@ export function InboxPage() {
           <div className="inbox-note">
             <ShieldCheck size={20} />
             <p>
-              Delivered isn't accepted.
-              <br />
-              Approved isn't verified.
-              <br />
-              <strong>Every step stays clear.</strong>
+              Delivered is not accepted, and approved is not verified. Each step is recorded on its
+              own.
             </p>
           </div>
         </aside>
@@ -700,12 +608,12 @@ export function InboxPage() {
           <SectionHeading
             title={
               filter === 'attention'
-                ? 'Your judgment matters here'
+                ? 'Needs your input'
                 : filter === 'agents'
                   ? 'Work addressed to your agents'
                   : filter === 'unread'
                     ? 'Unread updates'
-                    : 'All your handoffs'
+                    : 'All updates'
             }
             count={items.length}
           />
@@ -762,11 +670,7 @@ export function InboxPage() {
           ) : (
             <Empty
               icon={CheckCircle2}
-              title={
-                filter === 'attention'
-                  ? 'A clear inbox. A little breathing room.'
-                  : 'You’re all caught up.'
-              }
+              title={filter === 'attention' ? 'Nothing needs your input.' : 'You’re all caught up.'}
             >
               {filter === 'attention'
                 ? 'When someone needs your judgment, you’ll find a specific request here — with the context attached.'

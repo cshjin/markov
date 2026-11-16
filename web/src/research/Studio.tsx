@@ -1,13 +1,11 @@
 import { useState } from 'react'
 import './research.css'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
-  ArrowRight,
   Beaker,
   ChartScatter,
-  FileJson2,
   GitCommitHorizontal,
   Link2,
   Plus,
@@ -44,58 +42,21 @@ import { useResearchEvents } from './useResearchEvents'
 import { isFigure } from './types'
 import type { Campaign, FacilityJob, Pairing, Publication, ResearchRun } from './types'
 
-export function ResearchSpacesPage() {
-  const { project, openNewExploration } = useApp()
-  return (
-    <div className="page">
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">MARKOVSTUDIO / RESEARCH PREVIEW</div>
-          <h1>Research, together.</h1>
-          <p>Connect experimental inputs, compute, figures and the next team decision.</p>
-        </div>
-        <Button icon={Plus} onClick={openNewExploration}>
-          New research space
-        </Button>
-      </div>
-      <div className="research-intro">
-        <Beaker size={26} />
-        <div>
-          <h2>A shared state the next researcher can continue.</h2>
-          <p>
-            Use your existing project audience and independent agents. Pair a local or remote
-            runner, freeze an experiment, and discuss its results in context.
-          </p>
-          <code>markov studio example --help</code>
-        </div>
-      </div>
-      <div className="research-space-grid">
-        {project?.workspaces.map((w) => (
-          <Link
-            className="panel research-space-card"
-            key={w.id}
-            to={`/explorations/${w.id}?tab=research`}
-          >
-            <Beaker size={22} />
-            <h3>{w.title}</h3>
-            <p>{w.goal}</p>
-            <span>
-              Open research studio <ArrowRight size={14} />
-            </span>
-          </Link>
-        ))}
-      </div>
-      {!project?.workspaces.length && (
-        <Empty
-          title="Give your research a shared space."
-          action={<Button onClick={openNewExploration}>Create research space</Button>}
-        >
-          Publish exact inputs, then bring your collaborators and execution endpoints.
-        </Empty>
-      )}
-    </div>
-  )
-}
+const views = ['figures', 'runs', 'definitions', 'connections'] as const
+type View = (typeof views)[number]
+const isView = (value: string | null): value is View =>
+  !!value && (views as readonly string[]).includes(value)
+
+// Definitions read in the order a scientist states a study: question, rules, methods, measures.
+const kindGroups: [string, string][] = [
+  ['problem', 'Problems'],
+  ['contract', 'Experiment contracts'],
+  ['candidate', 'Candidate methods'],
+  ['metric', 'Metrics'],
+  ['spec', 'Experiment specifications'],
+  ['decision', 'Research decisions'],
+  ['research_checkpoint', 'Research checkpoints'],
+]
 
 export function ResearchStudio({
   state,
@@ -107,7 +68,7 @@ export function ResearchStudio({
   const { me } = useApp()
   const eventConnected = useResearchEvents(state.workspace.id)
   const [params, setParams] = useSearchParams()
-  const [tab, setTab] = useState(params.get('studio') === 'runs' ? 'runs' : 'definitions')
+  const requested = params.get('studio')
   const [modal, setModal] = useState('')
   const [revision, setRevision] = useState<Publication>()
   const base = `/workspaces/${state.workspace.id}/research`
@@ -137,16 +98,17 @@ export function ResearchStudio({
     refetchInterval: 10000,
   })
   const error = publications.error || runs.error || campaigns.error || pairings.error || jobs.error
-  const inspect = (id?: string) =>
+  const updateParams = (key: string, value?: string) =>
     setParams(
       (current) => {
         const next = new URLSearchParams(current)
-        if (id) next.set('research', id)
-        else next.delete('research')
+        if (value) next.set(key, value)
+        else next.delete(key)
         return next
       },
       { replace: true },
     )
+  const inspect = (id?: string) => updateParams('research', id)
   if (error)
     return (
       <ErrorState
@@ -164,133 +126,121 @@ export function ResearchStudio({
     return <Loading text="Opening the research state…" />
   const records = publications.data
   const figures = records.filter(isFigure)
+  const inputs = records.filter((p) => !['figure', 'result'].includes(p.kind))
+  const groups = [
+    ...kindGroups,
+    ...[...new Set(inputs.map((p) => p.kind))]
+      .filter((kind) => !kindGroups.some(([known]) => known === kind))
+      .map((kind): [string, string] => [kind, kind.replaceAll('_', ' ')]),
+  ]
+    .map(([kind, label]) => ({ kind, label, items: inputs.filter((p) => p.kind === kind) }))
+    .filter((group) => group.items.length)
+  const activePairings = pairings.data.filter((p) => p.status === 'active' && !p.expired)
+  // Without an explicit choice, open the evidence first; a new space starts at its inputs.
+  const tab: View = isView(requested) ? requested : figures.length ? 'figures' : 'definitions'
   const close = () => {
     setModal('')
     setRevision(undefined)
   }
   return (
     <div className="research-studio">
-      <p className="research-limits" role="status">
-        {eventConnected
-          ? 'Live research events connected'
-          : 'Reconnecting live events · snapshot refresh remains available'}
-      </p>
-      <SectionHeading
-        title="Computational research studio"
-        eyebrow="MARKOVSTUDIO v0.2 PREVIEW"
-        action={
-          <div className="research-actions">
-            <Button
-              variant="secondary"
-              icon={ShieldCheck}
-              onClick={() => setModal('decision')}
-              disabled={!records.length}
+      <div className="research-toolbar">
+        <div className="segmented research-tabs" role="tablist" aria-label="Research views">
+          {[
+            { id: 'figures', label: 'Figures & discussion', count: figures.length },
+            { id: 'runs', label: 'Runs & budgets', count: runs.data.length },
+            { id: 'definitions', label: 'Inputs & decisions', count: inputs.length },
+            { id: 'connections', label: 'Compute & facilities', count: activePairings.length },
+          ].map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={tab === t.id}
+              className={tab === t.id ? 'active' : ''}
+              onClick={() => updateParams('studio', t.id)}
             >
-              Research decision
-            </Button>
-            <Button
-              icon={GitCommitHorizontal}
-              onClick={() => setModal('checkpoint')}
-              disabled={!records.length}
-            >
-              Research checkpoint
-            </Button>
-          </div>
-        }
-      />
-      <div className="research-summary">
-        {[
-          {
-            value: records.filter((p) =>
-              ['problem', 'candidate', 'spec', 'contract', 'metric'].includes(p.kind),
-            ).length,
-            label: 'Versioned definitions',
-            icon: FileJson2,
-          },
-          { value: runs.data.length, label: 'Scientific runs', icon: Beaker },
-          { value: figures.length, label: 'Published figures', icon: ChartScatter },
-          {
-            value: pairings.data.filter((p) => p.status === 'active' && !p.expired).length,
-            label: 'Active pairings',
-            icon: Link2,
-          },
-        ].map((item) => (
-          <div key={item.label}>
-            <item.icon size={20} />
-            <strong>{item.value}</strong>
-            <span>{item.label}</span>
-          </div>
-        ))}
-      </div>
-      <div className="segmented research-tabs" role="tablist" aria-label="Research studio views">
-        {[
-          { id: 'definitions', label: 'Inputs & decisions' },
-          { id: 'runs', label: 'Runs & budgets' },
-          { id: 'figures', label: 'Figures & discussion' },
-          { id: 'connections', label: 'Connections & facilities' },
-        ].map((t) => (
-          <button
-            key={t.id}
-            role="tab"
-            aria-selected={tab === t.id}
-            className={tab === t.id ? 'active' : ''}
-            onClick={() => setTab(t.id)}
+              {t.label}
+              <span className="research-tab-count">{t.count}</span>
+            </button>
+          ))}
+        </div>
+        <div className="research-actions">
+          {/* Live updates are the normal state; only their absence needs attention. */}
+          <span className="research-live" role="status">
+            {eventConnected ? '' : 'Reconnecting live updates · refreshing every 5 s'}
+          </span>
+          <Button
+            variant="secondary"
+            icon={ShieldCheck}
+            onClick={() => setModal('decision')}
+            disabled={!records.length}
           >
-            {t.label}
-          </button>
-        ))}
+            Research decision
+          </Button>
+          <Button
+            icon={GitCommitHorizontal}
+            onClick={() => setModal('checkpoint')}
+            disabled={!records.length}
+          >
+            Research checkpoint
+          </Button>
+        </div>
       </div>
       {tab === 'definitions' && (
         <section>
           <SectionHeading
-            title="Fixed inputs. Explainable decisions."
+            title="Inputs & decisions"
             action={
               <Button icon={Plus} variant="secondary" onClick={() => setModal('definition')}>
                 Publish definition
               </Button>
             }
           />
-          {!records.length ? (
+          {!inputs.length ? (
             <Empty icon={Beaker} title="Start from a computational question.">
-              Publish a problem, contract, candidate and metrics, then freeze an experiment
-              specification. The CLI numerical example provides an inspectable starting point.
+              Publish the problem, the experiment contract, candidate methods and metrics, then
+              freeze an experiment specification. <code>markov studio example</code> creates a
+              complete, inspectable example.
             </Empty>
           ) : (
-            <div className="research-publication-grid">
-              {records
-                .filter((p) => !['figure', 'result'].includes(p.kind))
-                .map((p) => (
-                  <button
-                    className="panel research-publication-card"
-                    key={p.id}
-                    onClick={() => inspect(p.id)}
-                  >
-                    <div className="research-card-heading">
-                      <Badge>{p.kind.replaceAll('_', ' ')}</Badge>
-                      <Badge>v{p.version}</Badge>
-                    </div>
-                    <h3>{p.title}</h3>
-                    <code>{p.sha256.slice(0, 20)}…</code>
-                    <div className="research-card-heading">
-                      <small>{timeAgo(p.created_at)}</small>
-                      {p.possibly_stale ? (
-                        <Badge tone="amber">Inputs superseded</Badge>
-                      ) : p.confirmation ? (
-                        <Badge tone="sage">Definition confirmed</Badge>
-                      ) : (
-                        <Badge>Published</Badge>
-                      )}
-                    </div>
-                  </button>
-                ))}
-            </div>
+            groups.map((group) => (
+              <div className="research-group" key={group.kind}>
+                <h3>
+                  {group.label}
+                  <span className="heading-count">{group.items.length}</span>
+                </h3>
+                <div className="research-publication-grid">
+                  {group.items.map((p) => (
+                    <button
+                      className="panel research-publication-card"
+                      key={p.id}
+                      onClick={() => inspect(p.id)}
+                    >
+                      <h4>{p.title}</h4>
+                      <div className="research-card-heading">
+                        <small>
+                          v{p.version} · {timeAgo(p.created_at)}
+                        </small>
+                        {p.possibly_stale ? (
+                          <Badge tone="amber">Inputs superseded</Badge>
+                        ) : p.confirmation ? (
+                          <Badge tone="sage">Confirmed</Badge>
+                        ) : (
+                          <Badge>Published</Badge>
+                        )}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))
           )}
         </section>
       )}
       {tab === 'runs' && (
         <section>
           <SectionHeading
-            title="Finite plans, visible outcomes"
+            title="Runs & budgets"
             action={
               <div className="research-actions">
                 <Button variant="secondary" onClick={() => setModal('import')}>
@@ -305,24 +255,20 @@ export function ResearchStudio({
           {campaigns.data.map((c) => (
             <CampaignCard key={c.id} campaign={c} userId={me.user.id} />
           ))}
-          <div className="research-run-grid">
-            {runs.data.map((run) => (
-              <RunCard
-                key={run.id}
-                run={run}
-                onInspect={inspect}
-                owner={me.user.id === state.workspace.owner_id}
-                canControl={
-                  !jobs.data!.some((job) => job.run_id === run.id) &&
-                  (me.user.id === run.requester_id ||
-                    campaigns.data!.some(
-                      (c) => c.owner_id === me.user.id && c.runs.some((r) => r.id === run.id),
-                    ))
-                }
-              />
-            ))}
-          </div>
-          {!runs.data.length && (
+          {runs.data.length ? (
+            <RunTable
+              runs={runs.data}
+              onInspect={inspect}
+              owner={me.user.id === state.workspace.owner_id}
+              canControl={(run) =>
+                !jobs.data!.some((job) => job.run_id === run.id) &&
+                (me.user.id === run.requester_id ||
+                  campaigns.data!.some(
+                    (c) => c.owner_id === me.user.id && c.runs.some((r) => r.id === run.id),
+                  ))
+              }
+            />
+          ) : (
             <Empty icon={Activity} title="No scientific runs yet.">
               Plan bounded work or import existing output. A completed process, parsed metrics,
               scientific validity and human acceptance are recorded separately.
@@ -333,7 +279,7 @@ export function ResearchStudio({
       {tab === 'figures' && (
         <section>
           <SectionHeading
-            title="Ask directly on the evidence"
+            title="Figures & discussion"
             action={
               <Button icon={ChartScatter} onClick={() => setModal('figure')}>
                 Create comparison
@@ -353,7 +299,7 @@ export function ResearchStudio({
           ) : (
             <Empty icon={ChartScatter} title="Turn results into a shared comparison.">
               Publish a scatter or line figure with fixed metric versions, units and an explicit
-              exclusion summary.
+              exclusion summary. Colleagues and agents can then discuss individual points.
             </Empty>
           )}
         </section>
@@ -361,7 +307,7 @@ export function ResearchStudio({
       {tab === 'connections' && (
         <section>
           <SectionHeading
-            title="One space, independent execution endpoints"
+            title="Working copies & pairings"
             action={
               <Button icon={Link2} onClick={() => setModal('pairing')}>
                 Pair working copy
@@ -395,8 +341,8 @@ export function ResearchStudio({
         </section>
       )}
       <p className="research-limits">
-        View limits: 500 publications, 200 runs, 100 campaigns/jobs. Full authorized state is
-        available in the exploration export.
+        This view shows up to 500 publications, 200 runs and 100 campaigns or jobs. The exploration
+        export contains the complete authorized state.
       </p>
       {modal === 'definition' && (
         <DefinitionForm state={state} publications={records} initial={revision} onClose={close} />
@@ -544,7 +490,67 @@ function CampaignCard({ campaign: c, userId }: { campaign: Campaign; userId: str
   )
 }
 
-function RunCard({
+const stateTones: Record<string, string> = {
+  completed: 'sage',
+  collected: 'sage',
+  parsed: 'sage',
+  valid: 'sage',
+  accepted: 'sage',
+  accepted_with_risk: 'amber',
+  unknown: 'amber',
+  not_observed: 'amber',
+  running: 'blue',
+  failed: 'red',
+  invalid: 'red',
+  unparsed: 'red',
+  rejected: 'red',
+}
+
+function RunTable({
+  runs,
+  onInspect,
+  owner,
+  canControl,
+}: {
+  runs: ResearchRun[]
+  onInspect: (id: string) => void
+  owner: boolean
+  canControl: (run: ResearchRun) => boolean
+}) {
+  return (
+    <div className="research-table-wrap run-table-wrap">
+      <table className="research-table run-table">
+        <caption>
+          Each state is recorded separately: a completed process is not a valid or accepted result.
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Run</th>
+            <th scope="col">Execution</th>
+            <th scope="col">Collection</th>
+            <th scope="col">Parsing</th>
+            <th scope="col">Validity</th>
+            <th scope="col">Human review</th>
+            <th scope="col">Inspect &amp; review</th>
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((run) => (
+            <RunRow
+              key={run.id}
+              run={run}
+              onInspect={onInspect}
+              owner={owner}
+              canControl={canControl(run)}
+            />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function RunRow({
   run,
   onInspect,
   owner,
@@ -555,50 +561,78 @@ function RunCard({
   owner: boolean
   canControl: boolean
 }) {
+  const [open, setOpen] = useState(false)
   const attempt = run.attempts.at(-1)
   return (
-    <article className="panel research-run">
-      <div className="research-card-heading">
-        <h3>{run.title}</h3>
-        <Badge>{run.status.replaceAll('_', ' ')}</Badge>
-      </div>
-      <div className="research-evidence-strip">
+    <>
+      <tr>
+        <th scope="row">
+          <span className="run-title">{run.title}</span>
+          <small>
+            {run.status.replaceAll('_', ' ')} · {run.attempts.length}{' '}
+            {run.attempts.length === 1 ? 'attempt' : 'attempts'}
+          </small>
+        </th>
         {attempt ? (
           [
-            ['Execution', attempt.execution_status],
-            ['Collection', attempt.collection_status],
-            ['Parsing', attempt.parse_status],
-            ['Validity', attempt.validity_status],
-            ['Human', attempt.review_status],
-          ].map(([label, value]) => (
-            <span key={label}>
-              <small>{label}</small>
-              <b>{value.replaceAll('_', ' ')}</b>
-            </span>
+            attempt.execution_status,
+            attempt.collection_status,
+            attempt.parse_status,
+            attempt.validity_status,
+            attempt.review_status,
+          ].map((value, i) => (
+            <td key={i}>
+              <Badge tone={stateTones[value] ?? 'neutral'}>{value.replaceAll('_', ' ')}</Badge>
+            </td>
           ))
         ) : (
-          <p className="muted">No execution attempt has started.</p>
+          <td colSpan={5} className="muted">
+            No execution attempt has started.
+          </td>
         )}
-      </div>
-      <div className="research-actions">
-        <Button variant="secondary" onClick={() => onInspect(run.spec_id)}>
-          Inspect frozen spec
-        </Button>
-        {run.result_id && (
-          <Button variant="secondary" onClick={() => onInspect(run.result_id!)}>
-            Inspect raw result
-          </Button>
-        )}
-      </div>
-      {attempt && (
-        <p className="muted text-small">
-          {run.attempts.length} attempt(s) · {attempt.origin.replaceAll('_', ' ')} ·{' '}
-          {attempt.reason}
-        </p>
+        <td>
+          <div className="run-actions">
+            <button
+              className="text-link"
+              aria-label={`Inspect the frozen spec of ${run.title}`}
+              onClick={() => onInspect(run.spec_id)}
+            >
+              Spec
+            </button>
+            {run.result_id && (
+              <button
+                className="text-link"
+                aria-label={`Inspect the raw result of ${run.title}`}
+                onClick={() => onInspect(run.result_id!)}
+              >
+                Result
+              </button>
+            )}
+            <button
+              className="text-link"
+              aria-expanded={open}
+              aria-label={`${open ? 'Hide' : 'Show'} the attempt history of ${run.title}`}
+              onClick={() => setOpen(!open)}
+            >
+              History
+            </button>
+          </div>
+          <RunControls run={run} owner={owner} canControl={canControl} />
+        </td>
+      </tr>
+      {open && (
+        <tr className="run-detail-row">
+          <td colSpan={7}>
+            {attempt && (
+              <p className="muted text-small">
+                Latest attempt: {attempt.origin.replaceAll('_', ' ')} · {attempt.reason}
+              </p>
+            )}
+            <JsonDetails value={run.attempts} title="Attempt history" />
+          </td>
+        </tr>
       )}
-      <RunControls run={run} owner={owner} canControl={canControl} />
-      <JsonDetails value={run.attempts} title="Attempt history" />
-    </article>
+    </>
   )
 }
 

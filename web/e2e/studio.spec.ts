@@ -117,6 +117,10 @@ test('two users discuss a traceable figure and hand a direct question to an agen
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   const { workspace, error, steps } = await setup(page)
+  await page.getByRole('tab', { name: 'Runs & budgets' }).click()
+  await expect(page.getByRole('columnheader', { name: 'Human review' })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: /Coarse simulation/ })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: /Fine simulation/ })).toBeVisible()
   await page.getByRole('tab', { name: 'Figures & discussion' }).click()
   await page.getByRole('button', { name: 'Create comparison' }).click()
   let dialog = page.getByRole('dialog')
@@ -160,7 +164,11 @@ test('two users discuss a traceable figure and hand a direct question to an agen
   await bob.getByRole('button', { name: /Or join as Maya/ }).click()
   await expect(bob.getByRole('heading', { name: /Good (morning|afternoon|evening)/ })).toBeVisible()
   await bob.goto(`/explorations/${workspace.id}?tab=research`)
-  await bob.getByRole('tab', { name: 'Figures & discussion' }).click()
+  // With a published figure, the research view opens on the evidence.
+  await expect(bob.getByRole('tab', { name: /Figures & discussion/ })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  )
   await bob
     .getByRole('button', { name: /^Select result/ })
     .first()

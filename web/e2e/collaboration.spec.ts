@@ -167,9 +167,11 @@ test('global search and all core views load without browser exceptions', async (
     await expect(page.getByRole('tabpanel')).toBeVisible()
   }
   await page.getByRole('link', { name: 'People & agents', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'The people. And their agents.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'People & agents', exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Settings & connections' }).click()
-  await expect(page.getByRole('heading', { name: 'Connected on your terms.' })).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Settings & connections', exact: true }),
+  ).toBeVisible()
   expect(errors).toEqual([])
 })
 

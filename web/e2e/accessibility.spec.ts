@@ -33,13 +33,15 @@ test('core workspace views have no serious automated accessibility findings', as
   await inspect('request dialog')
   await page.keyboard.press('Escape')
   await page.getByRole('link', { name: 'People & agents', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'The people. And their agents.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'People & agents', exact: true })).toBeVisible()
   await inspect('people and agents')
   await page.getByRole('link', { name: 'Capabilities', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Research capabilities.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Capabilities', exact: true })).toBeVisible()
   await inspect('capabilities')
   await page.getByRole('link', { name: 'Settings & connections' }).click()
-  await expect(page.getByRole('heading', { name: 'Connected on your terms.' })).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Settings & connections', exact: true }),
+  ).toBeVisible()
   await inspect('settings')
   expect(reports).toEqual([])
 })

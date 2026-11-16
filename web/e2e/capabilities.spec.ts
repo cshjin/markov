@@ -24,7 +24,7 @@ test('the capability directory lists built-ins and versions owner-registered app
   const title = `Team notebook ${suffix}`
   await enterDemo(page)
   await page.getByRole('link', { name: 'Capabilities', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Research capabilities.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Capabilities', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Agent analysis', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Compute', exact: true }).click()
   await expect(
