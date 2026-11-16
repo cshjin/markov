@@ -24,8 +24,12 @@ and database backups outside Git tracking.
 The model endpoint is `http://localhost:11445/v1` **on the machine running the API
 or connector**. A different node or laptop does not inherit that listener.
 
-Keep the API on loopback and forward it over SSH. When the API is running on the
-same host as your SSH session:
+Keep the API on loopback and forward it over SSH. You rarely need to work the tunnel
+out yourself: when `markov serve` or `markov up` starts in an SSH session or a Slurm
+job, it prints the exact command for that host. On NERSC it jumps through
+`perlmutter.nersc.gov` to the node the server runs on.
+
+When the API is running on the same host as your SSH session:
 
 ```bash
 ssh -N -L 8000:127.0.0.1:8000 USER@SERVER
@@ -41,6 +45,13 @@ ssh -J USER@perlmutter.nersc.gov -N \
 Run `hostname -f` beside the API to get `EXACT_NODE_HOSTNAME`. Open
 `http://localhost:8000` on your computer. This avoids relying on the load-balanced
 login name returning to the same machine.
+
+Login and compute nodes are shared, so port 8000 may already be taken. `serve` and
+`up` check before starting and suggest a free port; pass it with `--port` and use the
+same number on both sides of the tunnel. With the local loopback profile (an
+`MARKOV_APP_URL` on `localhost` or `127.0.0.1`), the browser origins and device-login
+links follow the served port automatically. An instance with a non-loopback
+`MARKOV_APP_URL` keeps its configured origins exactly.
 
 The preview lives for the lifetime of its process/node allocation. Long-lived
 hosting belongs on a service-appropriate host. Scratch is useful for development

@@ -3,6 +3,11 @@
 Run a local Markov workspace, try a handoff, and connect your own tools.
 For the Chinese walkthrough, see [中文上手指南](quickstart.zh-CN.md).
 
+!!! tip "First time?"
+    The [20-minute tutorial](tutorial.md) ([中文](tutorial.zh-CN.md)) explains what runs
+    where and walks through a remote server, your terminal, a small numerical study and an
+    optional runner, with troubleshooting.
+
 ## Requirements
 
 - Python 3.11+ and [uv](https://docs.astral.sh/uv/).
@@ -21,9 +26,11 @@ uv sync --all-extras
 uv run markov up --demo
 ```
 
-Open **http://localhost:8000** and choose **Explore the demo workspace**. Open
-another browser session and choose **Or join as Maya** to try the other side of a
-handoff.
+The server prints the address to open, the SSH tunnel to use when it runs on a remote
+host, and the `markov login` command. Open **http://localhost:8000** and choose
+**Explore the demo workspace**. Open another browser session and choose
+**Or join as Maya** to try the other side of a handoff. **Get started** in the app is a
+live checklist of the next steps.
 
 `up` creates `.env` if needed, migrates the database, seeds the demo, builds the
 frontend when needed, and starts the app. For later starts:

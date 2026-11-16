@@ -73,9 +73,9 @@ MarkovStudio 使用自己的数据，不再读取某个 OpenCode 安装中的项
 
 ## 同一套工作区界面
 
-**MarkovStudio** 面板固定在每个会话旁边，显示所选位置自己的网页界面——Overview、
-Inbox、Explorations、Research studio、People & agents、Agent fleets、Capabilities、
-Activity 和 Settings。名称、结构和设计与在浏览器中打开这台服务器完全相同，没有另一套
+**MarkovStudio** 面板固定在每个会话旁边，显示所选位置自己的网页界面——Home、
+Inbox、Explorations（每个探索都有 Research 标签）、People & agents、Agent fleets、
+Capabilities、Activity 和 Settings。名称、结构和设计与在浏览器中打开这台服务器完全相同，没有另一套
 原生页面。
 
 工作区运行在隔离的视图中：桌面端只为该位置自己的地址附加授权，指向其他网站的链接会在
@@ -186,7 +186,7 @@ Agent 分析使用 OpenCode 2.2.5 的 stateless generation 接口，模型的唯
 runner、Slurm、版本化图表、共享知识，以及项目所有者登记的 notebook / 外部应用；
 浏览器和 MarkovStudio 中看到的是同一个页面。
 
-- 内置能力打开实际承担这项工作的页面，例如 Research studio 或 People & agents。
+- 内置能力打开实际承担这项工作的页面，例如探索列表或 People & agents。
 - 计算能力使用已经登记的 runner、设施配置、配对和有限计划审批；缺少 runner 时显示
   **Needs a runner**。
 - 项目所有者可以 **Register an application**，登记稳定的 HTTPS 地址；成员点击后在该

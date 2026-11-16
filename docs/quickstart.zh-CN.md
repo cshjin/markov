@@ -5,6 +5,10 @@
 Markov 把人与各自的 Agent 放在同一个项目工作台中：共享明确的工作状态，
 直接交接问题和任务，同时保留各自的私有会话和执行环境。
 
+!!! tip "第一次使用？"
+    [20 分钟教程](tutorial.zh-CN.md)讲清楚各部分运行在哪里，并带你走完远程服务器、
+    终端登录、一个小型数值研究和可选的 runner，附常见问题。
+
 ## 1. 启动
 
 需要 `uv`、Python 3.11+、Node 22.12+/24 LTS 和 Git。安装及运行不需要 sudo。
@@ -16,8 +20,10 @@ uv sync --all-extras
 uv run markov up --demo
 ```
 
-打开 **http://localhost:8000**，选择 **Explore the demo workspace**。
-也可以在另一个浏览器会话中选择 **Or join as Maya**，体验同事一侧的协作。
+服务器启动后会打印要打开的地址、在远程机器上运行时所需的 SSH 隧道命令，以及
+`markov login` 命令。打开 **http://localhost:8000**，选择 **Explore the demo workspace**。
+也可以在另一个浏览器会话中选择 **Or join as Maya**，体验同事一侧的协作。界面左下角的
+**Get started** 是后续步骤的实时清单。
 
 后续启动只需：
 
@@ -78,8 +84,10 @@ uv run markov checkpoint publish --workspace WORKSPACE_ID
 
 ## 5. 在 Perlmutter 上访问
 
-API 默认只监听当前机器的 loopback。先在服务所在环境执行 `hostname -f`，
-从自己的电脑建立到该机器的 SSH 隧道，再访问 `http://localhost:8000`。
+API 默认只监听当前机器的 loopback。服务器启动时会直接打印这台机器对应的 SSH 隧道
+命令；也可以在服务所在环境执行 `hostname -f`，自己建立到该机器的隧道，再访问
+`http://localhost:8000`。8000 端口被占用时，加上 `--port` 换一个端口，隧道两端用同一个
+端口号。
 
 ```bash
 ssh -J USER@perlmutter.nersc.gov -N \

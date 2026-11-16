@@ -50,7 +50,7 @@ Get-Content .\MarkovStudio-0.2.0-alpha.5-win-x64.zip.sha256
    **设置 → 提供商** 中重新登录各提供商。也可以直接在这里配置新的模型。已有配置时该选项
    默认不勾选，勾选后会先备份并替换。
 3. 开始一个私有会话，然后点击状态栏的 **打开 MarkovStudio 工作区**，或会话旁固定的
-   **MarkovStudio** 面板标签。面板中就是 Markov 网页界面：Overview、Explorations、
+   **MarkovStudio** 面板标签。面板中就是 Markov 网页界面：Home、Explorations、
    People & agents、Capabilities 等，和在浏览器中打开服务器看到的一样。
 4. 打开一个探索，点击 **Link to my session**，让这个会话以后重新打开它；在
    checkpoint 上点击 **Use in my session**，把已发表的证据放进当前会话的草稿（不会
