@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import socket
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -19,9 +21,9 @@ from markov.access import (
     port_in_use,
     tunnel_command,
 )
-from markov.cli import app, print_access, public_url
+from markov.cli import app, model_status, print_access, public_url
 from markov.client import ClientError
-from markov.config import Settings
+from markov.config import Settings, get_settings
 from markov.db import Database
 from markov.main import create_app
 from markov.migration import upgrade_database
@@ -56,6 +58,10 @@ def clean_environment(**extra: str) -> dict[str, str]:
     return {**environ, **extra}
 
 
+def origins_of(overrides: dict[str, str]) -> set[str]:
+    return set(json.loads(overrides["MARKOV_ALLOWED_ORIGINS"]))
+
+
 def test_browser_url_reaches_loopback_and_wildcard_binds_as_localhost():
     assert browser_url("127.0.0.1", 8000) == "http://localhost:8000"
     assert browser_url("0.0.0.0", 8017) == "http://localhost:8017"
@@ -69,22 +75,29 @@ def test_local_profile_follows_the_served_port(tmp_path):
     assert local_profile_overrides(settings, 8000) == {}
     overrides = local_profile_overrides(settings, 8017)
     assert overrides["MARKOV_APP_URL"] == "http://localhost:8017"
-    origins = json.loads(overrides["MARKOV_ALLOWED_ORIGINS"])
+    origins = origins_of(overrides)
     # The configured port is no longer this server's; development origins remain.
-    assert {"http://localhost:8017", "http://127.0.0.1:8017", "http://localhost:5173"} <= set(
-        origins
-    )
-    assert not {"http://localhost:8000", "http://127.0.0.1:8000"} & set(origins)
+    assert {"http://localhost:8017", "http://127.0.0.1:8017", "http://localhost:5173"} <= origins
+    assert not {"http://localhost:8000", "http://127.0.0.1:8000"} & origins
+
+
+def test_a_port_set_in_env_moves_the_shipped_app_url(tmp_path):
+    # MARKOV_PORT=8017 in .env, MARKOV_APP_URL left as shipped: served on 8017.
+    overrides = local_profile_overrides(local_settings(tmp_path, port=8017), 8017)
+    assert overrides["MARKOV_APP_URL"] == "http://localhost:8017"
+    assert "http://localhost:8017" in origins_of(overrides)
+    assert "http://localhost:8000" not in origins_of(overrides)
 
 
 def test_ipv6_and_deliberate_loopback_addresses(tmp_path):
     ipv6 = local_profile_overrides(local_settings(tmp_path, app_url="http://[::1]:8000"), 8017)
     assert ipv6["MARKOV_APP_URL"] == "http://[::1]:8017"
+    assert "http://[::1]:8017" in origins_of(ipv6)
     # A proxy or a tunnel on another port is a deliberate address and is kept.
     for app_url in ("https://localhost", "http://localhost:9000"):
-        assert "MARKOV_APP_URL" not in local_profile_overrides(
-            local_settings(tmp_path, app_url=app_url), 8017
-        )
+        kept = local_profile_overrides(local_settings(tmp_path, app_url=app_url), 8017)
+        assert "MARKOV_APP_URL" not in kept
+        assert app_url in origins_of(kept)
 
 
 def test_deployed_origins_are_never_widened(tmp_path):
@@ -171,6 +184,32 @@ def test_busy_ports_are_found_on_every_loopback_address():
         assert port_in_use("127.0.0.1", ipv6.getsockname()[1])
 
 
+def test_the_bound_listener_holds_its_port_at_once():
+    port = free_port()
+    sock = bind_listener("127.0.0.1", port)
+    try:
+        # It listens already, so a second server (even with SO_REUSEADDR) cannot take it.
+        assert port_in_use("127.0.0.1", port)
+        with pytest.raises(Exception, match=str(port)):
+            bind_listener("127.0.0.1", port)
+    finally:
+        sock.close()
+
+
+def test_probing_survives_hosts_without_ipv6(monkeypatch):
+    port = free_port()
+    real = socket.socket
+
+    def ipv4_only(family=socket.AF_INET, *args, **kwargs):
+        if family == socket.AF_INET6:
+            raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
+        return real(family, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "socket", ipv4_only)
+    assert not port_in_use("127.0.0.1", port)
+    bind_listener("localhost", port).close()
+
+
 def test_busy_port_is_reported_before_startup(monkeypatch, tmp_path):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -184,25 +223,107 @@ def test_busy_port_is_reported_before_startup(monkeypatch, tmp_path):
     assert "--port" in str(result.exception)
 
 
-def test_access_message_warns_about_demo_sign_in_on_shared_hosts(tmp_path, monkeypatch, capsys):
+def test_demo_entrance_can_be_turned_off_explicitly(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for name in [name for name in os.environ if name.startswith("MARKOV_")]:
+        monkeypatch.delenv(name)
+    (tmp_path / ".env").write_text(
+        "MARKOV_DATABASE_URL=sqlite:///.markov/markov.db\nMARKOV_DEMO_ENABLED=true\n",
+        encoding="utf-8",
+    )
+    try:
+        assert CliRunner().invoke(app, ["init"]).exit_code == 0
+        # Without a flag the setting is left as it is.
+        assert dotenv_values(tmp_path / ".env")["MARKOV_DEMO_ENABLED"] == "true"
+        assert CliRunner().invoke(app, ["init", "--no-demo"]).exit_code == 0
+        assert dotenv_values(tmp_path / ".env")["MARKOV_DEMO_ENABLED"] == "false"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_access_message_names_what_shared_machines_expose(tmp_path, monkeypatch, capsys):
     for name in ("NERSC_HOST", "SLURM_JOB_ID", "SSH_CLIENT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("SSH_CONNECTION", "10.1.1.1 5000 192.0.2.7 22")
-    print_access(local_settings(tmp_path), "127.0.0.1", 8017)
+    print_access(local_settings(tmp_path, app_url="http://localhost:8017"), "127.0.0.1", 8017)
     shared = capsys.readouterr().out
     assert "ssh -N -L 8017:127.0.0.1:8017" in shared
-    assert "Demo sign-in needs no password" in shared
-    print_access(local_settings(tmp_path, demo_enabled=False), "127.0.0.1", 8017)
-    assert "Demo sign-in" not in capsys.readouterr().out
+    assert "Demo sign-in needs no password" in shared and "--no-demo" in shared
+    assert "can also create an account here" in shared
+    assert "MARKOV_APP_URL" not in shared
+    closed = local_settings(
+        tmp_path, demo_enabled=False, allow_registration=False, app_url="http://localhost:8017"
+    )
+    print_access(closed, "127.0.0.1", 8017)
+    quiet = capsys.readouterr().out
+    assert "Demo sign-in" not in quiet and "create an account" not in quiet
+    # A loopback app URL on another port is named, in case it is a mistake.
+    print_access(closed, "127.0.0.1", 8018)
+    assert "MARKOV_APP_URL=http://localhost:8017, not this port" in capsys.readouterr().out
     assert public_url("https://key:secret@models.example.org/v1?token=x") == (
         "https://models.example.org/v1"
     )
 
 
-def test_serve_on_another_port_signs_in_through_that_origin(tmp_path):
-    """The real CLI process: .env names port 8000, the server runs elsewhere."""
-    port = free_port()
-    (tmp_path / ".env").write_text(
+def test_model_status_reads_the_catalog(tmp_path, monkeypatch):
+    responses = {
+        "listed": httpx.Response(200, json={"data": [{"id": "science-model"}]}),
+        "other": httpx.Response(200, json={"data": [{"id": "another-model"}]}),
+        "malformed": httpx.Response(200, json=[{"id": "science-model"}]),
+        "failing": httpx.Response(500, json={}),
+    }
+    settings = local_settings(
+        tmp_path, model_provider="openai", model_name="science-model", model_base_url="http://m/v1"
+    )
+    for case, expected in [
+        ("listed", "available"),
+        ("other", "unlisted"),
+        ("malformed", "unreachable"),
+        ("failing", "unreachable"),
+    ]:
+        response = responses[case]
+        response.request = httpx.Request("GET", "http://m/v1/models")
+        monkeypatch.setattr(httpx, "get", lambda *args, response=response, **kwargs: response)
+        assert model_status(settings) == expected, case
+    monkeypatch.undo()
+    assert model_status(local_settings(tmp_path, model_base_url="not a url")) == "unreachable"
+
+
+def run_server(command: list[str], cwd: Path, environ: dict[str, str], port: int):
+    server = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=environ,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and server.poll() is None:
+        try:
+            if httpx.get(f"http://127.0.0.1:{port}/healthz", trust_env=False).is_success:
+                return server
+        except httpx.HTTPError:
+            time.sleep(0.2)
+    stop(server)
+    pytest.fail("markov serve did not start")
+
+
+def stop(server: subprocess.Popen) -> str:
+    server.terminate()
+    try:
+        output, _ = server.communicate(timeout=20)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        output, _ = server.communicate()
+    return output
+
+
+@pytest.mark.parametrize("chosen", ["flag", "env"])
+def test_serve_on_another_port_signs_in_through_that_origin(tmp_path, chosen):
+    """The real CLI process; .env names port 8000 and the shipped app URL."""
+    env = tmp_path / ".env"
+    env.write_text(
         "MARKOV_DATABASE_URL=sqlite:///.markov/markov.db\n"
         "MARKOV_APP_URL=http://localhost:8000\n"
         "MARKOV_PORT=8000\n"
@@ -215,35 +336,25 @@ def test_serve_on_another_port_signs_in_through_that_origin(tmp_path):
         [*command, "init", "--demo"], cwd=tmp_path, env=environ, capture_output=True, text=True
     )
     assert initialized.returncode == 0, initialized.stderr
-    server = subprocess.Popen(
-        [*command, "serve", "--port", str(port)],
-        cwd=tmp_path,
-        env=environ,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
+    port = free_port()
+    if chosen == "env":
+        env.write_text(env.read_text().replace("MARKOV_PORT=8000", f"MARKOV_PORT={port}"))
+        serve = [*command, "serve"]
+    else:
+        serve = [*command, "serve", "--port", str(port)]
+    server = run_server(serve, tmp_path, environ, port)
     try:
         origin = f"http://localhost:{port}"
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            try:
-                if httpx.get(f"http://127.0.0.1:{port}/healthz", trust_env=False).is_success:
-                    break
-            except httpx.HTTPError:
-                time.sleep(0.2)
-        else:
-            pytest.fail("markov serve did not start")
         headers = {"Origin": origin, "X-Markov-Client": "web"}
         with httpx.Client(base_url=origin, headers=headers, trust_env=False) as browser:
             assert browser.post("/v1/auth/demo", json={"persona": "jin"}).status_code == 200
             started = browser.post("/v1/auth/device/start", json={"name": "CLI"}).json()
             assert started["verification_uri"] == f"{origin}/connect"
     finally:
-        server.terminate()
-        output, _ = server.communicate(timeout=20)
+        output = stop(server)
     assert f"Open             {origin}" in output
     assert f"markov login --url {origin}" in output
+    assert "MARKOV_APP_URL" not in output
 
 
 def preview(tmp_path, **environ: str) -> subprocess.CompletedProcess[str]:

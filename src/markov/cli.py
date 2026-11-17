@@ -26,6 +26,8 @@ from sqlalchemy.engine import make_url
 
 from markov import __version__
 from markov.access import (
+    DEFAULT_PORTS,
+    LOOPBACK_HOSTS,
     PortInUse,
     bare_host,
     bind_listener,
@@ -99,18 +101,24 @@ def options(version: Annotated[bool, typer.Option("--version", is_eager=True)] =
         raise typer.Exit()
 
 
+DemoOption = Annotated[
+    bool | None,
+    typer.Option(
+        "--demo/--no-demo",
+        help="Turn the password-free demo entrance on (seeding example work) or off. "
+        "Default: leave it as configured.",
+    ),
+]
+
+
 @app.command()
-def init(
-    demo: Annotated[
-        bool, typer.Option(help="Create an opt-in example team and two agents.")
-    ] = False,
-) -> None:
+def init(demo: DemoOption = None) -> None:
     """Create local configuration, apply migrations, and optionally seed a demo."""
     initialize(demo)
     console.print("[green]Markov is initialized.[/green] Start with: uv run markov serve")
 
 
-def initialize(demo: bool) -> None:
+def initialize(demo: bool | None) -> None:
     env = Path(".env")
     if not env.exists():
         example = Path(".env.example")
@@ -121,8 +129,8 @@ def initialize(demo: bool) -> None:
         )
         env.write_text(content, encoding="utf-8")
     os.chmod(env, 0o600)
-    if demo:
-        set_key(str(env), "MARKOV_DEMO_ENABLED", "true", quote_mode="never")
+    if demo is not None:
+        set_key(str(env), "MARKOV_DEMO_ENABLED", "true" if demo else "false", quote_mode="never")
     get_settings.cache_clear()
     settings = get_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -169,7 +177,7 @@ def public_url(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
 
 
-def model_status(settings: Settings) -> str:
+def model_status(settings: Settings, timeout: float = 3) -> str:
     """'available', 'unlisted' (endpoint answers without this model) or 'unreachable'."""
     headers = (
         {"Authorization": f"Bearer {settings.model_api_key}"} if settings.model_api_key else {}
@@ -178,7 +186,7 @@ def model_status(settings: Settings) -> str:
         response = httpx.get(
             settings.model_base_url.rstrip("/") + "/models",
             headers=headers,
-            timeout=3,
+            timeout=timeout,
             trust_env=False,
         )
         response.raise_for_status()
@@ -188,10 +196,44 @@ def model_status(settings: Settings) -> str:
     return "available" if settings.model_name in models else "unlisted"
 
 
+def access_notes(settings: Settings, port: int, url: str) -> list[str]:
+    """Situations in which the printed address is not the whole story."""
+    notes = []
+    app = urlsplit(settings.app_url)
+    try:
+        app_port = app.port or DEFAULT_PORTS.get(app.scheme)
+    except ValueError:
+        app_port = None
+    if app.hostname in LOOPBACK_HOSTS and app_port != port:
+        notes.append(
+            f"Sign-in and device-login links use MARKOV_APP_URL={public_url(settings.app_url)}, "
+            f"not this port. Keep it only if a proxy or tunnel serves that address; otherwise "
+            f"set it to {url} in .env."
+        )
+    if remote_session(os.environ):
+        if settings.demo_enabled:
+            notes.append(
+                "Demo sign-in needs no password, and other people logged in to this machine "
+                "can reach this server. Use the demo only on your own computer or a node "
+                "allocated to you alone; turn it off with `markov up --no-demo`."
+            )
+        if settings.allow_registration:
+            spend = (
+                ""
+                if settings.model_provider == "mock"
+                else " and use the configured model through their own agents"
+            )
+            notes.append(
+                f"Other people logged in to this machine can also create an account here{spend}. "
+                "Once your colleagues have signed up, set MARKOV_ALLOW_REGISTRATION=false in "
+                ".env and restart; existing accounts can still accept invitations."
+            )
+    return notes
+
+
 def print_access(settings: Settings, host: str, port: int) -> None:
     """Tell the person exactly how to open this server and connect a terminal client."""
     url = browser_url(host, port)
-    remote = remote_session(os.environ)
     rows: list[tuple[str, str, str]] = [("Open", url, "bold green")]
     tunnel = tunnel_command(host, port)
     if tunnel:
@@ -239,17 +281,8 @@ def print_access(settings: Settings, host: str, port: int) -> None:
         console.print(
             Text(f"  {label:<17}", style="bold") + Text(value, style=style), soft_wrap=True
         )
-    if remote and settings.demo_enabled:
-        console.print(
-            Text(
-                "\n  Demo sign-in needs no password, and other people logged in to this "
-                "machine can reach its loopback address. Use the demo only on your own "
-                "computer or a node allocated to you alone; otherwise set "
-                "MARKOV_DEMO_ENABLED=false and sign in with an account.",
-                style="yellow",
-            ),
-            soft_wrap=True,
-        )
+    for note in access_notes(settings, port, url):
+        console.print(Text(f"\n  {note}", style="yellow"), soft_wrap=True)
     console.print("\nStop with Ctrl+C. Shared work stays in the database between restarts.\n")
 
 
@@ -271,6 +304,10 @@ def serve(host: HostOption = None, port: PortOption = None, reload: bool = False
             sock = bind_listener(host, port)
     except PortInUse as error:
         raise ClientError(port_message(host, port)) from error
+    except OSError as error:
+        raise ClientError(
+            f"Cannot listen on {url_host(host)}:{port}: {error.strerror or error}."
+        ) from error
     try:
         overrides = local_profile_overrides(settings, port)
         if overrides:
@@ -292,7 +329,10 @@ def serve(host: HostOption = None, port: PortOption = None, reload: bool = False
 
 @app.command()
 def up(
-    demo: bool = False, rebuild: bool = False, host: HostOption = None, port: PortOption = None
+    demo: DemoOption = None,
+    rebuild: bool = False,
+    host: HostOption = None,
+    port: PortOption = None,
 ) -> None:
     """One command: create .env if needed, migrate, build the web app if needed, and serve."""
     initialize(demo)
@@ -1065,29 +1105,16 @@ def doctor() -> None:
     if settings.model_provider == "mock":
         console.print("Deterministic mock adapter enabled; no real model call will be made.")
         return
-    headers = (
-        {"Authorization": f"Bearer {settings.model_api_key}"} if settings.model_api_key else {}
-    )
-    try:
-        response = httpx.get(
-            settings.model_base_url.rstrip("/") + "/models",
-            headers=headers,
-            timeout=15,
-            trust_env=False,
-        )
-        response.raise_for_status()
-        available = any(
-            model["id"] == settings.model_name for model in response.json().get("data", [])
-        )
-        console.print(
-            "[green]Configured model is available.[/green]"
-            if available
-            else "Endpoint reachable; the model was not listed in its catalog."
-        )
-    except (httpx.HTTPError, ValueError) as error:
+    status = model_status(settings, timeout=15)
+    if status == "unreachable":
         raise ClientError(
             "Cannot read the model catalog. Check MARKOV_MODEL_BASE_URL and credentials."
-        ) from error
+        )
+    console.print(
+        "[green]Configured model is available.[/green]"
+        if status == "available"
+        else "Endpoint reachable; the model was not listed in its catalog."
+    )
 
 
 @app.command()

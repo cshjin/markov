@@ -21,6 +21,8 @@ LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 WILDCARD_HOSTS = {"0.0.0.0", "::", ""}
 INTERNAL_SUFFIXES = (".local", ".internal", ".localdomain", ".lan")
 DEFAULT_PORTS = {"http": 80, "https": 443}
+# MARKOV_APP_URL in .env.example; unchanged, it names whatever port is served.
+DEFAULT_APP_URL = "http://localhost:8000"
 
 
 class PortInUse(Exception):
@@ -49,15 +51,22 @@ def loopback_origins(port: int) -> list[str]:
     return [f"http://localhost:{port}", f"http://127.0.0.1:{port}"]
 
 
+def url_origin(url: str) -> str:
+    """The browser origin of a URL (scheme and authority, without credentials)."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
+
+
 def local_profile_overrides(settings: Settings, port: int) -> dict[str, str]:
     """Environment overrides so a loopback profile works on the port actually served.
 
     The local profile ships with ``MARKOV_APP_URL=http://localhost:8000`` and the same
-    port in ``MARKOV_ALLOWED_ORIGINS``. When a person serves another port (because 8000
-    is taken on a shared login node), the browser origin and device-login link must
-    follow it. Only values tied to the configured port change: a deliberate address,
-    such as a local proxy or a tunnel on a different port, is kept, and deployments
-    with a non-loopback ``app_url`` are left exactly as configured.
+    port in ``MARKOV_ALLOWED_ORIGINS``. When a person serves another port (with --port,
+    or by changing ``MARKOV_PORT``), the browser origin and device-login link must follow
+    it. The app URL follows only while it names the configured port or is still the
+    shipped default; another loopback address, such as a local proxy or a tunnel on a
+    different port, is kept. Deployments with a non-loopback ``app_url`` are left
+    exactly as configured.
     """
     app = urlsplit(settings.app_url)
     try:
@@ -67,12 +76,21 @@ def local_profile_overrides(settings: Settings, port: int) -> dict[str, str]:
     if app.hostname not in LOOPBACK_HOSTS:
         return {}
     overrides: dict[str, str] = {}
-    moved = port != settings.port
-    if moved and app_port == settings.port:
+    stale: set[str] = set()
+    shipped = settings.app_url.rstrip("/") == DEFAULT_APP_URL
+    if app_port != port and (app_port == settings.port or shipped):
         overrides["MARKOV_APP_URL"] = f"{app.scheme}://{url_host(app.hostname)}:{port}"
-    stale = set(loopback_origins(settings.port)) if moved else set()
-    origins = [origin for origin in settings.allowed_origins if origin not in stale]
-    origins += [origin for origin in loopback_origins(port) if origin not in origins]
+        stale |= {url_origin(settings.app_url), *loopback_origins(app_port or port)}
+    if port != settings.port:
+        stale |= set(loopback_origins(settings.port))
+    # The browser reaches this port as localhost or 127.0.0.1, or at the app URL itself
+    # (which may be [::1]).
+    wanted = [
+        *loopback_origins(port),
+        url_origin(overrides.get("MARKOV_APP_URL", settings.app_url)),
+    ]
+    origins = [origin for origin in settings.allowed_origins if origin not in stale - set(wanted)]
+    origins += [origin for origin in wanted if origin not in origins]
     if origins != list(settings.allowed_origins):
         overrides["MARKOV_ALLOWED_ORIGINS"] = json.dumps(origins)
     return overrides
@@ -162,7 +180,12 @@ def _reuse_address(sock: socket.socket) -> None:
 
 
 def _occupied(family: int, address: tuple[Any, ...]) -> bool:
-    with socket.socket(family, socket.SOCK_STREAM) as probe:
+    try:
+        probe = socket.socket(family, socket.SOCK_STREAM)
+    except OSError:
+        # This address family is unavailable here (for example, IPv6 is disabled).
+        return False
+    with probe:
         _reuse_address(probe)
         try:
             probe.bind(address)
@@ -192,7 +215,11 @@ def free_port_near(host: str, port: int, attempts: int = 50) -> int | None:
 
 
 def bind_listener(host: str, port: int) -> socket.socket:
-    """Bind the server socket now, so the printed address is the one actually held."""
+    """Bind and listen now, so the printed address is the one actually held.
+
+    Listening at once matters on Linux: until a socket listens, another one with
+    SO_REUSEADDR may bind the same address and take the port over.
+    """
     if port_in_use(host, port):
         raise PortInUse(port)
     family, address = _addresses(host, port)[0]
@@ -200,10 +227,10 @@ def bind_listener(host: str, port: int) -> socket.socket:
     _reuse_address(sock)
     try:
         sock.bind(address)
+        sock.listen(2048)
     except OSError as error:
         sock.close()
         if error.errno == errno.EADDRINUSE:
             raise PortInUse(port) from error
         raise
-    sock.set_inheritable(True)
     return sock
