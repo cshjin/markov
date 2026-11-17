@@ -22,7 +22,7 @@ Open **http://localhost:8012**, sign in through the Jin or Maya demo entrance, o
 `.markov/studio-preview/` and preserves it on subsequent starts. Its three numerical
 integrations actually execute on the local Python runner. Agent responses use the
 explicitly labeled deterministic fixture; add `--model configured` to use the
-`MARKOV_MODEL_*` service from your environment instead. The example uses no scheduler
+`MARKOV_MODEL_*` service from your environment or `./.env` instead. The example uses no scheduler
 allocation. On start, the terminal prints the browser address and, on a remote host,
 the SSH tunnel to use.
 For remote access, forward port 8012 as described in the

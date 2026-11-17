@@ -40,7 +40,8 @@ uv run markov serve
 ```
 
 For a clean team workspace, use `uv run markov up` without `--demo` and create an
-account. Set `MARKOV_DEMO_ENABLED=false` when using real accounts.
+account. Turn the demo entrance off with `uv run markov up --no-demo` (it sets
+`MARKOV_DEMO_ENABLED=false`) when using real accounts.
 
 ## Configure a model
 

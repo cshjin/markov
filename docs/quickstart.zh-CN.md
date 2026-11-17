@@ -37,7 +37,8 @@ uv run markov serve
 界面会明确标记 mock 结果。
 
 新建真实团队时，使用不带 `--demo` 的 `up` 并注册账号。
-演示入口仅用于示例账号；真实使用时设置 `MARKOV_DEMO_ENABLED=false`。
+演示入口仅用于示例账号；真实使用时用 `uv run markov up --no-demo` 关闭它（即设置
+`MARKOV_DEMO_ENABLED=false`）。
 
 ## 2. 建议按这条流程体验
 

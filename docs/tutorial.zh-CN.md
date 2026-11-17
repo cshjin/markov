@@ -81,15 +81,24 @@ Stop with Ctrl+C. Shared work stays in the database between restarts.
 把这一行复制到**你笔记本上的终端**里运行，并保持运行。因为有 `-N`，终端看起来没有反应，
 这是正常的。然后在笔记本的浏览器中打开 `http://localhost:8000`。
 
-!!! warning "共享机器与演示模式"
-    演示登录不需要密码。在别人也会登录的机器上——Perlmutter 登录节点，或与其他作业共享的
-    计算节点——那里的任何人都可以用演示身份打开你的服务器。请只在自己的电脑上，或只分配给
-    你一个人的节点上试用演示。在共享机器上，用 `uv run markov up`（不带 `--demo`）启动，
-    在浏览器中选择 **Create an account** 并设置密码。适用时服务器会打印这条警告。
+!!! warning "共享机器：演示模式与开放注册"
+    登录在同一台机器上的其他人——Perlmutter 登录节点，或与其他作业共享的计算节点——
+    都可以打开你的服务器：
+
+    - 演示登录不需要密码，那里的任何人都可以用演示身份操作。请只在自己的电脑上，或只分配给
+      你一个人的节点上试用演示。在共享机器上，用 `uv run markov up`（不带 `--demo`）启动，
+      在浏览器中选择 **Create an account** 并设置密码。如果之前用演示模式启动过，用
+      `uv run markov up --no-demo` 关闭它。
+    - 那里的任何人也都可以注册账号，并通过他们自己的 Agent 使用你配置的模型。同事都注册
+      之后，在 `.env` 中设置 `MARKOV_ALLOW_REGISTRATION=false` 并重启；已有账号仍然可以
+      接受邀请。
+
+    适用时服务器会打印这些警告。
 
 !!! tip "在 Perlmutter 上"
-    - **工具。** 在家目录安装 uv：`curl -LsSf https://astral.sh/uv/install.sh | sh`。
-      Node 默认没有安装，例如先 `module load python`，再
+    - **工具。** 在家目录安装 uv：`curl -LsSf https://astral.sh/uv/install.sh | sh`，然后
+      `source $HOME/.local/bin/env`（或打开新终端）。Node 默认没有安装，例如先
+      `module load python`，再
       `conda create -y -p /global/cfs/cdirs/<项目>/<你>/node22 -c conda-forge --override-channels nodejs=22`，
       并 `conda activate` 这个路径。`gh` 可选，`git clone` 也可以。
     - **放在哪里。** 代码目录和 `.markov/` 放在 CFS，例如
@@ -97,24 +106,28 @@ Stop with Ctrl+C. Shared work stays in the database between restarts.
       八周后会被清理。用 `uv run markov backup` 备份。
     - **用哪个节点。** 登录节点是共享的。需要独占节点时，申请交互式作业，例如
       `salloc --nodes 1 --qos interactive --time 02:00:00 --constraint cpu --account <项目>`，
-      然后在节点上运行 `uv run markov serve`。这会按整个节点计费，作业结束时服务器也会停止。
-      `shared` QOS 的作业与别人共享节点及其回环地址。需要一直运行的团队服务器应放在服务
-      主机上，例如实验室虚拟机或 NERSC Spin。
+      然后在节点上启动服务器：第一次用 `uv run markov up`（它会准备 `.env`、数据库和网页
+      界面；只有在这种独占节点上才加 `--demo`），以后用 `uv run markov serve`。这会按整个
+      节点计费，作业结束时服务器也会停止。`shared` QOS 的作业与别人共享节点及其回环地址。
+      需要一直运行的团队服务器应放在服务主机上，例如实验室虚拟机或 NERSC Spin。
     - **从笔记本 SSH。** 每天运行一次 NERSC 的 `sshproxy` 脚本，它会生成 24 小时有效的
       `~/.ssh/nersc`。然后在笔记本的 `~/.ssh/config` 中加入：
 
         ```text
-        Host perlmutter.nersc.gov login* nid*
+        Host perlmutter.nersc.gov nid?????? login??
             User <你的 NERSC 用户名>
             IdentityFile ~/.ssh/nersc
+            IdentitiesOnly yes
         ```
 
-        这样打印出的 `ssh -J …` 隧道两跳都能认证，不会要求输入两次 MFA。只有在你有作业的
-        计算节点上才能通过 SSH 连接。
+        短名称 `nid??????`（计算节点）和 `login??`（登录节点）只能经由 `perlmutter.nersc.gov`
+        访问。这样打印出的 `ssh -J …` 隧道两跳都用这把密钥认证，不会要求输入两次 MFA。只有在
+        你有作业的计算节点上才能通过 SSH 连接。
     - **端口。** 节点是共享的，8000 端口可能已被占用。Markov 会在启动前停下并建议一个
       空闲端口：例如加上 `--port 8017` 重新运行，再使用它打印的隧道命令。
 
-用 `--port` 换端口后，浏览器登录和设备授权链接会自动使用新端口。隧道两端请使用同一个端口号。
+用 `--port`（或 `.env` 中的 `MARKOV_PORT`）换端口后，浏览器登录和设备授权链接会自动使用新
+端口。隧道两端请使用同一个端口号。
 
 ### 选择托管 Agent 使用的模型
 
@@ -142,9 +155,12 @@ uv run markov doctor
 
 打开 `http://localhost:8000`。
 
-- 使用演示时，选择 **Explore the demo workspace**。你现在是演示项目中的研究者 Hongwei。
-  想体验交接的另一方，可以打开一个隐私窗口，选择 **Or join as Maya, your teammate**。
-- 不使用演示时，选择 **Create an account**，再选择 **Create your first project**。
+- 使用演示时，选择 **Explore the demo workspace**。你现在是演示项目中的研究者 Hongwei，
+  你的 Agent 是 `@hongwei-agent`。想体验交接的另一方，可以打开一个隐私窗口，选择
+  **Or join as Maya, your teammate**。
+- 不使用演示时，选择 **Create an account**，再选择 **Create your first project**。然后创建
+  用来提问的 Agent：在 **People & agents** 中选择 **Add your agent**，再选择
+  **Create agent identity**。它的 handle 是 `<你的 handle>-agent`。
 
 ![Home：需要你处理的事项、进行中的探索、Agent 工作和最近动态](assets/overview.png)
 
@@ -175,14 +191,15 @@ markov login --url http://localhost:8000
 随后显示 `Connected as @you`。如果提示找不到 `markov`，运行 `uv tool update-shell` 后
 打开新终端。
 
-**在服务器所在机器的终端里**，使用启动服务器的那个克隆目录，并加上 `--no-browser`：
+**在服务器所在机器的终端里**，同样在启动服务器的那个克隆目录中安装命令（`uv tool install .`），
+登录时加上 `--no-browser`：
 
 ```bash
-uv run markov login --url http://localhost:8000 --no-browser
+markov login --url http://localhost:8000 --no-browser
 ```
 
-在笔记本浏览器中打开打印出的链接。在那里，本教程其余的命令都要加 `uv run` 前缀。集群中的
-其他节点访问不到服务器的回环地址，请使用服务器所在的节点。
+在笔记本浏览器中打开打印出的链接。集群中的其他节点访问不到服务器的回环地址，请使用服务器
+所在的节点。
 
 密码不会经过终端；这个凭据可以在 **Settings & connections** 中撤销。
 
@@ -227,16 +244,18 @@ markov studio example --project PROJECT_ID --execute-local --yes
 
 1. 选中一个点（例如 100 步），在 **Scientific comment** 中写下你的意见。
 2. 选择 **Save annotation**。批注只是讨论，不会创建任务。
-3. 在保存好的批注上选择 **Request agent analysis**，挑一个 Agent（例如
-   `@hongwei-agent`），写好标题后发送。
+3. 在保存好的批注上选择 **Request agent analysis**，选择你的 Agent（演示中是
+   `@hongwei-agent`），写好标题后发送。列表里只有能回答问题的 Agent；只做计算的 runner
+   对应的 Agent（例如示例的 `@numerical-…`）不会出现。
 
 Agent 收到的是冻结的图、所选结果和你的批注，而不是截图或摘要。回答出现在任务面板和你的
 **Inbox** 中。审阅和接受回答是另外的、需要明确操作的步骤。
 
-在终端里提同样的问题并等待回答：
+在终端里提同样的问题并等待回答。`AGENT` 是你的 Agent 的 handle：演示中是
+`hongwei-agent`，否则是你在第 2 步创建的那个。
 
 ```bash
-markov studio ask WORKSPACE_ID @hongwei-agent \
+markov studio ask WORKSPACE_ID @AGENT \
   "Which step count reaches an absolute error below 1e-3?" --publication FIGURE_ID --wait
 ```
 
@@ -246,11 +265,11 @@ markov studio ask WORKSPACE_ID @hongwei-agent \
 
 ## 第 6 步：分享你自己的工作
 
-Markov 只分享你明确指定的文件，不需要向 Git push。使用你自己的项目目录，或者先创建两个
-小文件跟着做：
+Markov 只分享你明确指定的文件，不需要向 Git push。使用你自己的项目目录，或者在示例目录
+旁边先创建两个小文件跟着做：
 
 ```bash
-mkdir -p ~/threshold-study && cd ~/threshold-study
+cd .. && mkdir threshold-study && cd threshold-study
 printf '# Threshold sweep\nThe 1e-3 absolute error is reached near 185 Euler steps.\n' > notes.md
 printf 'import math\nfor n in (100, 185, 200, 1000):\n    print(n, abs((1 - 1 / n) ** n - math.exp(-1)))\n' > sweep.py
 markov checkpoint preview --root . --file notes.md --file sweep.py \
@@ -265,7 +284,7 @@ markov checkpoint publish --workspace WORKSPACE_ID
 然后就新的状态向 Agent 提问并等待回答：
 
 ```bash
-markov ask @hongwei-agent "What is still untested here?" --workspace WORKSPACE_ID --wait
+markov ask @AGENT "What is still untested here?" --workspace WORKSPACE_ID --wait
 ```
 
 要记录团队的决定，在 Research 标签中使用 **Research decision**，或使用 **Decisions** 标签。
@@ -310,7 +329,9 @@ markov runner start
 | `ssh` 要求输入两次密码和一次性验证码。 | `-J` 的两跳分别认证。 | 运行 `sshproxy`，并使用第 1 步中的 `~/.ssh/config` 配置。 |
 | 笔记本上的 `ssh` 提示 `Address already in use`。 | 笔记本上有程序占用了该端口。 | 用另一个 `--port` 启动服务器，隧道使用同一个端口号。 |
 | 登录失败：*This browser origin is not allowed.* | 浏览器端口与服务器端口不一致，或 `MARKOV_APP_URL` 指向别处。 | 隧道两端使用同一端口，或把该地址加入 `MARKOV_ALLOWED_ORIGINS`。 |
+| 启动信息提示登录链接使用 `MARKOV_APP_URL=…`，*not this port*。 | `.env` 为这个服务器写了另一个地址。 | 除非有代理在提供那个地址，把 `.env` 中的 `MARKOV_APP_URL` 改成服务器打印的地址。 |
 | 启动信息提示模型不可达。 | 模型接口未运行，或从服务器所在机器无法访问。 | 运行 `uv run markov doctor`，修正 `MARKOV_MODEL_*`，或先用 `MARKOV_MODEL_PROVIDER=mock` 体验。 |
+| **Request agent analysis** 中没有可选的 Agent，或命令行提示 *This agent is not a participant in the exploration.* | 这里没有能回答问题的 Agent，或 handle 写错了。 | 在 **People & agents** 中添加你的 Agent（第 2 步），并使用它的 handle。 |
 | Agent 任务失败。 | 真实模型调用失败；Markov 如实显示失败，不会编造回答。 | 打开任务查看错误，检查 `markov doctor` 后重新提问。 |
 | `markov: command not found` | uv 的工具目录不在 `PATH` 中。 | 运行 `uv tool update-shell`，或在克隆目录中使用 `uv run markov`。 |
 | 命令行提示 *Cannot reach Markov at … Check the server or SSH tunnel.* | 服务器已停止、隧道已断开，或命令行运行在另一个节点上。 | 启动服务器并保持隧道运行；在集群上使用服务器所在的节点。 |
@@ -323,6 +344,7 @@ markov runner start
 | 要做的事 | 命令 |
 | --- | --- |
 | 启动或重启服务器 | `uv run markov up --demo` · `uv run markov serve [--port N]` |
+| 关闭演示入口 | `uv run markov up --no-demo` |
 | 检查模型 | `uv run markov doctor` |
 | 安装并登录 | `uv tool install .` · `markov login --url http://localhost:8000` |
 | 查找 ID | `markov projects` · `markov workspace list --project ID` |

@@ -33,8 +33,8 @@ ssh -N -L 8012:127.0.0.1:8012 USER@EXACT_SERVER
 跳板机和 Perlmutter 内部节点的转发方式见[部署文档](operations.md#perlmutter-remote-access)。
 
 预览包含三次**实际执行的本地数值积分**和两张图。Agent 对话默认使用带标签的
-deterministic fixture；加上 `--model configured` 则使用环境变量 `MARKOV_MODEL_*`
-指定的真实模型服务（默认 `http://localhost:11445/v1` 上的 `muse-spark-bf16`）。示例是无量纲 `y'=-y` 的显式 Euler 积分，用解析解
+deterministic fixture；加上 `--model configured` 则使用环境变量或 `./.env` 中
+`MARKOV_MODEL_*` 指定的真实模型服务（默认 `http://localhost:11445/v1` 上的 `muse-spark-bf16`）。示例是无量纲 `y'=-y` 的显式 Euler 积分，用解析解
 `exp(-1)` 核对误差；它不是你的真实 Hamiltonian / encoding 方法。
 
 ## 建议按这个顺序验收
