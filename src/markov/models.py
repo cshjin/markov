@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -96,7 +97,7 @@ class Credential(Record, Base):
     name: Mapped[str] = mapped_column(String(100), default="")
     runner_id: Mapped[str | None] = mapped_column(ForeignKey("runners.id"))
     # Issued to a terminal through the device-login flow, not created in the browser.
-    device_login: Mapped[bool] = mapped_column(Boolean, default=False)
+    device_login: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     expires_at: Mapped[float] = mapped_column(Float)
     revoked_at: Mapped[float | None] = mapped_column(Float)
 

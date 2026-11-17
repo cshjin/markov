@@ -102,6 +102,13 @@ def test_team_step_needs_an_accepted_invitation(client, team):
     assert after["done"] and after["via"] == "sent" and after["pending"] == 0
     assert after["members"] == 2
     assert progress(client, solo["id"], dave["headers"])["steps"]["team"]["via"] == "joined"
+    # A colleague who has been removed no longer counts.
+    removed = client.delete(
+        f"/v1/projects/{solo['id']}/members/{dave['user']['id']}", headers=carol["headers"]
+    )
+    assert removed.status_code == 200, removed.text
+    alone = progress(client, solo["id"], carol["headers"])["steps"]["team"]
+    assert alone["done"] is False and alone["via"] is None and alone["members"] == 1
 
     hidden = client.get(f"/v1/projects/{project}/onboarding", headers=carol["headers"])
     assert hidden.status_code == 404
@@ -219,6 +226,22 @@ def test_the_study_step_follows_whose_runner_computed(
     bob = progress(client, project, team["bob"]["headers"])["steps"]["study"]
     assert bob["done"] and bob["workspace_id"] == report["workspace_id"]
     assert progress(client, project, team["alice"]["headers"])["steps"]["study"]["done"]
+
+    # Archived explorations take no new requests: the step stays done, without a link.
+    space = client.get(
+        f"/v1/workspaces/{report['workspace_id']}", headers=team["alice"]["headers"]
+    ).json()["workspace"]
+    archived = client.patch(
+        f"/v1/workspaces/{report['workspace_id']}",
+        headers={**team["alice"]["headers"], "If-Match": str(space["version"])},
+        json={"status": "archived"},
+    )
+    assert archived.status_code == 200, archived.text
+    assert progress(client, project, team["alice"]["headers"])["steps"]["study"] == {
+        "done": True,
+        "workspace_id": None,
+        "figure_id": None,
+    }
 
 
 def test_demo_seed_completes_no_step(tmp_path):

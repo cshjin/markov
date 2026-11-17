@@ -81,8 +81,9 @@ def onboarding(db: Session, user_id: str, project_id: str) -> dict[str, Any]:
         else set()
     )
     studies = [w for w in workspaces if w.id in with_figures]
-    # Most recently updated first (visible_workspaces' order); archived ones last.
-    study = next((w for w in studies if w.status != "archived"), studies[0] if studies else None)
+    # Archived explorations take no new requests, so links and commands use an open one
+    # (most recently updated first, as visible_workspaces orders them).
+    study = next((w for w in studies if w.status != "archived"), None)
     figure_id = (
         db.scalar(
             select(ResearchPublication.id)
@@ -107,6 +108,21 @@ def onboarding(db: Session, user_id: str, project_id: str) -> dict[str, Any]:
         )
     )
 
+    # A colleague counts while they are still an active member: one who joined through
+    # your invitation, or the person whose invitation you accepted.
+    def active_member(user_column: Any) -> Any:
+        return (
+            select(ProjectMember.id)
+            .join(User, User.id == ProjectMember.user_id)
+            .where(
+                ProjectMember.project_id == project_id,
+                ProjectMember.user_id == user_column,
+                ProjectMember.active.is_(True),
+                User.active.is_(True),
+            )
+            .exists()
+        )
+
     accepted = Invitation.used_by.is_not(None) & (Invitation.used_by != Invitation.created_by)
     sent = db.scalar(
         select(
@@ -114,6 +130,7 @@ def onboarding(db: Session, user_id: str, project_id: str) -> dict[str, Any]:
                 Invitation.project_id == project_id,
                 Invitation.created_by == user_id,
                 accepted,
+                active_member(Invitation.used_by),
             )
         )
     )
@@ -123,6 +140,7 @@ def onboarding(db: Session, user_id: str, project_id: str) -> dict[str, Any]:
                 Invitation.project_id == project_id,
                 Invitation.used_by == user_id,
                 accepted,
+                active_member(Invitation.created_by),
             )
         )
     )
@@ -157,7 +175,8 @@ def onboarding(db: Session, user_id: str, project_id: str) -> dict[str, Any]:
     steps: dict[str, dict[str, Any]] = {
         "terminal": {"done": bool(clients), "clients": clients},
         "study": {
-            "done": study is not None,
+            # Done once any such study exists, even if it was archived since.
+            "done": bool(studies),
             "workspace_id": study.id if study else None,
             "figure_id": figure_id,
         },
