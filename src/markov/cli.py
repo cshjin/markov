@@ -144,10 +144,12 @@ def initialize(demo: bool | None) -> None:
             and Path(parsed.database).exists()
         ):
             os.chmod(parsed.database, 0o600)
-        if demo:
+        if demo or (demo is None and settings.demo_enabled):
+            # Idempotent: a demo enabled in .env always has its example work.
             result = seed_demo(database, settings)
             console.print(
-                f"[green]Demo {result['status']}.[/green] Project: {result['project_id']}"
+                f"[green]Demo {result['status'].replace('_', ' ')}.[/green] "
+                f"Project: {result['project_id']}"
             )
     finally:
         database.close()

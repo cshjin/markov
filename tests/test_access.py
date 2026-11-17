@@ -225,6 +225,8 @@ def test_busy_port_is_reported_before_startup(monkeypatch, tmp_path):
 
 def test_demo_entrance_can_be_turned_off_explicitly(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
+    # This test is about .env itself, so .env must be read (verify_postgres disables it).
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
     for name in [name for name in os.environ if name.startswith("MARKOV_")]:
         monkeypatch.delenv(name)
     (tmp_path / ".env").write_text(
@@ -232,9 +234,11 @@ def test_demo_entrance_can_be_turned_off_explicitly(monkeypatch, tmp_path):
         encoding="utf-8",
     )
     try:
-        assert CliRunner().invoke(app, ["init"]).exit_code == 0
-        # Without a flag the setting is left as it is.
+        initialized = CliRunner().invoke(app, ["init"])
+        assert initialized.exit_code == 0, initialized.output
+        # Without a flag the setting is left as it is, and an enabled demo has its data.
         assert dotenv_values(tmp_path / ".env")["MARKOV_DEMO_ENABLED"] == "true"
+        assert "Demo seeded." in initialized.output
         assert CliRunner().invoke(app, ["init", "--no-demo"]).exit_code == 0
         assert dotenv_values(tmp_path / ".env")["MARKOV_DEMO_ENABLED"] == "false"
     finally:
