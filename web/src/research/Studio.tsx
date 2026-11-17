@@ -512,13 +512,13 @@ function CampaignCard({ campaign: c, userId }: { campaign: Campaign; userId: str
               {c.status === 'active' ? 'Pause new runs' : 'Resume plan'}
             </Button>
           )}
-          {open && c.status !== 'stopped' && (
+          {(open || c.status === 'proposed') && c.status !== 'stopped' && (
             <Button
               variant="secondary"
               loading={control.isPending}
               onClick={() => control.mutate('stop')}
             >
-              Stop new runs
+              {c.status === 'proposed' ? 'Stop plan' : 'Stop new runs'}
             </Button>
           )}
         </div>

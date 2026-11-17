@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from './api'
+import { canAnalyze } from './agents'
 import { useApp } from './context'
 import type { Agent, Runner } from './types'
 
@@ -46,8 +47,12 @@ export function useOnboarding({ enabled = true, interval = 5000 } = {}) {
 export function useSetupContext() {
   const { me, project } = useApp()
   const mine = project?.agents.filter((agent) => agent.owner_id === me.user.id) ?? []
-  const hosted = (agent: Agent) => agent.execution_mode === 'hosted' && !agent.paused
-  const analyst: Agent | undefined = mine.find(hosted) ?? project?.agents.find(hosted)
+  // A hosted agent answers without a runner; otherwise any agent that can answer, such as
+  // the desktop app's own agent.
+  const pick = (agents: Agent[]) =>
+    agents.find((agent) => agent.execution_mode === 'hosted' && !agent.paused) ??
+    agents.find(canAnalyze)
+  const analyst: Agent | undefined = pick(mine) ?? pick(project?.agents ?? [])
   // The research example's one-shot runner is not "your own compute".
   const runners: (Runner & { agent: Agent })[] = mine
     .filter((agent) => agent.execution_mode === 'connector')

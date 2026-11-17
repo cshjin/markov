@@ -125,7 +125,7 @@ export function GetStartedPage() {
             figures here. It checks the workflow, not a scientific claim. Your own study counts too.
           </p>
           <Commands
-            value={`mkdir markov-example && cd markov-example\nmarkov studio example --project ${projectId} --execute-local --yes`}
+            value={`# In a folder outside your Markov clone\nmkdir -p markov-example && cd markov-example\nmarkov studio example --project ${projectId} --execute-local --yes`}
           />
           {figures && (
             <Button variant="secondary" onClick={() => navigate(figures)}>
