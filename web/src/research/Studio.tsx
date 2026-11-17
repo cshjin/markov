@@ -111,7 +111,9 @@ export function ResearchStudio({
   if (!publications.data || !runs.data || !campaigns.data || !pairings.data || !jobs.data)
     return <Loading text="Opening the research state…" />
   return (
+    // Keyed by exploration: its default view is chosen anew for each one.
     <ResearchViews
+      key={state.workspace.id}
       state={state}
       onTask={onTask}
       live={live}
@@ -439,12 +441,13 @@ function ResearchViews({
   )
 }
 
-// A plan past its expiry starts no new runs, so pausing or stopping it changes nothing.
-const isOpen = (campaign: Campaign) => campaign.expires_at * 1000 > Date.now()
+// Pause and Stop affect only runs that have not started; with none left they change nothing.
+const startsMoreRuns = (campaign: Campaign) =>
+  campaign.runs.some((run) => ['planned', 'ready'].includes(run.status))
 
 function CampaignCard({ campaign: c, userId }: { campaign: Campaign; userId: string }) {
   const [approve, setApprove] = useState(false)
-  const open = isOpen(c)
+  const open = startsMoreRuns(c)
   const submit = useAction(
     () => post(`/research/campaigns/${c.id}/approve`, { manifest_sha256: c.manifest_sha256 }),
     () => setApprove(false),
@@ -601,6 +604,7 @@ function RunTable({
             <th scope="col">Parsing</th>
             <th scope="col">Validity</th>
             <th scope="col">Human review</th>
+            <th scope="col">Inspect</th>
           </tr>
         </thead>
         <tbody>
@@ -617,7 +621,10 @@ function RunTable({
                 results={Object.entries(metrics).map(([id, value]) => {
                   const metric = byId.get(id)
                   const unit = String(metric?.content.unit ?? '')
-                  return `${metric?.title ?? 'Metric'}: ${formatValue(value)}${unit && unit !== '1' ? ` ${unit}` : ''}`
+                  return {
+                    id,
+                    text: `${metric?.title ?? 'Metric'}: ${formatValue(value)}${unit && unit !== '1' ? ` ${unit}` : ''}`,
+                  }
                 })}
                 onInspect={onInspect}
                 owner={owner}
@@ -641,7 +648,7 @@ function RunRow({
 }: {
   run: ResearchRun
   method: string
-  results: string[]
+  results: { id: string; text: string }[]
   onInspect: (id: string) => void
   owner: boolean
   canControl: boolean
@@ -657,6 +664,37 @@ function RunRow({
             {run.status.replaceAll('_', ' ')} · {run.attempts.length}{' '}
             {run.attempts.length === 1 ? 'attempt' : 'attempts'}
           </small>
+        </th>
+        <td className="run-method">{method}</td>
+        <td>
+          {results.length ? (
+            <ul className="run-results">
+              {results.map((line) => (
+                <li key={line.id}>{line.text}</li>
+              ))}
+            </ul>
+          ) : (
+            <span className="muted">No parsed metrics</span>
+          )}
+        </td>
+        {attempt ? (
+          [
+            attempt.execution_status,
+            attempt.collection_status,
+            attempt.parse_status,
+            attempt.validity_status,
+            attempt.review_status,
+          ].map((value, i) => (
+            <td key={i}>
+              <Badge tone={stateTones[value] ?? 'neutral'}>{value.replaceAll('_', ' ')}</Badge>
+            </td>
+          ))
+        ) : (
+          <td colSpan={5} className="muted">
+            No execution attempt has started.
+          </td>
+        )}
+        <td>
           <span className="run-actions">
             <button
               className="text-link"
@@ -684,40 +722,11 @@ function RunRow({
             </button>
           </span>
           <RunControls run={run} owner={owner} canControl={canControl} />
-        </th>
-        <td>{method}</td>
-        <td>
-          {results.length ? (
-            <ul className="run-results">
-              {results.map((line) => (
-                <li key={line}>{line}</li>
-              ))}
-            </ul>
-          ) : (
-            <span className="muted">No parsed metrics</span>
-          )}
         </td>
-        {attempt ? (
-          [
-            attempt.execution_status,
-            attempt.collection_status,
-            attempt.parse_status,
-            attempt.validity_status,
-            attempt.review_status,
-          ].map((value, i) => (
-            <td key={i}>
-              <Badge tone={stateTones[value] ?? 'neutral'}>{value.replaceAll('_', ' ')}</Badge>
-            </td>
-          ))
-        ) : (
-          <td colSpan={5} className="muted">
-            No execution attempt has started.
-          </td>
-        )}
       </tr>
       {open && (
         <tr className="run-detail-row">
-          <td colSpan={8}>
+          <td colSpan={9}>
             {attempt && (
               <p className="muted text-small">
                 Latest attempt: {attempt.origin.replaceAll('_', ' ')} · {attempt.reason}

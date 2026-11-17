@@ -9,7 +9,13 @@ export interface Onboarding {
     terminal: { done: boolean; clients: { name: string; expires_at: number }[] }
     study: { done: boolean; workspace_id: string | null; figure_id: string | null }
     ask: { done: boolean }
-    team: { done: boolean; members: number; can_invite: boolean }
+    team: {
+      done: boolean
+      via: 'sent' | 'joined' | null
+      pending: number
+      members: number
+      can_invite: boolean
+    }
   }
   done: number
   total: number
@@ -22,17 +28,17 @@ export const nextStep = (progress: Onboarding) =>
       ? 'Run a study from your machine'
       : !progress.steps.ask.done
         ? 'Ask an agent about the evidence'
-        : 'Bring in a colleague'
+        : 'Work with a colleague'
 
-export function useOnboarding(enabled = true) {
-  const { projectId } = useApp()
+/** Polls only while something is left to do; Home asks less often than Get started. */
+export function useOnboarding({ enabled = true, interval = 5000 } = {}) {
+  const { me, projectId } = useApp()
   return useQuery({
-    queryKey: ['onboarding', projectId],
+    queryKey: ['onboarding', me.user.id, projectId],
     queryFn: () => api<Onboarding>(`/projects/${projectId}/onboarding`),
     enabled: enabled && !!projectId,
-    // Poll only while something is left to do.
     refetchInterval: (query) =>
-      query.state.data && query.state.data.done === query.state.data.total ? false : 5000,
+      query.state.data && query.state.data.done === query.state.data.total ? false : interval,
   })
 }
 
@@ -40,9 +46,8 @@ export function useOnboarding(enabled = true) {
 export function useSetupContext() {
   const { me, project } = useApp()
   const mine = project?.agents.filter((agent) => agent.owner_id === me.user.id) ?? []
-  const analyst: Agent | undefined =
-    mine.find((agent) => agent.execution_mode === 'hosted' && !agent.paused) ??
-    project?.agents.find((agent) => agent.execution_mode === 'hosted' && !agent.paused)
+  const hosted = (agent: Agent) => agent.execution_mode === 'hosted' && !agent.paused
+  const analyst: Agent | undefined = mine.find(hosted) ?? project?.agents.find(hosted)
   // The research example's one-shot runner is not "your own compute".
   const runners: (Runner & { agent: Agent })[] = mine
     .filter((agent) => agent.execution_mode === 'connector')

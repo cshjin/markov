@@ -56,9 +56,12 @@ function Step({
 /** Characters that are safe inside a double-quoted argument in any common shell. */
 const shellSafe = (value: string) => value.replace(/[^A-Za-z0-9 ._-]/g, '').trim()
 
+const sharing = (members: number) =>
+  `${members} ${members === 1 ? 'person shares' : 'people share'} this project.`
+
 export function GetStartedPage() {
   const { me, project, projectId } = useApp()
-  const onboarding = useOnboarding()
+  const onboarding = useOnboarding({ interval: 5000 })
   const { analyst, runners } = useSetupContext()
   const navigate = useNavigate()
   if (onboarding.error)
@@ -146,26 +149,51 @@ export function GetStartedPage() {
             choose <b>Request agent analysis</b> on that comment. The agent receives the frozen
             figure, the selected results and your comment, not a screenshot or a summary.
           </p>
-          {analyst && study && steps.study.figure_id && (
-            <Commands
-              value={`markov studio ask ${study} @${analyst.handle} \\\n  "Which step count reaches an absolute error below 1e-3?" \\\n  --publication ${steps.study.figure_id} --wait`}
-            />
+          {analyst ? (
+            study &&
+            steps.study.figure_id && (
+              <Commands
+                value={`markov studio ask ${study} @${analyst.handle} \\\n  "Which step count reaches an absolute error below 1e-3?" \\\n  --publication ${steps.study.figure_id} --wait`}
+              />
+            )
+          ) : (
+            <>
+              <p className="start-hint">
+                No agent in this project can answer questions yet. Choose <b>Add your agent</b> in
+                People &amp; agents, or create one from your terminal:
+              </p>
+              <Commands
+                value={`markov agent create --project ${projectId} --name "${owner} agent" --handle ${me.user.handle.slice(0, 26)}-agent`}
+              />
+            </>
           )}
-          {figures && (
-            <Button variant="secondary" onClick={() => navigate(figures)}>
-              Ask from a figure
-              <ArrowRight size={15} />
-            </Button>
-          )}
+          <div className="start-actions">
+            {figures && (
+              <Button variant="secondary" onClick={() => navigate(figures)}>
+                Ask from a figure
+                <ArrowRight size={15} />
+              </Button>
+            )}
+            {!analyst && (
+              <Button variant="secondary" onClick={() => navigate('/team')}>
+                Add your agent
+                <ArrowRight size={15} />
+              </Button>
+            )}
+          </div>
         </Step>
         <Step
           number={4}
-          title="Bring in a colleague"
+          title="Work with a colleague"
           done={steps.team.done}
           status={
-            steps.team.done
-              ? `${steps.team.members} ${steps.team.members === 1 ? 'person shares' : 'people share'} this project.`
-              : undefined
+            steps.team.via === 'sent'
+              ? `A colleague joined through your invitation. ${sharing(steps.team.members)}`
+              : steps.team.via === 'joined'
+                ? `You joined through an invitation. ${sharing(steps.team.members)}`
+                : steps.team.pending
+                  ? `${steps.team.pending === 1 ? 'Your invitation is' : `${steps.team.pending} invitations are`} waiting for a colleague to accept.`
+                  : undefined
           }
         >
           <p>
@@ -176,8 +204,8 @@ export function GetStartedPage() {
               </>
             ) : (
               <>
-                Only the project owner can invite people. Ask them for an invitation link for your
-                colleague.
+                Only the project owner can invite people. Ask them to send your colleague an
+                invitation link.
               </>
             )}
           </p>

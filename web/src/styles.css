@@ -7189,6 +7189,14 @@ body {
   width: 100%;
   margin-top: 0;
 }
+.start-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.start-actions:empty {
+  display: none;
+}
 .start-runners {
   margin: 0;
   padding: 0;
@@ -7416,7 +7424,7 @@ body {
   white-space: nowrap;
 }
 .run-table th[scope='row'] {
-  min-width: 200px;
+  min-width: 160px;
   font-weight: 400;
   vertical-align: top;
 }
@@ -7497,10 +7505,23 @@ body {
   background: var(--ok-soft);
   color: var(--ok);
 }
-#root
-  .app-layout
-  :is(.agent-connection.online, .accepted-checkpoint, .validation-note, .validation-note strong) {
+#root .app-layout :is(.agent-connection.online, .accepted-checkpoint) {
   color: var(--ok);
+}
+/* A recipe's exit code is reported by its runner; an analysis-only result ran nothing. */
+#root .app-layout :is(.validation-passed, .validation-passed strong) {
+  color: var(--ok);
+}
+.validation-passed {
+  background: var(--ok-soft);
+  border-color: #cfe6d7;
+}
+#root .app-layout :is(.validation-failed, .validation-failed strong) {
+  color: var(--red);
+}
+.validation-failed {
+  background: var(--red-soft);
+  border-color: #f2cfc7;
 }
 #root .app-layout .findings-panel :is(h3, h3 svg) {
   color: var(--ok);
@@ -7551,12 +7572,11 @@ body {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.run-table th[scope='row'] .research-actions {
-  margin-top: 8px;
+.run-table td > .run-actions {
+  min-width: 150px;
 }
-.run-table th[scope='row'] > .run-actions {
-  display: flex;
-  margin-top: 6px;
+.run-table .run-method {
+  min-width: 8.5rem;
 }
 
 /* Personal figure filters fold away until needed */
@@ -7571,9 +7591,10 @@ body {
 }
 
 @media (max-width: 680px) {
-  /* Long tab rows scroll; the fade shows there is more. */
+  /* Long tab rows scroll; the fade shows there is more, and the end scrolls clear of it. */
   .workspace-tabs {
     mask-image: linear-gradient(to right, #000 85%, transparent);
+    padding-right: 48px;
   }
   /* Keep plot labels legible on phones: the plot scrolls instead of shrinking. */
   .research-studio .research-plot {
@@ -7582,7 +7603,8 @@ body {
   .research-studio .research-plot svg {
     min-width: 560px;
   }
+  /* Plot units: 17 at 560 px wide is about 12 px on screen. */
   .research-studio .research-plot text {
-    font-size: 15px;
+    font-size: 17px;
   }
 }

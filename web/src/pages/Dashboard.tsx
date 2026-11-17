@@ -41,7 +41,7 @@ export function Dashboard() {
   const [setupHidden, setSetupHidden] = useState(
     () => localStorage.getItem(`markov.setup.hidden.${me.user.id}`) === '1',
   )
-  const setup = useOnboarding(!setupHidden).data
+  const setup = useOnboarding({ enabled: !setupHidden, interval: 30000 }).data
   const events = useQuery({
     queryKey: ['activity', projectId],
     queryFn: () => api<Event[]>(`/activity?project_id=${projectId}&limit=6`),

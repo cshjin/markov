@@ -6,6 +6,8 @@ import {
   Check,
   FileText,
   GitCommitHorizontal,
+  Info,
+  ShieldAlert,
   ShieldCheck,
   Square,
   Upload,
@@ -328,8 +330,16 @@ export function TaskDrawer({
                   </Badge>
                 </div>
                 <Markdown>{task.result.summary}</Markdown>
-                <div className="validation-note">
-                  <ShieldCheck size={16} />
+                <div
+                  className={`validation-note validation-${task.result.validation_status === 'not_run' ? 'not-run' : task.result.validation_status === 'passed' ? 'passed' : 'failed'}`}
+                >
+                  {task.result.validation_status === 'not_run' ? (
+                    <Info size={16} />
+                  ) : task.result.validation_status === 'passed' ? (
+                    <ShieldCheck size={16} />
+                  ) : (
+                    <ShieldAlert size={16} />
+                  )}
                   <strong>
                     {task.result.validation_status === 'not_run'
                       ? 'Analysis only · no experiment run'

@@ -98,7 +98,7 @@ test('new user onboarding creates a project and an explicitly previewed checkpoi
   await page.getByLabel('Your @handle').fill(`new-${suffix}`)
   await page.getByLabel('Email address').fill(`new-${suffix}@example.org`)
   await page.getByLabel('Password', { exact: true }).fill('browser-test-password-2026')
-  await page.getByRole('button', { name: 'Create your workspace', exact: true }).click()
+  await page.getByRole('button', { name: 'Create your account', exact: true }).click()
   await page
     .getByRole('main')
     .getByRole('button', { name: 'Create your first project', exact: true })

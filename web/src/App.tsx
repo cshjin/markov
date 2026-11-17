@@ -246,7 +246,7 @@ function AuthScreen() {
               </div>
             )}
             <Button type="submit" loading={signIn.isPending} className="full-width">
-              {mode === 'login' ? 'Sign in to Markov' : 'Create your workspace'}
+              {mode === 'login' ? 'Sign in to Markov' : 'Create your account'}
               <ArrowRight size={16} />
             </Button>
           </form>

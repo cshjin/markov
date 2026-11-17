@@ -2,6 +2,10 @@
   display: grid;
   gap: 24px;
 }
+/* A wide table scrolls inside its own wrapper instead of widening the page. */
+.research-studio > * {
+  min-width: 0;
+}
 .research-actions {
   display: flex;
   flex-wrap: wrap;

@@ -164,6 +164,33 @@ test('two users discuss a traceable figure and hand a direct question to an agen
   await bob.goto('/')
   await bob.getByRole('button', { name: /Or join as Maya/ }).click()
   await expect(bob.getByRole('heading', { name: /Good (morning|afternoon|evening)/ })).toBeVisible()
+  // An agent whose only runner computes cannot answer questions, so it is not offered.
+  const project = (await (await bob.request.get('/v1/projects')).json())[0]
+  const computeHandle = `maya-compute-${Date.now().toString(36)}`
+  const compute = await (
+    await bob.request.post('/v1/agents', {
+      headers,
+      data: {
+        project_id: project.id,
+        name: 'Maya compute',
+        handle: computeHandle,
+        execution_mode: 'connector',
+      },
+    })
+  ).json()
+  const enrollment = await (
+    await bob.request.post(`/v1/agents/${compute.id}/enrollments`, { headers })
+  ).json()
+  const enrolled = await bob.request.post('/v1/runners/enroll', {
+    headers,
+    data: {
+      enrollment_token: enrollment.enrollment_token,
+      name: 'Maya numerical runner',
+      platform: 'Linux test',
+      adapter: 'science',
+    },
+  })
+  expect(enrolled.ok(), await enrolled.text()).toBeTruthy()
   await bob.goto(`/explorations/${workspace.id}?tab=research`)
   // With a published figure, the research view opens on the evidence.
   await expect(bob.getByRole('tab', { name: /Figures & discussion/ })).toHaveAttribute(
@@ -183,6 +210,9 @@ test('two users discuss a traceable figure and hand a direct question to an agen
   )
   await bob.getByRole('button', { name: 'Request agent analysis' }).click()
   dialog = bob.getByRole('dialog')
+  const addressed = dialog.getByLabel('Addressed agent')
+  await expect(addressed.locator('option').first()).toBeAttached()
+  await expect(addressed.locator('option', { hasText: `@${computeHandle}` })).toHaveCount(0)
   await dialog.getByLabel('Research request title').fill('Check the selected convergence evidence')
   await dialog.getByRole('button', { name: 'Send analysis request' }).click()
   await expect(bob).toHaveURL(/task=/)
