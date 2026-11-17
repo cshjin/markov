@@ -211,10 +211,12 @@ markov projects
 
 ## 第 4 步：在自己的机器上跑一个小研究
 
-新建一个空目录，运行内置示例：
+从 Markov 的克隆目录出发，先退出它，因为示例会记录它所在目录的 Git 仓库。在克隆目录旁边新建一个
+目录并运行内置示例：
 
 ```bash
-mkdir markov-example && cd markov-example
+cd ..
+mkdir -p markov-example && cd markov-example
 markov studio example --project PROJECT_ID --execute-local --yes
 ```
 
@@ -269,7 +271,7 @@ Markov 只分享你明确指定的文件，不需要向 Git push。使用你自�
 旁边先创建两个小文件跟着做：
 
 ```bash
-cd .. && mkdir threshold-study && cd threshold-study
+cd .. && mkdir -p threshold-study && cd threshold-study
 printf '# Threshold sweep\nThe 1e-3 absolute error is reached near 185 Euler steps.\n' > notes.md
 printf 'import math\nfor n in (100, 185, 200, 1000):\n    print(n, abs((1 - 1 / n) ** n - math.exp(-1)))\n' > sweep.py
 markov checkpoint preview --root . --file notes.md --file sweep.py \
