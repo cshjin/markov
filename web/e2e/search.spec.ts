@@ -35,8 +35,11 @@ test('search opens the exact checkpoint, message, and task behind each hit', asy
   await page.route(`**/v1/workspaces/${workspace.id}`, async (route) => {
     const response = await route.fetch()
     const data = await response.json()
+    const headers = { ...response.headers() }
+    delete headers['content-length']
+    delete headers['content-encoding']
     data.messages = data.messages.filter((item: { id: string }) => item.id !== message.id)
-    await route.fulfill({ response, json: data })
+    await route.fulfill({ status: response.status(), headers, json: data })
   })
   await page.keyboard.press('Control+k')
   await page.getByRole('textbox', { name: 'Search shared work' }).fill(marker)

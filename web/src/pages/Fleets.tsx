@@ -51,7 +51,11 @@ export function FleetsPage() {
   const [params] = useSearchParams()
   const [editing, setEditing] = useState<Fleet | 'new' | null>(null)
   const waitWorkspace = params.get('workspace')
-  useWait(waitWorkspace ? `/workspaces/${waitWorkspace}/wait` : '', [['fleet-tasks']], !!waitWorkspace)
+  useWait(
+    waitWorkspace ? `/workspaces/${waitWorkspace}/wait` : '',
+    [['fleet-tasks']],
+    !!waitWorkspace,
+  )
   const fleets = useQuery({
     queryKey: ['fleets', projectId],
     queryFn: () => api<Fleet[]>(`/fleets?project_id=${encodeURIComponent(projectId)}`),

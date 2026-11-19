@@ -42,7 +42,9 @@ test('agent cards show tagline, capabilities and frozen collaboration pattern', 
 
   // Switch the shell to the newly created project, then open the people view.
   await page.goto('/')
-  await page.getByRole('combobox', { name: 'Current project' }).selectOption({ label: 'Card checks' })
+  await page
+    .getByRole('combobox', { name: 'Current project' })
+    .selectOption({ label: 'Card checks' })
   await page.getByRole('link', { name: /People & agents/ }).click()
   await expect(page.getByText('Reviews recovery logic and cites its sources')).toBeVisible()
   await expect(page.getByText('citations')).toBeVisible()
@@ -97,7 +99,9 @@ test('roundtable pattern is selectable and recorded on the task', async ({ page 
   await page.getByRole('button', { name: 'Ask an agent', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Request title').fill('Compare independent readings')
-  await dialog.getByLabel('Goal & expected outcome').fill('Three independent takes on the proposal.')
+  await dialog
+    .getByLabel('Goal & expected outcome')
+    .fill('Three independent takes on the proposal.')
   await dialog.getByRole('radio', { name: 'Roundtable', exact: true }).click()
   await dialog.getByRole('checkbox').first().check()
   await dialog.getByRole('button', { name: 'Hand off work' }).click()

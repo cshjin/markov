@@ -405,7 +405,9 @@ export function Discussion({
                 <button
                   type="button"
                   aria-label={`Remove ${item.filename}`}
-                  onClick={() => setStaged((current) => current.filter((entry) => entry.id !== item.id))}
+                  onClick={() =>
+                    setStaged((current) => current.filter((entry) => entry.id !== item.id))
+                  }
                 >
                   <X size={13} />
                 </button>

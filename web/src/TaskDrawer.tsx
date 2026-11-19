@@ -49,12 +49,7 @@ export function TaskDrawer({
   })
   useWait(
     taskQuery.data?.workspace_id ? `/workspaces/${taskQuery.data.workspace_id}/wait` : '',
-    [
-      ['task', taskId],
-      ['workspace'],
-      ['project'],
-      ['projects'],
-    ],
+    [['task', taskId], ['workspace'], ['project'], ['projects']],
     !!taskQuery.data?.workspace_id,
   )
   const task = taskQuery.data
