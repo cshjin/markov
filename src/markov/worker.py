@@ -11,7 +11,7 @@ from markov.config import Settings
 from markov.db import Database, persist
 from markov.errors import Problem
 from markov.events import emit
-from markov.models import Agent, Message, Runner, WorkRequest
+from markov.models import Agent, Message, Runner, Task, WorkRequest
 from markov.policy import agent_access, lock_claim_identity, recipient_access, workspace_access
 from markov.providers import ModelError, ModelReply, analyze
 from markov.security import canonical_hash
@@ -20,12 +20,19 @@ from markov.tasks import (
     claim_task,
     expire_leases,
     fail_attempt,
+    leases_due,
     renew_lease,
     scope_fields,
     submit_result,
 )
 
 logger = logging.getLogger("markov.worker")
+
+
+def package_peer_ids(task: Task) -> list[str]:
+    manifest = task.manifest or {}
+    peers = [m.get("id") for m in manifest.get("roundtable") or [] if isinstance(m, dict)]
+    return [p for p in peers if isinstance(p, str)]
 
 
 class HostedWorker:
@@ -36,8 +43,11 @@ class HostedWorker:
 
     def tick(self) -> list[tuple[str, str, str, int, dict[str, Any]]]:
         claimed: list[tuple[str, str, str, int, dict[str, Any]]] = []
-        with self.database.session(write=True) as db:
-            expire_leases(db)
+        with self.database.session() as db:
+            due = leases_due(db)
+        if due:
+            with self.database.session(write=True) as db:
+                expire_leases(db)
         # Recovery locks tasks; commit it before claims. Each claim has its own
         # transaction: fleet -> agent -> runner -> task. Do not retain identity
         # locks while moving to another fleet, or pre-lock agents before a fleet.
@@ -49,9 +59,25 @@ class HostedWorker:
                     .order_by(Agent.id)
                 )
             )
+            queued = bool(
+                db.scalar(
+                    select(Task.id)
+                    .where(Task.status == "queued", Task.operation == "analyze")
+                    .limit(1)
+                )
+            ) if agent_ids else False
+        if not queued:
+            return claimed
         for agent_id in agent_ids:
             if len(self.jobs) + len(claimed) >= self.settings.worker_concurrency:
                 break
+            with self.database.session() as db:
+                agent = db.get(Agent, agent_id)
+                if not agent or agent.paused:
+                    continue
+                runner = db.scalar(
+                    select(Runner).where(Runner.agent_id == agent.id, Runner.adapter == "hosted")
+                )
             with self.database.session(write=True) as db:
                 try:
                     agent = db.get(Agent, agent_id)
@@ -109,25 +135,20 @@ class HostedWorker:
             runner = db.get(Runner, runner_id)
             assert runner is not None
             task, _, workspace = check_lease(db, runner, task_id, attempt_id, epoch)
-            if actor["id"] not in {task.agent_id, task.peer_agent_id} or recipient["id"] not in {
-                task.agent_id,
-                task.peer_agent_id,
-            }:
+            allowed = {task.agent_id, task.peer_agent_id, *(package_peer_ids(task))}
+            if actor["id"] not in allowed or recipient["id"] not in allowed:
                 raise Problem(
                     403, "FORBIDDEN", "The peer is outside this task's approved delegation."
                 )
             owner_id = recipient_access(db, workspace, "agent", actor["id"])
             recipient_access(db, workspace, "agent", recipient["id"])
             agent = db.get(Agent, actor["id"])
-            if (
-                not agent
-                or agent.paused
-                or (agent.id == task.peer_agent_id and agent.policy != "auto")
-            ):
+            is_secondary = agent is not None and agent.id != task.agent_id
+            if not agent or agent.paused or (is_secondary and agent.policy != "auto"):
                 raise Problem(
                     409,
                     "AGENT_PAUSED",
-                    "The peer's delegation changed before the review could finish.",
+                    "A peer's delegation changed before the collaboration could finish.",
                 )
             message = persist(
                 db,
@@ -137,11 +158,16 @@ class HostedWorker:
                     actor_id=actor["id"],
                     on_behalf_of=owner_id,
                     body=body,
-                    intent=intent,
+                            intent=intent,
                     recipients=[{"kind": "agent", "id": recipient["id"]}],
                     checkpoint_id=task.checkpoint_id,
                     task_id=task.id,
-                    provenance={"rerun": False, "mode": "shared_context", "attempt_id": attempt_id},
+                    provenance={
+                        "rerun": False,
+                        "mode": "shared_context",
+                        "attempt_id": attempt_id,
+                        "collaboration_mode": (task.manifest or {}).get("collaboration_mode"),
+                    },
                 ),
             )
             emit(
@@ -160,6 +186,63 @@ class HostedWorker:
     ) -> ModelReply:
         primary = await analyze(self.settings, package)
         calls = [primary.metadata]
+        roundtable = package["manifest"].get("roundtable") or []
+        if roundtable:
+            actor = package["manifest"]["agent"]
+            answers = await asyncio.gather(
+                *(
+                    analyze(
+                        self.settings,
+                        package,
+                        persona=member,
+                        collaboration={
+                            "mode": "independent",
+                            "instruction": (
+                                "Answer the request independently from the shared checkpoint. "
+                                "You cannot see other participants' answers. State your own "
+                                "reasoning, citations, and unknowns."
+                            ),
+                        },
+                    )
+                    for member in roundtable
+                )
+            )
+            for member, answer in zip(roundtable, answers, strict=True):
+                calls.append(answer.metadata)
+                await asyncio.to_thread(
+                    self._collaboration_message,
+                    runner_id,
+                    task_id,
+                    attempt_id,
+                    epoch,
+                    member,
+                    actor,
+                    answer.result.summary,
+                    "roundtable_answer",
+                )
+            final = await analyze(
+                self.settings,
+                package,
+                collaboration={
+                    "mode": "synthesize",
+                    "instruction": (
+                        "Synthesize the lead draft and the independent roundtable answers. "
+                        "Preserve disagreements explicitly; do not average them away. Note "
+                        "where answers converge, where they diverge, and what remains unknown. "
+                        "Peer agreement is not independent verification."
+                    ),
+                    "draft": primary.result.model_dump(exclude={"evidence"}),
+                    "roundtable": [
+                        {
+                            "agent": member["handle"],
+                            "answer": answer.result.model_dump(exclude={"evidence"}),
+                        }
+                        for member, answer in zip(roundtable, answers, strict=True)
+                    ],
+                },
+            )
+            calls.append(final.metadata)
+            primary = final
         peer = package["manifest"].get("peer")
         if peer:
             actor = package["manifest"]["agent"]

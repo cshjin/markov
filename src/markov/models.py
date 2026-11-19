@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -134,6 +135,8 @@ class Agent(Record, ProjectScoped, Base):
     handle: Mapped[str] = mapped_column(String(40))
     description: Mapped[str] = mapped_column(Text, default="")
     instructions: Mapped[str] = mapped_column(Text, default="")
+    tagline: Mapped[str] = mapped_column(String(140), default="")
+    capabilities: Mapped[list[str]] = mapped_column(JSON, default=list)
     execution_mode: Mapped[str] = mapped_column(String(20), default="hosted")
     policy: Mapped[str] = mapped_column(String(20), default="auto")
     paused: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -314,6 +317,21 @@ class Message(Record, ProjectScoped, Base):
     idempotency_key: Mapped[str | None] = mapped_column(String(100))
     payload_sha256: Mapped[str | None] = mapped_column(String(64))
     provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    attachment_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+
+class MessageAttachment(Record, ProjectScoped, Base):
+    __tablename__ = "message_attachments"
+    __table_args__ = (Index("ix_message_attachments_message", "message_id"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    message_id: Mapped[str | None] = mapped_column(ForeignKey("messages.id"))
+    uploader_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    content_type: Mapped[str] = mapped_column(String(120))
+    size: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    bound_at: Mapped[float | None] = mapped_column(Float)
 
 
 class Evidence(Record, ProjectScoped, Base):
@@ -341,6 +359,7 @@ class Decision(Record, ProjectScoped, Base):
 
 class Event(Record, ProjectScoped, Base):
     __tablename__ = "events"
+    seq: Mapped[int] = mapped_column(Integer, unique=True, index=True)
     workspace_id: Mapped[str | None] = mapped_column(ForeignKey("workspaces.id"), index=True)
     actor_kind: Mapped[str] = mapped_column(String(20))
     actor_id: Mapped[str] = mapped_column(String(32))
@@ -348,6 +367,14 @@ class Event(Record, ProjectScoped, Base):
     kind: Mapped[str] = mapped_column(String(60))
     summary: Mapped[str] = mapped_column(String(500))
     refs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class EventSeq(Base):
+    """Singleton counter row serializing event sequence assignment."""
+
+    __tablename__ = "event_seq"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    value: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class InboxItem(Record, ProjectScoped, Base):

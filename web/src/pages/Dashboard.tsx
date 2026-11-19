@@ -34,6 +34,7 @@ import {
   TextLink,
 } from '../components'
 import { useAction } from '../hooks'
+import { useWait } from '../useWait'
 import { useApp } from '../context'
 import type { Event, InboxItem, Workspace } from '../types'
 
@@ -44,8 +45,13 @@ export function Dashboard() {
     queryKey: ['activity', projectId],
     queryFn: () => api<Event[]>(`/activity?project_id=${projectId}&limit=6`),
     enabled: !!projectId,
-    refetchInterval: 5000,
+    refetchInterval: 30000,
   })
+  useWait(
+    projectId ? `/activity/wait?project_id=${projectId}` : '',
+    [['activity', projectId]],
+    !!projectId,
+  )
   if (!projectId) return <FirstProject onCreate={openNewProject} />
   if (!project) return <Loading />
   const activeWorkspaces = project.workspaces.filter((w) => w.status !== 'archived')
@@ -563,7 +569,7 @@ export function ActivityPage() {
     queryKey: ['activity-full', projectId],
     queryFn: () =>
       api<Event[]>(`/activity${projectId ? `?project_id=${projectId}&limit=300` : ''}`),
-    refetchInterval: 5000,
+    refetchInterval: 15000,
   })
   const filtered = events.data?.filter((e) => type === 'all' || e.kind.startsWith(type)) ?? []
   return (

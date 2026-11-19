@@ -12,9 +12,15 @@ Redis, Docker, or an external identity provider before the first collaboration.
 Artifacts have explicit size limits; a future large-object store needs an independent migration.
 
 SQLite writes are serialized with `BEGIN IMMEDIATE`; PostgreSQL uses row locks.
-SQLite's rollback journal avoids relying on WAL shared memory on the initial
-parallel filesystem. A durable local volume or PostgreSQL is the intended
-long-lived deployment choice. Alembic is the sole schema upgrade path.
+SQLite runs in WAL mode with `synchronous=NORMAL`. The rollback journal could not
+sustain concurrent long-poll readers and a writer on a single-node install: every
+reader holds a shared lock that blocks the writer, so a bounded HTTP read could
+starve every write (and every inbox notification) for the full busy timeout. WAL
+lets readers proceed alongside the single writer and is the supported mode for
+single-process local installs. A durable local volume or PostgreSQL remains the
+intended long-lived deployment choice; backups use the SQLite backup API rather
+than file copy, so the journal mode is not part of the backup contract. Alembic
+is the sole schema upgrade path.
 
 The API uses opaque, revocable credentials and Argon2 password verification.
 OIDC can be added later without changing participant identities. CLI/MCP use

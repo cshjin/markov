@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
+import { useWait } from '../useWait'
 import {
   Activity,
   ArrowLeft,
@@ -83,8 +84,9 @@ export function WorkspacePage() {
     queryKey: ['workspace', workspaceId],
     queryFn: () => api<WorkspaceState>(`/workspaces/${workspaceId}`),
     enabled: !!workspaceId,
-    refetchInterval: 3000,
+    refetchInterval: 30000,
   })
+  useWait(workspaceId ? `/workspaces/${workspaceId}/wait` : '', [['workspace', workspaceId]], !!workspaceId)
   const state = query.data
   useEffect(() => {
     if (state && state.workspace.project_id !== projectId) setProjectId(state.workspace.project_id)
@@ -986,10 +988,17 @@ function TaskCard({
         <span>{state.principals.find((p) => p.id === task.agent_id)?.handle ?? 'Agent'}</span>
         <Badge tone={task.stale ? 'amber' : 'neutral'}>c{task.checkpoint_sequence}</Badge>
       </div>
-      {task.peer_agent_id && !compact && (
+      {!compact && task.peer_agent_id && (
         <div className="task-peer">
           <Users size={12} />
           With agent peer review
+        </div>
+      )}
+      {!compact && !!task.manifest?.roundtable?.length && (
+        <div className="task-peer">
+          <Users size={12} />
+          Roundtable with {task.manifest.roundtable.length} independent reviewer
+          {task.manifest.roundtable.length === 1 ? '' : 's'}
         </div>
       )}
     </button>

@@ -8,15 +8,27 @@ config = context.config
 target_metadata = Base.metadata
 
 
+# SQLite cannot drop a table referenced by foreign keys while enforcement is on,
+# and batch migrations recreate tables, so enforcement is relaxed for this
+# connection only and restored afterwards. Integrity is asserted afterwards with
+# PRAGMA foreign_key_check by the upgrade caller and the migration test.
+
+
 def migrate(connection: Connection) -> None:
+    if connection.dialect.name == "sqlite":
+        connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
         compare_type=True,
         render_as_batch=connection.dialect.name == "sqlite",
     )
-    with context.begin_transaction():
-        context.run_migrations()
+    try:
+        with context.begin_transaction():
+            context.run_migrations()
+    finally:
+        if connection.dialect.name == "sqlite":
+            connection.exec_driver_sql("PRAGMA foreign_keys=ON")
 
 
 if context.is_offline_mode():

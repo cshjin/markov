@@ -83,6 +83,7 @@ nav:
           - Self-hosted control plane: adr/0001-self-hosted-control-plane.md
           - Execution boundaries: adr/0002-explicit-execution-boundaries.md
           - Personal agent fleets: adr/0003-personal-agent-fleet.md
+          - Waits, cards, roundtables, attachments: adr/0004-wait-endpoint-and-message-attachments.md
   - Development:
       - Contributing: contributing.md
       - Testing and verification: testing.md
@@ -90,4 +91,5 @@ nav:
       - Paired collaboration trial: paired-trial.md
       - Documentation site: documentation.md
   - Releases:
+      - Unreleased: releases/unreleased.md
       - v0.1.0: releases/v0.1.0.md

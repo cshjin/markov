@@ -10,6 +10,7 @@ import {
   useSearchParams,
 } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useWait } from './useWait'
 import {
   Activity,
   ArrowRight,
@@ -325,13 +326,14 @@ function Shell({ me }: { me: Me }) {
     queryKey: ['project', projectId],
     queryFn: () => api<ProjectState>(`/projects/${projectId}`),
     enabled: !!projectId,
-    refetchInterval: 4000,
+    refetchInterval: 30000,
   })
   const inbox = useQuery({
     queryKey: ['inbox'],
     queryFn: () => api<InboxItem[]>('/inbox'),
-    refetchInterval: 4000,
+    refetchInterval: 30000,
   })
+  useWait('/activity/wait', [['inbox']], true)
   const setProjectId = (id: string) => {
     localStorage.setItem(`markov.project.${me.user.id}`, id)
     setSelected(id)

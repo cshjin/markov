@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from markov.attachments import staged_attachments
 from markov.config import Settings
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
@@ -15,6 +16,7 @@ from markov.models import (
     Decision,
     InboxItem,
     Message,
+    MessageAttachment,
     ProjectMember,
     Task,
     User,
@@ -59,6 +61,8 @@ def principals(db: Session, workspace: Workspace) -> list[dict[str, Any]]:
                     "handle": agent.handle,
                     "owner_id": user.id,
                     "paused": agent.paused,
+                    "tagline": agent.tagline,
+                    "capabilities": agent.capabilities,
                 }
             )
     return result
@@ -78,6 +82,7 @@ def send_message(
     data: MessageCreate,
     idempotency_key: str,
     client_source: str = "web",
+    settings: Settings | None = None,
 ) -> Message:
     workspace = workspace_access(db, user_id, workspace_id)
     digest = canonical_hash({"workspace_id": workspace_id, **data.model_dump()})
@@ -95,6 +100,18 @@ def send_message(
         parent = db.get(Message, data.reply_to)
         if not parent or parent.workspace_id != workspace.id:
             raise not_found()
+    if data.attachment_ids and settings is None:
+        raise Problem(500, "CONFIGURATION_ERROR", "Attachment settings are unavailable.")
+    attachments: list[MessageAttachment] = []
+    if data.attachment_ids:
+        assert settings is not None
+        attachments = staged_attachments(
+            db,
+            workspace_id=workspace.id,
+            uploader_id=user_id,
+            attachment_ids=data.attachment_ids,
+            settings=settings,
+        )
     recipients = {(recipient.kind, recipient.id) for recipient in data.recipients}
     handles = {p["handle"]: p for p in principals(db, workspace)}
     for handle in MENTION.findall(data.body):
@@ -124,8 +141,12 @@ def send_message(
             idempotency_key=idempotency_key,
             payload_sha256=digest,
             provenance={"client": client_source},
+            attachment_ids=[attachment.id for attachment in attachments],
         ),
     )
+    for attachment in attachments:
+        attachment.message_id = message.id
+        attachment.bound_at = time.time()
     workspace.updated_at = time.time()
     emit(
         db,
@@ -156,6 +177,9 @@ def submit_request(
     if not data.acceptance_criteria:
         # Preserve retry hashes for requests created before criteria were introduced.
         payload.pop("acceptance_criteria")
+    if not payload.get("roundtable_agent_ids"):
+        # Preserve retry hashes for requests created before roundtables existed.
+        payload.pop("roundtable_agent_ids", None)
     digest = canonical_hash({"workspace_id": workspace_id, **payload})
     previous = db.scalar(
         select(WorkRequest).where(
@@ -168,9 +192,25 @@ def submit_request(
         return previous
     check_checkpoint(db, workspace, data.checkpoint_id)
     recipient_access(db, workspace, data.target_kind, data.target_id)
+    roundtable = data.roundtable_agent_ids
+    if len({item.lower() for item in roundtable}) != len(roundtable):
+        raise Problem(422, "INVALID_REQUEST", "Roundtable peers must be distinct agents.")
+    if roundtable and (
+        data.target_kind != "agent"
+        or data.kind != "analysis"
+        or data.peer_agent_id
+        or data.runner_id
+        or data.recipe_id
+    ):
+        raise Problem(
+            422,
+            "INVALID_REQUEST",
+            "A roundtable is up to three hosted peer agents answering one analysis request, alongside the lead agent.",
+        )
     if data.target_kind == "human" and (
         data.kind in {"analysis", "experiment"}
         or data.peer_agent_id
+        or roundtable
         or data.recipe_id
         or data.runner_id
         or data.source_task_id

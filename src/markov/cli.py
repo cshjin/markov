@@ -547,6 +547,13 @@ def ask(
     workspace: Annotated[str, typer.Option("--workspace", "-w")],
     checkpoint: str | None = None,
     peer: str | None = None,
+    roundtable: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--roundtable",
+            help="Hosted agents asked for independent answers before synthesis; repeat up to 3 times.",
+        ),
+    ] = None,
     wait: bool = False,
     acceptance: Annotated[
         list[str] | None,
@@ -563,6 +570,7 @@ def ask(
             question,
             checkpoint_id=checkpoint,
             peer=peer,
+            roundtable=roundtable,
             acceptance_criteria=acceptance,
         )
         task = result["task"]

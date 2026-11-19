@@ -95,6 +95,17 @@ class WorkspaceUpdate(Input):
     member_ids: list[str] | None = Field(default=None, max_length=100)
 
 
+Capability = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=2,
+        max_length=40,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9 _./+&-]*$",
+    ),
+]
+
+
 class AgentCreate(Input):
     project_id: str
     name: Name
@@ -103,6 +114,22 @@ class AgentCreate(Input):
     instructions: str = Field(default="", max_length=6000)
     execution_mode: Literal["hosted", "connector"] = "hosted"
     policy: Literal["auto", "manual"] = "auto"
+    tagline: str = Field(default="", max_length=140)
+    capabilities: list[Capability] = Field(default_factory=list, max_length=8)
+
+    @field_validator("capabilities")
+    @classmethod
+    def normalize_capabilities(cls, value: list[str]) -> list[str]:
+        normalized = []
+        seen = set()
+        for item in value:
+            cleaned = " ".join(item.split()).strip()
+            key = cleaned.casefold()
+            if key in seen:
+                raise ValueError("Capabilities must be distinct")
+            seen.add(key)
+            normalized.append(cleaned)
+        return normalized
 
 
 class AgentUpdate(Input):
@@ -111,6 +138,24 @@ class AgentUpdate(Input):
     instructions: str | None = Field(default=None, max_length=6000)
     policy: Literal["auto", "manual"] | None = None
     paused: bool | None = None
+    tagline: str | None = Field(default=None, max_length=140)
+    capabilities: list[Capability] | None = Field(default=None, max_length=8)
+
+    @field_validator("capabilities")
+    @classmethod
+    def normalize_capabilities(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return value
+        normalized = []
+        seen = set()
+        for item in value:
+            cleaned = " ".join(item.split()).strip()
+            key = cleaned.casefold()
+            if key in seen:
+                raise ValueError("Capabilities must be distinct")
+            seen.add(key)
+            normalized.append(cleaned)
+        return normalized
 
 
 class FleetPoolPolicy(Input):
@@ -208,6 +253,7 @@ class MessageCreate(Input):
     recipients: list[Recipient] = Field(default_factory=list, max_length=20)
     checkpoint_id: str | None = None
     reply_to: str | None = None
+    attachment_ids: list[str] = Field(default_factory=list, max_length=8)
 
 
 class RequestCreate(AcceptanceCriteriaInput):
@@ -220,6 +266,7 @@ class RequestCreate(AcceptanceCriteriaInput):
     runner_id: str | None = None
     recipe_id: str | None = None
     peer_agent_id: str | None = None
+    roundtable_agent_ids: list[str] = Field(default_factory=list, max_length=3)
     source_task_id: str | None = None
 
 

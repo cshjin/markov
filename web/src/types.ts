@@ -47,6 +47,11 @@ export interface Runner extends RecordBase {
   recipes: Recipe[]
   capabilities: string[]
 }
+export interface AgentStats {
+  tasks: number
+  succeeded: number
+  accepted: number
+}
 export interface Agent extends RecordBase {
   project_id: string
   owner_id: string
@@ -54,12 +59,15 @@ export interface Agent extends RecordBase {
   handle: string
   description: string
   instructions?: string
+  tagline?: string
+  capabilities?: string[]
   execution_mode: 'hosted' | 'connector'
   policy: 'auto' | 'manual'
   paused: boolean
   runners: Runner[]
   model?: string
   model_provider?: string
+  stats?: AgentStats
 }
 export type ArtifactKind = 'document' | 'code' | 'log' | 'data'
 export interface FleetPoolPolicy {
@@ -200,6 +208,8 @@ export interface Principal {
   handle: string
   owner_id?: string
   paused?: boolean
+  tagline?: string
+  capabilities?: string[]
 }
 export interface Provenance {
   trust?: string
@@ -224,6 +234,15 @@ export interface Message extends RecordBase {
   request_id: string | null
   reply_to: string | null
   provenance: Provenance
+  attachment_ids?: string[]
+  attachments?: MessageAttachment[]
+}
+export interface MessageAttachment {
+  id: string
+  filename: string
+  content_type: string
+  size: number
+  sha256: string
 }
 export interface WorkRequest extends RecordBase {
   workspace_id: string
@@ -321,6 +340,8 @@ export interface Task extends RecordBase {
     output_contract: string[]
     limits: { max_runtime_seconds: number; max_agent_rounds: number; max_output_tokens: number }
     agent: { id: string; name: string }
+    roundtable?: { id: string; name?: string; handle?: string }[]
+    collaboration_mode?: 'solo' | 'peer_review' | 'roundtable'
   }
   attempts?: Attempt[]
   evidence?: Evidence[]
@@ -418,6 +439,7 @@ export interface RequestInput {
   target_id: string
   kind: string
   peer_agent_id?: string
+  roundtable_agent_ids?: string[]
   runner_id?: string
   recipe_id?: string
   source_task_id?: string

@@ -283,7 +283,9 @@ export function NewRequestModal({
       ?.map((criterion) => criterion.description)
       .join('\n') ?? '',
   )
+  const [mode, setMode] = useState<'solo' | 'peer' | 'roundtable'>('solo')
   const [peer, setPeer] = useState('')
+  const [roundtable, setRoundtable] = useState<string[]>([])
   const [recipeKey, setRecipeKey] = useState('')
   const [cpId, setCpId] = useState(checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '')
   const key = useRef(idempotency())
@@ -299,6 +301,8 @@ export function NewRequestModal({
   const changeKind = (next: string) => {
     setKind(next)
     setPeer('')
+    setRoundtable([])
+    setMode('solo')
     setRecipeKey('')
     const targetKind = ['clarification', 'review', 'decision'].includes(next) ? 'human' : 'agent'
     setTarget(
@@ -320,7 +324,10 @@ export function NewRequestModal({
         target_id: selectedTarget.id,
         kind,
       }
-      if (peer && kind === 'analysis') data.peer_agent_id = peer
+      if (kind === 'analysis') {
+        if (mode === 'peer' && peer) data.peer_agent_id = peer
+        if (mode === 'roundtable' && roundtable.length) data.roundtable_agent_ids = roundtable
+      }
       if (!human) {
         data.acceptance_criteria = acceptance
           .split('\n')
@@ -455,23 +462,95 @@ export function NewRequestModal({
             </select>
           </Field>
           {kind === 'analysis' && agent?.execution_mode === 'hosted' && (
-            <Field label="Invite an agent peer review (optional)">
-              <select value={peer} onChange={(e) => setPeer(e.target.value)}>
-                <option value="">Just this agent</option>
-                {agents
-                  .filter(
-                    (a) =>
-                      a.id !== target &&
-                      a.execution_mode === 'hosted' &&
-                      a.policy === 'auto' &&
-                      !a.paused,
-                  )
-                  .map((a) => (
-                    <option key={a.id} value={a.id}>
-                      @{a.handle}
-                    </option>
-                  ))}
-              </select>
+            <Field
+              label="Collaboration pattern"
+              hint="Peer review adds one critic. A roundtable asks up to three agents for independent answers, then synthesizes them."
+            >
+              <div className="segmented" role="radiogroup" aria-label="Collaboration pattern">
+                {(
+                  [
+                    ['solo', 'Solo'],
+                    ['peer', 'Peer review'],
+                    ['roundtable', 'Roundtable'],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={mode === value}
+                    className={mode === value ? 'active' : ''}
+                    onClick={() => {
+                      setMode(value)
+                      if (value !== 'peer') setPeer('')
+                      if (value !== 'roundtable') setRoundtable([])
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {mode === 'peer' && (
+                <select
+                  value={peer}
+                  onChange={(e) => setPeer(e.target.value)}
+                  aria-label="Peer reviewer"
+                >
+                  <option value="">Choose a peer…</option>
+                  {agents
+                    .filter(
+                      (a) =>
+                        a.id !== target &&
+                        a.execution_mode === 'hosted' &&
+                        a.policy === 'auto' &&
+                        !a.paused,
+                    )
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        @{a.handle}
+                      </option>
+                    ))}
+                </select>
+              )}
+              {mode === 'roundtable' && (
+                <div className="roundtable-choices">
+                  {agents
+                    .filter(
+                      (a) =>
+                        a.id !== target &&
+                        a.execution_mode === 'hosted' &&
+                        a.policy === 'auto' &&
+                        !a.paused,
+                    )
+                    .map((a) => {
+                      const checked = roundtable.includes(a.id)
+                      return (
+                        <label key={a.id} className={checked ? 'checked' : ''}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={!checked && roundtable.length >= 3}
+                            onChange={() =>
+                              setRoundtable((current) =>
+                                checked
+                                  ? current.filter((id) => id !== a.id)
+                                  : [...current, a.id].slice(0, 3),
+                              )
+                            }
+                          />
+                          <span>
+                            <b>@{a.handle}</b>
+                            {a.tagline && <small>{a.tagline}</small>}
+                          </span>
+                        </label>
+                      )
+                    })}
+                  <small className="muted">
+                    {roundtable.length}/3 selected · each answers independently; the lead agent
+                    synthesizes
+                  </small>
+                </div>
+              )}
             </Field>
           )}
         </div>
@@ -536,7 +615,13 @@ export function NewRequestModal({
                 ? 'This request goes to the person’s inbox. Their agent cannot silently answer on their behalf.'
                 : kind === 'experiment'
                   ? 'This task waits for its agent owner to approve the frozen action manifest.'
-                  : `The agent receives the selected checkpoint and relevant decisions. ${peer ? 'Draft → peer review → synthesis, in at most three calls.' : 'One model call, with sources and unknowns attached.'}`}
+                  : `The agent receives the selected checkpoint and relevant decisions. ${
+                      mode === 'peer'
+                        ? 'Draft → peer review → synthesis, in three calls.'
+                        : mode === 'roundtable'
+                          ? `Lead draft plus ${roundtable.length || 'up to 3'} independent answer(s), then synthesis.`
+                          : 'One model call, with sources and unknowns attached.'
+                    }`}
             </p>
           </div>
         </div>

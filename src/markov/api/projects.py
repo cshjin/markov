@@ -91,7 +91,7 @@ def project_detail(project_id: str, user: Human, db: DB, config: Config) -> dict
             )
     active_ids = {member["id"] for member in members}
     agents = [
-        agent_view(db, a, user.id, config)
+        agent_view(db, a, user.id, config, stats=False)
         for a in db.scalars(
             select(Agent).where(Agent.project_id == project.id).order_by(Agent.created_at)
         )

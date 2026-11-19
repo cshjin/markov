@@ -1,13 +1,14 @@
 import json
 import time
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, File, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, literal, or_, select
 from starlette.background import BackgroundTask
 
-from markov.api.dependencies import DB, Config, Human, IdempotencyKey
+from markov.api.dependencies import DB, BriefAuth, Config, Human, IdempotencyKey
 from markov.archives import archive_chunks, checkpoint_archive
+from markov.attachments import stage_upload
 from markov.collaboration import principals, resolve_request, send_message, submit_request
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
@@ -23,6 +24,7 @@ from markov.models import (
     FleetMember,
     InboxItem,
     Message,
+    MessageAttachment,
     Task,
     WorkRequest,
 )
@@ -34,6 +36,7 @@ from markov.policy import (
     visible_workspaces,
     workspace_access,
 )
+from markov.realtime import broker
 from markov.schemas import (
     DecisionCreate,
     MessageCreate,
@@ -44,7 +47,7 @@ from markov.schemas import (
 )
 from markov.snapshots import create_draft, prepare_snapshot, publish_draft
 from markov.tasks import scope_fields
-from markov.views import artifact_view, checkpoint_view, record, task_view
+from markov.views import artifact_view, checkpoint_view, message_view, record, task_view
 
 router = APIRouter(prefix="/v1", tags=["shared work"])
 
@@ -78,7 +81,7 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
     return {
         "workspace": record(workspace),
         "checkpoints": [checkpoint_view(db, cp) for cp in checkpoints],
-        "messages": [record(m) for m in reversed(messages)],
+        "messages": [message_view(db, m) for m in reversed(messages)],
         "tasks": [task_view(db, task) for task in tasks],
         "requests": [
             record(r)
@@ -125,11 +128,13 @@ def post_message(
     data: MessageCreate,
     user: Human,
     db: DB,
+    config: Config,
     key: IdempotencyKey,
     request: Request,
 ) -> dict:
     source = request.headers.get("x-markov-client", "api")
-    return record(
+    return message_view(
+        db,
         send_message(
             db,
             user.id,
@@ -137,7 +142,8 @@ def post_message(
             data,
             key,
             source if source in {"web", "cli", "mcp"} else "api",
-        )
+            config,
+        ),
     )
 
 
@@ -154,7 +160,7 @@ def get_messages(
     if before is not None:
         query = query.where(Message.created_at < before)
     return [
-        record(message)
+        message_view(db, message)
         for message in reversed(
             list(db.scalars(query.order_by(Message.created_at.desc()).limit(limit)))
         )
@@ -167,7 +173,7 @@ def message_detail(message_id: str, user: Human, db: DB) -> dict:
     if not message:
         raise not_found()
     workspace_access(db, user.id, message.workspace_id)
-    return record(message)
+    return message_view(db, message)
 
 
 @router.post("/workspaces/{workspace_id}/requests", status_code=201)
@@ -531,7 +537,7 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
     # UI payloads are deliberately bounded. An explicit export includes the
     # complete observable history, not just the most recent screenful.
     data["messages"] = [
-        record(message)
+        message_view(db, message)
         for message in db.scalars(
             select(Message).where(Message.workspace_id == workspace_id).order_by(Message.created_at)
         )
@@ -607,3 +613,139 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
         media_type="application/json",
         headers={"Content-Disposition": f'attachment; filename="markov-{workspace_id[:8]}.json"'},
     )
+
+
+
+def _attachment_payload(attachment: MessageAttachment) -> dict:
+    return {
+        "id": attachment.id,
+        "filename": attachment.filename,
+        "content_type": attachment.content_type,
+        "size": attachment.size,
+        "sha256": attachment.sha256,
+    }
+
+
+@router.post("/workspaces/{workspace_id}/attachments", status_code=201)
+async def upload_attachment(
+    workspace_id: str,
+    user: Human,
+    db: DB,
+    config: Config,
+    file: UploadFile = File(...),
+) -> dict:
+    workspace = workspace_access(db, user.id, workspace_id)
+    if workspace.status == "archived":
+        raise conflict("Reopen this exploration before sharing files in it.")
+    attachment = await stage_upload(
+        db, config, workspace=workspace, uploader_id=user.id, upload=file
+    )
+    return _attachment_payload(attachment)
+
+
+@router.get("/messages/{message_id}/attachments/{attachment_id}")
+def download_attachment(message_id: str, attachment_id: str, user: Human, db: DB) -> Response:
+    message = db.get(Message, message_id)
+    if not message:
+        raise not_found()
+    workspace_access(db, user.id, message.workspace_id)
+    attachment = db.get(MessageAttachment, attachment_id)
+    if (
+        not attachment
+        or attachment.message_id != message.id
+        or attachment.workspace_id != message.workspace_id
+    ):
+        raise not_found()
+    inline = attachment.content_type.startswith("image/") or attachment.content_type == "application/pdf"
+    disposition = "inline" if inline else "attachment"
+    safe_name = attachment.filename.replace('"', "")
+    return Response(
+        content=attachment.data,
+        media_type=attachment.content_type,
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.get("/workspaces/{workspace_id}/wait")
+def wait_for_events(
+    workspace_id: str,
+    auth: BriefAuth,
+    request: Request,
+    config: Config,
+    after: int = Query(default=0, ge=0),
+    wait: float = Query(default=25.0, ge=0.0),
+) -> dict:
+    user = auth.user
+    with request.app.state.database.session() as db:
+        workspace_access(db, user.id, workspace_id)
+    deadline = time.monotonic() + min(wait, config.wait_max_seconds)
+    while True:
+        with request.app.state.database.session() as db:
+            rows = list(
+                db.scalars(
+                    select(Event)
+                    .where(Event.workspace_id == workspace_id, Event.seq > after)
+                    .order_by(Event.seq)
+                    .limit(50)
+                )
+            )
+            latest = db.scalar(
+                select(func.max(Event.seq)).where(Event.workspace_id == workspace_id)
+            )
+        if rows:
+            return {
+                "events": [{**record(event), "seq": event.seq} for event in rows],
+                "cursor": rows[-1].seq,
+            }
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {"events": [], "cursor": latest if latest is not None else after}
+        # Wake on commit via the in-process broker; re-check on a slow fallback so
+        # multi-process deployments still notice new events.
+        broker.wait(min(remaining, config.wait_poll_interval_seconds))
+
+
+@router.get("/activity/wait")
+def wait_for_activity(
+    auth: BriefAuth,
+    request: Request,
+    config: Config,
+    after: int = Query(default=0, ge=0),
+    wait: float = Query(default=25.0, ge=0.0),
+    project_id: str | None = None,
+) -> dict:
+    user = auth.user
+    with request.app.state.database.session() as db:
+        project_ids = (
+            [project_id]
+            if project_id
+            else [project.id for project in visible_projects(db, user.id)]
+        )
+        if project_id:
+            project_access(db, user.id, project_id)
+    deadline = time.monotonic() + min(wait, config.wait_max_seconds)
+    while True:
+        with request.app.state.database.session() as db:
+            events: list[dict] = []
+            if project_ids:
+                query = select(Event).where(Event.project_id.in_(project_ids), Event.seq > after)
+                for event in db.scalars(query.order_by(Event.seq).limit(200)):
+                    if not event.workspace_id or can_see_workspace(db, user.id, event.workspace_id):
+                        events.append({**record(event), "seq": event.seq})
+                    if len(events) >= 50:
+                        break
+            if events:
+                return {"events": events, "cursor": events[-1]["seq"]}
+            latest = (
+                db.scalar(select(func.max(Event.seq)).where(Event.project_id.in_(project_ids)))
+                if project_ids
+                else after
+            )
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {"events": [], "cursor": latest if latest is not None else after}
+        broker.wait(min(remaining, config.wait_poll_interval_seconds))

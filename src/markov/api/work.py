@@ -32,7 +32,7 @@ from markov.tasks import (
     scope_fields,
     submit_result,
 )
-from markov.views import record, task_view
+from markov.views import message_view, record, task_view
 
 router = APIRouter(prefix="/v1", tags=["delegated work"])
 
@@ -273,4 +273,4 @@ def agent_message(
         notify=[(data.to.kind, data.to.id)],
         inbox_kind="human_request" if request else "mention",
     )
-    return {"message": record(message), "request": record(request) if request else None}
+    return {"message": message_view(db, message), "request": record(request) if request else None}

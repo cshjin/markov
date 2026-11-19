@@ -44,7 +44,7 @@ export function TaskDrawer({
   const taskQuery = useQuery({
     queryKey: ['task', taskId],
     queryFn: () => api<Task>(`/tasks/${taskId}`),
-    refetchInterval: 2500,
+    refetchInterval: 20000,
   })
   const task = taskQuery.data
   const [note, setNote] = useState('')

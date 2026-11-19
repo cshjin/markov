@@ -63,7 +63,10 @@ Full settings, budgets, and pricing options are documented in
 1. Open **Rethinking the task scheduler** in the demo project.
 2. Inspect **c2**, its selected source files, and the earlier checkpoint.
 3. Open **Discussion** and mention a person to send a notification.
-4. Choose **Ask an agent**, provide a goal, and optionally select a peer reviewer.
+4. Choose **Ask an agent**, provide a goal, and optionally pick a collaboration pattern:
+   a solo answer, a peer review (draft → review → synthesis), or a roundtable with
+   up to three agents answering independently before one synthesis. Agent cards show
+   each agent's tagline and capabilities to help you choose.
 5. Use **Inbox** to answer a human request or approve an exact action.
 6. Review the result and choose **Use in a new checkpoint** to publish the next
    shared state.

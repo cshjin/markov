@@ -274,6 +274,7 @@ def test_legacy_task_and_idempotency_remain_compatible(client, team, database):
             "peer_agent_id": None,
             "source_task_id": None,
         }
+        legacy.pop("roundtable_agent_ids", None)
         request.payload_sha256 = canonical_hash({"workspace_id": team["workspace"]["id"], **legacy})
     assert client.post(route, headers=headers, json=body).json()["task"]["id"] == created["id"]
     runner = enroll(client, team)

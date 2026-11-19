@@ -53,13 +53,13 @@ export function FleetsPage() {
     queryKey: ['fleets', projectId],
     queryFn: () => api<Fleet[]>(`/fleets?project_id=${encodeURIComponent(projectId)}`),
     enabled: !!projectId,
-    refetchInterval: 4000,
+    refetchInterval: 15000,
   })
   const detail = useQuery({
     queryKey: ['fleet', fleetId],
     queryFn: () => api<Fleet>(`/fleets/${fleetId}`),
     enabled: !!fleetId,
-    refetchInterval: 4000,
+    refetchInterval: 15000,
   })
   useEffect(() => {
     if (detail.data && !detail.error && detail.data.project_id !== projectId)
@@ -609,7 +609,7 @@ function FleetWork({ fleet, owned }: { fleet: Fleet; owned: boolean }) {
     queryKey: ['workspace', workspaceId],
     queryFn: () => api<WorkspaceState>(`/workspaces/${workspaceId}`),
     enabled: !!workspace,
-    refetchInterval: 4000,
+    refetchInterval: 15000,
   })
   const checkpoint = state.data?.checkpoints.find(
     (item) => item.id === (params.get('checkpoint') ?? state.data.workspace.current_checkpoint_id),
@@ -621,7 +621,7 @@ function FleetWork({ fleet, owned }: { fleet: Fleet; owned: boolean }) {
         `/fleets/${fleet.id}/tasks?${new URLSearchParams({ workspace_id: workspaceId, ...(status ? { status } : {}), limit: '100' })}`,
       ),
     enabled: !!workspace && !!state.data && !state.error,
-    refetchInterval: 4000,
+    refetchInterval: 15000,
   })
   const pool = useQuery({
     queryKey: ['fleet-pool', fleet.id, workspaceId, checkpoint?.id],
@@ -630,7 +630,7 @@ function FleetWork({ fleet, owned }: { fleet: Fleet; owned: boolean }) {
         `/fleets/${fleet.id}/context-pool?${new URLSearchParams({ workspace_id: workspaceId, checkpoint_id: checkpoint!.id })}`,
       ),
     enabled: !!workspace && !!checkpoint && !state.error,
-    refetchInterval: 4000,
+    refetchInterval: 15000,
   })
   const chooseWorkspace = (id: string) => {
     setDelegating(false)

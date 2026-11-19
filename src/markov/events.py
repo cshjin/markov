@@ -1,10 +1,12 @@
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from markov.db import persist
-from markov.models import Event, InboxItem, Project, Workspace
+from markov.models import Event, EventSeq, InboxItem, Project, Workspace
 from markov.policy import recipient_access
+from markov.realtime import broker
 
 
 def emit(
@@ -23,9 +25,17 @@ def emit(
     """Events and durable inbox delivery commit together with the state change."""
     workspace_id = scope.id if isinstance(scope, Workspace) else None
     project_id = scope.project_id if isinstance(scope, Workspace) else scope.id
+    counter = db.scalar(select(EventSeq).where(EventSeq.id == 1).with_for_update())
+    if counter is None:
+        counter = EventSeq(id=1, value=0)
+        db.add(counter)
+        db.flush()
+    counter.value += 1
+    seq = counter.value
     event = persist(
         db,
         Event(
+            seq=seq,
             tenant_id=scope.tenant_id,
             project_id=project_id,
             workspace_id=workspace_id,
@@ -54,4 +64,7 @@ def emit(
             )
         )
     db.flush()
+    # Wake waiters after the row is visible to this session. Waiters re-query, so
+    # a rollback would just produce an empty poll rather than a phantom event.
+    broker.notify()
     return event

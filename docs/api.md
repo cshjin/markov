@@ -54,6 +54,36 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/tasks/{id}/cancel` | Immediate cancellation or request a stop |
 | `POST /v1/tasks/{id}/reconcile` | Owner records an uncertain outcome |
 | `GET /v1/workspaces/{id}/export` | Complete observable history and contents |
+| `GET /v1/workspaces/{id}/wait` | Long-poll for new events (`?after=seq&wait=25`); wakes on commit |
+| `GET /v1/activity/wait` | Long-poll across visible projects; `?project_id=` to scope |
+| `POST /v1/workspaces/{id}/attachments` | Stage one inline attachment (multipart, size/type limits) |
+| `GET /v1/messages/{id}/attachments/{attachment_id}` | Download an attachment bound to that message |
+
+## Waiting for changes
+
+`GET /v1/workspaces/{id}/wait?after=<seq>&wait=25` returns `{events, cursor}` as soon
+as an event with `seq > after` exists, or after `wait` seconds with an empty list. The
+same shape applies to `GET /v1/activity/wait` across all projects the caller can see
+(filter with `project_id=`). Events carry a monotonically increasing `seq`; pass the
+returned `cursor` back as `after`. The browser uses these endpoints instead of fixed
+polling; a client that misses events can always re-read `/v1/workspaces/{id}`.
+
+Waiting requests hold no database lock: the endpoint wakes on an in-process signal
+and otherwise polls on a short interval, so a pending wait never blocks writers.
+
+## Message attachments
+
+`POST /v1/workspaces/{id}/attachments` accepts one multipart `file` field and returns
+`{id, filename, content_type, size, sha256}`. Allowed types are common images, PDF,
+plain text, CSV, Markdown, JSON, source code and ZIP; each file is bounded by
+`MARKOV_MAX_ATTACHMENT_BYTES` (default 10 MiB), at most `MARKOV_MAX_ATTACHMENTS_PER_MESSAGE`
+files and `MARKOV_MAX_ATTACHMENT_TOTAL_BYTES` in total. SVG, HTML and scripts are refused.
+
+Attach `attachment_ids` to `POST /v1/workspaces/{id}/messages`. Attachments are bound to
+that message, are stored inline with it, inherit the exploration's audience, and are
+served with `nosniff` and `Content-Disposition: attachment`. They are conversation
+context only: they are not copied into the frozen task manifest and do not reach a
+model unless separately published as a checkpoint artifact.
 
 ## Checkpoint archives
 
@@ -276,3 +306,21 @@ export the complete exploration. Timestamps are UTC Unix seconds.
 `status=succeeded` means the execution returned its result contract. Check
 `result.validation_status`, evidence `trust`, the actual exit code, and
 `review_status` independently. Model cost is `null` when usage/pricing is not known.
+
+## Agent cards and roundtable analysis
+
+An agent exposes a public-in-project card: `tagline` (one sentence, ≤ 140 chars) and
+`capabilities` (≤ 8 short labels). Both are set by the owner through
+`POST /v1/agents` or `PATCH /v1/agents/{id}` and are visible to project members.
+`GET /v1/agents/{id}` additionally returns `stats` (`tasks`, `succeeded`, `accepted`)
+counted across the agent's whole history — counters, not a quality judgment, and they
+never change frozen task inputs.
+
+`POST /v1/workspaces/{id}/requests` accepts `roundtable_agent_ids` (up to three,
+distinct, hosted, auto-delegating hosted agents other than the lead). This freezes a
+peer set into the manifest: the lead agent answers, the listed agents answer
+**independently and without seeing each other**, then one synthesis call combines
+them. Results carry `manifest.collaboration_mode` (`solo`, `peer_review` or
+`roundtable`) and the intermediate, separately attributed outputs appear in the task
+activity and as messages. Roundtables cost more model calls than a solo run; the
+per-mode call count is frozen into the manifest.

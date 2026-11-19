@@ -127,6 +127,7 @@ class MarkovClient:
         checkpoint_id: str | None = None,
         title: str | None = None,
         peer: str | None = None,
+        roundtable: list[str] | None = None,
         key: str | None = None,
         acceptance_criteria: list[str] | None = None,
     ) -> dict[str, Any]:
@@ -154,16 +155,21 @@ class MarkovClient:
         }
         if acceptance_criteria:
             data["acceptance_criteria"] = acceptance_criteria
-        if peer:
-            peer_principal = next(
+        def resolve_agent(name: str) -> dict[str, Any]:
+            match = next(
                 (
                     p
                     for p in workspace["principals"]
-                    if p["kind"] == "agent" and (p["id"] == peer or p["handle"] == peer.lstrip("@"))
+                    if p["kind"] == "agent" and (p["id"] == name or p["handle"] == name.lstrip("@"))
                 ),
                 None,
             )
-            if not peer_principal:
-                raise ClientError("The peer agent is not a participant in the exploration.")
-            data["peer_agent_id"] = peer_principal["id"]
+            if not match:
+                raise ClientError(f"{name} is not a participant in the exploration.")
+            return match
+
+        if peer:
+            data["peer_agent_id"] = resolve_agent(peer)["id"]
+        if roundtable:
+            data["roundtable_agent_ids"] = [resolve_agent(name)["id"] for name in roundtable]
         return self.post(f"/workspaces/{workspace_id}/requests", data, key=key or str(uuid.uuid4()))

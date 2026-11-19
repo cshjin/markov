@@ -18,7 +18,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-Markov-Client': 'web', ...options.headers },
     })
-  } catch {
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
     throw new ApiError(
       0,
       'NETWORK_ERROR',

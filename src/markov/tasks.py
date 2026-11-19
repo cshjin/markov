@@ -140,6 +140,29 @@ def make_task(
                 "Peer review needs an available hosted agent with shared-analysis delegation enabled.",
             )
         max_runtime = 3 * settings.model_timeout_seconds + 30
+    roundtable: list[Agent] = []
+    for peer_id in dict.fromkeys(data.roundtable_agent_ids):
+        member = agent_access(db, request.requester_id, peer_id)
+        workspace_access(db, member.owner_id, workspace.id)
+        if member.id == agent.id or member.project_id != workspace.project_id:
+            raise Problem(422, "INVALID_PEER", "Choose different agents in this project.")
+        if (
+            operation["kind"] != "analyze"
+            or agent.execution_mode != "hosted"
+            or member.execution_mode != "hosted"
+            or member.policy != "auto"
+            or member.paused
+        ):
+            raise Problem(
+                422,
+                "CAPABILITY_UNAVAILABLE",
+                "Roundtable peers need available hosted agents with shared-analysis delegation enabled.",
+            )
+        if peer and member.id == peer.id:
+            raise Problem(422, "INVALID_PEER", "A roundtable peer cannot also be the reviewer.")
+        roundtable.append(member)
+    if roundtable:
+        max_runtime = (len(roundtable) + 1) * settings.model_timeout_seconds + 30
     files = list(
         db.scalars(
             select(ArtifactVersion)
@@ -255,6 +278,18 @@ def make_task(
         }
         if peer
         else None,
+        "roundtable": [
+            {
+                "id": member.id,
+                "name": member.name,
+                "handle": member.handle,
+                "instructions": member.instructions,
+            }
+            for member in roundtable
+        ],
+        "collaboration_mode": (
+            "roundtable" if roundtable else "peer_review" if peer else "solo"
+        ),
         "inputs": [
             {
                 "artifact_id": a.id,
@@ -297,7 +332,7 @@ def make_task(
         "output_contract": ["summary", "citations", "unknowns"],
         "limits": {
             "max_runtime_seconds": min(max_runtime, 1800),
-            "max_agent_rounds": 3 if peer else 1,
+            "max_agent_rounds": (len(roundtable) + 1) if roundtable else (3 if peer else 1),
             "max_output_tokens": settings.model_max_tokens,
             "context_max_chars": settings.context_max_chars,
         },
@@ -932,6 +967,21 @@ def fail_attempt(
         inbox_kind="update",
     )
     return task
+
+
+def leases_due(db: Session, now: float | None = None) -> bool:
+    now = now if now is not None else time.time()
+    return bool(
+        db.scalar(
+            select(Task.id)
+            .join(Attempt, Attempt.id == Task.current_attempt_id)
+            .where(
+                Task.status.in_(["running", "cancellation_requested"]),
+                Attempt.expires_at <= now,
+            )
+            .limit(1)
+        )
+    )
 
 
 def expire_leases(db: Session) -> int:

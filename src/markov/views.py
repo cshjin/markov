@@ -1,7 +1,7 @@
 import time
 from typing import Any
 
-from sqlalchemy import inspect, select
+from sqlalchemy import case, func, inspect, select
 from sqlalchemy.orm import Session
 
 from markov.config import Settings
@@ -16,6 +16,8 @@ from markov.models import (
     Evidence,
     Fleet,
     FleetMember,
+    Message,
+    MessageAttachment,
     Runner,
     Task,
     User,
@@ -31,6 +33,29 @@ def record(obj: Base, *, exclude: set[str] | None = None) -> dict[str, Any]:
         for column in inspect(type(obj)).columns
         if column.key not in (exclude or set())
     }
+
+
+def attachment_view(attachment: MessageAttachment) -> dict[str, Any]:
+    return {
+        "id": attachment.id,
+        "filename": attachment.filename,
+        "content_type": attachment.content_type,
+        "size": attachment.size,
+        "sha256": attachment.sha256,
+    }
+
+
+def message_view(db: Session, message: Message) -> dict[str, Any]:
+    attachments = []
+    if message.attachment_ids:
+        attachments = [
+            attachment_view(attachment)
+            for attachment in db.scalars(
+                select(MessageAttachment).where(MessageAttachment.id.in_(message.attachment_ids))
+            )
+        ]
+        attachments.sort(key=lambda item: message.attachment_ids.index(item["id"]))
+    return {**record(message), "attachments": attachments}
 
 
 def user_view(user: User) -> dict[str, Any]:
@@ -69,17 +94,38 @@ def runner_view(runner: Runner, settings: Settings) -> dict[str, Any]:
     }
 
 
-def agent_view(db: Session, agent: Agent, user_id: str, settings: Settings) -> dict[str, Any]:
+def agent_view(
+    db: Session,
+    agent: Agent,
+    user_id: str,
+    settings: Settings,
+    *,
+    stats: bool = True,
+) -> dict[str, Any]:
     runners = list(
         db.scalars(select(Runner).where(Runner.agent_id == agent.id).order_by(Runner.created_at))
     )
     public = record(agent, exclude=set() if agent.owner_id == user_id else {"instructions"})
-    return {
+    view = {
         **public,
         "runners": [runner_view(r, settings) for r in runners],
         "model": settings.model_name if agent.execution_mode == "hosted" else None,
         "model_provider": settings.model_provider if agent.execution_mode == "hosted" else None,
     }
+    if stats:
+        totals = db.execute(
+            select(
+                func.count(Task.id),
+                func.sum(case((Task.status == "succeeded", 1), else_=0)),
+                func.sum(case((Task.review_status == "accepted", 1), else_=0)),
+            ).where(Task.agent_id == agent.id)
+        ).one()
+        view["stats"] = {
+            "tasks": int(totals[0] or 0),
+            "succeeded": int(totals[1] or 0),
+            "accepted": int(totals[2] or 0),
+        }
+    return view
 
 
 def fleet_view(db: Session, fleet: Fleet, user_id: str, settings: Settings) -> dict[str, Any]:

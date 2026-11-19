@@ -34,9 +34,13 @@ consistent collaboration state. Every tenant-owned resource carries `tenant_id`;
 project resources additionally carry `project_id`. Account credentials are global
 identity objects, and current memberships determine resource access.
 
-- SQLite uses explicit read transactions and `BEGIN IMMEDIATE` for mutations.
-  Rollback journaling avoids relying on WAL shared-memory semantics on the initial
-  parallel filesystem. Use one API process for the local profile.
+- SQLite runs with `journal_mode=WAL` and `synchronous=NORMAL`: readers do not
+  block the writer, so an open long-poll for workspace events cannot starve a
+  mutation or the worker. Mutations still use explicit read transactions and
+  `BEGIN IMMEDIATE`. WAL depends on shared memory on one filesystem, so the
+  database and its `-wal`/`-shm` files must stay together, and one API process
+  per database file is the supported local profile. PostgreSQL uses row locking;
+  see [ADR 0001](adr/0001-self-hosted-control-plane.md).
 - PostgreSQL uses row locking for task claims, approval consumption, and version
   updates. Read-only requests use repeatable-read snapshots. The integration
   contract is exercised by a dedicated CI job.
@@ -154,6 +158,14 @@ A hosted peer review is an explicitly requested, bounded three-call exchange:
 draft → peer review → synthesis. The intermediate messages retain each agent's
 attribution. The agents may use the same configured model; role separation is not
 independent experimental verification.
+
+A roundtable is the same idea with up to three peer seats: the lead drafts, the
+peers answer independently and blind to each other, and one synthesis call combines
+all answers while preserving disagreement. The frozen manifest records
+`collaboration_mode` and the peer set, so a roundtable is reproducible from the
+manifest alone. Agent cards (`tagline`, `capabilities`) are project-visible claims
+to help a requester choose a peer; they are not eligibility checks and are never
+treated as evidence about an agent's competence.
 
 If a hosted agent requests human clarification, the owner gets a first-class inbox
 item. Responding can initiate a **new** bounded analysis with the exact answer and
