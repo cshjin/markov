@@ -34,12 +34,14 @@ test('search opens the exact checkpoint, message, and task behind each hit', asy
   // the workspace's most-recent message payload, but its actual API record exists.
   await page.route(`**/v1/workspaces/${workspace.id}`, async (route) => {
     const response = await route.fetch()
-    const data = await response.json()
-    const headers = { ...response.headers() }
-    delete headers['content-length']
-    delete headers['content-encoding']
+    const body = await response.body()
+    const data = JSON.parse(body.toString())
     data.messages = data.messages.filter((item: { id: string }) => item.id !== message.id)
-    await route.fulfill({ status: response.status(), headers, json: data })
+    await route.fulfill({
+      status: response.status(),
+      contentType: 'application/json',
+      body: JSON.stringify(data),
+    })
   })
   await page.keyboard.press('Control+k')
   await page.getByRole('textbox', { name: 'Search shared work' }).fill(marker)
