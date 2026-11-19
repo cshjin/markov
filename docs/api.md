@@ -46,6 +46,7 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `GET /v1/artifacts/{id}` | Authorized immutable contents and hash |
 | `GET /v1/checkpoints/{id}/download.zip` | Stream a version-bound archive of metadata and selected files |
 | `POST /v1/workspaces/{id}/messages` | Message; mentions only notify |
+| `POST /v1/workspaces/{id}/request-draft` | Suggest a handoff from the visible discussion; creates nothing |
 | `POST /v1/workspaces/{id}/requests` | Human request or agent work |
 | `POST /v1/requests/{id}/resolve` | Addressed person's response |
 | `GET /v1/tasks/{id}` | Frozen criteria/inputs, readiness, attempts, evidence and latest review |
@@ -58,6 +59,16 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `GET /v1/activity/wait` | Long-poll across visible projects; `?project_id=` to scope |
 | `POST /v1/workspaces/{id}/attachments` | Stage one inline attachment (multipart, size/type limits) |
 | `GET /v1/messages/{id}/attachments/{attachment_id}` | Download an attachment bound to that message |
+
+## Drafting a handoff from a discussion
+
+`POST /v1/workspaces/{id}/request-draft` accepts `{checkpoint_id?, message_ids?}` and
+returns `{title, body, kind, target_kind, acceptance_criteria, rationale,
+source_message_ids}`. It reads only messages the caller can see, uses the configured
+model, and returns a suggestion. Nothing is written: submitting the suggestion goes
+through `POST /v1/workspaces/{id}/requests` as usual, with its own idempotency key,
+frozen manifest and review path. If the model is unavailable the endpoint returns
+`503 DRAFT_UNAVAILABLE`; there is no heuristic fallback that invents a handoff.
 
 ## Waiting for changes
 

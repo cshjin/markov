@@ -245,3 +245,14 @@ pairing, personal API tokens, and one instance-level hosted model configuration.
 SSO/OIDC, verified email, remote HTTP MCP authorization, A2A interoperability,
 OS-isolated execution, large binary/S3 storage, automatic GitHub writes, and arbitrary
 private-session resumption are extension points, not shipped claims.
+
+## Drafting work from a discussion
+
+Discussion-to-work is opt-in per click: `POST /v1/workspaces/{id}/request-draft` sends
+the visible transcript to the configured model and returns a suggestion for a title,
+body, acceptance criteria and target kind. It shares the agent path's visibility
+rules (only messages the caller can read) and stores nothing. The human edits the
+suggestion and submits it through the ordinary request endpoint, which is where
+idempotency, authorization and manifest freezing live. There is deliberately no
+background extractor and no auto-created task: a mention, a draft, and an actual
+handoff stay three distinct acts.

@@ -37,3 +37,6 @@ without changing the frozen-input, human-acceptance model.
   `message_attachments` table. Back up before upgrading; `markov backup` covers it.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
+- **Draft a handoff from the discussion**: one click turns the visible thread into a
+  suggested title, body, acceptance criteria and target. It creates nothing; the
+  human edits and submits through the normal request path.

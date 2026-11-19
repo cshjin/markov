@@ -248,6 +248,22 @@ class Recipient(Input):
     id: str
 
 
+class RequestDraft(Input):
+    """Structured suggestion for a handoff; never persists anything by itself."""
+
+    title: str = Field(min_length=1, max_length=180)
+    body: str = Field(min_length=1, max_length=4000)
+    acceptance_criteria: list[str] = Field(default_factory=list, max_length=12)
+    target_kind: Literal["agent", "human"] = "agent"
+    kind: Literal["analysis", "experiment", "clarification", "review", "decision"] = "analysis"
+    rationale: str = Field(default="", max_length=500)
+
+
+class RequestDraftRequest(Input):
+    checkpoint_id: str | None = None
+    message_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
 class MessageCreate(Input):
     body: Body
     recipients: list[Recipient] = Field(default_factory=list, max_length=20)

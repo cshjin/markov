@@ -42,6 +42,7 @@ from markov.schemas import (
     MessageCreate,
     PublishDraft,
     RequestCreate,
+    RequestDraftRequest,
     RequestResolve,
     Snapshot,
 )
@@ -198,6 +199,119 @@ def post_request(
     )
     task = db.get(Task, request.task_id) if request.task_id else None
     return {"request": record(request), "task": task_view(db, task, detail=True) if task else None}
+
+
+@router.post("/workspaces/{workspace_id}/request-draft")
+async def request_draft(
+    workspace_id: str,
+    data: RequestDraftRequest,
+    user: Human,
+    request: Request,
+    config: Config,
+) -> dict:
+    """Suggest a handoff from the visible discussion. Creates nothing."""
+    import anyio
+
+    from markov.db import Database
+
+    database: Database = request.app.state.database
+
+    def load() -> tuple[list[dict], str, str, str | None]:
+        with database.session() as session:
+            from markov.models import Checkpoint, Message
+            from markov.policy import workspace_access
+
+            workspace = workspace_access(session, user.id, workspace_id)
+            if workspace.status == "archived":
+                from markov.errors import conflict
+
+                raise conflict("Reopen this exploration before drafting work from it.")
+            checkpoint = (
+                session.get(Checkpoint, data.checkpoint_id) if data.checkpoint_id else None
+            )
+            if data.checkpoint_id and (not checkpoint or checkpoint.workspace_id != workspace.id):
+                from markov.errors import not_found
+
+                raise not_found()
+            if data.message_ids:
+                rows = list(
+                    session.scalars(
+                        select(Message)
+                        .where(
+                            Message.id.in_(data.message_ids),
+                            Message.workspace_id == workspace.id,
+                        )
+                        .order_by(Message.created_at.asc())
+                    )
+                )
+            else:
+                rows = list(
+                    session.scalars(
+                        select(Message)
+                        .where(Message.workspace_id == workspace.id)
+                        .order_by(Message.created_at.desc())
+                        .limit(25)
+                    )
+                )
+                rows.reverse()
+            names = {p["id"]: p for p in principals(session, workspace)}
+            transcript = [
+                {
+                    "id": m.id,
+                    "author": names.get(m.actor_id, {}).get("handle") or m.actor_id,
+                    "kind": m.actor_kind,
+                    "intent": m.intent,
+                    "body": m.body[:4000],
+                }
+                for m in rows
+            ]
+            label = (
+                f"c{checkpoint.sequence} · {checkpoint.title}"
+                if checkpoint
+                else "unpublished checkpoint"
+            )
+            return transcript, (workspace.goal or workspace.title), label, (
+                checkpoint.id if checkpoint else None
+            )
+
+    transcript, goal, label, checkpoint_id = await anyio.to_thread.run_sync(load)
+    if not transcript:
+        from markov.errors import Problem
+
+        raise Problem(422, "EMPTY_DISCUSSION", "There is no discussion to draft from yet.")
+    from markov.errors import Problem
+    from markov.providers import suggest_request
+
+    try:
+        suggestion = await suggest_request(config, transcript, goal=goal, checkpoint_label=label)
+    except Exception as error:  # noqa: BLE001 - surface the adapter failure verbatim
+        raise Problem(503, "DRAFT_UNAVAILABLE", str(error)) from error
+    allowed_kinds = {"analysis", "experiment", "clarification", "review", "decision"}
+    kind = suggestion.get("kind") if suggestion.get("kind") in allowed_kinds else "analysis"
+    human_kinds = {"clarification", "review", "decision"}
+    target_kind = suggestion.get("target_kind")
+    if kind in human_kinds:
+        target_kind = "human"
+    elif target_kind not in {"agent", "human"}:
+        target_kind = "agent"
+    criteria = suggestion.get("acceptance_criteria")
+    if not isinstance(criteria, list):
+        criteria = []
+    criteria = [str(item).strip()[:500] for item in criteria if str(item).strip()][:12]
+    title = str(suggestion.get("title") or "").strip()[:180]
+    body = str(suggestion.get("body") or "").strip()[:4000]
+    if not title or not body:
+        raise Problem(502, "DRAFT_INVALID", "The model did not return a usable draft.")
+    return {
+        "title": title,
+        "body": body,
+        "kind": kind,
+        "target_kind": target_kind,
+        "acceptance_criteria": criteria,
+        "rationale": str(suggestion.get("rationale") or "").strip()[:500],
+        "checkpoint_id": checkpoint_id,
+        "source_message_ids": [message["id"] for message in transcript],
+    }
 
 
 @router.post("/requests/{request_id}/resolve")

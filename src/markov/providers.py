@@ -332,3 +332,98 @@ async def analyze(
         metadata,
         question[:4000] if isinstance(question, str) and question.strip() else None,
     )
+
+
+DRAFT_SYSTEM = """You turn a collaboration transcript into a single, concrete handoff proposal.
+Read only the supplied material. Do not invent facts, numbers, or file paths.
+Return a JSON object with exactly these keys:
+  "title": short imperative title for the work (max 120 chars),
+  "body": what the person receiving the work should do and why (max 2000 chars),
+  "acceptance_criteria": array of at most 6 observable, checkable conditions (strings),
+  "target_kind": "agent" when the work is analysis/execution from frozen sources,
+                 "human" when the work needs a person's judgment,
+  "kind": one of "analysis" | "experiment" | "clarification" | "review" | "decision",
+  "rationale": one sentence explaining why this is the right next step (max 300 chars).
+If the transcript is a question for a person, use target_kind "human" and one of
+"clarification", "review" or "decision". If it is delegable analysis, use "agent" and
+"analysis". Keep the requested scope minimal; do not add criteria nobody asked for.
+Do not produce any other keys.
+"""
+
+
+async def suggest_request(
+    settings: Settings,
+    transcript: list[dict[str, Any]],
+    *,
+    goal: str,
+    checkpoint_label: str,
+) -> dict[str, Any]:
+    """Ask the configured model to draft a handoff from the visible transcript.
+
+    Returns the parsed JSON object. Raises ModelError on any failure; callers must
+    surface the error rather than fall back to a heuristic guess.
+    """
+    context = {
+        "exploration_goal": goal,
+        "checkpoint": checkpoint_label,
+        "messages": transcript,
+    }
+    payload_text = json.dumps(context, ensure_ascii=False)
+    if settings.model_provider == "mock":
+        last = next((item for item in reversed(transcript) if item.get("body")), {})
+        body = str(last.get("body", "")).strip()
+        return {
+            "title": (body.splitlines()[0][:120] or "Follow up on the discussion").strip(" ."),
+            "body": body or "Follow up on the selected discussion.",
+            "acceptance_criteria": [
+                "The outcome states what was decided and what remains open.",
+            ],
+            "target_kind": "agent",
+            "kind": "analysis",
+            "rationale": "Deterministic mock adapter: a bounded follow-up derived from the last message.",
+        }
+    headers = {"Content-Type": "application/json"}
+    if settings.model_api_key:
+        headers["Authorization"] = f"Bearer {settings.model_api_key}"
+    payload = {
+        "model": settings.model_name,
+        "messages": [
+            {"role": "system", "content": DRAFT_SYSTEM},
+            {"role": "user", "content": payload_text},
+        ],
+        "max_tokens": 1024,
+        "temperature": 0.2,
+    }
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(settings.model_timeout_seconds, connect=10),
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
+            response = await client.post(
+                settings.model_base_url.rstrip("/") + "/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+        if response.status_code >= 400:
+            detail = _upstream_error_detail(response, settings.model_api_key)
+            raise ModelError(
+                f"The model endpoint returned HTTP {response.status_code}"
+                + (f": {detail}" if detail else ".")
+            )
+        body = response.json()
+        choice = body["choices"][0]
+        if choice.get("finish_reason") == "length":
+            raise ModelError("The drafting response was truncated; try a shorter selection.")
+        content = choice["message"].get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ModelError("The model returned no draft.")
+    except httpx.TimeoutException as error:
+        raise ModelError(
+            "The model request timed out while drafting the handoff."
+        ) from error
+    except httpx.HTTPError as error:
+        raise ModelError("Could not reach the configured model endpoint.") from error
+    except (KeyError, IndexError, ValueError, TypeError) as error:
+        raise ModelError("The endpoint returned an invalid OpenAI-compatible response.") from error
+    return _parse_content(content)

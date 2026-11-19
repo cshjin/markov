@@ -13,6 +13,7 @@ import {
   Plus,
   Send,
   ShieldCheck,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react'
@@ -41,6 +42,39 @@ export function Discussion({
   const [mentionIndex, setMentionIndex] = useState(0)
   const [staged, setStaged] = useState<{ id: string; filename: string; size: number }[]>([])
   const [uploading, setUploading] = useState(false)
+  const [drafting, setDrafting] = useState(false)
+  const [draft, setDraft] = useState<{
+    title: string
+    body: string
+    kind: string
+    target_kind: 'agent' | 'human'
+    acceptance_criteria: string[]
+    rationale: string
+  } | null>(null)
+  const [draftError, setDraftError] = useState<string | null>(null)
+
+  const requestDraft = async () => {
+    setDrafting(true)
+    setDraftError(null)
+    setDraft(null)
+    try {
+      const response = await fetch(`/v1/workspaces/${state.workspace.id}/request-draft`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-Markov-Client': 'web', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ checkpoint_id: checkpoint?.id ?? null }),
+      })
+      const payload = await response.json().catch(() => null)
+      if (!response.ok) {
+        throw new Error(payload?.error?.message ?? `Draft failed (${response.status})`)
+      }
+      setDraft(payload)
+    } catch (error) {
+      setDraftError(error instanceof Error ? error.message : 'Could not draft a request.')
+    } finally {
+      setDrafting(false)
+    }
+  }
   const textarea = useRef<HTMLTextAreaElement>(null)
   const idempotencyKey = useRef(idempotency())
   const bottom = useRef<HTMLDivElement>(null)
@@ -209,7 +243,59 @@ export function Discussion({
             <Plus size={15} />
             More options
           </button>
+          <button
+            className="composer-advanced"
+            type="button"
+            onClick={() => void requestDraft()}
+            disabled={drafting}
+            title="Draft a handoff from the visible discussion"
+          >
+            <Sparkles size={15} />
+            {drafting ? 'Drafting…' : 'Draft handoff'}
+          </button>
         </div>
+        {draftError && (
+          <div className="inline-error" role="alert">
+            {draftError}
+          </div>
+        )}
+        {draft && (
+          <div className="draft-panel" role="status">
+            <div className="draft-panel-head">
+              <strong>Suggested handoff</strong>
+              <button type="button" onClick={() => setDraft(null)} aria-label="Dismiss suggestion">
+                <X size={14} />
+              </button>
+            </div>
+            <p className="draft-title">{draft.title}</p>
+            <p className="draft-body">{draft.body}</p>
+            {draft.acceptance_criteria.length > 0 && (
+              <ul className="draft-criteria">
+                {draft.acceptance_criteria.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            )}
+            {draft.rationale && <p className="draft-rationale">{draft.rationale}</p>}
+            <div className="draft-actions">
+              <span className="draft-kind">
+                {draft.target_kind === 'human' ? 'For a person' : 'For an agent'} · {draft.kind}
+              </span>
+              <button
+                type="button"
+                className="draft-use"
+                onClick={() => {
+                  setMode(draft.target_kind === 'human' ? 'human' : 'agent')
+                  setBody(`${draft.title}\n\n${draft.body}`)
+                  setDraft(null)
+                  textarea.current?.focus()
+                }}
+              >
+                Use this draft
+              </button>
+            </div>
+          </div>
+        )}
         {mode !== 'message' && (
           <div className="composer-routing">
             <span>To</span>

@@ -1172,6 +1172,61 @@
         }
       }
     },
+    "/v1/workspaces/{workspace_id}/request-draft": {
+      "post": {
+        "tags": [
+          "shared work"
+        ],
+        "summary": "Request Draft",
+        "description": "Suggest a handoff from the visible discussion. Creates nothing.",
+        "operationId": "request_draft_v1_workspaces__workspace_id__request_draft_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestDraftRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Request Draft V1 Workspaces  Workspace Id  Request Draft Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/requests/{request_id}/resolve": {
       "post": {
         "tags": [
@@ -5110,6 +5165,32 @@
           "target_id"
         ],
         "title": "RequestCreate"
+      },
+      "RequestDraftRequest": {
+        "properties": {
+          "checkpoint_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkpoint Id"
+          },
+          "message_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Message Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RequestDraftRequest"
       },
       "RequestResolve": {
         "properties": {

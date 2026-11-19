@@ -7480,3 +7480,13 @@ input[type='checkbox'] {
 .roundtable-choices label { display: flex; gap: 10px; align-items: flex-start; padding: 8px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
 .roundtable-choices label.checked { border-color: var(--green, #315f49); background: var(--green-soft, #edf4e9); }
 .roundtable-choices small { display: block; color: var(--muted, #738078); font-size: 12px; }
+.draft-panel { border: 1px solid var(--line); border-radius: 12px; background: var(--green-soft); padding: 12px 14px; margin: 10px 12px 0; display: flex; flex-direction: column; gap: 6px; }
+.draft-panel-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--green-dark); }
+.draft-panel-head button { border: none; background: transparent; cursor: pointer; display: inline-flex; padding: 2px; }
+.draft-title { margin: 0; font-weight: 600; }
+.draft-body { margin: 0; white-space: pre-wrap; font-size: 13px; }
+.draft-criteria { margin: 0; padding-left: 18px; font-size: 13px; }
+.draft-rationale { margin: 0; font-size: 12px; color: var(--muted, #738078); font-style: italic; }
+.draft-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.draft-kind { font-size: 12px; color: var(--muted, #738078); }
+.draft-use { border: none; background: var(--green, #315f49); color: #fff; border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; }

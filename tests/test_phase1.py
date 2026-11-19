@@ -311,3 +311,66 @@ def test_attachments_do_not_enter_agent_context(client, team):
     task = checkpointed.json()["task"]
     manifest_text = str(task["manifest"])
     assert "TOPSECRET-ATTACHMENT-CONTENTS" not in manifest_text
+
+
+def test_request_draft_is_a_suggestion_not_a_task(client, team):
+    message = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/messages",
+        headers={**team["bob"]["headers"], "Idempotency-Key": "draft-source"},
+        json={"body": "We need to decide whether lease recovery is automatic or manual."},
+    )
+    assert message.status_code == 201, message.text
+    response = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/request-draft",
+        headers=team["alice"]["headers"],
+        json={"checkpoint_id": team["checkpoint"]["id"]},
+    )
+    assert response.status_code == 200, response.text
+    suggestion = response.json()
+    assert suggestion["title"]
+    assert suggestion["body"]
+    assert suggestion["target_kind"] in {"agent", "human"}
+    assert isinstance(suggestion["acceptance_criteria"], list)
+    # nothing was created
+    state = client.get(
+        f"/v1/workspaces/{team['workspace']['id']}", headers=team["alice"]["headers"]
+    ).json()
+    assert all(task["title"] != suggestion["title"] for task in state["tasks"])
+    assert state["requests"] == []
+
+
+def test_request_draft_allows_submitting_the_suggestion(client, team):
+    client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/messages",
+        headers={**team["bob"]["headers"], "Idempotency-Key": "draft-source-2"},
+        json={"body": "Please check which failure cases remain untested."},
+    )
+    suggestion = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/request-draft",
+        headers=team["alice"]["headers"],
+        json={"checkpoint_id": team["checkpoint"]["id"]},
+    ).json()
+    created = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/requests",
+        headers={**team["alice"]["headers"], "Idempotency-Key": "draft-submit"},
+        json={
+            "title": suggestion["title"],
+            "body": suggestion["body"],
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+            "acceptance_criteria": suggestion["acceptance_criteria"],
+        },
+    )
+    assert created.status_code == 201, created.text
+
+
+def test_request_draft_requires_access(client, team):
+    outsider = register(client, "draft-outsider")
+    response = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/request-draft",
+        headers=outsider["headers"],
+        json={"checkpoint_id": team["checkpoint"]["id"]},
+    )
+    assert response.status_code == 404
