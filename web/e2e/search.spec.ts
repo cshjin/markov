@@ -32,17 +32,19 @@ test('search opens the exact checkpoint, message, and task behind each hit', asy
   const message = await createdMessage.json()
   // Exercise the documented pagination boundary: the search target is not in
   // the workspace's most-recent message payload, but its actual API record exists.
-  await page.route(`**/v1/workspaces/${workspace.id}`, async (route) => {
-    const response = await route.fetch()
-    const body = await response.body()
-    const data = JSON.parse(body.toString())
-    data.messages = data.messages.filter((item: { id: string }) => item.id !== message.id)
-    await route.fulfill({
-      status: response.status(),
-      contentType: 'application/json',
-      body: JSON.stringify(data),
-    })
-  })
+  // Re-fetch the payload from inside the route instead of reusing the intercepted
+  // response: Playwright disposes the intercepted body once handed back, so a
+  // shared/live page re-request of this URL must be served from a fresh fetch.
+  await page.route(
+    (url) => url.pathname === `/v1/workspaces/${workspace.id}`,
+    async (route) => {
+      const data = await page.request
+        .get(`/v1/workspaces/${workspace.id}`)
+        .then((r) => r.json())
+      data.messages = data.messages.filter((item: { id: string }) => item.id !== message.id)
+      await route.fulfill({ json: data })
+    },
+  )
   await page.keyboard.press('Control+k')
   await page.getByRole('textbox', { name: 'Search shared work' }).fill(marker)
   await page
