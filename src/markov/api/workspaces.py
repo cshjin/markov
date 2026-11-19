@@ -1,6 +1,8 @@
 import json
 import time
+from typing import Any
 
+import anyio
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, literal, or_, select
@@ -36,6 +38,7 @@ from markov.policy import (
     visible_workspaces,
     workspace_access,
 )
+from markov.providers import suggest_request
 from markov.realtime import broker
 from markov.schemas import (
     DecisionCreate,
@@ -210,28 +213,17 @@ async def request_draft(
     config: Config,
 ) -> dict:
     """Suggest a handoff from the visible discussion. Creates nothing."""
-    import anyio
+    database = request.app.state.database
 
-    from markov.db import Database
-
-    database: Database = request.app.state.database
-
-    def load() -> tuple[list[dict], str, str, str | None]:
+    def load() -> tuple[list[dict[str, Any]], str, str, str | None]:
         with database.session() as session:
-            from markov.models import Checkpoint, Message
-            from markov.policy import workspace_access
-
             workspace = workspace_access(session, user.id, workspace_id)
             if workspace.status == "archived":
-                from markov.errors import conflict
-
                 raise conflict("Reopen this exploration before drafting work from it.")
             checkpoint = (
                 session.get(Checkpoint, data.checkpoint_id) if data.checkpoint_id else None
             )
             if data.checkpoint_id and (not checkpoint or checkpoint.workspace_id != workspace.id):
-                from markov.errors import not_found
-
                 raise not_found()
             if data.message_ids:
                 rows = list(
@@ -276,12 +268,7 @@ async def request_draft(
 
     transcript, goal, label, checkpoint_id = await anyio.to_thread.run_sync(load)
     if not transcript:
-        from markov.errors import Problem
-
         raise Problem(422, "EMPTY_DISCUSSION", "There is no discussion to draft from yet.")
-    from markov.errors import Problem
-    from markov.providers import suggest_request
-
     try:
         suggestion = await suggest_request(config, transcript, goal=goal, checkpoint_label=label)
     except Exception as error:  # noqa: BLE001 - surface the adapter failure verbatim
