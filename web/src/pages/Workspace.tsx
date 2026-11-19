@@ -86,7 +86,7 @@ export function WorkspacePage() {
     enabled: !!workspaceId,
     refetchInterval: 30000,
   })
-  useWait(workspaceId ? `/workspaces/${workspaceId}/wait` : '', [['workspace', workspaceId]], !!workspaceId)
+  useWait(workspaceId ? `/workspaces/${workspaceId}/wait` : '', [['workspace', workspaceId], ['projects'], ['project']], !!workspaceId)
   const state = query.data
   useEffect(() => {
     if (state && state.workspace.project_id !== projectId) setProjectId(state.workspace.project_id)

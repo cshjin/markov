@@ -333,7 +333,7 @@ function Shell({ me }: { me: Me }) {
     queryFn: () => api<InboxItem[]>('/inbox'),
     refetchInterval: 30000,
   })
-  useWait('/activity/wait', [['inbox']], true)
+  useWait('/activity/wait', [['inbox'], ['projects'], ['project'], ['workspace'], ['fleet-tasks']], true)
   const setProjectId = (id: string) => {
     localStorage.setItem(`markov.project.${me.user.id}`, id)
     setSelected(id)

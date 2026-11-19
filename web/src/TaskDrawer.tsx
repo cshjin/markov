@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
+import { useWait } from './useWait'
 import {
   ArrowRight,
   Check,
@@ -44,8 +45,18 @@ export function TaskDrawer({
   const taskQuery = useQuery({
     queryKey: ['task', taskId],
     queryFn: () => api<Task>(`/tasks/${taskId}`),
-    refetchInterval: 20000,
+    refetchInterval: 30000,
   })
+  useWait(
+    taskQuery.data?.workspace_id ? `/workspaces/${taskQuery.data.workspace_id}/wait` : '',
+    [
+      ['task', taskId],
+      ['workspace'],
+      ['project'],
+      ['projects'],
+    ],
+    !!taskQuery.data?.workspace_id,
+  )
   const task = taskQuery.data
   const [note, setNote] = useState('')
   const [outcome, setOutcome] = useState('failed')

@@ -20,6 +20,7 @@ import {
 import { api, bytes, idempotency, post } from './api'
 import { Badge, Button, CopyButton, Dialog, Field, Form, Loading, Markdown } from './components'
 import { useAction, useToast } from './hooks'
+import { useQueryClient } from '@tanstack/react-query'
 import { useApp } from './context'
 import type {
   Artifact,
@@ -30,6 +31,7 @@ import type {
   Snapshot,
   SnapshotFile,
   Task,
+  ProjectState,
   Workspace,
   WorkspaceState,
 } from './types'
@@ -263,8 +265,16 @@ export function NewRequestModal({
   initialKind?: string
   sourceTask?: Task
 }) {
-  const { project, me } = useApp()
+  const { project: projectCtx, me } = useApp()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  // Prefer the project matching this exploration; the app-level project context may
+  // point at another project while a workspace from elsewhere is open.
+  const cached = queryClient.getQueriesData<ProjectState>({ queryKey: ['project'] })
+  const project =
+    cached
+      .map(([, data]) => data)
+      .find((data) => data?.project.id === state.workspace.project_id) ?? projectCtx
   const agents = (project?.agents ?? []).filter((a) => state.principals.some((p) => p.id === a.id))
   const [kind, setKind] = useState(initialKind)
   const human = ['clarification', 'review', 'decision'].includes(kind)
@@ -276,6 +286,11 @@ export function NewRequestModal({
       ? (targetOptions.find((p) => p.id === targetId)?.id ?? '')
       : (targetOptions.find((p) => !human || p.id !== me.user.id)?.id ?? ''),
   )
+  // A paused source agent must not remain selected; fall back to no selection.
+  useEffect(() => {
+    if (target && !targetOptions.some((p) => p.id === target)) setTarget('')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.principals])
   const [title, setTitle] = useState(initialBody ? initialBody.split('\n')[0].slice(0, 100) : '')
   const [body, setBody] = useState(initialBody)
   const [acceptance, setAcceptance] = useState(
@@ -290,7 +305,8 @@ export function NewRequestModal({
   const [cpId, setCpId] = useState(checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '')
   const key = useRef(idempotency())
   const selectedTarget = targetOptions.find((p) => p.id === target)
-  const agent = agents.find((a) => a.id === selectedTarget?.id)
+  const effectiveTarget = selectedTarget ? target : ''
+  const agent = agents.find((a) => a.id === effectiveTarget)
   const recipes =
     agent?.runners
       .filter((r) => r.status === 'active')
@@ -314,14 +330,14 @@ export function NewRequestModal({
   }
   const action = useAction(
     () => {
-      if (!selectedTarget)
+      if (!effectiveTarget)
         throw new Error('Choose an available participant before sending this request.')
       const data: RequestInput = {
         title,
         body,
         checkpoint_id: cpId,
         target_kind: human ? 'human' : 'agent',
-        target_id: selectedTarget.id,
+        target_id: effectiveTarget,
         kind,
       }
       if (kind === 'analysis') {
@@ -386,7 +402,8 @@ export function NewRequestModal({
           >
             <select
               required
-              value={selectedTarget?.id ?? ''}
+              value={effectiveTarget}
+              aria-label={human ? 'Ask a person' : 'Ask an agent'}
               onChange={(e) => {
                 setTarget(e.target.value)
                 setPeer('')
@@ -632,7 +649,7 @@ export function NewRequestModal({
           <Button
             type="submit"
             loading={action.isPending}
-            disabled={!selectedTarget || !cpId || (kind === 'experiment' && !selectedRecipe)}
+            disabled={!effectiveTarget || !cpId || (kind === 'experiment' && !selectedRecipe)}
             icon={ArrowRight}
           >
             {human ? 'Send request' : 'Hand off work'}

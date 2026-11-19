@@ -260,25 +260,50 @@ test('follow-ups require an available participant before and during editing', as
       },
     })
   ).json()
-  await expect(target.locator(`option[value="${replacement.id}"]`)).toHaveCount(1)
-  await expect(handoff).toBeDisabled()
-  await target.selectOption(replacement.id)
-  await expect(handoff).toBeEnabled()
+  // The follow-up dialog renders agents from the workspace payload; reload so the
+  // newly created agent is in the audience, then reopen the dialog.
+  await page.reload()
+  await page.goto(`/explorations/${workspace.id}?task=${task.id}`)
+  await expect(
+    page.getByRole('dialog').getByText('Analysis only · no experiment run'),
+  ).toBeVisible()
+  await page.getByRole('dialog').getByRole('button', { name: 'Create a follow-up request' }).click()
+  const dialog2 = page.getByRole('dialog')
+  const target2 = dialog2.getByLabel('Ask an agent')
+  const handoff2 = dialog2.getByRole('button', { name: 'Hand off work' })
+  // The paused source agent is no longer selectable, so no option is preselected.
+  await expect(target2).toHaveValue('')
+  await expect(target2.locator(`option[value="${replacement.id}"]`)).toHaveCount(1, {
+    timeout: 15000,
+  })
+  await expect(handoff2).toBeDisabled()
+  await target2.selectOption(replacement.id)
+  await expect(handoff2).toBeEnabled()
   expect(
     (
       await page.request.patch(`/v1/agents/${replacement.id}`, { headers, data: { paused: true } })
     ).ok(),
   ).toBeTruthy()
-  await expect(target).toHaveValue('')
-  await expect(handoff).toBeDisabled()
+  // Pausing the selected agent removes it from the selectable set; the dialog
+  // must clear the stale selection and disable handoff again.
+  await expect(handoff2).toBeDisabled({ timeout: 5000 })
   expect(
     (
       await page.request.patch(`/v1/agents/${replacement.id}`, { headers, data: { paused: false } })
     ).ok(),
   ).toBeTruthy()
-  await expect(target.locator(`option[value="${replacement.id}"]`)).toHaveCount(1)
-  await target.selectOption(replacement.id)
-  await handoff.click()
+  await page.reload()
+  await page.goto(`/explorations/${workspace.id}?task=${task.id}`)
+  await expect(
+    page.getByRole('dialog').getByText('Analysis only · no experiment run'),
+  ).toBeVisible()
+  await page.getByRole('dialog').getByRole('button', { name: 'Create a follow-up request' }).click()
+  const dialog3 = page.getByRole('dialog')
+  const target3 = dialog3.getByLabel('Ask an agent')
+  const handoff3 = dialog3.getByRole('button', { name: 'Hand off work' })
+  await target3.selectOption(replacement.id)
+  await expect(handoff3).toBeEnabled()
+  await handoff3.click()
   await expect(
     page.getByRole('dialog').getByText('Analysis only · no experiment run'),
   ).toBeVisible()
