@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import {
   cloneElement,
   isValidElement,
@@ -23,8 +24,6 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import { useToast } from './hooks'
 import { ToastContext } from './notifications'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 
 export function Logo({ compact = false }: { compact?: boolean }) {
   return (
@@ -141,24 +140,17 @@ export function IconButton({
   )
 }
 
+const MarkdownLazy = lazy(() => import('./Markdown'))
+
 export function Markdown({ children, compact = false }: { children: string; compact?: boolean }) {
   return (
-    <div className={`markdown ${compact ? 'markdown-compact' : ''}`}>
-      <ReactMarkdown
-        skipHtml
-        remarkPlugins={[remarkGfm]}
-        components={{
-          a: ({ children, href }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              {children}
-            </a>
-          ),
-          img: ({ alt }) => <span className="muted">[Image: {alt || 'attachment'}]</span>,
-        }}
-      >
-        {children}
-      </ReactMarkdown>
-    </div>
+    <Suspense
+      fallback={
+        <p className="muted">{children.length > 280 ? children.slice(0, 280) + '…' : children}</p>
+      }
+    >
+      <MarkdownLazy compact={compact}>{children}</MarkdownLazy>
+    </Suspense>
   )
 }
 
