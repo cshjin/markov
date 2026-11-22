@@ -242,11 +242,11 @@ request made now would receive.
 | Code | Material | Meaning |
 | --- | --- | --- |
 | `decision_superseded` | Yes | A frozen decision was superseded; `in_effect_id` and `in_effect_title` name the decision now in effect |
-| `decision_added` | Yes, unless it accepts the checkpoint | A decision recorded on the frozen checkpoint after freezing, with the decision now in effect if it was later superseded |
+| `decision_added` | Yes, unless it and the decision now in effect accept the task's checkpoint | A decision recorded on the frozen checkpoint after freezing, with the decision now in effect if it was later superseded |
 | `response_added` | Yes | A human answer completed on the frozen checkpoint after freezing. Decision answers appear as decisions, and a task's own question does not count |
 | `source_review_changed` | Only when changes are requested | A frozen prior or pool result received a different human review (one hop only) |
-| `input_removed` | Yes | A newer checkpoint explicitly deleted a frozen input (`deleted_in_sequence`) |
-| `input_changed` | Yes | The current checkpoint has a different hash for a frozen input path |
+| `input_removed` | Yes | A checkpoint published after freezing explicitly deleted a frozen input (`deleted_in_sequence`), and no later one restored it |
+| `input_changed` | Yes | The current content of a frozen input differs from what the task used and from what was current when it was frozen |
 | `input_not_selected` | No | A newer checkpoint left a frozen input out without deleting it |
 | `checkpoint_advanced` | No | Checkpoints were published after freezing. `inputs_affected` says whether any frozen file differs; `added_paths` lists current files the task never saw |
 
@@ -259,9 +259,10 @@ current one.
 Runner credentials receive a summary without titles or paths: `material`, `counts`,
 `basis_sequence` and `current_sequence`. This applies to claims, results, failures,
 cancellations, delegations and lease renewals. `ack` and `heartbeat` also return a
-`drift_cursor`. Send it back on the next heartbeat; while no event that can change
-drift has been recorded since, `input_drift` is `null` and the previous observation
-still holds.
+`drift_cursor`, which belongs to that attempt: `ack` always computes drift and does not
+accept a cursor. Send the latest cursor with each heartbeat; while no event that can
+change drift has been recorded since, `input_drift` is `null` and the previous
+observation still holds.
 
 A runner may stop with `POST /failure` and `"reason": "inputs_drifted"`. The task then
 fails, its detail reports `failure_reason: "inputs_drifted"`, its `task.failed` event

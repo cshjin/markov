@@ -58,7 +58,7 @@ _Avoid_: Message, attempt
 One execution of a task by a particular runner.
 
 **Input drift**:
-An observed difference between an exploration's current published state and a task's frozen inputs; it never changes those inputs or the result.
+An observation of what changed in an exploration after a task's inputs were frozen; it never changes those inputs or the result.
 _Avoid_: Stale, conflict
 
 **Approval**:
