@@ -164,10 +164,11 @@ def claim(runner_id: str, endpoint: Endpoint, db: DB, config: Config) -> dict:
 
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/ack")
 def acknowledge(
-    task_id: str, attempt_id: str, data: LeaseRenewal, endpoint: Endpoint, db: DB, config: Config
+    task_id: str, attempt_id: str, data: LeaseInput, endpoint: Endpoint, db: DB, config: Config
 ) -> dict:
     lease = renew_lease(db, endpoint, task_id, attempt_id, data.epoch, config, acknowledge=True)
-    return lease_view(db, task_id, lease, data.drift_cursor)
+    # A cursor belongs to one attempt, so acknowledgement always computes drift.
+    return lease_view(db, task_id, lease, None)
 
 
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/heartbeat")
@@ -189,7 +190,8 @@ def lease_view(db: DB, task_id: str, lease: dict, cursor: int | None) -> dict:
     latest = event_cursor(db)
     if cursor is not None and cursor <= latest and not changed_since(db, task.workspace_id, cursor):
         return {**lease, "input_drift": None, "drift_cursor": latest}
-    return {**lease, "input_drift": drift_summary(task_drift(db, task)), "drift_cursor": latest}
+    drift = task_drift(db, task, fresh=True)
+    return {**lease, "input_drift": drift_summary(drift), "drift_cursor": latest}
 
 
 @router.get("/tasks/{task_id}/attempts/{attempt_id}/context")

@@ -55,24 +55,27 @@ ORDER = {
 }
 
 
-def input_drift(db: Session, tasks: Iterable[Task]) -> dict[str, dict[str, Any]]:
+def input_drift(
+    db: Session, tasks: Iterable[Task], *, fresh: bool = False
+) -> dict[str, dict[str, Any]]:
     """Current drift for each task, with one bounded set of queries per exploration.
 
     The view carries no timestamp, so an idempotent replay returns an identical body
-    while the shared state is unchanged. Recorded snapshots add `observed_at`.
+    while the shared state is unchanged. Recorded snapshots add `observed_at`. Pass
+    `fresh` when pairing drift with an `event_cursor` read earlier in the transaction.
     """
     groups: dict[str, list[Task]] = defaultdict(list)
     for task in tasks:
         groups[task.workspace_id].append(task)
     drift: dict[str, dict[str, Any]] = {}
     for workspace_id, group in groups.items():
-        exploration = _Exploration(db, workspace_id, group)
+        exploration = _Exploration(db, workspace_id, group, fresh=fresh)
         drift.update({task.id: exploration.drift(task) for task in group})
     return drift
 
 
-def task_drift(db: Session, task: Task) -> dict[str, Any]:
-    return input_drift(db, [task])[task.id]
+def task_drift(db: Session, task: Task, *, fresh: bool = False) -> dict[str, Any]:
+    return input_drift(db, [task], fresh=fresh)[task.id]
 
 
 def drift_snapshot(db: Session, task: Task) -> dict[str, Any]:
@@ -135,10 +138,14 @@ def _basis_sequence(task: Task) -> int:
 class _Exploration:
     """The current published state of one exploration, loaded once for many tasks."""
 
-    def __init__(self, db: Session, workspace_id: str, tasks: list[Task]) -> None:
+    def __init__(
+        self, db: Session, workspace_id: str, tasks: list[Task], *, fresh: bool = False
+    ) -> None:
         self.db = db
         self.workspace_id = workspace_id
-        workspace = db.get(Workspace, workspace_id)
+        # Under READ COMMITTED, a workspace loaded before the cursor can predate a
+        # publication the cursor already covers. Every other read below is a query.
+        workspace = db.get(Workspace, workspace_id, populate_existing=fresh)
         self.current_id = workspace.current_checkpoint_id if workspace else None
         # Publication alone moves the current checkpoint, always to the next sequence.
         self.current_sequence = workspace.checkpoint_seq if workspace and self.current_id else 0
@@ -343,32 +350,35 @@ class _Exploration:
             if not ref.get("source_task_id")
         }
         before = frozen if head_id == task.checkpoint_id else self.head_files[head_id]
-        missing = [p for p in sorted(frozen) if p not in self.current_files and p in before]
+        missing = [path for path in sorted(frozen) if path not in self.current_files]
         deleted = self.deleted_after(missing, head_sequence) if missing else {}
         items: list[dict[str, Any]] = []
         for path in sorted(frozen):
             now = self.current_files.get(path)
             if now is None:
-                if path not in before:
-                    continue  # Already absent from the shared state when frozen.
-                items.append(
-                    {
-                        "code": "input_removed",
-                        "material": True,
-                        "path": path,
-                        "frozen_sha256": frozen[path],
-                        "deleted_in_sequence": deleted[path],
-                    }
-                    if path in deleted
-                    else {
-                        # Left out of a newer, possibly focused, checkpoint; not deleted.
-                        "code": "input_not_selected",
-                        "material": False,
-                        "path": path,
-                        "frozen_sha256": frozen[path],
-                    }
-                )
-            elif now[0] != before.get(path, frozen[path]):
+                if path in deleted:
+                    items.append(
+                        {
+                            "code": "input_removed",
+                            "material": True,
+                            "path": path,
+                            "frozen_sha256": frozen[path],
+                            "deleted_in_sequence": deleted[path],
+                        }
+                    )
+                elif path in before:
+                    items.append(
+                        {
+                            # Left out of a newer, possibly focused, checkpoint; not deleted.
+                            "code": "input_not_selected",
+                            "material": False,
+                            "path": path,
+                            "frozen_sha256": frozen[path],
+                        }
+                    )
+            # A change is new content: neither what the task used nor what was current
+            # when it was frozen. Reverting to the task's own input is not drift.
+            elif now[0] != frozen[path] and now[0] != before.get(path, frozen[path]):
                 items.append(
                     {
                         "code": "input_changed",
@@ -428,22 +438,30 @@ class _Exploration:
                     "in_effect_title": in_effect.title,
                 }
             )
+        later = {row.id for row in self.decisions_on[task.checkpoint_id]} - set(frozen)
         for row in self.decisions_on[task.checkpoint_id]:
-            if row.id in chain:
+            # Recorded on the frozen checkpoint after freezing. Walk each chain once, from
+            # its first such decision, and report the decision now in effect, even if it
+            # was superseded on a newer checkpoint.
+            if row.id in chain or row.supersedes_id in later:
                 continue
-            # Recorded on the frozen checkpoint after freezing. Report the decision now
-            # in effect, even if it was superseded on a newer checkpoint.
             in_effect = self.walk(row, chain)
+            # Only an acceptance of this checkpoint that is still in effect adds no
+            # constraint; accepting another checkpoint does not neutralize the original.
+            acceptance = bool(
+                row.accepts_checkpoint
+                and in_effect.accepts_checkpoint
+                and in_effect.checkpoint_id == task.checkpoint_id
+            )
             items.append(
                 {
                     "code": "decision_added",
-                    # Accepting the frozen checkpoint judges it; it adds no constraint.
-                    "material": not in_effect.accepts_checkpoint,
+                    "material": not acceptance,
                     "decision_id": row.id,
                     "title": row.title,
                     "in_effect_id": in_effect.id,
                     "in_effect_title": in_effect.title,
-                    "accepts_checkpoint": in_effect.accepts_checkpoint,
+                    "accepts_checkpoint": acceptance,
                 }
             )
         return items

@@ -11,8 +11,8 @@ from sqlalchemy.orm.attributes import flag_modified
 from test_collaboration import create_request
 from test_execution import claim, enroll, result_payload
 
-from markov.drift import MAX_ITEMS, MAX_PATHS, describe
-from markov.models import Event, Task
+from markov.drift import MAX_ITEMS, MAX_PATHS, describe, event_cursor, task_drift
+from markov.models import Event, Task, Workspace
 from markov.runner import OutboundRunner
 from markov.security import sha256
 
@@ -227,6 +227,28 @@ def test_a_task_on_an_older_checkpoint_drifts_only_after_later_publications(clie
     assert drift["items"][0]["current_sha256"] == sha256(PROPOSAL + "\nVersion three.")
 
 
+def test_older_checkpoint_reverts_and_deletions_are_judged_against_freezing(client, team):
+    publish(client, team, {"proposal.md": PROPOSAL + "\nVersion two."})
+    reverted = create_request(client, team, checkpoint_id=team["checkpoint"]["id"]).json()["task"]
+    # Restoring exactly what the task used is not drift.
+    publish(client, team, {"proposal.md": PROPOSAL})
+    assert codes(drift_of(client, team, reverted["id"])) == ["checkpoint_advanced"]
+
+    focused = publish(client, team, {"notes.md": "A focused checkpoint."})
+    deleted = create_request(client, team, checkpoint_id=team["checkpoint"]["id"]).json()["task"]
+    assert deleted["input_drift"]["frozen_current"]["sequence"] == focused["sequence"]
+    publish(client, team, {"notes.md": "Still focused."}, deleted=["proposal.md"])
+    drift = drift_of(client, team, deleted["id"])
+    assert drift["material"] is True
+    assert drift["items"][0] == {
+        "code": "input_removed",
+        "material": True,
+        "path": "proposal.md",
+        "frozen_sha256": sha256(PROPOSAL),
+        "deleted_in_sequence": focused["sequence"] + 1,
+    }
+
+
 def test_later_decisions_and_answers_are_reported_once(client, team):
     checkpoint = team["checkpoint"]["id"]
     first = decide(client, team, checkpoint, "Use leases")
@@ -278,6 +300,24 @@ def test_a_later_decision_superseded_on_a_newer_checkpoint_still_counts(client, 
     assert added["decision_id"] == rule["id"]
     assert added["in_effect_id"] == revised["id"]
     assert added["in_effect_title"] == "Bump the public schema to v2"
+
+
+def test_accepting_another_checkpoint_does_not_neutralize_a_later_decision(client, team):
+    task = create_request(client, team).json()["task"]
+    rule = decide(client, team, team["checkpoint"]["id"], "Do not change the public schema")
+    newer = publish(client, team, {"proposal.md": PROPOSAL})
+    decide(
+        client,
+        team,
+        newer["id"],
+        "Accept c2 instead",
+        supersedes_id=rule["id"],
+        accepts_checkpoint=True,
+    )
+    drift = drift_of(client, team, task["id"])
+    added = next(item for item in drift["items"] if item["code"] == "decision_added")
+    assert added["material"] is True and added["accepts_checkpoint"] is False
+    assert drift["material"] is True
 
 
 def test_a_tasks_own_question_is_not_drift_for_that_task(client, team):
@@ -361,6 +401,11 @@ def test_older_manifests_fall_back_to_publication_and_answer_times(client, team,
             "title": "Answered after freezing",
         }
     ]
+    current = next(d for d in task["manifest"]["decisions"] if d["id"] != replaced["id"])
+    after = decide(client, team, checkpoint, "Use epochs", supersedes_id=current["id"])
+    superseded = drift_of(client, team, task["id"])["items"][0]
+    assert superseded["code"] == "decision_superseded"
+    assert superseded["superseded_by"] == after["id"]
 
 
 def test_renewal_reports_a_summary_and_a_drift_stop_is_explicit(client, team, database):
@@ -369,6 +414,11 @@ def test_renewal_reports_a_summary_and_a_drift_stop_is_explicit(client, team, da
     work = claim(client, runner)
     route = f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}"
     epoch = {"epoch": work["attempt"]["epoch"]}
+    # A cursor belongs to one attempt; acknowledgement never accepts one.
+    reused = client.post(
+        route + "/ack", headers=runner["headers"], json={**epoch, "drift_cursor": 1}
+    )
+    assert reused.status_code == 422
     acknowledged = client.post(route + "/ack", headers=runner["headers"], json=epoch).json()
     assert acknowledged["input_drift"] == {
         "material": False,
@@ -415,6 +465,7 @@ def test_renewal_reports_a_summary_and_a_drift_stop_is_explicit(client, team, da
     )
     assert stopped.status_code == 200, stopped.text
     assert stopped.json()["status"] == "failed"
+    assert set(stopped.json()["input_drift"]) == SUMMARY_KEYS
     current = detail(client, team, task["id"]).json()
     assert current["failure_reason"] == "inputs_drifted"
     assert current["error"].startswith(
@@ -438,6 +489,23 @@ def test_renewal_reports_a_summary_and_a_drift_stop_is_explicit(client, team, da
             "basis_sequence": 1,
             "current_sequence": 2,
         }
+
+
+def test_fresh_drift_sees_a_publication_after_the_workspace_was_loaded(client, team, database):
+    if database.sqlite:
+        pytest.skip("SQLite write transactions serialize; READ COMMITTED does not.")
+    task = create_request(client, team).json()["task"]
+    with database.session(write=True) as db:
+        row = db.get(Task, task["id"])
+        # Loaded, as check_lease does, before another session publishes and commits.
+        loaded = db.get(Workspace, task["workspace_id"])
+        assert row is not None and loaded is not None
+        publish(client, team, {"proposal.md": PROPOSAL + "\nCommitted concurrently."})
+        cursor = event_cursor(db)
+        drift = task_drift(db, row, fresh=True)
+        assert loaded.checkpoint_seq == 2
+    assert drift["current"]["sequence"] == 2 and drift["material"] is True
+    assert cursor >= drift["current"]["sequence"]
 
 
 def test_runner_credentials_receive_drift_summaries_only(client, team):
@@ -464,6 +532,23 @@ def test_runner_credentials_receive_drift_summaries_only(client, team):
     # People who can read the exploration see the full observation.
     published = detail(client, team, task["id"]).json()["result"]["drift_at_publication"]
     assert published["items"][0]["title"] == "A later private decision title"
+
+
+def test_a_confirmed_cancellation_returns_a_summary(client, team):
+    task = create_request(client, team).json()["task"]
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    publish(client, team, {"proposal.md": PROPOSAL + "\nChanged.", "secret-plan.md": "Name."})
+    client.post(f"/v1/tasks/{task['id']}/cancel", headers=team["bob"]["headers"]).raise_for_status()
+    confirmed = client.post(
+        f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}/cancelled",
+        headers=runner["headers"],
+        json={"epoch": work["attempt"]["epoch"]},
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["status"] == "cancelled"
+    assert set(confirmed.json()["input_drift"]) == SUMMARY_KEYS
+    assert "secret-plan.md" not in confirmed.text
 
 
 def test_publication_snapshot_is_immutable_and_review_records_drift(client, team, database):
