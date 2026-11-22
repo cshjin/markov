@@ -209,6 +209,54 @@ or descriptions. List/export views omit this transient diagnostic.
 An expired running lease can be observed as uncertain before the recovery worker
 updates the persisted task state. Reading never renews it or accepts a late result.
 
+## Input drift
+
+Every task view includes `input_drift`: how the exploration's current published
+state differs from the task's frozen inputs. It is computed only for a reader who can
+read the exploration, from that exploration's records, and it never changes the task.
+
+```json
+{
+  "schema_version": "1.0",
+  "basis": {"checkpoint_id": "checkpoint-3", "sequence": 3},
+  "current": {"checkpoint_id": "checkpoint-5", "sequence": 5},
+  "material": true,
+  "counts": {"checkpoint_advanced": 1, "input_changed": 1},
+  "items": [
+    {"code": "checkpoint_advanced", "material": false, "checkpoints": 2,
+     "inputs_affected": true, "added_paths": ["results.csv"], "added_paths_omitted": 0},
+    {"code": "input_changed", "material": true, "path": "analysis.py",
+     "frozen_sha256": "…", "current_sha256": "…", "current_artifact_id": "…"}
+  ],
+  "omitted_items": 0
+}
+```
+
+| Code | Material | Meaning |
+| --- | --- | --- |
+| `checkpoint_advanced` | No | Newer checkpoints exist. `inputs_affected` says whether any frozen input differs; `added_paths` lists current files the task never saw |
+| `input_changed` | Yes | The current checkpoint has a different hash for a frozen input path |
+| `input_removed` | Yes | The current checkpoint lacks a frozen input. `deleted_in_sequence` is set when it was explicitly deleted |
+| `decision_superseded` | Yes | A frozen decision was superseded; `in_effect_id` and `in_effect_title` name the end of the chain |
+| `decision_added` | Yes, unless it accepts the checkpoint | A decision recorded on the frozen checkpoint after freezing |
+| `response_added` | Yes | A human answer completed on the frozen checkpoint after freezing |
+| `source_review_changed` | Only when changes are requested | A frozen prior or pool result received a different human review (one hop only) |
+
+A checkpoint holds the files selected for it, so inputs are compared with the current
+checkpoint: what the same request made now would receive. Lists hold at most 50 items
+(`omitted_items` counts the rest) and 20 added paths. The legacy `stale` flag only says
+that the frozen checkpoint is no longer the current one.
+
+Runner `ack` and `heartbeat` responses include `input_drift`. A runner may stop with
+`POST /failure` and `"reason": "inputs_drifted"`; the task then fails with that reason
+and a `drift_at_stop` summary in its `task.failed` event, and nothing is rerun. A
+successful result stores `result.drift_at_publication`, with `observed_at`, and its
+`task.completed` event carries a summary. Each `result.reviewed` event, and therefore
+`latest_review`, carries `drift_at_review` with `material`, `counts`,
+`basis_sequence` and `current_sequence`. Drift never changes evidence trust, the
+validation outcome or the frozen inputs. To act on it, make a new request against the
+current checkpoint; the browser's **Re-run** action only pre-fills one.
+
 ## Runner exchange
 
 1. The owner creates a one-use `POST /v1/agents/{id}/enrollments` authorization.
@@ -218,6 +266,7 @@ updates the persisted task state. Reading never renews it or accepts a late resu
    lease epoch, and authorized context package; otherwise `{"task": null}`.
 5. Acknowledge through `/tasks/{task}/attempts/{attempt}/ack`.
 6. Renew through `/heartbeat`, honoring cancellation and the absolute runtime limit.
+   Both responses report [input drift](#input-drift).
 7. Submit `/result`, `/failure`, or `/cancelled` with the current epoch.
 
 Every result binds `input_manifest_sha256`. Citations are checked against the frozen

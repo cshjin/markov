@@ -129,6 +129,18 @@ remain in the event trail. Accepting a task with criteria requires all to be ass
 as met. Review feedback and result evidence travel into subsequent task manifests
 without changing already published inputs.
 
+Collaborators keep publishing while agents work, so a task view also reports
+**input drift**: how the exploration's current published state differs from the
+frozen manifest. It covers inputs changed in or missing from the current checkpoint,
+superseded decisions, decisions and human answers recorded on the frozen checkpoint
+after freezing, and a different human review of a frozen prior or pool result (one
+hop). Each item is material or informational. Drift is computed from the task's own
+exploration under the reader's current access. Lease renewal returns it, so a runner
+may stop and report `inputs_drifted`; nothing is rerun. A result keeps the drift
+observed when it was published, and each review event keeps a summary of the drift
+in front of the reviewer. Drift never changes a manifest, result, trust label or
+validation outcome. Acting on it means a new request against the current checkpoint.
+
 ## Work and execution
 
 ```text

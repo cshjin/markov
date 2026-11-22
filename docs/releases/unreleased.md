@@ -20,6 +20,14 @@ without changing the frozen-input, human-acceptance model.
 - **Message attachments**: staged upload (`POST .../attachments`), type allowlist,
   size caps, inline storage, authorization identical to the parent exploration;
   bound to the message, never injected into agent context automatically.
+- **Input drift** ([#57](https://github.com/cshjin/markov/issues/57)): task views
+  report what changed after a task's inputs were frozen (changed or missing inputs,
+  superseded or later decisions, later human answers, changed reviews of frozen
+  results), split into material and informational items. Runners see it on every
+  lease renewal and can stop with `markov runner start --stop-on-drift`; nothing is
+  rerun. Results keep the drift observed at publication and reviews keep the drift
+  in front of the reviewer. The browser shows it in the task drawer and pre-fills a
+  re-run on the current checkpoint without submitting it.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -37,6 +45,9 @@ without changing the frozen-input, human-acceptance model.
   `message_attachments` table. Back up before upgrading; `markov backup` covers it.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
+- Input drift needs no migration. Task views add `input_drift`; `stale` is unchanged
+  and remains a coarse flag. Results published before this release have no
+  `drift_at_publication`.
 - **Draft a handoff from the discussion**: one click turns the visible thread into a
   suggested title, body, acceptance criteria and target. It creates nothing; the
   human edits and submits through the normal request path.

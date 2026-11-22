@@ -57,6 +57,10 @@ _Avoid_: Message, attempt
 **Attempt**:
 One execution of a task by a particular runner.
 
+**Input drift**:
+An observed difference between an exploration's current published state and a task's frozen inputs; it never changes those inputs or the result.
+_Avoid_: Stale, conflict
+
 **Approval**:
 A person's authorization for one precisely described action on particular versions.
 _Avoid_: Verification, acknowledgment
