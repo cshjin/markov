@@ -3180,6 +3180,57 @@ pre {
   padding: 16px;
   margin-bottom: 20px;
 }
+.drift-panel {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: #3f4a44;
+}
+.drift-panel.material {
+  border-color: #e6d3a3;
+  background: #fffaeb;
+}
+.task-detail > section.drift-panel > h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: #2f4a35;
+}
+.task-detail > section.drift-panel.material > h3 {
+  color: #6b4e12;
+}
+.drift-panel p {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #46524b;
+}
+.drift-list {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #3f4a44;
+}
+.drift-list li.material::marker {
+  color: #9a6b00;
+}
+.drift-list code {
+  font-size: 11px;
+}
+.drift-list :is(a, .text-link) {
+  font-size: 12px;
+  color: #315c40;
+  text-decoration: underline;
+}
+.drift-published {
+  margin-top: 10px;
+}
+.drift-panel .button {
+  margin-top: 12px;
+}
 .fleet-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));

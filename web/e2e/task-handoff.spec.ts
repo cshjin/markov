@@ -313,3 +313,72 @@ test('follow-ups require an available participant before and during editing', as
   expect(next.agent_id).toBe(replacement.id)
   expect(next.manifest.source_task_id).toBe(task.id)
 })
+
+test('input drift appears after publication and a re-run is only prefilled', async ({ page }) => {
+  const { workspace } = await exploration(page, 'hosted')
+  await page.getByRole('button', { name: 'Ask an agent', exact: true }).click()
+  let dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Request title').fill('Assess the recovery proposal')
+  await dialog.getByLabel('Goal & expected outcome').fill('Review the shared recovery proposal.')
+  await dialog.getByLabel('Acceptance criteria (one per line)').fill('Cite the published proposal.')
+  await dialog.getByRole('button', { name: 'Hand off work' }).click()
+  dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('Analysis only · no experiment run')).toBeVisible()
+  await expect(dialog.getByRole('region', { name: 'Input drift' })).toHaveCount(0)
+
+  // A colleague publishes a changed input after the result was published.
+  const preview = await (
+    await page.request.post(`/v1/workspaces/${workspace.id}/checkpoint-drafts`, {
+      headers,
+      data: {
+        title: 'Revised proposal',
+        summary: 'Changed after the result.',
+        files: [{ path: 'proposal.md', content: 'Recovery needs reconciliation and fencing.' }],
+      },
+    })
+  ).json()
+  const revised = await (
+    await page.request.post(`/v1/checkpoint-drafts/${preview.draft.id}/publish`, {
+      headers,
+      data: { manifest_sha256: preview.draft.manifest_sha256 },
+    })
+  ).json()
+  const drift = dialog.getByRole('region', { name: 'Input drift' })
+  await expect(
+    drift.getByRole('heading', { name: 'Inputs changed after this task was frozen.' }),
+  ).toBeVisible()
+  await expect(drift.getByRole('listitem').filter({ hasText: 'proposal.md' })).toContainText(
+    'changed in c2',
+  )
+  await expect(
+    drift.getByText('Nothing material had changed when this result was published.'),
+  ).toBeVisible()
+  const accessibility = await new AxeBuilder({ page })
+    .include('dialog[open]')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze()
+  expect(
+    accessibility.violations
+      .filter((violation) => ['critical', 'serious'].includes(violation.impact ?? ''))
+      .map((violation) => ({
+        rule: violation.id,
+        targets: violation.nodes.map((node) => node.target),
+      })),
+  ).toEqual([])
+
+  await drift.getByRole('button', { name: 'Re-run on c2' }).click()
+  dialog = page.getByRole('dialog')
+  await expect(dialog.getByLabel('Request title')).toHaveValue('Assess the recovery proposal')
+  await expect(dialog.getByLabel('Goal & expected outcome')).toHaveValue(
+    'Review the shared recovery proposal.',
+  )
+  await expect(dialog.getByLabel('Acceptance criteria (one per line)')).toHaveValue(
+    'Cite the published proposal.',
+  )
+  await expect(dialog.getByLabel('Based on checkpoint')).toHaveValue(revised.id)
+  await expect(dialog.getByText(/is not an input/)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const state = await (await page.request.get(`/v1/workspaces/${workspace.id}`)).json()
+  expect(state.tasks).toHaveLength(1)
+})

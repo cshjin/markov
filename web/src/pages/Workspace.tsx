@@ -78,6 +78,7 @@ export function WorkspacePage() {
   const [requestTarget, setRequestTarget] = useState<string | undefined>()
   const [requestKind, setRequestKind] = useState('analysis')
   const [requestSource, setRequestSource] = useState<Task | undefined>()
+  const [rerunTask, setRerunTask] = useState<Task | undefined>()
   const [supersedes, setSupersedes] = useState<string | undefined>()
   const toast = useToast()
   const query = useQuery({
@@ -828,14 +829,16 @@ export function WorkspacePage() {
       {newRequest && (
         <NewRequestModal
           state={state}
-          checkpoint={checkpoint}
+          checkpoint={rerunTask ? current : checkpoint}
           initialBody={requestBody}
           targetId={requestTarget}
           initialKind={requestKind}
           sourceTask={requestSource}
+          rerunOf={rerunTask}
           onClose={() => {
             setNewRequest(false)
             setRequestSource(undefined)
+            setRerunTask(undefined)
           }}
         />
       )}
@@ -864,6 +867,16 @@ export function WorkspacePage() {
             setRequestSource(task)
             setRequestTarget(task.agent_id)
             setRequestKind('analysis')
+            setRerunTask(undefined)
+            setNewRequest(true)
+          }}
+          onRerun={(task) => {
+            selectParam('task')
+            setRequestBody(task.goal)
+            setRequestSource(undefined)
+            setRequestTarget(task.agent_id)
+            setRequestKind(task.operation === 'recipe' ? 'experiment' : 'analysis')
+            setRerunTask(task)
             setNewRequest(true)
           }}
         />
@@ -990,7 +1003,12 @@ function TaskCard({
       <div className="task-card-footer">
         <Avatar name={personName(task.agent_id, state.principals)} size="small" agent />
         <span>{state.principals.find((p) => p.id === task.agent_id)?.handle ?? 'Agent'}</span>
-        <Badge tone={task.stale ? 'amber' : 'neutral'}>c{task.checkpoint_sequence}</Badge>
+        <Badge tone={task.input_drift?.material ? 'amber' : 'neutral'}>
+          c{task.checkpoint_sequence}
+          {task.input_drift?.material && (
+            <span className="visually-hidden"> · inputs changed since then</span>
+          )}
+        </Badge>
       </div>
       {!compact && task.peer_agent_id && (
         <div className="task-peer">

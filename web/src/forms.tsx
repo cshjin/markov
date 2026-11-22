@@ -11,6 +11,7 @@ import {
   GitCommitHorizontal,
   LockKeyhole,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Terminal,
   Upload,
@@ -256,6 +257,7 @@ export function NewRequestModal({
   targetId,
   initialKind = 'analysis',
   sourceTask,
+  rerunOf,
 }: {
   state: WorkspaceState
   checkpoint?: Checkpoint
@@ -264,6 +266,8 @@ export function NewRequestModal({
   targetId?: string
   initialKind?: string
   sourceTask?: Task
+  /** Repeat this task's request on newer inputs; its result is not an input. */
+  rerunOf?: Task
 }) {
   const { project: projectCtx, me } = useApp()
   const navigate = useNavigate()
@@ -291,17 +295,25 @@ export function NewRequestModal({
     if (target && !targetOptions.some((p) => p.id === target)) setTarget('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.principals])
-  const [title, setTitle] = useState(initialBody ? initialBody.split('\n')[0].slice(0, 100) : '')
+  const [title, setTitle] = useState(
+    rerunOf?.title ?? (initialBody ? initialBody.split('\n')[0].slice(0, 100) : ''),
+  )
   const [body, setBody] = useState(initialBody)
   const [acceptance, setAcceptance] = useState(
-    sourceTask?.manifest?.acceptance_criteria
+    (rerunOf ?? sourceTask)?.manifest?.acceptance_criteria
       ?.map((criterion) => criterion.description)
       .join('\n') ?? '',
   )
-  const [mode, setMode] = useState<'solo' | 'peer' | 'roundtable'>('solo')
-  const [peer, setPeer] = useState('')
-  const [roundtable, setRoundtable] = useState<string[]>([])
-  const [recipeKey, setRecipeKey] = useState('')
+  const rerunRoundtable = rerunOf?.manifest?.roundtable?.map((member) => member.id) ?? []
+  const [mode, setMode] = useState<'solo' | 'peer' | 'roundtable'>(
+    rerunOf?.peer_agent_id ? 'peer' : rerunRoundtable.length ? 'roundtable' : 'solo',
+  )
+  const [peer, setPeer] = useState(rerunOf?.peer_agent_id ?? '')
+  const [roundtable, setRoundtable] = useState<string[]>(rerunRoundtable)
+  const rerunRecipe = rerunOf?.manifest?.operation.recipe
+  const [recipeKey, setRecipeKey] = useState(
+    rerunRecipe ? `${rerunOf?.manifest?.operation.runner_id}:${rerunRecipe.id}` : '',
+  )
   const [cpId, setCpId] = useState(checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '')
   const key = useRef(idempotency())
   const selectedTarget = targetOptions.find((p) => p.id === target)
@@ -461,6 +473,16 @@ export function NewRequestModal({
             <p>
               The exact result of “{sourceTask.title}” will be included as a versioned input. Review
               the inherited criteria for this new request.
+            </p>
+          </div>
+        )}
+        {rerunOf && (
+          <div className="info-callout">
+            <RefreshCw size={18} />
+            <p>
+              Re-running “{rerunOf.title}” on the selected checkpoint. Its earlier result stays
+              bound to c{rerunOf.checkpoint_sequence} and is not an input. To build on that result,
+              create a follow-up request instead.
             </p>
           </div>
         )}
