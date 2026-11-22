@@ -325,13 +325,21 @@ export function NewRequestModal({
       a.id !== effectiveTarget && a.execution_mode === 'hosted' && a.policy === 'auto' && !a.paused,
   )
   const eligibleKey = eligiblePeers.map((a) => a.id).join(',')
+  // Only judge eligibility once this exploration's own project and agents have loaded.
+  const agentsLoaded = project?.project.id === state.workspace.project_id
   useEffect(() => {
+    if (!agentsLoaded) return
     const eligible = new Set(eligibleKey.split(','))
     setPeer((current) => (current && !eligible.has(current) ? '' : current))
     setRoundtable((current) =>
       current.every((id) => eligible.has(id)) ? current : current.filter((id) => eligible.has(id)),
     )
-  }, [eligibleKey])
+  }, [eligibleKey, agentsLoaded])
+  // A chosen pattern without a peer would silently run solo.
+  const patternIncomplete =
+    kind === 'analysis' &&
+    agent?.execution_mode === 'hosted' &&
+    ((mode === 'peer' && !peer) || (mode === 'roundtable' && !roundtable.length))
   const recipes =
     agent?.runners
       .filter((r) => r.status === 'active')
@@ -516,7 +524,11 @@ export function NewRequestModal({
           {kind === 'analysis' && agent?.execution_mode === 'hosted' && (
             <Field
               label="Collaboration pattern"
-              hint="Peer review adds one critic. A roundtable asks up to three agents for independent answers, then synthesizes them."
+              hint={
+                patternIncomplete
+                  ? 'Choose an available agent for this pattern, or switch to Solo.'
+                  : 'Peer review adds one critic. A roundtable asks up to three agents for independent answers, then synthesizes them.'
+              }
             >
               <div className="segmented" role="radiogroup" aria-label="Collaboration pattern">
                 {(
@@ -668,7 +680,12 @@ export function NewRequestModal({
           <Button
             type="submit"
             loading={action.isPending}
-            disabled={!effectiveTarget || !cpId || (kind === 'experiment' && !selectedRecipe)}
+            disabled={
+              !effectiveTarget ||
+              !cpId ||
+              (kind === 'experiment' && !selectedRecipe) ||
+              patternIncomplete
+            }
             icon={ArrowRight}
           >
             {human ? 'Send request' : 'Hand off work'}

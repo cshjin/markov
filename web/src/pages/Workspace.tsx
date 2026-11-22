@@ -871,18 +871,26 @@ export function WorkspacePage() {
             setNewRequest(true)
           }}
           onRerun={(task) => {
-            selectParam('task')
-            setRequestBody(task.goal)
-            // Keep the same upstream result, if any; the re-run task's own result is not an input.
-            setRequestSource(
-              state.tasks.find(
-                (item) => item.id === task.manifest?.source_task_id && item.status === 'succeeded',
-              ),
-            )
-            setRequestTarget(task.agent_id)
-            setRequestKind(task.operation === 'recipe' ? 'experiment' : 'analysis')
-            setRerunTask(task)
-            setNewRequest(true)
+            const open = (source?: Task) => {
+              selectParam('task')
+              setRequestBody(task.goal)
+              // Keep the same upstream result, if any; the re-run task's own result is
+              // not an input.
+              setRequestSource(source?.status === 'succeeded' ? source : undefined)
+              setRequestTarget(task.agent_id)
+              setRequestKind(task.operation === 'recipe' ? 'experiment' : 'analysis')
+              setRerunTask(task)
+              setNewRequest(true)
+            }
+            const sourceId = task.manifest?.source_task_id
+            const known = state.tasks.find((item) => item.id === sourceId)
+            // The exploration view lists recent tasks only; fetch an older source.
+            if (!sourceId || known) open(known)
+            else
+              void api<Task>(`/tasks/${sourceId}`).then(
+                (source) => open(source),
+                () => open(),
+              )
           }}
         />
       )}

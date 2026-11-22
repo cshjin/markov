@@ -32,7 +32,10 @@ function DriftItem({
       return (
         <>
           {plural(item.checkpoints ?? 0, 'checkpoint')} published since this task was frozen
-          {item.file_inputs && !item.inputs_affected ? ', none of which changes its files' : ''}.
+          {item.file_inputs && !item.inputs_affected
+            ? `; its files are unchanged in c${drift.current.sequence}`
+            : ''}
+          .
           {!!item.added_paths?.length && (
             <>
               {' '}

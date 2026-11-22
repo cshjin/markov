@@ -352,7 +352,7 @@ test('input drift appears after publication and a re-run is only prefilled', asy
   ).toBeVisible()
   await expect(drift.getByRole('heading', { name: 'For context' })).toBeVisible()
   await expect(drift.getByRole('heading', { name: 'Material changes' })).toHaveCount(0)
-  await expect(drift.getByText(/none of which changes its files/)).toBeVisible()
+  await expect(drift.getByText(/its files are unchanged in c2/)).toBeVisible()
   await expect(drift.getByRole('button', { name: /Re-run/ })).toHaveCount(0)
 
   // A colleague then changes the input the result was based on.
@@ -468,6 +468,11 @@ test('a re-run keeps the collaboration pattern but only peers that can still tak
   await expect(dialog.getByRole('checkbox', { name: /@second-look/ })).toBeChecked()
   await expect(dialog.getByRole('checkbox', { name: /@third-look/ })).toHaveCount(0)
   await expect(dialog.getByText(/1\/3 selected/)).toBeVisible()
+  // A pattern without any participant would silently run solo, so it cannot be sent.
+  await dialog.getByRole('checkbox', { name: /@second-look/ }).uncheck()
+  await expect(dialog.getByRole('button', { name: 'Hand off work' })).toBeDisabled()
+  await expect(dialog.getByText('Choose an available agent for this pattern')).toBeVisible()
+  await dialog.getByRole('checkbox', { name: /@second-look/ }).check()
   await dialog.getByRole('button', { name: 'Hand off work' }).click()
   await expect(page).toHaveURL(new RegExp(`/explorations/${workspace.id}.*task=`))
   const rerunId = new URL(page.url()).searchParams.get('task')!
@@ -478,4 +483,56 @@ test('a re-run keeps the collaboration pattern but only peers that can still tak
     peers[0].id,
   ])
   expect(rerun.manifest.source_task_id).toBeNull()
+})
+
+test('a re-run of a follow-up keeps its upstream result as an input', async ({ page }) => {
+  const { workspace, checkpoint, agent } = await exploration(page, 'hosted')
+  async function handoff(title: string, source?: string) {
+    const created = await page.request.post(`/v1/workspaces/${workspace.id}/requests`, {
+      headers: { ...headers, 'Idempotency-Key': `${title}-${workspace.id}` },
+      data: {
+        title,
+        body: 'Review the selected proposal.',
+        checkpoint_id: checkpoint.id,
+        target_kind: 'agent',
+        target_id: agent.id,
+        kind: 'analysis',
+        ...(source ? { source_task_id: source } : {}),
+      },
+    })
+    expect(created.ok()).toBeTruthy()
+    const { task } = await created.json()
+    await expect
+      .poll(async () => (await (await page.request.get(`/v1/tasks/${task.id}`)).json()).status)
+      .toBe('succeeded')
+    return task
+  }
+  const upstream = await handoff('Upstream analysis')
+  const followup = await handoff('Follow-up analysis', upstream.id)
+  const preview = await (
+    await page.request.post(`/v1/workspaces/${workspace.id}/checkpoint-drafts`, {
+      headers,
+      data: {
+        title: 'Revised proposal',
+        summary: 'Changed after the follow-up.',
+        files: [{ path: 'proposal.md', content: 'Recovery needs fencing too.' }],
+      },
+    })
+  ).json()
+  await page.request.post(`/v1/checkpoint-drafts/${preview.draft.id}/publish`, {
+    headers,
+    data: { manifest_sha256: preview.draft.manifest_sha256 },
+  })
+  await page.goto(`/explorations/${workspace.id}?task=${followup.id}`)
+  await page
+    .getByRole('dialog')
+    .getByRole('region', { name: 'Input drift' })
+    .getByRole('button', { name: 'Re-run on c2' })
+    .click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByLabel('Request title')).toHaveValue('Follow-up analysis')
+  await expect(
+    dialog.getByText('The exact result of “Upstream analysis” will be included', { exact: false }),
+  ).toBeVisible()
+  await expect(dialog.getByText(/is not an input/)).toBeVisible()
 })
