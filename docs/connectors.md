@@ -115,7 +115,9 @@ A runner prints a line when the task's inputs drift after they were frozen, for
 example after a teammate publishes a changed file. By default it still finishes and
 the result records that drift. Start it with `markov runner start --stop-on-drift` to
 stop instead when the drift is material: the task fails with the reason
-`inputs_drifted`, a running recipe is stopped, and nothing is rerun. See
+`inputs_drifted`, a running recipe is stopped, and nothing is rerun. A file that a
+newer checkpoint merely leaves out, without deleting it, is not material. Runners
+receive only a summary of drift, without titles or paths. See
 [input drift](api.md#input-drift).
 
 ## Named, owner-managed recipes

@@ -211,51 +211,66 @@ updates the persisted task state. Reading never renews it or accepts a late resu
 
 ## Input drift
 
-Every task view includes `input_drift`: how the exploration's current published
-state differs from the task's frozen inputs. It is computed only for a reader who can
-read the exploration, from that exploration's records, and it never changes the task.
+Every task view includes `input_drift`: what changed in the exploration after the
+task's inputs were frozen. It is computed only for a reader who can read the
+exploration, from that exploration's records, and it never changes the task.
 
 ```json
 {
   "schema_version": "1.0",
   "basis": {"checkpoint_id": "checkpoint-3", "sequence": 3},
+  "frozen_current": {"checkpoint_id": "checkpoint-3", "sequence": 3},
   "current": {"checkpoint_id": "checkpoint-5", "sequence": 5},
   "material": true,
   "counts": {"checkpoint_advanced": 1, "input_changed": 1},
   "items": [
-    {"code": "checkpoint_advanced", "material": false, "checkpoints": 2,
-     "inputs_affected": true, "added_paths": ["results.csv"], "added_paths_omitted": 0},
     {"code": "input_changed", "material": true, "path": "analysis.py",
-     "frozen_sha256": "…", "current_sha256": "…", "current_artifact_id": "…"}
+     "frozen_sha256": "…", "current_sha256": "…", "current_artifact_id": "…"},
+    {"code": "checkpoint_advanced", "material": false, "checkpoints": 2, "file_inputs": 4,
+     "inputs_affected": true, "added_paths": ["results.csv"], "added_paths_omitted": 0}
   ],
   "omitted_items": 0
 }
 ```
 
+`basis` is the checkpoint the task uses. `frozen_current` was the exploration's current
+checkpoint when the task was frozen. A request may deliberately use an older checkpoint;
+only checkpoints published after freezing count as drift. A checkpoint holds the files
+selected for it, so inputs are compared with the current checkpoint: what the same
+request made now would receive.
+
 | Code | Material | Meaning |
 | --- | --- | --- |
-| `checkpoint_advanced` | No | Newer checkpoints exist. `inputs_affected` says whether any frozen input differs; `added_paths` lists current files the task never saw |
-| `input_changed` | Yes | The current checkpoint has a different hash for a frozen input path |
-| `input_removed` | Yes | The current checkpoint lacks a frozen input. `deleted_in_sequence` is set when it was explicitly deleted |
-| `decision_superseded` | Yes | A frozen decision was superseded; `in_effect_id` and `in_effect_title` name the end of the chain |
-| `decision_added` | Yes, unless it accepts the checkpoint | A decision recorded on the frozen checkpoint after freezing |
-| `response_added` | Yes | A human answer completed on the frozen checkpoint after freezing |
+| `decision_superseded` | Yes | A frozen decision was superseded; `in_effect_id` and `in_effect_title` name the decision now in effect |
+| `decision_added` | Yes, unless it accepts the checkpoint | A decision recorded on the frozen checkpoint after freezing, with the decision now in effect if it was later superseded |
+| `response_added` | Yes | A human answer completed on the frozen checkpoint after freezing. Decision answers appear as decisions, and a task's own question does not count |
 | `source_review_changed` | Only when changes are requested | A frozen prior or pool result received a different human review (one hop only) |
+| `input_removed` | Yes | A newer checkpoint explicitly deleted a frozen input (`deleted_in_sequence`) |
+| `input_changed` | Yes | The current checkpoint has a different hash for a frozen input path |
+| `input_not_selected` | No | A newer checkpoint left a frozen input out without deleting it |
+| `checkpoint_advanced` | No | Checkpoints were published after freezing. `inputs_affected` says whether any frozen file differs; `added_paths` lists current files the task never saw |
 
-A checkpoint holds the files selected for it, so inputs are compared with the current
-checkpoint: what the same request made now would receive. Lists hold at most 50 items
-(`omitted_items` counts the rest) and 20 added paths. The legacy `stale` flag only says
-that the frozen checkpoint is no longer the current one.
+Material items come first. Lists hold at most 50 items (`omitted_items` counts the
+rest) and 20 added paths; `counts` covers everything. Manifests frozen before this
+release lack the fields used above, so drift falls back to publication and answer
+times. The legacy `stale` flag only says that the frozen checkpoint is no longer the
+current one.
 
-Runner `ack` and `heartbeat` responses include `input_drift`. A runner may stop with
-`POST /failure` and `"reason": "inputs_drifted"`; the task then fails with that reason
-and a `drift_at_stop` summary in its `task.failed` event, and nothing is rerun. A
-successful result stores `result.drift_at_publication`, with `observed_at`, and its
-`task.completed` event carries a summary. Each `result.reviewed` event, and therefore
-`latest_review`, carries `drift_at_review` with `material`, `counts`,
-`basis_sequence` and `current_sequence`. Drift never changes evidence trust, the
-validation outcome or the frozen inputs. To act on it, make a new request against the
-current checkpoint; the browser's **Re-run** action only pre-fills one.
+Runner credentials receive a summary without titles or paths: `material`, `counts`,
+`basis_sequence` and `current_sequence`. This applies to claims, results, failures,
+cancellations, delegations and lease renewals. `ack` and `heartbeat` also return a
+`drift_cursor`. Send it back on the next heartbeat; while no event that can change
+drift has been recorded since, `input_drift` is `null` and the previous observation
+still holds.
+
+A runner may stop with `POST /failure` and `"reason": "inputs_drifted"`. The task then
+fails, its detail reports `failure_reason: "inputs_drifted"`, its `task.failed` event
+carries a `drift_at_stop` summary, and nothing is rerun. A successful result stores
+`result.drift_at_publication`, with `observed_at`, and its `task.completed` event
+carries a summary. Each `result.reviewed` event, and therefore `latest_review`, carries
+a `drift_at_review` summary. Drift never changes evidence trust, the validation outcome
+or the frozen inputs. To act on it, make a new request against the current checkpoint;
+the browser's **Re-run** action only pre-fills one.
 
 ## Runner exchange
 
