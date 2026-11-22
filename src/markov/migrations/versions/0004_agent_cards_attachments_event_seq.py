@@ -44,7 +44,9 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), primary_key=True),
         sa.Column("value", sa.Integer(), nullable=False),
     )
-    bind.execute(sa.text("insert into event_seq (id, value) values (1, :value)"), {"value": len(rows)})
+    bind.execute(
+        sa.text("insert into event_seq (id, value) values (1, :value)"), {"value": len(rows)}
+    )
     op.create_table(
         "message_attachments",
         sa.Column("workspace_id", sa.String(length=32), nullable=False),

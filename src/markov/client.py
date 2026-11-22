@@ -155,6 +155,7 @@ class MarkovClient:
         }
         if acceptance_criteria:
             data["acceptance_criteria"] = acceptance_criteria
+
         def resolve_agent(name: str) -> dict[str, Any]:
             match = next(
                 (

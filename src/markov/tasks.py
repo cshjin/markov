@@ -287,9 +287,7 @@ def make_task(
             }
             for member in roundtable
         ],
-        "collaboration_mode": (
-            "roundtable" if roundtable else "peer_review" if peer else "solo"
-        ),
+        "collaboration_mode": ("roundtable" if roundtable else "peer_review" if peer else "solo"),
         "inputs": [
             {
                 "artifact_id": a.id,

@@ -419,9 +419,7 @@ async def suggest_request(
         if not isinstance(content, str) or not content.strip():
             raise ModelError("The model returned no draft.")
     except httpx.TimeoutException as error:
-        raise ModelError(
-            "The model request timed out while drafting the handoff."
-        ) from error
+        raise ModelError("The model request timed out while drafting the handoff.") from error
     except httpx.HTTPError as error:
         raise ModelError("Could not reach the configured model endpoint.") from error
     except (KeyError, IndexError, ValueError, TypeError) as error:
