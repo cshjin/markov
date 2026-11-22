@@ -3457,7 +3457,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/LeaseInput"
+                "$ref": "#/components/schemas/LeaseRenewal"
               }
             }
           }
@@ -3520,7 +3520,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/LeaseInput"
+                "$ref": "#/components/schemas/LeaseRenewal"
               }
             }
           }
@@ -4776,6 +4776,33 @@
           "epoch"
         ],
         "title": "LeaseInput"
+      },
+      "LeaseRenewal": {
+        "properties": {
+          "epoch": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Epoch"
+          },
+          "drift_cursor": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drift Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "epoch"
+        ],
+        "title": "LeaseRenewal"
       },
       "Login": {
         "properties": {

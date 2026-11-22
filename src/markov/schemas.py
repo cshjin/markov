@@ -346,6 +346,12 @@ class LeaseInput(Input):
     epoch: int = Field(ge=1)
 
 
+class LeaseRenewal(LeaseInput):
+    # The `drift_cursor` from the previous renewal. When no event that can change
+    # drift was recorded since, the response omits a recomputed drift.
+    drift_cursor: int | None = Field(default=None, ge=0)
+
+
 class ResultPayload(Input):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 

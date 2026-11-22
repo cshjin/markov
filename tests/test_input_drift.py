@@ -4,25 +4,27 @@ import threading
 import time
 import uuid
 
+import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.orm.attributes import flag_modified
 from test_collaboration import create_request
 from test_execution import claim, enroll, result_payload
 
-from markov.drift import describe
-from markov.models import Event
+from markov.drift import MAX_ITEMS, MAX_PATHS, describe
+from markov.models import Event, Task
 from markov.runner import OutboundRunner
 from markov.security import sha256
 
 PROPOSAL = "# Proposal\nA lost lease requires reconciliation."
+SUMMARY_KEYS = {"material", "counts", "basis_sequence", "current_sequence"}
 
 
-def publish(client, team, files, *, deleted=(), workspace=None, title="Update", headers=None):
+def publish(client, team, files, *, deleted=(), workspace=None, title="Update"):
     workspace_id = workspace or team["workspace"]["id"]
-    headers = headers or team["alice"]["headers"]
     draft = client.post(
         f"/v1/workspaces/{workspace_id}/checkpoint-drafts",
-        headers=headers,
+        headers=team["alice"]["headers"],
         json={
             "title": title,
             "summary": "Shared for drift tests.",
@@ -33,7 +35,7 @@ def publish(client, team, files, *, deleted=(), workspace=None, title="Update", 
     assert draft.status_code == 201, draft.text
     published = client.post(
         f"/v1/checkpoint-drafts/{draft.json()['draft']['id']}/publish",
-        headers=headers,
+        headers=team["alice"]["headers"],
         json={"manifest_sha256": draft.json()["draft"]["manifest_sha256"]},
     )
     assert published.status_code == 200, published.text
@@ -50,14 +52,14 @@ def decide(client, team, checkpoint_id, title, **fields):
     return response.json()
 
 
-def answered_question(client, team, title):
+def answered_question(client, team, title, kind="clarification"):
     request = create_request(
         client,
         team,
         title=title,
         target_kind="human",
         target_id=team["alice"]["user"]["id"],
-        kind="clarification",
+        kind=kind,
     ).json()["request"]
     client.post(
         f"/v1/requests/{request['id']}/resolve",
@@ -77,9 +79,8 @@ def drift_of(client, team, task_id, person="bob"):
     return response.json()["input_drift"]
 
 
-def team_current(client, team):
-    state = client.get(f"/v1/workspaces/{team['workspace']['id']}", headers=team["bob"]["headers"])
-    return state.json()["workspace"]["current_checkpoint_id"]
+def codes(drift):
+    return [item["code"] for item in drift["items"]]
 
 
 def complete(client, team, runner, task_id):
@@ -108,18 +109,21 @@ def review(client, team, task_id, status):
 def test_unchanged_state_has_no_drift_and_untouched_inputs_are_immaterial(client, team):
     task = create_request(client, team).json()["task"]
     assert task["input_drift"]["items"] == [] and task["input_drift"]["material"] is False
+    assert task["manifest"]["current_checkpoint"] == {"id": team["checkpoint"]["id"], "sequence": 1}
     publish(client, team, {"proposal.md": PROPOSAL, "notes.md": "Unrelated notes."})
     current = detail(client, team, task["id"]).json()
     # The legacy flag only says the checkpoint moved; drift says nothing frozen changed.
     assert current["stale"] is True
     drift = current["input_drift"]
     assert drift["material"] is False
-    assert drift["basis"]["sequence"] == 1 and drift["current"]["sequence"] == 2
+    assert drift["basis"]["sequence"] == drift["frozen_current"]["sequence"] == 1
+    assert drift["current"]["sequence"] == 2
     assert drift["items"] == [
         {
             "code": "checkpoint_advanced",
             "material": False,
             "checkpoints": 1,
+            "file_inputs": 1,
             "inputs_affected": False,
             "added_paths": ["notes.md"],
             "added_paths_omitted": 0,
@@ -128,13 +132,13 @@ def test_unchanged_state_has_no_drift_and_untouched_inputs_are_immaterial(client
     assert describe(drift) == "No material input drift (c1 -> c2): newer checkpoints only."
 
 
-def test_changed_and_removed_inputs_are_material(client, team):
-    publish(
+def test_changed_deleted_and_unselected_inputs(client, team):
+    second = publish(
         client,
         team,
         {"proposal.md": PROPOSAL, "plan.md": "Plan v1.", "notes.md": "Notes v1."},
     )
-    task = create_request(client, team, checkpoint_id=team_current(client, team)).json()["task"]
+    task = create_request(client, team, checkpoint_id=second["id"]).json()["task"]
     third = publish(
         client,
         team,
@@ -143,20 +147,22 @@ def test_changed_and_removed_inputs_are_material(client, team):
     )
     drift = drift_of(client, team, task["id"])
     assert drift["material"] is True
-    assert drift["counts"] == {"checkpoint_advanced": 1, "input_changed": 1, "input_removed": 2}
-    advanced, notes, plan, proposal = drift["items"]
-    assert advanced["inputs_affected"] is True and advanced["added_paths"] == ["extra.md"]
-    # An input that was simply not selected again differs from an explicit deletion.
-    assert notes == {
+    assert drift["counts"] == {
+        "checkpoint_advanced": 1,
+        "input_changed": 1,
+        "input_not_selected": 1,
+        "input_removed": 1,
+    }
+    removed, changed, not_selected, advanced = drift["items"]
+    assert removed == {
         "code": "input_removed",
         "material": True,
-        "path": "notes.md",
-        "frozen_sha256": sha256("Notes v1."),
-        "deleted_in_sequence": None,
+        "path": "plan.md",
+        "frozen_sha256": sha256("Plan v1."),
+        "deleted_in_sequence": third["sequence"],
     }
-    assert plan["code"] == "input_removed" and plan["deleted_in_sequence"] == third["sequence"]
     current_artifact = next(a for a in third["artifacts"] if a["path"] == "proposal.md")
-    assert proposal == {
+    assert changed == {
         "code": "input_changed",
         "material": True,
         "path": "proposal.md",
@@ -164,13 +170,61 @@ def test_changed_and_removed_inputs_are_material(client, team):
         "current_sha256": sha256(PROPOSAL + "\nRevised."),
         "current_artifact_id": current_artifact["id"],
     }
+    # Leaving a file out of a newer, possibly focused, checkpoint is not a deletion.
+    assert not_selected == {
+        "code": "input_not_selected",
+        "material": False,
+        "path": "notes.md",
+        "frozen_sha256": sha256("Notes v1."),
+    }
+    assert advanced["inputs_affected"] is True and advanced["added_paths"] == ["extra.md"]
     listed = client.get(
         f"/v1/workspaces/{team['workspace']['id']}", headers=team["bob"]["headers"]
     ).json()
     assert next(t for t in listed["tasks"] if t["id"] == task["id"])["input_drift"] == drift
     assert describe(drift) == (
-        "Inputs drifted after freezing (c2 -> c3): input changed x1, input removed x2."
+        "Inputs drifted after freezing (c2 -> c3): "
+        "input changed x1, input not selected x1, input removed x1."
     )
+
+
+def test_a_deletion_undone_later_is_not_reported_as_deleted(client, team):
+    second = publish(client, team, {"proposal.md": PROPOSAL, "plan.md": "Plan v1."})
+    task = create_request(client, team, checkpoint_id=second["id"]).json()["task"]
+    publish(client, team, {"proposal.md": PROPOSAL}, deleted=["plan.md"])
+    publish(client, team, {"proposal.md": PROPOSAL, "plan.md": "Plan v1."})
+    assert codes(drift_of(client, team, task["id"])) == ["checkpoint_advanced"]
+    publish(client, team, {"proposal.md": PROPOSAL})
+    drift = drift_of(client, team, task["id"])
+    assert codes(drift) == ["input_not_selected", "checkpoint_advanced"]
+    assert drift["material"] is False
+
+
+def test_a_task_on_an_older_checkpoint_drifts_only_after_later_publications(client, team):
+    publish(client, team, {"proposal.md": PROPOSAL + "\nVersion two."})
+    task = create_request(client, team, checkpoint_id=team["checkpoint"]["id"]).json()["task"]
+    drift = task["input_drift"]
+    # Choosing an older checkpoint is deliberate; nothing changed after freezing.
+    assert drift["items"] == [] and drift["material"] is False
+    assert drift["basis"]["sequence"] == 1 and drift["frozen_current"]["sequence"] == 2
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    route = f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}"
+    epoch = {"epoch": work["attempt"]["epoch"]}
+    acknowledged = client.post(route + "/ack", headers=runner["headers"], json=epoch).json()
+    assert acknowledged["input_drift"]["material"] is False
+
+    publish(client, team, {"proposal.md": PROPOSAL + "\nVersion two.", "notes.md": "Notes."})
+    drift = drift_of(client, team, task["id"])
+    assert codes(drift) == ["checkpoint_advanced"] and drift["material"] is False
+    assert drift["items"][0]["checkpoints"] == 1 and drift["items"][0]["added_paths"] == [
+        "notes.md"
+    ]
+    publish(client, team, {"proposal.md": PROPOSAL + "\nVersion three."})
+    drift = drift_of(client, team, task["id"])
+    assert drift["material"] is True and drift["items"][0]["code"] == "input_changed"
+    assert drift["items"][0]["frozen_sha256"] == sha256(PROPOSAL)
+    assert drift["items"][0]["current_sha256"] == sha256(PROPOSAL + "\nVersion three.")
 
 
 def test_later_decisions_and_answers_are_reported_once(client, team):
@@ -183,10 +237,12 @@ def test_later_decisions_and_answers_are_reported_once(client, team):
     added = decide(client, team, checkpoint, "Measure reconciliation time")
     accepted = decide(client, team, checkpoint, "Accept c1", accepts_checkpoint=True)
     late = answered_question(client, team, "Answered after freezing")
+    # Answering a decision request records a decision; it is reported once, as that.
+    ruling = answered_question(client, team, "Choose the retry budget", kind="decision")
     drift = drift_of(client, team, task["id"])
     assert drift["material"] is True
-    assert drift["counts"] == {"decision_added": 2, "decision_superseded": 1, "response_added": 1}
-    superseded, new, acceptance, response = drift["items"]
+    assert drift["counts"] == {"decision_added": 3, "decision_superseded": 1, "response_added": 1}
+    superseded, new, decided, response, acceptance = drift["items"]
     assert superseded == {
         "code": "decision_superseded",
         "material": True,
@@ -198,14 +254,57 @@ def test_later_decisions_and_answers_are_reported_once(client, team):
         "in_effect_title": "Use fencing epochs",
     }
     assert new["decision_id"] == added["id"] and new["material"] is True
-    # Accepting the frozen checkpoint is recorded, but it adds no constraint.
-    assert acceptance["decision_id"] == accepted["id"] and acceptance["material"] is False
+    assert decided["title"] == ruling["title"] and decided["material"] is True
     assert response == {
         "code": "response_added",
         "material": True,
         "request_id": late["id"],
         "title": "Answered after freezing",
     }
+    # Accepting the frozen checkpoint is recorded, but it adds no constraint.
+    assert acceptance["decision_id"] == accepted["id"] and acceptance["material"] is False
+
+
+def test_a_later_decision_superseded_on_a_newer_checkpoint_still_counts(client, team):
+    task = create_request(client, team).json()["task"]
+    rule = decide(client, team, team["checkpoint"]["id"], "Do not change the public schema")
+    newer = publish(client, team, {"proposal.md": PROPOSAL, "notes.md": "Unrelated."})
+    revised = decide(
+        client, team, newer["id"], "Bump the public schema to v2", supersedes_id=rule["id"]
+    )
+    drift = drift_of(client, team, task["id"])
+    assert drift["material"] is True
+    added = next(item for item in drift["items"] if item["code"] == "decision_added")
+    assert added["decision_id"] == rule["id"]
+    assert added["in_effect_id"] == revised["id"]
+    assert added["in_effect_title"] == "Bump the public schema to v2"
+
+
+def test_a_tasks_own_question_is_not_drift_for_that_task(client, team):
+    task = create_request(client, team).json()["task"]
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    asked = client.post(
+        f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}/messages",
+        headers=runner["headers"],
+        json={
+            "epoch": work["attempt"]["epoch"],
+            "kind": "clarification",
+            "body": "Which lease length applies?",
+            "to": {"kind": "human", "id": team["alice"]["user"]["id"]},
+        },
+    )
+    assert asked.status_code == 201, asked.text
+    client.post(
+        f"/v1/requests/{asked.json()['request']['id']}/resolve",
+        headers=team["alice"]["headers"],
+        json={"response": "Sixty seconds.", "continue_agent": False},
+    ).raise_for_status()
+    other = create_request(client, team, title="Another task").json()["task"]
+    late = answered_question(client, team, "A separate question")
+    assert drift_of(client, team, task["id"])["counts"] == {"response_added": 1}
+    assert drift_of(client, team, task["id"])["items"][0]["request_id"] == late["id"]
+    assert drift_of(client, team, other["id"])["counts"] == {"response_added": 1}
 
 
 def test_source_review_changes_are_one_hop(client, team):
@@ -234,20 +333,75 @@ def test_source_review_changes_are_one_hop(client, team):
     assert drift["items"][0]["current_review_status"] == "accepted"
 
 
-def test_renewal_reports_drift_and_a_drift_stop_is_explicit(client, team, database):
+def test_older_manifests_fall_back_to_publication_and_answer_times(client, team, database):
+    checkpoint = team["checkpoint"]["id"]
+    replaced = decide(client, team, checkpoint, "Use leases")
+    decide(client, team, checkpoint, "Use fencing", supersedes_id=replaced["id"])
+    answered_question(client, team, "Answered before freezing")
+    publish(client, team, {"proposal.md": PROPOSAL + "\nVersion two."})
+    task = create_request(client, team, checkpoint_id=checkpoint).json()["task"]
+    with database.session(write=True) as db:
+        row = db.get(Task, task["id"])
+        assert row is not None
+        # The first manifest schema recorded neither of these.
+        del row.manifest["current_checkpoint"], row.manifest["human_responses"]
+        for decision in row.manifest["decisions"]:
+            del decision["superseded_by"]
+        flag_modified(row, "manifest")
+    time.sleep(0.01)
+    assert drift_of(client, team, task["id"])["items"] == []
+    late = answered_question(client, team, "Answered after freezing")
+    drift = drift_of(client, team, task["id"])
+    assert drift["frozen_current"]["sequence"] == 2
+    assert drift["items"] == [
+        {
+            "code": "response_added",
+            "material": True,
+            "request_id": late["id"],
+            "title": "Answered after freezing",
+        }
+    ]
+
+
+def test_renewal_reports_a_summary_and_a_drift_stop_is_explicit(client, team, database):
     task = create_request(client, team).json()["task"]
     runner = enroll(client, team)
     work = claim(client, runner)
     route = f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}"
     epoch = {"epoch": work["attempt"]["epoch"]}
     acknowledged = client.post(route + "/ack", headers=runner["headers"], json=epoch).json()
-    assert acknowledged["input_drift"]["items"] == []
+    assert acknowledged["input_drift"] == {
+        "material": False,
+        "counts": {},
+        "basis_sequence": 1,
+        "current_sequence": 1,
+    }
+    cursor = acknowledged["drift_cursor"]
+
+    def renew(**extra):
+        response = client.post(
+            route + "/heartbeat", headers=runner["headers"], json={**epoch, **extra}
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    # Nothing that can change drift happened: the last observation still holds.
+    unchanged = renew(drift_cursor=cursor)
+    assert unchanged["input_drift"] is None and unchanged["drift_cursor"] >= cursor
+    client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/messages",
+        headers={**team["bob"]["headers"], "Idempotency-Key": str(uuid.uuid4())},
+        json={"body": "A comment does not change inputs."},
+    ).raise_for_status()
+    assert renew(drift_cursor=unchanged["drift_cursor"])["input_drift"] is None
     publish(client, team, {"proposal.md": PROPOSAL + "\nChanged while running."})
-    renewed = client.post(route + "/heartbeat", headers=runner["headers"], json=epoch)
-    assert renewed.status_code == 200, renewed.text
-    assert renewed.json()["cancellation_requested"] is False
-    assert renewed.json()["input_drift"]["material"] is True
-    assert renewed.json()["input_drift"]["counts"]["input_changed"] == 1
+    renewed = renew(drift_cursor=unchanged["drift_cursor"])
+    assert renewed["cancellation_requested"] is False
+    assert set(renewed["input_drift"]) == SUMMARY_KEYS
+    assert renewed["input_drift"]["material"] is True
+    assert renewed["input_drift"]["counts"]["input_changed"] == 1
+    assert renew()["input_drift"] == renewed["input_drift"]
+
     unknown = client.post(
         route + "/failure",
         headers=runner["headers"],
@@ -261,29 +415,55 @@ def test_renewal_reports_drift_and_a_drift_stop_is_explicit(client, team, databa
     )
     assert stopped.status_code == 200, stopped.text
     assert stopped.json()["status"] == "failed"
-    assert stopped.json()["error"].startswith(
+    current = detail(client, team, task["id"]).json()
+    assert current["failure_reason"] == "inputs_drifted"
+    assert current["error"].startswith(
         "The runner stopped because this task's inputs changed after they were frozen."
     )
-    current = detail(client, team, task["id"]).json()
     assert [attempt["status"] for attempt in current["attempts"]] == ["failed"]
     assert claim(client, runner) == {"task": None}
     state = client.get(f"/v1/workspaces/{team['workspace']['id']}", headers=team["bob"]["headers"])
     request = next(r for r in state.json()["requests"] if r["task_id"] == task["id"])
     assert request["status"] == "failed"
     with database.session() as db:
-        event = db.scalar(
+        stop = db.scalar(
             select(Event).where(
                 Event.kind == "task.failed", Event.refs["task_id"].as_string() == task["id"]
             )
         )
-        assert event is not None
-        assert event.refs["reason"] == "inputs_drifted"
-        assert event.refs["drift_at_stop"] == {
+        assert stop is not None and stop.refs["reason"] == "inputs_drifted"
+        assert stop.refs["drift_at_stop"] == {
             "material": True,
             "counts": {"checkpoint_advanced": 1, "input_changed": 1},
             "basis_sequence": 1,
             "current_sequence": 2,
         }
+
+
+def test_runner_credentials_receive_drift_summaries_only(client, team):
+    task = create_request(client, team).json()["task"]
+    runner = enroll(client, team)
+    publish(
+        client,
+        team,
+        {"proposal.md": PROPOSAL + "\nChanged.", "acquisition-target.md": "Sensitive name."},
+    )
+    decide(client, team, team["checkpoint"]["id"], "A later private decision title")
+    work = claim(client, runner)
+    assert set(work["task"]["input_drift"]) == SUMMARY_KEYS
+    done = client.post(
+        f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}/result",
+        headers=runner["headers"],
+        json=result_payload(work),
+    )
+    assert done.status_code == 200, done.text
+    assert set(done.json()["input_drift"]) == SUMMARY_KEYS
+    assert set(done.json()["result"]["drift_at_publication"]) == SUMMARY_KEYS | {"observed_at"}
+    for leaked in ["acquisition-target.md", "A later private decision title"]:
+        assert leaked not in done.text and leaked not in str(work)
+    # People who can read the exploration see the full observation.
+    published = detail(client, team, task["id"]).json()["result"]["drift_at_publication"]
+    assert published["items"][0]["title"] == "A later private decision title"
 
 
 def test_publication_snapshot_is_immutable_and_review_records_drift(client, team, database):
@@ -294,7 +474,7 @@ def test_publication_snapshot_is_immutable_and_review_records_drift(client, team
     route = f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}/result"
     published = client.post(route, headers=runner["headers"], json=result_payload(work))
     assert published.status_code == 200, published.text
-    snapshot = published.json()["result"]["drift_at_publication"]
+    snapshot = detail(client, team, task["id"]).json()["result"]["drift_at_publication"]
     assert snapshot["material"] is True and snapshot["observed_at"] > 0
     assert snapshot["current"]["sequence"] == 2
     summary = {
@@ -304,23 +484,73 @@ def test_publication_snapshot_is_immutable_and_review_records_drift(client, team
         "current_sequence": 2,
     }
     with database.session() as db:
-        event = db.scalar(
+        completed = db.scalar(
             select(Event).where(
                 Event.kind == "task.completed", Event.refs["task_id"].as_string() == task["id"]
             )
         )
-        assert event is not None and event.refs["drift_at_publication"] == summary
+        assert completed is not None and completed.refs["drift_at_publication"] == summary
 
     publish(client, team, {"proposal.md": PROPOSAL + "\nChanged again after the result."})
     current = detail(client, team, task["id"]).json()
     assert current["input_drift"]["current"]["sequence"] == 3
     assert current["result"]["drift_at_publication"] == snapshot
     retried = client.post(route, headers=runner["headers"], json=result_payload(work))
-    assert retried.status_code == 200 and retried.json()["result"] == current["result"]
+    assert retried.status_code == 200, retried.text
+    assert detail(client, team, task["id"]).json()["result"] == current["result"]
 
     reviewed = review(client, team, task["id"], "accepted")
     assert reviewed["latest_review"]["drift_at_review"] == {**summary, "current_sequence": 3}
     assert reviewed["result"]["drift_at_publication"] == snapshot
+
+
+def test_material_items_come_first_and_lists_are_bounded(client, team):
+    files = {f"src/module_{i:02d}.py": f"value = {i}\n" for i in range(50)}
+    second = publish(client, team, files)
+    task = create_request(client, team, checkpoint_id=second["id"]).json()["task"]
+    decide(client, team, second["id"], "Freeze the interface")
+    publish(client, team, {path: content + "# changed\n" for path, content in files.items()})
+    drift = drift_of(client, team, task["id"])
+    assert len(drift["items"]) == MAX_ITEMS and drift["omitted_items"] == 2
+    assert drift["counts"] == {"checkpoint_advanced": 1, "decision_added": 1, "input_changed": 50}
+    assert drift["items"][0]["code"] == "decision_added"
+
+    other = create_request(client, team).json()["task"]
+    publish(client, team, {f"new_{i:02d}.md": "New." for i in range(25)})
+    advanced = next(
+        item
+        for item in drift_of(client, team, other["id"])["items"]
+        if item["code"] == "checkpoint_advanced"
+    )
+    assert len(advanced["added_paths"]) == MAX_PATHS and advanced["added_paths_omitted"] == 5
+
+
+def test_list_views_compute_drift_per_exploration(client, team):
+    second = client.post(
+        f"/v1/projects/{team['project']['id']}/workspaces",
+        headers=team["alice"]["headers"],
+        json={"title": "Second exploration", "goal": "Separate shared state."},
+    ).json()
+    publish(client, team, {"proposal.md": PROPOSAL}, workspace=second["id"], title="Other")
+    other = client.post(
+        f"/v1/workspaces/{second['id']}/requests",
+        headers={**team["bob"]["headers"], "Idempotency-Key": str(uuid.uuid4())},
+        json={
+            "title": "Elsewhere",
+            "body": "Review the other proposal.",
+            "checkpoint_id": client.get(
+                f"/v1/workspaces/{second['id']}", headers=team["bob"]["headers"]
+            ).json()["workspace"]["current_checkpoint_id"],
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+        },
+    ).json()["task"]
+    task = create_request(client, team).json()["task"]
+    publish(client, team, {"proposal.md": PROPOSAL + "\nChanged here only."})
+    dashboard = client.get(f"/v1/projects/{team['project']['id']}", headers=team["bob"]["headers"])
+    by_id = {item["id"]: item["input_drift"] for item in dashboard.json()["tasks"]}
+    assert by_id[task["id"]]["material"] is True and by_id[other["id"]]["items"] == []
+    assert by_id[task["id"]] == drift_of(client, team, task["id"])
 
 
 def test_drift_stays_within_the_exploration_audience(client, team):
@@ -364,6 +594,35 @@ def test_drift_stays_within_the_exploration_audience(client, team):
     response = detail(client, team, task["id"])
     assert response.status_code == 404 and "After Bob left" not in response.text
     assert drift_of(client, team, task["id"], person="alice")["material"] is True
+
+
+def test_task_detail_for_a_drifted_task_keeps_a_bounded_query_budget(client, team, database):
+    runner = enroll(client, team)
+    source = create_request(client, team, title="Source").json()["task"]
+    complete(client, team, runner, source["id"])
+    task = create_request(client, team, source_task_id=source["id"]).json()["task"]
+    publish(client, team, {"notes.md": "Only notes."}, deleted=["proposal.md"])
+    decide(client, team, team["checkpoint"]["id"], "A later decision")
+    review(client, team, source["id"], "changes_requested")
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    event.listen(database.engine, "before_cursor_execute", capture)
+    try:
+        drift = drift_of(client, team, task["id"])
+    finally:
+        event.remove(database.engine, "before_cursor_execute", capture)
+    assert drift["counts"] == {
+        "checkpoint_advanced": 1,
+        "decision_added": 1,
+        "input_removed": 1,
+        "source_review_changed": 1,
+    }
+    reads = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    assert len(reads) <= 28, reads
+    assert all("WHERE" in statement.upper() for statement in reads)
 
 
 def recipe_task(client, team, tmp_path, argv):
@@ -412,7 +671,7 @@ def test_outbound_runner_stops_only_when_asked(
     assert "Inputs drifted after freezing (c1 -> c2): input changed x1." in capsys.readouterr().out
     if stop_on_drift:
         assert finished["status"] == "failed" and not marker.exists()
-        assert "inputs changed after they were frozen" in finished["error"]
+        assert finished["failure_reason"] == "inputs_drifted"
     else:
         # The result is still bound to its frozen inputs; drift is recorded with it.
         assert finished["status"] == "succeeded" and marker.read_text() == "ran"
@@ -431,12 +690,30 @@ def test_outbound_runner_stops_a_running_recipe_on_drift(
         f"pathlib.Path({str(finished)!r}).write_text('1')"
     )
     task, profile = recipe_task(client, team, tmp_path, [sys.executable, "-c", script])
+    failures: list[BaseException] = []
 
     def publish_while_running() -> None:
-        deadline = time.monotonic() + 30
-        while not started.exists() and time.monotonic() < deadline:
-            time.sleep(0.1)
-        publish(client, team, {"proposal.md": PROPOSAL + "\nChanged mid-run."})
+        try:
+            deadline = time.monotonic() + 30
+            while not started.exists():
+                if time.monotonic() > deadline:
+                    raise TimeoutError("The recipe never started.")
+                time.sleep(0.1)
+            with httpx.Client(base_url=http_server, headers=team["alice"]["headers"]) as http:
+                draft = http.post(
+                    f"/v1/workspaces/{team['workspace']['id']}/checkpoint-drafts",
+                    json={
+                        "title": "Mid-run change",
+                        "summary": "Published while the recipe runs.",
+                        "files": [{"path": "proposal.md", "content": PROPOSAL + "\nMid-run."}],
+                    },
+                ).json()["draft"]
+                http.post(
+                    f"/v1/checkpoint-drafts/{draft['id']}/publish",
+                    json={"manifest_sha256": draft["manifest_sha256"]},
+                ).raise_for_status()
+        except BaseException as error:
+            failures.append(error)
 
     publisher = threading.Thread(target=publish_while_running)
     publisher.start()
@@ -445,12 +722,21 @@ def test_outbound_runner_stops_a_running_recipe_on_drift(
         OutboundRunner({**profile, "url": http_server}, config, stop_on_drift=True).run(once=True)
     )
     publisher.join(timeout=30)
+    if failures:
+        raise failures[0]
     current = detail(client, team, task["id"], person="alice").json()
-    assert current["status"] == "failed" and started.exists() and not finished.exists()
-    assert "inputs changed after they were frozen" in current["error"]
+    assert current["status"] == "failed" and current["failure_reason"] == "inputs_drifted"
+    assert started.exists() and not finished.exists()
     assert time.monotonic() - began < 35
 
 
-def test_describe_is_empty_without_drift():
+def test_describe_reads_full_drift_and_summaries():
     assert describe(None) == ""
     assert describe({"counts": {}}) == ""
+    summary = {
+        "material": True,
+        "counts": {"decision_added": 2},
+        "basis_sequence": 3,
+        "current_sequence": 3,
+    }
+    assert describe(summary) == "Inputs drifted after freezing (since c3): decision added x2."

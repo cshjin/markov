@@ -174,6 +174,7 @@ class OutboundRunner:
         # Opt-in: stop instead of finishing on inputs that changed after freezing.
         self.stop_on_drift = stop_on_drift
         self.drift_notice = ""
+        self.drift_cursor: int | None = None
         self.http = httpx.AsyncClient(
             base_url=profile["url"].rstrip("/") + "/v1",
             headers={"Authorization": f"Bearer {profile['token']}", "X-Markov-Client": "runner"},
@@ -214,12 +215,15 @@ class OutboundRunner:
 
     def observe_drift(self, lease: dict[str, Any]) -> dict[str, Any] | None:
         """Print drift once per change; return it when this runner should stop."""
+        self.drift_cursor = lease.get("drift_cursor", self.drift_cursor)
         drift = lease.get("input_drift")
+        if drift is None:
+            return None  # Nothing that can change drift happened since the last renewal.
         notice = describe(drift)
         if notice and notice != self.drift_notice:
             print(notice, flush=True)
         self.drift_notice = notice
-        return drift if self.stop_on_drift and drift and drift.get("material") else None
+        return drift if self.stop_on_drift and drift.get("material") else None
 
     async def stop_for_drift(self, route: str, epoch: int, drift: dict[str, Any]) -> Any:
         # Ends this task as failed with an explicit reason. Nothing is rerun.
@@ -233,8 +237,11 @@ class OutboundRunner:
         attempt_id = work["attempt"]["id"]
         epoch = work["attempt"]["epoch"]
         route = f"/tasks/{task_id}/attempts/{attempt_id}"
-        self.drift_notice = ""
-        if drift := self.observe_drift(await self.call(route + "/ack", {"epoch": epoch})):
+        self.drift_notice, self.drift_cursor = "", None
+        lease = await self.call(route + "/ack", {"epoch": epoch})
+        if lease["cancellation_requested"]:
+            return await self.call(route + "/cancelled", {"epoch": epoch})
+        if drift := self.observe_drift(lease):
             return await self.stop_for_drift(route, epoch, drift)
         job = asyncio.create_task(self.perform(work))
         try:
@@ -242,13 +249,15 @@ class OutboundRunner:
                 done, _ = await asyncio.wait({job}, timeout=max(2, work["lease_seconds"] / 3))
                 if done:
                     break
-                lease = await self.call(route + "/heartbeat", {"epoch": epoch})
+                lease = await self.call(
+                    route + "/heartbeat", {"epoch": epoch, "drift_cursor": self.drift_cursor}
+                )
                 if lease["cancellation_requested"]:
                     job.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await job
                     return await self.call(route + "/cancelled", {"epoch": epoch})
-                if drift := self.observe_drift(lease):
+                if (drift := self.observe_drift(lease)) and not job.done():
                     job.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await job

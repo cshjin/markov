@@ -28,7 +28,10 @@ def finish(client, team, **overrides):
         json=result_payload(work),
     )
     assert completed.status_code == 200, completed.text
-    return completed.json()
+    # Runner credentials see a drift summary; reviewers see the stored result.
+    current = client.get(f"/v1/tasks/{work['task']['id']}", headers=team["bob"]["headers"])
+    assert current.status_code == 200, current.text
+    return current.json()
 
 
 def assess(client, team, task, status="accepted", **overrides):

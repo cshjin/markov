@@ -253,6 +253,12 @@ def make_task(
             "summary": checkpoint.summary,
             "sha256": checkpoint.manifest_sha256,
         },
+        # The exploration's current checkpoint when this task was frozen. A request may
+        # deliberately use an older one; only later publications are input drift.
+        "current_checkpoint": {
+            "id": workspace.current_checkpoint_id,
+            "sequence": workspace.checkpoint_seq,
+        },
         "goal": data.body,
         "acceptance_criteria": [
             {"id": f"ac-{index}", "description": description}

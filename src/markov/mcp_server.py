@@ -85,7 +85,8 @@ def ask_agent(
 
 @server.tool(annotations=READ)
 def get_task_status(task_id: str) -> dict[str, Any]:
-    """Inspect a task's actual state, sources, attempts, evidence, and limitations."""
+    """Inspect a task's actual state, readiness, sources, attempts, evidence, input drift
+    (what changed after its inputs were frozen) and limitations."""
     with MarkovClient(source="mcp") as client:
         return client.get(f"/tasks/{task_id}")
 

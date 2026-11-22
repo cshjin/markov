@@ -686,6 +686,7 @@ def task_approve(
                 "acceptance_criteria": task["manifest"].get("acceptance_criteria", []),
                 "limits": task["manifest"]["limits"],
                 "manifest_sha256": task["manifest_sha256"],
+                "input_drift": describe(task.get("input_drift")) or None,
             }
         )
         if not yes and not typer.confirm("Approve this exact action and input manifest?"):

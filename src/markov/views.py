@@ -6,7 +6,7 @@ from sqlalchemy import case, func, inspect, select
 from sqlalchemy.orm import Session
 
 from markov.config import Settings
-from markov.drift import input_drift, task_drift
+from markov.drift import drift_summary, input_drift, task_drift
 from markov.fleets import effective_policy
 from markov.models import (
     Agent,
@@ -15,6 +15,7 @@ from markov.models import (
     Attempt,
     Base,
     Checkpoint,
+    Event,
     Evidence,
     Fleet,
     FleetMember,
@@ -203,9 +204,27 @@ def task_view(
                         select(ArtifactVersion).where(ArtifactVersion.task_id == task.id)
                     )
                 ],
+                "failure_reason": failure_reason(db, task),
             }
         )
     return result
+
+
+def failure_reason(db: Session, task: Task) -> str | None:
+    """The structured reason a runner gave for a failure, such as `inputs_drifted`."""
+    if task.status != "failed":
+        return None
+    reason = db.scalar(
+        select(Event.refs["reason"].as_string())
+        .where(
+            Event.workspace_id == task.workspace_id,
+            Event.kind == "task.failed",
+            Event.refs["task_id"].as_string() == task.id,
+        )
+        .order_by(Event.seq.desc())
+        .limit(1)
+    )
+    return reason or None
 
 
 def task_views(db: Session, tasks: Iterable[Task], *, detail: bool = False) -> list[dict[str, Any]]:
@@ -213,3 +232,27 @@ def task_views(db: Session, tasks: Iterable[Task], *, detail: bool = False) -> l
     tasks = list(tasks)
     drift = input_drift(db, tasks)
     return [task_view(db, task, detail=detail, drift=drift[task.id]) for task in tasks]
+
+
+def runner_result(result: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Runner credentials see what drift was observed, not later titles or paths."""
+    if not result or "drift_at_publication" not in result:
+        return result
+    snapshot = result["drift_at_publication"]
+    return {
+        **result,
+        "drift_at_publication": {
+            **drift_summary(snapshot),
+            "observed_at": snapshot.get("observed_at"),
+        },
+    }
+
+
+def runner_task_view(
+    db: Session, task: Task, *, drift: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """A task view for runner credentials: drift as a summary, not the full observation."""
+    view = task_view(db, task, drift=drift)
+    view["input_drift"] = drift_summary(view["input_drift"])
+    view["result"] = runner_result(view["result"])
+    return view
