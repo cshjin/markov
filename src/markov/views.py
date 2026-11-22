@@ -1,10 +1,12 @@
 import time
+from collections.abc import Iterable
 from typing import Any
 
 from sqlalchemy import case, func, inspect, select
 from sqlalchemy.orm import Session
 
 from markov.config import Settings
+from markov.drift import input_drift, task_drift
 from markov.fleets import effective_policy
 from markov.models import (
     Agent,
@@ -149,14 +151,19 @@ def fleet_view(db: Session, fleet: Fleet, user_id: str, settings: Settings) -> d
     }
 
 
-def task_view(db: Session, task: Task, *, detail: bool = False) -> dict[str, Any]:
+def task_view(
+    db: Session, task: Task, *, detail: bool = False, drift: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Callers must already be authorized to read the task's exploration."""
     checkpoint = db.get(Checkpoint, task.checkpoint_id)
     workspace = db.get(Workspace, task.workspace_id)
     approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
     result = {
         **record(task, exclude=set() if detail else {"manifest"}),
         "checkpoint_sequence": checkpoint.sequence if checkpoint else None,
+        # Coarse legacy signal; `input_drift` says what actually changed.
         "stale": bool(workspace and workspace.current_checkpoint_id != task.checkpoint_id),
+        "input_drift": drift if drift is not None else task_drift(db, task),
         "approval": record(approval) if approval else None,
     }
     if detail:
@@ -199,3 +206,10 @@ def task_view(db: Session, task: Task, *, detail: bool = False) -> dict[str, Any
             }
         )
     return result
+
+
+def task_views(db: Session, tasks: Iterable[Task], *, detail: bool = False) -> list[dict[str, Any]]:
+    """List views compute drift once per exploration instead of once per task."""
+    tasks = list(tasks)
+    drift = input_drift(db, tasks)
+    return [task_view(db, task, detail=detail, drift=drift[task.id]) for task in tasks]

@@ -34,6 +34,7 @@ from markov.client import (
 )
 from markov.config import get_settings
 from markov.db import Database
+from markov.drift import describe
 from markov.errors import Problem
 from markov.migration import upgrade_database
 from markov.runner import load_recipes, run_profile
@@ -650,6 +651,7 @@ def wait_task(client: MarkovClient, task_id: str, timeout: int = 1800) -> None:
                     "status": task["status"],
                     "evidence": task.get("evidence"),
                     "error": task.get("error"),
+                    "input_drift": describe(task.get("input_drift")) or None,
                 }
             )
             if task.get("result"):
@@ -833,9 +835,19 @@ def enroll_runner(
 
 
 @runner_app.command("start")
-def start_runner(profile: Path | None = None, once: bool = False) -> None:
+def start_runner(
+    profile: Path | None = None,
+    once: bool = False,
+    stop_on_drift: Annotated[
+        bool,
+        typer.Option(
+            help="Stop a task, as failed with reason inputs_drifted, when its inputs change "
+            "materially after freezing. Nothing is rerun."
+        ),
+    ] = False,
+) -> None:
     """Receive one task at a time. Runs only the enrolled adapter and recipes."""
-    run_profile(profile, once=once)
+    run_profile(profile, once=once, stop_on_drift=stop_on_drift)
 
 
 @runner_app.command("revoke")

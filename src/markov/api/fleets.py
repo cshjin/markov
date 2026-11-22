@@ -22,7 +22,7 @@ from markov.schemas import (
     FleetMemberCreate,
     FleetUpdate,
 )
-from markov.views import artifact_view, fleet_view, record, task_view
+from markov.views import artifact_view, fleet_view, record, task_view, task_views
 
 router = APIRouter(prefix="/v1", tags=["fleets"])
 
@@ -228,10 +228,7 @@ def list_fleet_tasks(
     query = select(Task).where(Task.fleet_id == fleet.id, Task.workspace_id.in_(workspace_ids))
     if status:
         query = query.where(Task.status == status)
-    return [
-        task_view(db, t)
-        for t in db.scalars(query.order_by(Task.created_at.desc(), Task.id).limit(limit))
-    ]
+    return task_views(db, db.scalars(query.order_by(Task.created_at.desc(), Task.id).limit(limit)))
 
 
 @router.post("/fleets/{fleet_id}/delegations", status_code=201)

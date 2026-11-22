@@ -388,6 +388,8 @@ class AttemptResult(LeaseInput):
 
 class AttemptFailure(LeaseInput):
     error: str = Field(min_length=1, max_length=2000)
+    # Set when a runner stops because the task's inputs drifted after freezing.
+    reason: Literal["inputs_drifted"] | None = None
 
 
 class AttemptMessage(LeaseInput):

@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from markov.api.dependencies import DB, Config, Endpoint, Human, Version
 from markov.db import persist
+from markov.drift import drift_summary, task_drift
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.models import Agent, Message, Task, WorkRequest
@@ -104,6 +105,7 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
     task.review_note = data.note
     task.reviewed_by = user.id
     task.version += 1
+    drift = task_drift(db, task)
     emit(
         db,
         workspace,
@@ -119,6 +121,8 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
             "input_manifest_sha256": task.manifest_sha256,
             "evidence_id": task.result["evidence_id"] if task.result else None,
             "result_sha256": canonical_hash(task.result),
+            # The drift in front of the reviewer when this judgment was recorded.
+            "drift_at_review": drift_summary(drift),
         },
         notify=[
             ("human", recipient)
@@ -127,7 +131,7 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
         ],
         inbox_kind="reply",
     )
-    return task_view(db, task, detail=True)
+    return task_view(db, task, detail=True, drift=drift)
 
 
 def same_runner(endpoint: Endpoint, runner_id: str) -> None:
@@ -161,14 +165,24 @@ def claim(runner_id: str, endpoint: Endpoint, db: DB, config: Config) -> dict:
 def acknowledge(
     task_id: str, attempt_id: str, data: LeaseInput, endpoint: Endpoint, db: DB, config: Config
 ) -> dict:
-    return renew_lease(db, endpoint, task_id, attempt_id, data.epoch, config, acknowledge=True)
+    lease = renew_lease(db, endpoint, task_id, attempt_id, data.epoch, config, acknowledge=True)
+    return lease_view(db, task_id, lease)
 
 
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/heartbeat")
 def renew(
     task_id: str, attempt_id: str, data: LeaseInput, endpoint: Endpoint, db: DB, config: Config
 ) -> dict:
-    return renew_lease(db, endpoint, task_id, attempt_id, data.epoch, config)
+    return lease_view(
+        db, task_id, renew_lease(db, endpoint, task_id, attempt_id, data.epoch, config)
+    )
+
+
+def lease_view(db: DB, task_id: str, lease: dict) -> dict:
+    """A renewed lease also reports drift, so a runner may stop early. It never must."""
+    task = db.get(Task, task_id)
+    assert task is not None
+    return {**lease, "input_drift": task_drift(db, task)}
 
 
 @router.get("/tasks/{task_id}/attempts/{attempt_id}/context")
@@ -191,7 +205,10 @@ def complete(
 
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/failure")
 def failed(task_id: str, attempt_id: str, data: AttemptFailure, endpoint: Endpoint, db: DB) -> dict:
-    return task_view(db, fail_attempt(db, endpoint, task_id, attempt_id, data.epoch, data.error))
+    return task_view(
+        db,
+        fail_attempt(db, endpoint, task_id, attempt_id, data.epoch, data.error, reason=data.reason),
+    )
 
 
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/cancelled")

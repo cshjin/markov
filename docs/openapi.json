@@ -4179,6 +4179,18 @@
             "maxLength": 2000,
             "minLength": 1,
             "title": "Error"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "inputs_drifted"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           }
         },
         "additionalProperties": false,

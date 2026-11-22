@@ -16,6 +16,7 @@ import httpx
 from markov.capture import checked_file, read_consistent
 from markov.client import ClientError, config_dir, read_private_json, write_private_json
 from markov.config import Settings
+from markov.drift import describe
 from markov.providers import analyze
 from markov.schemas import Recipe, ResultPayload
 from markov.security import canonical_hash, sha256
@@ -164,10 +165,15 @@ async def execute_recipe(package: dict[str, Any], recipes: list[dict[str, Any]])
 
 
 class OutboundRunner:
-    def __init__(self, profile: dict[str, Any], settings: Settings) -> None:
+    def __init__(
+        self, profile: dict[str, Any], settings: Settings, *, stop_on_drift: bool = False
+    ) -> None:
         self.profile = profile
         self.settings = settings
         self.runner_id = profile["runner_id"]
+        # Opt-in: stop instead of finishing on inputs that changed after freezing.
+        self.stop_on_drift = stop_on_drift
+        self.drift_notice = ""
         self.http = httpx.AsyncClient(
             base_url=profile["url"].rstrip("/") + "/v1",
             headers={"Authorization": f"Bearer {profile['token']}", "X-Markov-Client": "runner"},
@@ -206,12 +212,30 @@ class OutboundRunner:
         reply.result.evidence = reply.metadata
         return reply.result
 
+    def observe_drift(self, lease: dict[str, Any]) -> dict[str, Any] | None:
+        """Print drift once per change; return it when this runner should stop."""
+        drift = lease.get("input_drift")
+        notice = describe(drift)
+        if notice and notice != self.drift_notice:
+            print(notice, flush=True)
+        self.drift_notice = notice
+        return drift if self.stop_on_drift and drift and drift.get("material") else None
+
+    async def stop_for_drift(self, route: str, epoch: int, drift: dict[str, Any]) -> Any:
+        # Ends this task as failed with an explicit reason. Nothing is rerun.
+        return await self.call(
+            route + "/failure",
+            {"epoch": epoch, "reason": "inputs_drifted", "error": describe(drift)[:2000]},
+        )
+
     async def process(self, work: dict[str, Any]) -> dict[str, Any]:
         task_id = work["task"]["id"]
         attempt_id = work["attempt"]["id"]
         epoch = work["attempt"]["epoch"]
         route = f"/tasks/{task_id}/attempts/{attempt_id}"
-        await self.call(route + "/ack", {"epoch": epoch})
+        self.drift_notice = ""
+        if drift := self.observe_drift(await self.call(route + "/ack", {"epoch": epoch})):
+            return await self.stop_for_drift(route, epoch, drift)
         job = asyncio.create_task(self.perform(work))
         try:
             while not job.done():
@@ -224,6 +248,11 @@ class OutboundRunner:
                     with contextlib.suppress(asyncio.CancelledError):
                         await job
                     return await self.call(route + "/cancelled", {"epoch": epoch})
+                if drift := self.observe_drift(lease):
+                    job.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await job
+                    return await self.stop_for_drift(route, epoch, drift)
             result = job.result()
             payload = {
                 "epoch": epoch,
@@ -286,8 +315,10 @@ class OutboundRunner:
             await self.http.aclose()
 
 
-def run_profile(path: Path | None = None, *, once: bool = False) -> None:
+def run_profile(
+    path: Path | None = None, *, once: bool = False, stop_on_drift: bool = False
+) -> None:
     profile = read_private_json(path or config_dir() / "runner.json")
     if not profile:
         raise ClientError("Enroll this runner first with `markov runner enroll`.")
-    asyncio.run(OutboundRunner(profile, Settings()).run(once=once))
+    asyncio.run(OutboundRunner(profile, Settings(), stop_on_drift=stop_on_drift).run(once=once))
