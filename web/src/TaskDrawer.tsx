@@ -326,7 +326,11 @@ export function TaskDrawer({
             )}
             {task.error && task.status !== 'reconciling' && (
               <div className="inline-error">
-                <strong>Execution note</strong>
+                <strong>
+                  {task.failure_reason === 'inputs_drifted'
+                    ? 'Stopped because its inputs changed'
+                    : 'Execution note'}
+                </strong>
                 <p>{task.error}</p>
               </div>
             )}

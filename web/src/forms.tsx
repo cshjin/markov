@@ -319,6 +319,19 @@ export function NewRequestModal({
   const selectedTarget = targetOptions.find((p) => p.id === target)
   const effectiveTarget = selectedTarget ? target : ''
   const agent = agents.find((a) => a.id === effectiveTarget)
+  // Peers must still be hosted, auto-delegating and active, and differ from the lead.
+  const eligiblePeers = agents.filter(
+    (a) =>
+      a.id !== effectiveTarget && a.execution_mode === 'hosted' && a.policy === 'auto' && !a.paused,
+  )
+  const eligibleKey = eligiblePeers.map((a) => a.id).join(',')
+  useEffect(() => {
+    const eligible = new Set(eligibleKey.split(','))
+    setPeer((current) => (current && !eligible.has(current) ? '' : current))
+    setRoundtable((current) =>
+      current.every((id) => eligible.has(id)) ? current : current.filter((id) => eligible.has(id)),
+    )
+  }, [eligibleKey])
   const recipes =
     agent?.runners
       .filter((r) => r.status === 'active')
@@ -352,7 +365,7 @@ export function NewRequestModal({
         target_id: effectiveTarget,
         kind,
       }
-      if (kind === 'analysis') {
+      if (kind === 'analysis' && agent?.execution_mode === 'hosted') {
         if (mode === 'peer' && peer) data.peer_agent_id = peer
         if (mode === 'roundtable' && roundtable.length) data.roundtable_agent_ids = roundtable
       }
@@ -536,54 +549,38 @@ export function NewRequestModal({
                   aria-label="Peer reviewer"
                 >
                   <option value="">Choose a peer…</option>
-                  {agents
-                    .filter(
-                      (a) =>
-                        a.id !== target &&
-                        a.execution_mode === 'hosted' &&
-                        a.policy === 'auto' &&
-                        !a.paused,
-                    )
-                    .map((a) => (
-                      <option key={a.id} value={a.id}>
-                        @{a.handle}
-                      </option>
-                    ))}
+                  {eligiblePeers.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      @{a.handle}
+                    </option>
+                  ))}
                 </select>
               )}
               {mode === 'roundtable' && (
                 <div className="roundtable-choices">
-                  {agents
-                    .filter(
-                      (a) =>
-                        a.id !== target &&
-                        a.execution_mode === 'hosted' &&
-                        a.policy === 'auto' &&
-                        !a.paused,
+                  {eligiblePeers.map((a) => {
+                    const checked = roundtable.includes(a.id)
+                    return (
+                      <label key={a.id} className={checked ? 'checked' : ''}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={!checked && roundtable.length >= 3}
+                          onChange={() =>
+                            setRoundtable((current) =>
+                              checked
+                                ? current.filter((id) => id !== a.id)
+                                : [...current, a.id].slice(0, 3),
+                            )
+                          }
+                        />
+                        <span>
+                          <b>@{a.handle}</b>
+                          {a.tagline && <small>{a.tagline}</small>}
+                        </span>
+                      </label>
                     )
-                    .map((a) => {
-                      const checked = roundtable.includes(a.id)
-                      return (
-                        <label key={a.id} className={checked ? 'checked' : ''}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={!checked && roundtable.length >= 3}
-                            onChange={() =>
-                              setRoundtable((current) =>
-                                checked
-                                  ? current.filter((id) => id !== a.id)
-                                  : [...current, a.id].slice(0, 3),
-                              )
-                            }
-                          />
-                          <span>
-                            <b>@{a.handle}</b>
-                            {a.tagline && <small>{a.tagline}</small>}
-                          </span>
-                        </label>
-                      )
-                    })}
+                  })}
                   <small className="muted">
                     {roundtable.length}/3 selected · each answers independently; the lead agent
                     synthesizes

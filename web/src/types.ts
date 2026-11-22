@@ -283,6 +283,7 @@ export type InputDriftCode =
   | 'checkpoint_advanced'
   | 'input_changed'
   | 'input_removed'
+  | 'input_not_selected'
   | 'decision_superseded'
   | 'decision_added'
   | 'response_added'
@@ -296,6 +297,7 @@ export interface InputDriftItem {
   current_artifact_id?: string
   deleted_in_sequence?: number | null
   checkpoints?: number
+  file_inputs?: number
   inputs_affected?: boolean
   added_paths?: string[]
   added_paths_omitted?: number
@@ -314,6 +316,8 @@ export interface InputDriftItem {
 export interface InputDrift {
   schema_version: string
   basis: { checkpoint_id: string; sequence: number }
+  /** The exploration's current checkpoint when the task was frozen. */
+  frozen_current?: { checkpoint_id: string; sequence: number }
   current: { checkpoint_id: string | null; sequence: number | null }
   material: boolean
   counts: Partial<Record<InputDriftCode, number>>
@@ -368,6 +372,8 @@ export interface Task extends RecordBase {
   /** Coarse legacy flag: the frozen checkpoint is not the current one. */
   stale: boolean
   input_drift: InputDrift
+  /** A runner's structured reason for a failure, such as `inputs_drifted`. */
+  failure_reason?: string | null
   readiness?: TaskReadiness
   latest_review?: {
     id: string
@@ -383,6 +389,7 @@ export interface Task extends RecordBase {
     checkpoint: { id: string; sequence: number }
     acceptance_criteria?: AcceptanceCriterion[]
     parent_task_id?: string | null
+    source_task_id?: string | null
     fleet_policy?: FleetPolicy | null
     fleet_pool_refs?: PoolReference[]
     fleet_pool_omitted?: PoolOmission[]

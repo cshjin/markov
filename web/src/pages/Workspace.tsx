@@ -873,7 +873,12 @@ export function WorkspacePage() {
           onRerun={(task) => {
             selectParam('task')
             setRequestBody(task.goal)
-            setRequestSource(undefined)
+            // Keep the same upstream result, if any; the re-run task's own result is not an input.
+            setRequestSource(
+              state.tasks.find(
+                (item) => item.id === task.manifest?.source_task_id && item.status === 'succeeded',
+              ),
+            )
             setRequestTarget(task.agent_id)
             setRequestKind(task.operation === 'recipe' ? 'experiment' : 'analysis')
             setRerunTask(task)
