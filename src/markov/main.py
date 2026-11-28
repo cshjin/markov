@@ -17,7 +17,25 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
-from markov.api import agents, auth, fleets, projects, work, workspaces
+from markov import __version__
+from markov.api import (
+    agents,
+    auth,
+    campaigns,
+    capabilities,
+    event_feed,
+    facility_jobs,
+    figures,
+    fleets,
+    pairings,
+    projects,
+    research,
+    research_execution,
+    research_links,
+    research_runs,
+    work,
+    workspaces,
+)
 from markov.config import Settings, get_settings
 from markov.db import Database
 from markov.errors import Problem
@@ -36,6 +54,7 @@ def create_app(
 ) -> FastAPI:
     config = settings or get_settings()
     storage = database or Database(config.database_url)
+    web_dist = (config.web_dist or WEB_DIST).resolve()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -55,8 +74,8 @@ def create_app(
             storage.close()
 
     app = FastAPI(
-        title="Markov Collaboration API",
-        version="0.1.0",
+        title="MarkovStudio Collaboration and Research API",
+        version=__version__,
         description="Version-bound shared work for people and their independent agents.",
         lifespan=lifespan,
         docs_url="/v1/docs",
@@ -210,6 +229,16 @@ def create_app(
         agents.router,
         fleets.router,
         work.router,
+        pairings.router,
+        research.router,
+        research_runs.router,
+        campaigns.router,
+        figures.router,
+        research_links.router,
+        research_execution.router,
+        facility_jobs.router,
+        event_feed.router,
+        capabilities.router,
     ]:
         app.include_router(router)
 
@@ -217,7 +246,7 @@ def create_app(
     def health() -> dict:
         with storage.session() as db:
             db.execute(text("SELECT 1"))
-        return {"status": "ok", "version": "0.1.0"}
+        return {"status": "ok", "version": __version__}
 
     @app.get("/{path:path}", include_in_schema=False, response_model=None)
     def web(path: str) -> FileResponse | JSONResponse:
@@ -226,10 +255,10 @@ def create_app(
                 status_code=404,
                 content={"error": {"code": "NOT_FOUND", "message": "Unknown API endpoint."}},
             )
-        candidate = (WEB_DIST / path).resolve()
-        if candidate.is_relative_to(WEB_DIST.resolve()) and candidate.is_file():
+        candidate = (web_dist / path).resolve()
+        if candidate.is_relative_to(web_dist) and candidate.is_file():
             return FileResponse(candidate)
-        index = WEB_DIST / "index.html"
+        index = web_dist / "index.html"
         if index.is_file():
             return FileResponse(index, headers={"Cache-Control": "no-cache"})
         return JSONResponse(

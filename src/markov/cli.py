@@ -13,7 +13,7 @@ import uuid
 import webbrowser
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 import typer
@@ -21,9 +21,24 @@ from dotenv import set_key
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.table import Table
+from rich.text import Text
 from sqlalchemy.engine import make_url
 
 from markov import __version__
+from markov.access import (
+    DEFAULT_PORTS,
+    LOOPBACK_HOSTS,
+    PortInUse,
+    bare_host,
+    bind_listener,
+    browser_url,
+    free_port_near,
+    local_profile_overrides,
+    port_in_use,
+    remote_session,
+    tunnel_command,
+    url_host,
+)
 from markov.capture import CaptureError, capture_snapshot
 from markov.client import (
     ClientError,
@@ -32,7 +47,7 @@ from markov.client import (
     read_private_json,
     write_private_json,
 )
-from markov.config import get_settings
+from markov.config import Settings, get_settings
 from markov.db import Database
 from markov.errors import Problem
 from markov.migration import upgrade_database
@@ -40,6 +55,7 @@ from markov.runner import load_recipes, run_profile
 from markov.schemas import FleetDelegationCreate, FleetPolicy, Snapshot
 from markov.seed import seed_demo
 from markov.snapshots import prepare_snapshot
+from markov.studio_cli import app as studio_app
 from markov.worker import HostedWorker
 
 app = typer.Typer(
@@ -70,6 +86,7 @@ app.add_typer(task_app, name="task")
 app.add_typer(agent_app, name="agent")
 app.add_typer(fleet_app, name="fleet")
 app.add_typer(workspace_app, name="workspace")
+app.add_typer(studio_app, name="studio")
 console = Console(highlight=False)
 
 
@@ -84,13 +101,24 @@ def options(version: Annotated[bool, typer.Option("--version", is_eager=True)] =
         raise typer.Exit()
 
 
+DemoOption = Annotated[
+    bool | None,
+    typer.Option(
+        "--demo/--no-demo",
+        help="Turn the password-free demo entrance on (seeding example work) or off. "
+        "Default: leave it as configured.",
+    ),
+]
+
+
 @app.command()
-def init(
-    demo: Annotated[
-        bool, typer.Option(help="Create an opt-in example team and two agents.")
-    ] = False,
-) -> None:
+def init(demo: DemoOption = None) -> None:
     """Create local configuration, apply migrations, and optionally seed a demo."""
+    initialize(demo)
+    console.print("[green]Markov is initialized.[/green] Start with: uv run markov serve")
+
+
+def initialize(demo: bool | None) -> None:
     env = Path(".env")
     if not env.exists():
         example = Path(".env.example")
@@ -101,8 +129,8 @@ def init(
         )
         env.write_text(content, encoding="utf-8")
     os.chmod(env, 0o600)
-    if demo:
-        set_key(str(env), "MARKOV_DEMO_ENABLED", "true", quote_mode="never")
+    if demo is not None:
+        set_key(str(env), "MARKOV_DEMO_ENABLED", "true" if demo else "false", quote_mode="never")
     get_settings.cache_clear()
     settings = get_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -116,36 +144,206 @@ def init(
             and Path(parsed.database).exists()
         ):
             os.chmod(parsed.database, 0o600)
-        if demo:
+        if demo or (demo is None and settings.demo_enabled):
+            # Idempotent: a demo enabled in .env always has its example work.
             result = seed_demo(database, settings)
             console.print(
-                f"[green]Demo {result['status']}.[/green] Project: {result['project_id']}"
+                f"[green]Demo {result['status'].replace('_', ' ')}.[/green] "
+                f"Project: {result['project_id']}"
             )
     finally:
         database.close()
-    console.print("[green]Markov is initialized.[/green] Start with: uv run markov serve")
+
+
+HostOption = Annotated[
+    str | None, typer.Option(help="Interface to bind. Default: MARKOV_HOST (127.0.0.1).")
+]
+PortOption = Annotated[
+    int | None,
+    typer.Option(help="Port to serve. Default: MARKOV_PORT (8000). Pick another if it is taken."),
+]
+
+
+def port_message(host: str, port: int) -> str:
+    free = free_port_near(host, port)
+    choice = f"--port {free}" if free else "--port"
+    return (
+        f"Port {port} is already in use on this machine, by another Markov server or "
+        f"another person's service. Choose a free port with {choice}."
+    )
+
+
+def public_url(url: str) -> str:
+    """A URL without credentials or query parameters, safe to print."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+
+
+def model_status(settings: Settings, timeout: float = 3) -> str:
+    """'available', 'unlisted' (endpoint answers without this model) or 'unreachable'."""
+    headers = (
+        {"Authorization": f"Bearer {settings.model_api_key}"} if settings.model_api_key else {}
+    )
+    try:
+        response = httpx.get(
+            settings.model_base_url.rstrip("/") + "/models",
+            headers=headers,
+            timeout=timeout,
+            trust_env=False,
+        )
+        response.raise_for_status()
+        models = {model.get("id") for model in response.json().get("data", [])}
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, AttributeError, TypeError):
+        return "unreachable"
+    return "available" if settings.model_name in models else "unlisted"
+
+
+def access_notes(settings: Settings, port: int, url: str) -> list[str]:
+    """Situations in which the printed address is not the whole story."""
+    notes = []
+    app = urlsplit(settings.app_url)
+    try:
+        app_port = app.port or DEFAULT_PORTS.get(app.scheme)
+    except ValueError:
+        app_port = None
+    if app.hostname in LOOPBACK_HOSTS and app_port != port:
+        notes.append(
+            f"Sign-in and device-login links use MARKOV_APP_URL={public_url(settings.app_url)}, "
+            f"not this port. Keep it only if a proxy or tunnel serves that address; otherwise "
+            f"set it to {url} in .env."
+        )
+    if remote_session(os.environ):
+        if settings.demo_enabled:
+            notes.append(
+                "Demo sign-in needs no password, and other people logged in to this machine "
+                "can reach this server. Use the demo only on your own computer or a node "
+                "allocated to you alone; turn it off with `markov up --no-demo`."
+            )
+        if settings.allow_registration:
+            spend = (
+                ""
+                if settings.model_provider == "mock"
+                else " and use the configured model through their own agents"
+            )
+            notes.append(
+                f"Other people logged in to this machine can also create an account here{spend}. "
+                "Once your colleagues have signed up, set MARKOV_ALLOW_REGISTRATION=false in "
+                ".env and restart; existing accounts can still accept invitations."
+            )
+    return notes
+
+
+def print_access(settings: Settings, host: str, port: int) -> None:
+    """Tell the person exactly how to open this server and connect a terminal client."""
+    url = browser_url(host, port)
+    rows: list[tuple[str, str, str]] = [("Open", url, "bold green")]
+    tunnel = tunnel_command(host, port)
+    if tunnel:
+        rows.append(("From a laptop", tunnel, ""))
+        rows.append(
+            ("", f"Run it on your laptop, keep it open, then open http://localhost:{port}.", "dim")
+        )
+    rows.append(("Terminal client", f"markov login --url {url}", ""))
+    endpoint = f"{settings.model_name} at {public_url(settings.model_base_url)}"
+    if settings.model_provider == "mock":
+        rows.append(("Hosted agents", "Deterministic mock adapter; no model is called.", ""))
+    elif not settings.embedded_worker:
+        rows.append(("Hosted agents", f"{endpoint}, called by a separate `markov worker`.", ""))
+    else:
+        status = model_status(settings)
+        if status == "available":
+            rows.append(("Hosted agents", endpoint, ""))
+        else:
+            problem = (
+                "answers, but does not list this model"
+                if status == "unlisted"
+                else "is not reachable"
+            )
+            rows.append(
+                (
+                    "Hosted agents",
+                    f"{endpoint} {problem}. Agent tasks will fail visibly until this is "
+                    "fixed; check with `markov doctor`.",
+                    "yellow",
+                )
+            )
+    database = make_url(settings.database_url)
+    rows.append(
+        (
+            "Shared data",
+            str(Path(database.database).resolve())
+            if database.get_backend_name() == "sqlite" and database.database
+            else database.render_as_string(hide_password=True),
+            "",
+        )
+    )
+    console.print(f"\n[green]Markov {__version__}[/green] is serving {url_host(host)}:{port}\n")
+    for label, value, style in rows:
+        # soft_wrap keeps each command on one line, so copying it never splits it.
+        console.print(
+            Text(f"  {label:<17}", style="bold") + Text(value, style=style), soft_wrap=True
+        )
+    for note in access_notes(settings, port, url):
+        console.print(Text(f"\n  {note}", style="yellow"), soft_wrap=True)
+    console.print("\nStop with Ctrl+C. Shared work stays in the database between restarts.\n")
 
 
 @app.command()
-def serve(host: str | None = None, port: int | None = None, reload: bool = False) -> None:
+def serve(host: HostOption = None, port: PortOption = None, reload: bool = False) -> None:
     """Serve the built web app and API, with the optional embedded hosted worker."""
     import uvicorn
 
     settings = get_settings()
-    console.print(f"[green]Markov[/green] → http://{host or settings.host}:{port or settings.port}")
-    uvicorn.run(
-        "markov.main:app",
-        host=host or settings.host,
-        port=port or settings.port,
-        reload=reload,
-        access_log=False,
-    )
+    host = settings.host if host is None else host
+    port = settings.port if port is None else port
+    sock = None
+    try:
+        if reload:
+            # The reloader binds in its own process; check first for a clear message.
+            if port_in_use(host, port):
+                raise PortInUse(port)
+        else:
+            sock = bind_listener(host, port)
+    except PortInUse as error:
+        raise ClientError(port_message(host, port)) from error
+    except OSError as error:
+        raise ClientError(
+            f"Cannot listen on {url_host(host)}:{port}: {error.strerror or error}."
+        ) from error
+    try:
+        overrides = local_profile_overrides(settings, port)
+        if overrides:
+            # Child processes (uvicorn --reload) inherit the same, explicit environment.
+            os.environ.update(overrides)
+            get_settings.cache_clear()
+        print_access(get_settings(), host, port)
+        if sock is None:
+            uvicorn.run(
+                "markov.main:app", host=bare_host(host), port=port, reload=True, access_log=False
+            )
+        else:
+            server = uvicorn.Server(uvicorn.Config("markov.main:app", access_log=False))
+            server.run(sockets=[sock])
+    finally:
+        if sock is not None:
+            sock.close()
 
 
 @app.command()
-def up(demo: bool = False, rebuild: bool = False) -> None:
-    """One-command local startup: initialize, build the frontend if needed, serve."""
-    init(demo=demo)
+def up(
+    demo: DemoOption = None,
+    rebuild: bool = False,
+    host: HostOption = None,
+    port: PortOption = None,
+) -> None:
+    """One command: create .env if needed, migrate, build the web app if needed, and serve."""
+    initialize(demo)
+    settings = get_settings()
+    host = settings.host if host is None else host
+    port = settings.port if port is None else port
+    if port_in_use(host, port):
+        # Fail before a build that can take minutes; serve binds for real afterwards.
+        raise ClientError(port_message(host, port))
     web = Path(__file__).resolve().parents[2] / "web"
     if not (web / "dist" / "index.html").exists() or rebuild:
         if not shutil.which("npm") or not (web / "package.json").exists():
@@ -154,7 +352,7 @@ def up(demo: bool = False, rebuild: bool = False) -> None:
             )
         subprocess.run(["npm", "ci", "--no-audit", "--no-fund"], cwd=web, check=True)
         subprocess.run(["npm", "run", "build"], cwd=web, check=True)
-    serve()
+    serve(host=host, port=port)
 
 
 @app.command()
@@ -785,6 +983,8 @@ def enroll_runner(
     name: str | None = None,
     recipes: Path | None = None,
     profile: Path | None = None,
+    adapter: str = "openai",
+    facility_definition: Path | None = None,
 ) -> None:
     """Bind this machine to an agent using a one-use owner authorization."""
     target = profile or config_dir() / "runner.json"
@@ -793,6 +993,20 @@ def enroll_runner(
             f"A runner profile already exists at {target}. Use --profile with a new path to preserve it."
         )
     definitions = load_recipes(recipes) if recipes else []
+    if adapter not in {"openai", "recipes", "science", "slurm"}:
+        raise ClientError("Choose openai, recipes, science or slurm.")
+    if recipes and adapter not in {"openai", "recipes"}:
+        raise ClientError("Recipe configuration belongs to a recipes runner.")
+    selected_adapter = "slurm" if facility_definition else "recipes" if recipes else adapter
+    facility_definitions = []
+    profiles = []
+    if facility_definition:
+        from markov.slurm_adapter import SlurmAdapter
+        from markov.studio_cli import read_payload
+
+        definition = read_payload(facility_definition)
+        profiles.append(SlurmAdapter(definition).profile)
+        facility_definitions.append(definition)
     with MarkovClient(url=url) as client:
         if not enrollment_token:
             if not agent:
@@ -806,8 +1020,9 @@ def enroll_runner(
                 "enrollment_token": enrollment_token,
                 "name": name or platform.node() or "My runner",
                 "platform": f"{platform.system()} {platform.machine()}",
-                "adapter": "recipes" if recipes else "openai",
+                "adapter": selected_adapter,
                 "recipes": definitions,
+                "facility_profiles": profiles,
             },
         )
         write_private_json(
@@ -817,6 +1032,8 @@ def enroll_runner(
                 "runner_id": enrolled["runner"]["id"],
                 "token": enrolled["token"],
                 "recipes": definitions,
+                "adapter": selected_adapter,
+                "facility_definitions": facility_definitions,
                 "expires_at": enrolled["expires_at"],
             },
         )
@@ -827,7 +1044,23 @@ def enroll_runner(
 @runner_app.command("start")
 def start_runner(profile: Path | None = None, once: bool = False) -> None:
     """Receive one task at a time. Runs only the enrolled adapter and recipes."""
-    run_profile(profile, once=once)
+    saved = read_private_json(profile or config_dir() / "runner.json")
+    if saved and not once:
+        console.print(
+            f"Runner {saved['runner_id'][:8]} ({saved.get('adapter', 'openai')}) is waiting for "
+            f"work from {saved['url']}. Press Ctrl+C to stop.",
+            markup=False,
+        )
+    if saved.get("adapter") == "science":
+        from markov.studio_runner import run_studio_profile
+
+        run_studio_profile(profile, once=once)
+    elif saved.get("adapter") == "slurm":
+        from markov.studio_cli import facility_monitor
+
+        facility_monitor(profile=profile, once=once, allow_submit=False, poll_seconds=30)
+    else:
+        run_profile(profile, once=once)
 
 
 @runner_app.command("revoke")
@@ -856,6 +1089,14 @@ def mcp() -> None:
     server.run(transport="stdio")
 
 
+@app.command("desktop-service")
+def desktop_service(data_dir: Annotated[Path, typer.Option()]) -> None:
+    """Run the desktop-owned personal API using its private stdio lifecycle."""
+    from markov.desktop_service import serve_personal
+
+    serve_personal(data_dir)
+
+
 @app.command()
 def doctor() -> None:
     """Inspect local configuration and probe the configured model catalog."""
@@ -866,29 +1107,16 @@ def doctor() -> None:
     if settings.model_provider == "mock":
         console.print("Deterministic mock adapter enabled; no real model call will be made.")
         return
-    headers = (
-        {"Authorization": f"Bearer {settings.model_api_key}"} if settings.model_api_key else {}
-    )
-    try:
-        response = httpx.get(
-            settings.model_base_url.rstrip("/") + "/models",
-            headers=headers,
-            timeout=15,
-            trust_env=False,
-        )
-        response.raise_for_status()
-        available = any(
-            model["id"] == settings.model_name for model in response.json().get("data", [])
-        )
-        console.print(
-            "[green]Configured model is available.[/green]"
-            if available
-            else "Endpoint reachable; the model was not listed in its catalog."
-        )
-    except (httpx.HTTPError, ValueError) as error:
+    status = model_status(settings, timeout=15)
+    if status == "unreachable":
         raise ClientError(
             "Cannot read the model catalog. Check MARKOV_MODEL_BASE_URL and credentials."
-        ) from error
+        )
+    console.print(
+        "[green]Configured model is available.[/green]"
+        if status == "available"
+        else "Endpoint reachable; the model was not listed in its catalog."
+    )
 
 
 @app.command()

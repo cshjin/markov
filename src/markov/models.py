@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -95,6 +96,8 @@ class Credential(Record, Base):
     kind: Mapped[str] = mapped_column(String(20))
     name: Mapped[str] = mapped_column(String(100), default="")
     runner_id: Mapped[str | None] = mapped_column(ForeignKey("runners.id"))
+    # Issued to a terminal through the device-login flow, not created in the browser.
+    device_login: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     expires_at: Mapped[float] = mapped_column(Float)
     revoked_at: Mapped[float | None] = mapped_column(Float)
 
@@ -181,6 +184,7 @@ class Runner(Record, ProjectScoped, Base):
     status: Mapped[str] = mapped_column(String(20), default="active")
     capabilities: Mapped[list[str]] = mapped_column(JSON, default=list)
     recipes: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    facility_profiles: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     last_seen: Mapped[float] = mapped_column(Float, default=time.time)
 
 
@@ -245,7 +249,10 @@ class WorkRequest(Record, ProjectScoped, Base):
 
 class Task(Record, ProjectScoped, Base):
     __tablename__ = "tasks"
-    __table_args__ = (Index("ix_tasks_routing", "agent_id", "status", "created_at"),)
+    __table_args__ = (
+        Index("ix_tasks_routing", "agent_id", "status", "created_at"),
+        Index("ix_tasks_requester", "project_id", "requester_id"),
+    )
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
     request_id: Mapped[str] = mapped_column(ForeignKey("work_requests.id"), unique=True)
     checkpoint_id: Mapped[str] = mapped_column(ForeignKey("checkpoints.id"))
@@ -341,6 +348,7 @@ class Decision(Record, ProjectScoped, Base):
 
 class Event(Record, ProjectScoped, Base):
     __tablename__ = "events"
+    __table_args__ = (Index("ix_events_workspace_cursor", "workspace_id", "created_at", "id"),)
     workspace_id: Mapped[str | None] = mapped_column(ForeignKey("workspaces.id"), index=True)
     actor_kind: Mapped[str] = mapped_column(String(20))
     actor_id: Mapped[str] = mapped_column(String(32))
@@ -362,3 +370,171 @@ class InboxItem(Record, ProjectScoped, Base):
     refs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     read_at: Mapped[float | None] = mapped_column(Float)
     resolved_at: Mapped[float | None] = mapped_column(Float)
+
+
+class WorkingCopy(Record, ProjectScoped, Base):
+    __tablename__ = "working_copies"
+    __table_args__ = (UniqueConstraint("runner_id", "opaque_ref"),)
+    runner_id: Mapped[str] = mapped_column(ForeignKey("runners.id"), index=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    opaque_ref: Mapped[str] = mapped_column(String(100))
+    label: Mapped[str] = mapped_column(String(100))
+    baseline: Mapped[str] = mapped_column(String(64), default="")
+
+
+class Pairing(Record, ProjectScoped, Base):
+    __tablename__ = "pairings"
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    working_copy_id: Mapped[str] = mapped_column(ForeignKey("working_copies.id"), index=True)
+    runner_id: Mapped[str] = mapped_column(ForeignKey("runners.id"), index=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    status: Mapped[str] = mapped_column(String(20), default="active")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[float] = mapped_column(Float)
+    stop_requested_at: Mapped[float | None] = mapped_column(Float)
+    stop_acknowledged_at: Mapped[float | None] = mapped_column(Float)
+
+
+class ResearchPublication(Record, ProjectScoped, Base):
+    __tablename__ = "research_publications"
+    __table_args__ = (UniqueConstraint("workspace_id", "kind", "key", "version"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    kind: Mapped[str] = mapped_column(String(30), index=True)
+    key: Mapped[str] = mapped_column(String(100))
+    title: Mapped[str] = mapped_column(String(180))
+    version: Mapped[int] = mapped_column(Integer)
+    previous_id: Mapped[str | None] = mapped_column(ForeignKey("research_publications.id"))
+    content: Mapped[dict[str, Any]] = mapped_column(JSON)
+    input_refs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    sha256: Mapped[str] = mapped_column(String(64))
+
+
+class ResearchConfirmation(Record, ProjectScoped, Base):
+    __tablename__ = "research_confirmations"
+    __table_args__ = (UniqueConstraint("publication_id"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    publication_id: Mapped[str] = mapped_column(ForeignKey("research_publications.id"))
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    sha256: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str] = mapped_column(Text)
+
+
+class ResearchRun(Record, ProjectScoped, Base):
+    __tablename__ = "research_runs"
+    __table_args__ = (UniqueConstraint("requester_id", "idempotency_key"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    spec_id: Mapped[str] = mapped_column(ForeignKey("research_publications.id"), index=True)
+    requester_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    title: Mapped[str] = mapped_column(String(180))
+    idempotency_key: Mapped[str] = mapped_column(String(100))
+    payload_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(30), default="planned")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    epoch: Mapped[int] = mapped_column(Integer, default=0)
+    current_attempt_id: Mapped[str | None] = mapped_column(String(32))
+    result_id: Mapped[str | None] = mapped_column(ForeignKey("research_publications.id"))
+
+
+class RunAttempt(Record, ProjectScoped, Base):
+    __tablename__ = "run_attempts"
+    __table_args__ = (UniqueConstraint("run_id", "epoch"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("research_runs.id"), index=True)
+    spec_id: Mapped[str] = mapped_column(ForeignKey("research_publications.id"))
+    runner_id: Mapped[str | None] = mapped_column(ForeignKey("runners.id"))
+    pairing_id: Mapped[str | None] = mapped_column(ForeignKey("pairings.id"))
+    epoch: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(Text)
+    origin: Mapped[str] = mapped_column(String(30))
+    execution_status: Mapped[str] = mapped_column(String(30), default="running")
+    collection_status: Mapped[str] = mapped_column(String(30), default="pending")
+    parse_status: Mapped[str] = mapped_column(String(30), default="pending")
+    validity_status: Mapped[str] = mapped_column(String(30), default="unchecked")
+    review_status: Mapped[str] = mapped_column(String(30), default="unreviewed")
+    lease_expires_at: Mapped[float | None] = mapped_column(Float)
+    finished_at: Mapped[float | None] = mapped_column(Float)
+    result_id: Mapped[str | None] = mapped_column(ForeignKey("research_publications.id"))
+    result_sha256: Mapped[str | None] = mapped_column(String(64))
+
+
+class Campaign(Record, ProjectScoped, Base):
+    __tablename__ = "campaigns"
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    requester_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    pairing_id: Mapped[str] = mapped_column(ForeignKey("pairings.id"), index=True)
+    title: Mapped[str] = mapped_column(String(180))
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(30), default="proposed")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    approved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    approved_at: Mapped[float | None] = mapped_column(Float)
+    expires_at: Mapped[float] = mapped_column(Float)
+
+
+class BudgetReservation(Record, ProjectScoped, Base):
+    __tablename__ = "budget_reservations"
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("campaigns.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("research_runs.id"), unique=True)
+    estimates: Mapped[dict[str, Any]] = mapped_column(JSON)
+    actual: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(20), default="reserved")
+
+
+class FigureAnnotation(Record, ProjectScoped, Base):
+    __tablename__ = "figure_annotations"
+    __table_args__ = (UniqueConstraint("author_id", "idempotency_key"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    figure_id: Mapped[str] = mapped_column(ForeignKey("research_publications.id"), index=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    body: Mapped[str] = mapped_column(Text)
+    selection: Mapped[dict[str, Any]] = mapped_column(JSON)
+    idempotency_key: Mapped[str] = mapped_column(String(100))
+    payload_sha256: Mapped[str] = mapped_column(String(64))
+
+
+class FacilityJob(Record, ProjectScoped, Base):
+    __tablename__ = "facility_jobs"
+    __table_args__ = (
+        UniqueConstraint("facility", "cluster", "account", "scheduler_id", "submission_period"),
+    )
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("campaigns.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("research_runs.id"), index=True)
+    attempt_id: Mapped[str] = mapped_column(ForeignKey("run_attempts.id"), unique=True)
+    runner_id: Mapped[str] = mapped_column(ForeignKey("runners.id"), index=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    operation_id: Mapped[str] = mapped_column(String(32), unique=True)
+    facility: Mapped[str] = mapped_column(String(100))
+    cluster: Mapped[str] = mapped_column(String(100))
+    account: Mapped[str] = mapped_column(String(100))
+    scheduler_id: Mapped[str | None] = mapped_column(String(100))
+    submission_period: Mapped[str] = mapped_column(String(20))
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(30), default="prepared")
+    raw_state: Mapped[str] = mapped_column(String(100), default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    submitted_at: Mapped[float | None] = mapped_column(Float)
+    observed_at: Mapped[float | None] = mapped_column(Float)
+    cancel_requested_at: Mapped[float | None] = mapped_column(Float)
+    cancel_sent_at: Mapped[float | None] = mapped_column(Float)
+    collection_status: Mapped[str] = mapped_column(String(30), default="pending")
+    usage: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    monitoring_error: Mapped[str | None] = mapped_column(Text)
+
+
+class CapabilityVersion(Record, ProjectScoped, Base):
+    __tablename__ = "capability_versions"
+    __table_args__ = (UniqueConstraint("project_id", "key", "version"),)
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    key: Mapped[str] = mapped_column(String(80))
+    version: Mapped[int] = mapped_column(Integer)
+    previous_id: Mapped[str | None] = mapped_column(ForeignKey("capability_versions.id"))
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
+    manifest_sha256: Mapped[str] = mapped_column(String(64))

@@ -106,12 +106,12 @@ export function FleetsPage() {
       )}
       <div className="page-heading">
         <div>
-          <span className="eyebrow">PERSONAL AGENT FLEETS</span>
-          <h1>{fleet ? fleet.name : 'Your agents. One shared effort.'}</h1>
+          {fleet && <span className="eyebrow">AGENT FLEET</span>}
+          <h1>{fleet ? fleet.name : 'Agent fleets'}</h1>
           <p>
             {fleet
               ? `@${fleet.handle} · owned by ${personName(fleet.owner_id, project.members)}`
-              : 'Explicit membership, fixed inputs, and bounded delegation within your project.'}
+              : 'Group your own agents to split bounded work and reuse each other’s published results.'}
           </p>
         </div>
         <Button icon={Plus} onClick={() => setEditing('new')}>

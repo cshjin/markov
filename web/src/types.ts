@@ -46,6 +46,13 @@ export interface Runner extends RecordBase {
   last_seen: number
   recipes: Recipe[]
   capabilities: string[]
+  facility_profiles?: {
+    id: string
+    name: string
+    account: string
+    max_nodes: number
+    max_walltime_seconds: number
+  }[]
 }
 export interface Agent extends RecordBase {
   project_id: string
@@ -54,7 +61,7 @@ export interface Agent extends RecordBase {
   handle: string
   description: string
   instructions?: string
-  execution_mode: 'hosted' | 'connector'
+  execution_mode: 'hosted' | 'connector' | 'opencode'
   policy: 'auto' | 'manual'
   paused: boolean
   runners: Runner[]
@@ -315,11 +322,16 @@ export interface Task extends RecordBase {
     fleet_policy?: FleetPolicy | null
     fleet_pool_refs?: PoolReference[]
     fleet_pool_omitted?: PoolOmission[]
+    research_refs?: { id: string; kind: string; sha256: string; version: number }[]
     inputs: { artifact_id: string; path: string; sha256: string; size: number }[]
     operation: { kind: string; runner_id?: string; recipe?: Recipe }
     constraints: string[]
     output_contract: string[]
-    limits: { max_runtime_seconds: number; max_agent_rounds: number; max_output_tokens: number }
+    limits: {
+      max_runtime_seconds: number
+      max_agent_rounds: number
+      max_output_tokens: number | null
+    }
     agent: { id: string; name: string }
   }
   attempts?: Attempt[]
@@ -383,7 +395,13 @@ export interface InboxItem extends RecordBase {
   title: string
   read_at: number | null
   resolved_at: number | null
-  refs: { task_id?: string; request_id?: string; message_id?: string; approval_id?: string }
+  refs: {
+    task_id?: string
+    request_id?: string
+    message_id?: string
+    approval_id?: string
+    campaign_id?: string
+  }
 }
 export interface Me {
   user: User
@@ -432,4 +450,33 @@ export interface SearchResult {
   excerpt: string
   checkpoint_id: string | null
   checkpoint_sequence: number | null
+}
+
+export type CapabilityCategory =
+  'analysis' | 'compute' | 'visualization' | 'knowledge' | 'notebook' | 'application'
+
+export interface Capability {
+  id: string
+  key: string
+  title: string
+  category: CapabilityCategory
+  provider: string
+  description: string
+  builtin: boolean
+  enabled: boolean
+  version: number
+  previous_id?: string | null
+  execution:
+    'analysis_request' | 'research_panel' | 'campaign_request' | 'evidence_panel' | 'external_link'
+  availability: 'available' | 'configured' | 'connection_required' | 'disabled'
+  launch_url: string | null
+  verification: string
+  configured_endpoints?: number
+  online_endpoints?: number
+}
+
+export interface CapabilityCatalog {
+  project_id: string
+  capabilities: Capability[]
+  scope: string
 }

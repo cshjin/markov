@@ -68,21 +68,36 @@ validation:
 nav:
   - Home: index.md
   - Get started:
+      - Tutorial (20 minutes): tutorial.md
+      - 教程（20 分钟）: tutorial.zh-CN.md
       - Quick start: quickstart.md
       - 中文上手指南: quickstart.zh-CN.md
   - Guides:
+      - MarkovStudio research: studio.md
+      - MarkovStudio 中文验收: studio.zh-CN.md
+      - MarkovStudio desktop: opencode-desktop.md
+      - MarkovStudio 桌面端: opencode-desktop.zh-CN.md
+      - Windows 客户端试用: windows-client.zh-CN.md
       - CLI, MCP, and runners: connectors.md
       - Personal agent fleets: fleets.md
       - Operations and deployment: operations.md
+      - Research recovery: runbooks/studio-recovery.md
   - Reference:
       - Architecture: architecture.md
+      - MarkovStudio design: design/markovstudio.md
       - Glossary: glossary.md
       - API and task contracts: api.md
       - Security boundaries: security.md
+      - Research threat model: security/threat-model.md
+      - Facility compatibility: facilities/compatibility-matrix.md
+      - Runtime capabilities: adapters/runtime-capabilities.md
       - Architecture decisions:
           - Self-hosted control plane: adr/0001-self-hosted-control-plane.md
           - Execution boundaries: adr/0002-explicit-execution-boundaries.md
           - Personal agent fleets: adr/0003-personal-agent-fleet.md
+          - Research publications: adr/0004-versioned-research-publications.md
+          - Event cursor recovery: adr/0005-reset-aware-event-cursors.md
+          - OpenCode-native workbench: adr/0006-opencode-native-workbench.md
   - Development:
       - Contributing: contributing.md
       - Testing and verification: testing.md
@@ -90,4 +105,9 @@ nav:
       - Paired collaboration trial: paired-trial.md
       - Documentation site: documentation.md
   - Releases:
+      - MarkovStudio desktop alpha.5: releases/v0.2.0a5.md
+      - MarkovStudio desktop alpha.4: releases/v0.2.0a4.md
+      - MarkovStudio desktop alpha.3: releases/v0.2.0a3.md
+      - OpenCode-native preview: releases/v0.2.0a2.md
+      - v0.2 research preview: releases/v0.2.0a1.md
       - v0.1.0: releases/v0.1.0.md

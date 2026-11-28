@@ -8,12 +8,14 @@ decision, and keep the inputs and evidence attached to the result.
 
 Private contexts stay independent. Shared work stays connected.
 
-![The Markov workspace with shared explorations, active work, and participants](assets/overview.png)
+![Home: what needs you, explorations in progress, agent work and recent activity](assets/overview.png)
 
 ## Start here
 
 | Goal | Guide |
 | --- | --- |
+| **New here? Server, browser and terminal in 20 minutes** | [Tutorial](tutorial.md) · [教程](tutorial.zh-CN.md) |
+| Use the desktop client | [MarkovStudio desktop](opencode-desktop.md) · [桌面端指南](opencode-desktop.zh-CN.md) · [Windows 试用](windows-client.zh-CN.md) |
 | Run your first workspace | [Quick start](quickstart.md) · [中文上手指南](quickstart.zh-CN.md) |
 | Share selected files or connect an agent | [CLI, MCP, and independent runners](connectors.md) |
 | Coordinate your own agents | [Personal agent fleets](fleets.md) |
@@ -34,7 +36,7 @@ Private contexts stay independent. Shared work stays connected.
 A mention only notifies. A work request creates work. Approval authorizes a
 specific action; successful execution and human acceptance are separate states.
 
-![An exploration with versioned sources, human requests, and agent work](assets/exploration.png)
+![An exploration's Research tab: figures, runs, inputs and compute](assets/exploration.png)
 
 ## Deployment profile
 
