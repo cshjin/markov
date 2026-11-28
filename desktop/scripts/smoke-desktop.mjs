@@ -1,5 +1,5 @@
 import { createRequire } from "node:module"
-import { copyFile, mkdir, writeFile, rm } from "node:fs/promises"
+import { copyFile, mkdir, readFile, writeFile, rm } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { resolve, join } from "node:path"
 import { spawn } from "node:child_process"
@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto"
 import { fixtureModel, isolatedEnvironment, command, bounded, temporaryDirectory } from "./native-fixture.mjs"
 
 const root = resolve(import.meta.dirname, "../..")
+const pinned = JSON.parse(await readFile(join(root, "desktop/upstream.json"), "utf8")).sdk_version
 const upstream = resolve(process.env.MARKOV_OPENCODE_SOURCE || join(root, ".markov/opencode-source"))
 const nativeRequire = createRequire(join(upstream, "packages/desktop/package.json"))
 const playwright = createRequire(join(root, "web/package.json"))("playwright")
@@ -223,7 +224,7 @@ try {
     join(output, "native-smoke.json"),
     JSON.stringify(
       {
-        upstream: "2.2.5",
+        upstream: pinned,
         platform: process.platform,
         architecture: process.arch,
         packaged,

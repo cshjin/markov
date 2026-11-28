@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { EventEmitter, once } from "node:events"
 import { createServer, request } from "node:http"
-import { mkdir, writeFile, rm } from "node:fs/promises"
+import { mkdir, readFile, writeFile, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { randomBytes } from "node:crypto"
 import { spawn } from "node:child_process"
@@ -14,6 +14,7 @@ import { HubClient } from "../src/native/http.ts"
 import { bounded, command, fixtureModel, freePort, isolatedEnvironment, temporaryDirectory } from "./native-fixture.mjs"
 
 const root = resolve(import.meta.dirname, "../..")
+const pinned = JSON.parse(await readFile(join(root, "desktop/upstream.json"), "utf8")).sdk_version
 const upstream = resolve(process.env.MARKOV_OPENCODE_SOURCE || join(root, ".markov/opencode-source"))
 const cli = join(
   upstream,
@@ -139,7 +140,7 @@ try {
     headers: { authorization: `Basic ${Buffer.from("opencode:" + password).toString("base64")}` },
   }
   const native = OpenCode.make({ baseUrl: endpoint.url, headers: endpoint.headers })
-  assert.equal((await native.server.info()).version, "2.2.5")
+  assert.equal((await native.server.info()).version, pinned)
   const privateMarker = "private-session-" + randomBytes(20).toString("hex")
   const privateSession = await native.session.create({
     title: "Private unpublished work",
@@ -386,7 +387,7 @@ try {
     join(output, "native-runtime.json"),
     JSON.stringify(
       {
-        upstream: "2.2.5",
+        upstream: pinned,
         two_person_handoff: true,
         actual_native_transport: true,
         shared_only_prompt: true,
