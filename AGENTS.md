@@ -12,3 +12,5 @@
 - Run the tests related to a change. Critical permission, state-machine, transport, or persistence changes need integration coverage.
 - `uv run pytest` uses a deterministic adapter. `scripts/verify_live.py --demo` is an explicit real-service check.
 - Keep `docs/` focused on maintained user and developer documentation.
+- Markov has one version. Change it only with `uv run python scripts/versions.py --set VERSION` in a release commit, and tag that commit `v<VERSION>` or `v<VERSION>-<channel>.<n>`; `scripts/versions.py --tag TAG` must pass.
+- MarkovStudio follows the newest stable OpenCode V2 release. Before desktop work or a release, run `uv run python scripts/versions.py --upstream`; if the pin is behind, upgrade `desktop/upstream.json` and every reference the script checks first, in a pull request of its own. Release notes name the OpenCode version a build includes.

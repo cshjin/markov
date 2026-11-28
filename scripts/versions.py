@@ -1,0 +1,303 @@
+"""Keep one Markov version everywhere, and keep the OpenCode pin consistent and current.
+
+Without options, check that every recorded Markov version agrees and that every reference
+to the pinned OpenCode release matches `desktop/upstream.json`.
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+import tomllib
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = "markov-collab"
+RELEASES = "https://api.github.com/repos/anomalyco/opencode/releases?per_page=100"
+VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?")
+LABELS = {"a": "alpha", "b": "beta", "rc": "rc"}
+STABLE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+SERVING = re.compile(r"Markov (\S+) is serving")
+BUILT = re.compile(r"MarkovStudio-(\d[0-9A-Za-z.-]*?)-(linux|win)-x64")
+ABOUT = "desktop/upstream/packages/app/src/settings/about/about.tsx"
+WORKFLOW = ".github/workflows/desktop-windows.yml"
+# Guides for building from the pinned source. Release notes and trial pages describe a
+# published build and keep the OpenCode version that build shipped.
+GUIDES = ("docs/opencode-desktop.md", "docs/opencode-desktop.zh-CN.md", "desktop/README.md")
+
+
+def npm_version(version: str) -> str:
+    """The npm form of a Markov version: 0.2.0a5 becomes 0.2.0-alpha.5."""
+    match = VERSION.fullmatch(version)
+    if not match:
+        raise ValueError(f"{version!r} is not a version such as 0.2.0, 0.2.0a5 or 0.2.0rc1.")
+    major, minor, patch, label, number = match.groups()
+    core = f"{major}.{minor}.{patch}"
+    return f"{core}-{LABELS[label]}.{number}" if label else core
+
+
+def read(root: Path, path: str) -> str:
+    return (root / path).read_text(encoding="utf-8")
+
+
+def write(root: Path, path: str, text: str) -> None:
+    (root / path).write_text(text, encoding="utf-8", newline="\n")
+
+
+def project_version(root: Path) -> str:
+    return str(tomllib.loads(read(root, "pyproject.toml"))["project"]["version"])
+
+
+def recorded_versions(root: Path) -> list[tuple[str, str, bool]]:
+    """Each recorded Markov version as (location, value, whether it uses npm notation)."""
+    found = [("pyproject.toml", project_version(root), False)]
+    for path, pattern in (
+        ("src/markov/__init__.py", r'__version__ = "([^"]*)"'),
+        ("uv.lock", rf'name = "{PACKAGE}"\nversion = "([^"]*)"'),
+    ):
+        match = re.search(pattern, read(root, path))
+        found.append((path, match.group(1) if match else "missing", False))
+    for package in ("web", "desktop"):
+        if not (root / package / "package.json").exists():
+            continue
+        found.append(
+            (
+                f"{package}/package.json",
+                json.loads(read(root, f"{package}/package.json"))["version"],
+                True,
+            )
+        )
+        locked = json.loads(read(root, f"{package}/package-lock.json"))
+        found.append((f"{package}/package-lock.json", locked["version"], True))
+        found.append(
+            (f"{package}/package-lock.json root package", locked["packages"][""]["version"], True)
+        )
+    for guide in sample_guides(root):
+        for shown in SERVING.findall(read(root, guide)):
+            found.append((f"{guide} sample output", shown, False))
+    for path in GUIDES:
+        if (root / path).exists():
+            for built in BUILT.finditer(read(root, path)):
+                found.append((f"{path} build output", built.group(1), True))
+    return found
+
+
+def sample_guides(root: Path) -> list[str]:
+    """Maintained documentation; release notes keep the output of the release they describe."""
+    return [
+        path.relative_to(root).as_posix()
+        for path in sorted((root / "docs").rglob("*.md"))
+        if "releases" not in path.relative_to(root / "docs").parts
+    ]
+
+
+def version_problems(root: Path) -> list[str]:
+    version = project_version(root)
+    try:
+        npm = npm_version(version)
+    except ValueError as error:
+        return [f"pyproject.toml: {error}"]
+    return [
+        f"{location}: {value} (expected {npm if uses_npm else version})"
+        for location, value, uses_npm in recorded_versions(root)
+        if value != (npm if uses_npm else version)
+    ]
+
+
+def set_version(root: Path, version: str) -> None:
+    npm = npm_version(version)
+    text = read(root, "pyproject.toml")
+    start = text.index("[project]")
+    write(
+        root,
+        "pyproject.toml",
+        text[:start]
+        + re.sub(r'(?m)^version = "[^"]*"', f'version = "{version}"', text[start:], count=1),
+    )
+    for path, pattern, replacement in (
+        ("src/markov/__init__.py", r'__version__ = "[^"]*"', f'__version__ = "{version}"'),
+        ("uv.lock", rf'(name = "{PACKAGE}"\nversion = )"[^"]*"', rf'\g<1>"{version}"'),
+    ):
+        write(root, path, re.sub(pattern, replacement, read(root, path), count=1))
+    for package in ("web", "desktop"):
+        if not (root / package / "package.json").exists():
+            continue
+        manifest = json.loads(read(root, f"{package}/package.json"))
+        manifest["version"] = npm
+        write(
+            root,
+            f"{package}/package.json",
+            json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+        )
+        locked = json.loads(read(root, f"{package}/package-lock.json"))
+        locked["version"] = locked["packages"][""]["version"] = npm
+        write(
+            root,
+            f"{package}/package-lock.json",
+            json.dumps(locked, indent=2, ensure_ascii=False) + "\n",
+        )
+    for guide in sample_guides(root):
+        if SERVING.search(read(root, guide)):
+            write(root, guide, SERVING.sub(f"Markov {version} is serving", read(root, guide)))
+    for path in GUIDES:
+        if (root / path).exists() and BUILT.search(read(root, path)):
+            write(root, path, BUILT.sub(rf"MarkovStudio-{npm}-\g<2>-x64", read(root, path)))
+
+
+def tag_problems(root: Path, tag: str) -> list[str]:
+    version = project_version(root)
+    match = re.fullmatch(r"v([^-]+)(-[0-9A-Za-z][0-9A-Za-z.-]*)?", tag)
+    if match and match.group(1) == version:
+        return []
+    return [
+        f"Tag {tag} does not name Markov {version}; use v{version} or v{version}-<channel>.<n>."
+    ]
+
+
+def pin_problems(root: Path) -> list[str]:
+    """References to the pinned OpenCode release that disagree with desktop/upstream.json."""
+    if not (root / "desktop/upstream.json").exists():
+        return []
+    pin = json.loads(read(root, "desktop/upstream.json"))
+    sdk, tag = pin["sdk_version"], pin["tag"]
+    problems: list[str] = []
+
+    def expect(location: str, value: str | None, expected: str) -> None:
+        if value != expected:
+            problems.append(f"{location}: {value or 'missing'} (expected {expected})")
+
+    expect("desktop/upstream.json tag", tag, f"v{sdk}")
+    for cli in ("linux_cli", "windows_cli"):
+        url = pin[cli]["url"]
+        expect(
+            f"desktop/upstream.json {cli} release", url.split("/download/")[-1].split("/")[0], tag
+        )
+    manifest = json.loads(read(root, "desktop/package.json"))
+    for name in ("@opencode/client", "@opencode/plugin"):
+        expect(f"desktop/package.json {name}", manifest["dependencies"].get(name), sdk)
+    expect(
+        "desktop/package.json electron",
+        manifest["devDependencies"].get("electron"),
+        pin["electron_version"],
+    )
+    missing = [path for path in (WORKFLOW, ABOUT, *GUIDES) if not (root / path).exists()]
+    problems.extend(f"{path}: missing" for path in missing)
+    if WORKFLOW not in missing:
+        for bun in re.findall(r"bun-version: '([^']*)'", read(root, WORKFLOW)):
+            expect(f"{WORKFLOW} bun-version", bun, pin["bun_version"])
+    if ABOUT not in missing:
+        about = re.search(r'platform\.version \?\? "([^"]*)"', read(root, ABOUT))
+        expect(f"{ABOUT} fallback", about.group(1) if about else None, sdk)
+    for guide in GUIDES:
+        if guide in missing:
+            continue
+        text = read(root, guide)
+        for pattern, expected in (
+            (r"OpenCode\s+\*{0,2}v?(\d+\.\d+\.\d+)", sdk),
+            (r"OPENCODE_VERSION=(\d+\.\d+\.\d+)", sdk),
+            (r"`([0-9a-f]{40})`", pin["commit"]),
+            (r"Bun\s+\*{0,2}(\d+\.\d+\.\d+)", pin["bun_version"]),
+            (r"Electron is pinned to (\d+\.\d+\.\d+)", pin["electron_version"]),
+        ):
+            for value in re.findall(pattern, text):
+                expect(guide, value, expected)
+    return problems
+
+
+def release_key(tag: str) -> tuple[int, int, int]:
+    match = STABLE.fullmatch(tag)
+    if not match:
+        raise ValueError(f"{tag!r} is not a stable OpenCode release tag.")
+    major, minor, patch = (int(part) for part in match.groups())
+    return major, minor, patch
+
+
+def upstream_status(pinned: str, releases: list[dict]) -> dict:
+    """Stable releases newer than the pin in its major line, and any newer major line."""
+    current = release_key(pinned)
+    stable = sorted(
+        (release_key(release["tag_name"]), release["tag_name"])
+        for release in releases
+        if not release.get("draft")
+        and not release.get("prerelease")
+        and STABLE.fullmatch(release["tag_name"])
+    )
+    newer = [tag for key, tag in stable if key[0] == current[0] and key > current]
+    major = [tag for key, tag in stable if key[0] > current[0]]
+    return {"pinned": pinned, "newer": newer, "newer_major": major[-1] if major else None}
+
+
+def fetch_releases() -> list[dict]:
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "markov-versions"}
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    with urllib.request.urlopen(
+        urllib.request.Request(RELEASES, headers=headers), timeout=30
+    ) as response:
+        return list(json.load(response))
+
+
+def describe_upstream(status: dict) -> tuple[str, bool]:
+    pinned, newer = status["pinned"], status["newer"]
+    line = f"OpenCode V{release_key(pinned)[0]}"
+    if newer:
+        message = (
+            f"OpenCode {pinned} is pinned, but {newer[-1]} is the newest stable {line} release "
+            f"({len(newer)} newer: {', '.join(newer)}). Upgrade desktop/upstream.json first, "
+            "in its own pull request."
+        )
+    else:
+        message = f"OpenCode {pinned} is pinned and is the newest stable {line} release."
+    if status["newer_major"]:
+        message += (
+            f" {status['newer_major']} starts a newer major line; moving is a separate decision."
+        )
+    return message, not newer
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--set", metavar="VERSION", help="Record VERSION (such as 0.2.0a6) everywhere first."
+    )
+    parser.add_argument("--tag", help="Also check that a release tag names the Markov version.")
+    parser.add_argument(
+        "--upstream",
+        action="store_true",
+        help="Also check that the pin is the newest stable OpenCode release in its major line.",
+    )
+    args = parser.parse_args()
+    if args.set:
+        try:
+            set_version(ROOT, args.set)
+        except ValueError as error:
+            parser.error(str(error))
+    problems = version_problems(ROOT) + pin_problems(ROOT)
+    if args.tag:
+        problems += tag_problems(ROOT, args.tag)
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    current = True
+    if args.upstream and (ROOT / "desktop/upstream.json").exists():
+        pinned = json.loads(read(ROOT, "desktop/upstream.json"))["tag"]
+        try:
+            message, current = describe_upstream(upstream_status(pinned, fetch_releases()))
+        except OSError as error:
+            sys.exit(f"Could not read OpenCode releases: {error}")
+        print(message, file=sys.stdout if current else sys.stderr)
+    if problems or not current:
+        sys.exit(1)
+    summary = f"Markov {project_version(ROOT)} is recorded consistently"
+    if (ROOT / "desktop/upstream.json").exists():
+        pinned = json.loads(read(ROOT, "desktop/upstream.json"))["tag"]
+        summary += f"; every OpenCode reference matches {pinned}"
+    print(summary + ".")
+
+
+if __name__ == "__main__":
+    main()

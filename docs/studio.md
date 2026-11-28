@@ -1,8 +1,8 @@
 # MarkovStudio research preview
 
 MarkovStudio connects fixed experimental inputs, bounded computation, figures and
-team decisions inside an existing Markov exploration. The preview is
-`0.2.0a1`; [release notes](releases/v0.2.0a1.md) distinguish implemented software
+team decisions inside an existing Markov exploration. The research preview started in
+`0.2.0a1`; its [release notes](releases/v0.2.0a1.md) distinguish implemented software
 from the scientific and deployment pilot gates.
 
 ## Try the complete local example

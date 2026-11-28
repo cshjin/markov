@@ -60,7 +60,7 @@ demo team, builds the web app the first time, and starts the server. When it is 
 prints how to reach it:
 
 ```text
-Markov 0.2.0a1 is serving 127.0.0.1:8000
+Markov 0.2.0a5 is serving 127.0.0.1:8000
 
   Open             http://localhost:8000
   Terminal client  markov login --url http://localhost:8000

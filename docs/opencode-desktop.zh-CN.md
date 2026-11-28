@@ -156,6 +156,11 @@ Windows x64 在 PowerShell 中运行同一个构建脚本并加 `--target zip`�
 固定版本、增量构建和下游改动的维护方式（覆盖规则、品牌资源和锁定文件）见
 [英文构建指南](opencode-desktop.md#build-and-open)。
 
+MarkovStudio 跟随 OpenCode V2 最新的稳定版；换到新的大版本另行决定。做桌面端改动或
+发布之前，先运行 `uv run python scripts/versions.py --upstream`。如果固定的版本已经
+落后，先单独开一个 pull request 升级 `desktop/upstream.json`，步骤见
+[英文指南](opencode-desktop.md#following-opencode-releases)。
+
 ## 完成一次研究交接
 
 1. 启动 MarkovStudio。状态栏显示 **Local**，以及 Agent 在本机运行；无需账号。照常

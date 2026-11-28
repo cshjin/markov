@@ -228,6 +228,24 @@ Edit `desktop/src/native/` or the overlay, then prepare again. The copy step nor
 relative TypeScript import extensions for the pinned upstream compiler; the
 authoritative sources retain explicit extensions for Node contract tests.
 
+### Following OpenCode releases
+
+MarkovStudio follows the newest stable OpenCode V2 release. Moving to a new major
+version is a separate decision. Check the pin before desktop work or a release:
+
+```bash
+uv run python scripts/versions.py --upstream
+```
+
+An upgrade is a pull request of its own. It changes `desktop/upstream.json` (tag,
+commit, SDK, Bun and Electron versions, and the CLI archives with their SHA-256), then
+prepares the new source and reviews every changed anchor, rebrand count and locked
+original before recording them again with `--lock`. `uv run python scripts/versions.py`
+names every reference that still disagrees with the pin: the SDK packages and Electron
+in `desktop/package.json`, Bun in the Windows workflow, the About page fallback, the
+desktop guides and `desktop/README.md`. Release notes and the Windows trial page keep
+the version their build shipped.
+
 ## A research handoff
 
 1. Start MarkovStudio. The status bar shows **Local · Agent work runs on this
