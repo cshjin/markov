@@ -48,6 +48,10 @@ class HostedWorker:
         if due:
             with self.database.session(write=True) as db:
                 expire_leases(db)
+        from markov.research_execution import expire_run_leases
+
+        with self.database.session(write=True) as db:
+            expire_run_leases(db)
         # Recovery locks tasks; commit it before claims. Each claim has its own
         # transaction: fleet -> agent -> runner -> task. Do not retain identity
         # locks while moving to another fleet, or pre-lock agents before a fleet.
@@ -59,13 +63,17 @@ class HostedWorker:
                     .order_by(Agent.id)
                 )
             )
-            queued = bool(
-                db.scalar(
-                    select(Task.id)
-                    .where(Task.status == "queued", Task.operation == "analyze")
-                    .limit(1)
+            queued = (
+                bool(
+                    db.scalar(
+                        select(Task.id)
+                        .where(Task.status == "queued", Task.operation == "analyze")
+                        .limit(1)
+                    )
                 )
-            ) if agent_ids else False
+                if agent_ids
+                else False
+            )
         if not queued:
             return claimed
         for agent_id in agent_ids:
@@ -158,7 +166,7 @@ class HostedWorker:
                     actor_id=actor["id"],
                     on_behalf_of=owner_id,
                     body=body,
-                            intent=intent,
+                    intent=intent,
                     recipients=[{"kind": "agent", "id": recipient["id"]}],
                     checkpoint_id=task.checkpoint_id,
                     task_id=task.id,

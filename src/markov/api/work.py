@@ -149,11 +149,14 @@ def claim(runner_id: str, endpoint: Endpoint, db: DB, config: Config) -> dict:
     if not claimed:
         return {"task": None}
     task, attempt, package = claimed
+    from markov.opencode_runtime import native_prompt
+
     return {
         "task": task_view(db, task),
         "attempt": record(attempt),
         "context": package,
         "lease_seconds": config.lease_seconds,
+        **({"native_runtime": native_prompt(package)} if endpoint.adapter == "opencode" else {}),
     }
 
 

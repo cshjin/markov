@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,7 +31,14 @@ jobs:
       - run: uv run ruff check src tests scripts examples
       - run: uv run ruff format --check src tests scripts examples
       - run: uv run mypy src/markov
-      - run: uv run pytest --cov=markov --cov-report=term-missing
+      - run: uv run pytest --cov=markov --cov-report=term-missing --junitxml=.markov/verification/python.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: python-contracts-${{ runner.os }}
+          path: .markov/verification/python.xml
+          include-hidden-files: true
+          retention-days: 14
       - run: uv run markov --version
       - name: Evaluate collaboration contracts
         if: runner.os == 'Linux'
@@ -65,7 +73,14 @@ jobs:
           version: '0.13.6'
           enable-cache: true
       - run: uv sync --frozen --all-extras --python 3.12
-      - run: uv run pytest
+      - run: uv run pytest --junitxml=.markov/verification/postgres.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: postgres-contracts
+          path: .markov/verification/postgres.xml
+          include-hidden-files: true
+          retention-days: 14
 
   web:
     name: Web / browser E2E

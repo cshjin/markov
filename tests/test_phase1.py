@@ -152,9 +152,7 @@ def test_roundtable_freezes_mode_and_peers(client, team, database):
     headers = team["alice"]["headers"]
     with database.session(write=True) as db:
         db.get(Agent, team["agent"]["id"]).execution_mode = "hosted"
-    peers = [
-        _make_agent(client, project, headers, f"roundtable-{index}") for index in range(3)
-    ]
+    peers = [_make_agent(client, project, headers, f"roundtable-{index}") for index in range(3)]
     response = create_request(
         client,
         team,
@@ -210,12 +208,8 @@ def test_roundtable_executes_and_reports_calls(client, team, config, database):
     headers = team["alice"]["headers"]
     with database.session(write=True) as db:
         db.get(Agent, team["agent"]["id"]).execution_mode = "hosted"
-    peers = [
-        _make_agent(client, project, headers, f"roundtable-run-{index}") for index in range(2)
-    ]
-    created = create_request(
-        client, team, roundtable_agent_ids=[peer["id"] for peer in peers]
-    )
+    peers = [_make_agent(client, project, headers, f"roundtable-run-{index}") for index in range(2)]
+    created = create_request(client, team, roundtable_agent_ids=[peer["id"] for peer in peers])
     assert created.status_code == 201, created.text
     task_id = created.json()["task"]["id"]
     worker = HostedWorker(database, config)

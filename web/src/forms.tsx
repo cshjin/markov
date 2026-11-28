@@ -22,10 +22,12 @@ import { Badge, Button, CopyButton, Dialog, Field, Form, Loading, Markdown } fro
 import { useAction, useToast } from './hooks'
 import { useQueryClient } from '@tanstack/react-query'
 import { useApp } from './context'
+import { canAnalyze } from './agents'
 import type {
   Artifact,
   Checkpoint,
   DraftPreview,
+  Principal,
   Project,
   RequestInput,
   Snapshot,
@@ -278,9 +280,14 @@ export function NewRequestModal({
   const agents = (project?.agents ?? []).filter((a) => state.principals.some((p) => p.id === a.id))
   const [kind, setKind] = useState(initialKind)
   const human = ['clarification', 'review', 'decision'].includes(kind)
-  const targetOptions = state.principals.filter(
-    (p) => p.kind === (human ? 'human' : 'agent') && !p.paused,
-  )
+  // Analysis goes only to agents that can answer; runner-only agents compute.
+  const eligible = (p: Principal, forKind: string) => {
+    const person = ['clarification', 'review', 'decision'].includes(forKind)
+    if (p.paused || p.kind !== (person ? 'human' : 'agent')) return false
+    const agent = agents.find((a) => a.id === p.id)
+    return forKind !== 'analysis' || !agent || canAnalyze(agent)
+  }
+  const targetOptions = state.principals.filter((p) => eligible(p, kind))
   const [target, setTarget] = useState(() =>
     targetId
       ? (targetOptions.find((p) => p.id === targetId)?.id ?? '')
@@ -323,8 +330,7 @@ export function NewRequestModal({
     const targetKind = ['clarification', 'review', 'decision'].includes(next) ? 'human' : 'agent'
     setTarget(
       state.principals.find(
-        (p) =>
-          p.kind === targetKind && !p.paused && (targetKind !== 'human' || p.id !== me.user.id),
+        (p) => eligible(p, next) && (targetKind !== 'human' || p.id !== me.user.id),
       )?.id ?? '',
     )
   }
@@ -483,7 +489,11 @@ export function NewRequestModal({
               label="Collaboration pattern"
               hint="Peer review adds one critic. A roundtable asks up to three agents for independent answers, then synthesizes them."
             >
-              <div className="segmented" role="radiogroup" aria-label="Collaboration pattern">
+              <div
+                className="segmented pattern-picker"
+                role="radiogroup"
+                aria-label="Collaboration pattern"
+              >
                 {(
                   [
                     ['solo', 'Solo'],

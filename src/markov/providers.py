@@ -109,6 +109,8 @@ def prompt_context(
         "decisions": manifest["decisions"],
         "human_responses": manifest.get("human_responses", []),
         "prior_results": manifest.get("prior_results", []),
+        "research_refs": manifest.get("research_refs", []),
+        "research_annotations": manifest.get("research_annotations", []),
         "constraints": manifest["constraints"],
         "output_contract": manifest["output_contract"],
         "sources": [],
@@ -201,6 +203,7 @@ async def analyze(
         | {f"decision:{d['id']}" for d in manifest["decisions"]}
     )
     allowed |= {f"response:{r['request_id']}" for r in manifest.get("human_responses", [])}
+    allowed |= {f"annotation:{r['id']}" for r in manifest.get("research_annotations", [])}
     if settings.model_provider == "mock":
         paths = [source["path"] for source in context["sources"]]
         result = ResultPayload(
@@ -419,9 +422,7 @@ async def suggest_request(
         if not isinstance(content, str) or not content.strip():
             raise ModelError("The model returned no draft.")
     except httpx.TimeoutException as error:
-        raise ModelError(
-            "The model request timed out while drafting the handoff."
-        ) from error
+        raise ModelError("The model request timed out while drafting the handoff.") from error
     except httpx.HTTPError as error:
         raise ModelError("Could not reach the configured model endpoint.") from error
     except (KeyError, IndexError, ValueError, TypeError) as error:

@@ -41,6 +41,8 @@ import {
 } from '../components'
 import { useAction } from '../hooks'
 import { useApp } from '../context'
+import { AgentRuntime } from '../DesktopActions'
+import { desktop } from '../desktop'
 import type { Agent, Runner } from '../types'
 
 export function TeamPage() {
@@ -79,9 +81,11 @@ export function TeamPage() {
     <div className="page team-page">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">INDEPENDENT MINDS. CONNECTED WORK.</span>
-          <h1>The people. And their agents.</h1>
-          <p>A stable identity for every collaborator. Whatever model or machine they use.</p>
+          <h1>People &amp; agents</h1>
+          <p>
+            Everyone in this project and the agents they own. An agent keeps the same identity
+            whichever model or machine does its work.
+          </p>
         </div>
         {isOwner && (
           <Button icon={UserPlus} onClick={() => setInvite(true)}>
@@ -166,7 +170,11 @@ export function TeamPage() {
                     {agent.paused ? 'Paused' : online ? 'Ready for work' : 'Waiting for a runner'}
                   </span>
                   <Badge>
-                    {agent.execution_mode === 'hosted' ? 'Shared-context runtime' : 'Own connector'}
+                    {agent.execution_mode === 'hosted'
+                      ? 'Shared-context runtime'
+                      : agent.execution_mode === 'opencode'
+                        ? 'MarkovStudio runtime'
+                        : 'Own connector'}
                   </Badge>
                 </div>
                 <dl className="agent-properties">
@@ -222,6 +230,9 @@ export function TeamPage() {
                       </div>
                     ))}
                   </div>
+                )}
+                {owned && agent.execution_mode === 'opencode' && (
+                  <AgentRuntime agent={agent.id} project={project.project.id} />
                 )}
                 {owned && (
                   <div className="agent-card-footer">
@@ -363,12 +374,12 @@ function InviteModal({ onClose }: { onClose: () => void }) {
 function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => void }) {
   const { me, projectId } = useApp()
   const [name, setName] = useState(existing?.name ?? `${me.user.name.split(' ')[0]}'s agent`)
-  const [handle, setHandle] = useState(existing?.handle ?? `${me.user.handle}-agent`)
+  const [handle, setHandle] = useState(existing?.handle ?? `${me.user.handle.slice(0, 26)}-agent`)
   const [description, setDescription] = useState(existing?.description ?? '')
   const [tagline, setTagline] = useState(existing?.tagline ?? '')
   const [capabilityText, setCapabilityText] = useState((existing?.capabilities ?? []).join(', '))
   const [instructions, setInstructions] = useState(existing?.instructions ?? '')
-  const [mode, setMode] = useState(existing?.execution_mode ?? 'hosted')
+  const [mode, setMode] = useState(existing?.execution_mode ?? (desktop ? 'opencode' : 'hosted'))
   const [policy, setPolicy] = useState(existing?.policy ?? 'auto')
   const capabilities = capabilityText
     .split(',')
@@ -473,8 +484,13 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
           <Field label="Where will it work?">
             <select
               value={mode}
-              onChange={(e) => setMode(e.target.value as 'hosted' | 'connector')}
+              onChange={(e) => setMode(e.target.value as 'hosted' | 'connector' | 'opencode')}
             >
+              {desktop && (
+                <option value="opencode">
+                  MarkovStudio · my own engine, on this location's runtime
+                </option>
+              )}
               <option value="hosted">Markov hosted · shared-context analysis</option>
               <option value="connector">My own environment · enroll a connector</option>
             </select>
@@ -557,8 +573,9 @@ function ConnectRunnerModal({ agent, onClose }: { agent: Agent; onClose: () => v
         {!enroll.data ? (
           <>
             <p className="muted">
-              Install the CLI from this repository with <code>uv sync</code>. Then create a one-use
-              authorization and enroll from the machine that will run your agent.
+              Install the CLI from a clone of this repository with <code>uv tool install .</code>.
+              Then create a one-use authorization and enroll from the machine that will run your
+              agent.
             </p>
             <Button icon={KeyRound} loading={enroll.isPending} onClick={() => enroll.mutate()}>
               Create one-use authorization
@@ -636,14 +653,15 @@ export function SettingsPage() {
     null,
     2,
   )
-  const cliCode = `# In the cloned Markov repository\nuv sync\n\n# Sign in from your local machine or remote server\nuv run markov login --url ${window.location.origin}\n\n# Pick up your shared work\nuv run markov inbox\nuv run markov projects`
+  const cliCode = `# Once, in a clone of the Markov repository\nuv tool install .\n\n# Sign this machine in, then approve the code in your browser\nmarkov login --url ${window.location.origin}\n\n# Pick up your shared work\nmarkov inbox\nmarkov projects`
   return (
     <div className="page settings-page">
       <div className="page-heading">
         <div>
-          <span className="eyebrow">YOUR WORKSPACE, YOUR TOOLS</span>
-          <h1>Connected on your terms.</h1>
-          <p>Manage access, connect a client, and keep the boundaries clear.</p>
+          <h1>Settings &amp; connections</h1>
+          <p>
+            Your account, the tools signed in as you, and how to connect a terminal or desktop app.
+          </p>
         </div>
         <span className="page-heading-icon">
           <Settings2 size={26} />

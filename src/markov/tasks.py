@@ -122,6 +122,13 @@ def make_task(
             "INVALID_REQUEST",
             "Runner recipes are only valid for explicit experiment requests.",
         )
+    if operation["kind"] == "analyze" and agent.execution_mode == "opencode":
+        operation = {
+            "kind": "analyze",
+            "runtime": "opencode",
+            "profile": "shared_only",
+            "protocol": "v2.2.5-stateless-generation",
+        }
     if data.peer_agent_id:
         peer = agent_access(db, request.requester_id, data.peer_agent_id)
         workspace_access(db, peer.owner_id, workspace.id)
@@ -241,6 +248,15 @@ def make_task(
         )
     )
     task_id = new_id()
+    from markov.research_links import freeze_research_context
+
+    research_refs, research_annotations = freeze_research_context(
+        db,
+        request.requester_id,
+        workspace.id,
+        data.research_publication_ids,
+        data.source_annotation_id,
+    )
     manifest = {
         "schema_version": "1.0",
         "task_id": task_id,
@@ -264,6 +280,8 @@ def make_task(
         "delegation_depth": parent.manifest.get("delegation_depth", 0) + 1 if parent else 0,
         "source_task_id": data.source_task_id,
         "prior_results": prior_results,
+        "research_refs": research_refs,
+        "research_annotations": research_annotations,
         "agent": {
             "id": agent.id,
             "name": agent.name,
@@ -287,9 +305,7 @@ def make_task(
             }
             for member in roundtable
         ],
-        "collaboration_mode": (
-            "roundtable" if roundtable else "peer_review" if peer else "solo"
-        ),
+        "collaboration_mode": ("roundtable" if roundtable else "peer_review" if peer else "solo"),
         "inputs": [
             {
                 "artifact_id": a.id,
@@ -333,7 +349,13 @@ def make_task(
         "limits": {
             "max_runtime_seconds": min(max_runtime, 1800),
             "max_agent_rounds": (len(roundtable) + 1) if roundtable else (3 if peer else 1),
-            "max_output_tokens": settings.model_max_tokens,
+            "max_output_tokens": None
+            if operation.get("runtime") == "opencode"
+            else settings.model_max_tokens,
+            "output_token_policy": "native_provider_configuration"
+            if operation.get("runtime") == "opencode"
+            else "request_enforced",
+            "max_output_chars": 100000,
             "context_max_chars": settings.context_max_chars,
         },
     }
@@ -541,6 +563,22 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
             omitted.append(
                 {"path": artifact.path, "reason": "partial_excerpt", "sha256": artifact.sha256}
             )
+    from markov.research_links import research_sources
+
+    for source in research_sources(db, task, user_id):
+        content = source["content"][: max(0, remaining)]
+        truncated = len(content) < len(source["content"])
+        if content:
+            sources.append({**source, "content": content, "truncated": truncated})
+            remaining -= len(content)
+        if truncated:
+            omitted.append(
+                {
+                    "path": source["path"],
+                    "reason": "partial_excerpt" if content else "context_budget",
+                    "sha256": source["sha256"],
+                }
+            )
     return {
         "manifest": task.manifest,
         "manifest_sha256": task.manifest_sha256,
@@ -558,6 +596,9 @@ def runner_matches_task(runner: Runner, task: Task) -> bool:
             and operation["runner_id"] == runner.id
             and any(recipe == operation["recipe"] for recipe in runner.recipes)
         )
+    native = task.manifest.get("operation", {}).get("runtime") == "opencode"
+    if native != (runner.adapter == "opencode"):
+        return False
     return "analyze" in runner.capabilities and (
         not task.peer_agent_id or runner.adapter == "hosted"
     )
@@ -805,6 +846,10 @@ def submit_result(
     )
     allowed_sources |= {
         f"response:{r['request_id']}" for r in task.manifest.get("human_responses", [])
+    }
+    allowed_sources |= {f"research:{r['id']}" for r in task.manifest.get("research_refs", [])}
+    allowed_sources |= {
+        f"annotation:{r['id']}" for r in task.manifest.get("research_annotations", [])
     }
     if set(result.citations) - allowed_sources:
         raise Problem(422, "INVALID_CITATION", "Citations must refer to this task's frozen inputs.")

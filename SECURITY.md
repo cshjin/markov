@@ -14,11 +14,21 @@ and a runner's capability declaration never grant access by themselves.
 - Owner-managed execution is **not an OS sandbox**; its evidence is labeled self-reported.
 - Shared Markdown cannot execute raw HTML or load arbitrary remote images.
 - Upload limits apply to chunked requests as well as Content-Length requests.
+- Scientific publications/action manifests have content-integrity checks; scientific
+  validity and human acceptance remain separate from those hashes.
+- Research pairings enforce current scope/expiry. Facility submissions use durable
+  intent and reconciliation; scheduler completion is distinct from output validation.
+- Figures use closed declarative definitions and escaped server-generated SVG.
+  Event streams recheck authority and close database sessions before yielding.
 
 The self-hosting operator is trusted with the database and configured model endpoint.
 Authentication does not isolate an operator from their own data files. See
 [architecture](docs/architecture.md) and [operations](docs/operations.md) for the
 deployment profile and explicit limits.
+
+The [research threat model](docs/security/threat-model.md) and
+[runtime matrix](docs/adapters/runtime-capabilities.md) document owner-managed
+execution and production acceptance gates.
 
 Report a suspected vulnerability privately to the repository owner. Include a
 minimal reproduction, affected commit, and relevant request IDs; avoid publishing
