@@ -27,6 +27,9 @@ type Attempt = {
 
 const Me = Schema.Struct({ user: User, teams: Schema.Array(Schema.JsonObject) })
 
+/** The native server id of the app's own OpenCode engine: this computer. */
+export const LOCAL_RUNTIME = "sidecar"
+
 export class Connections {
   private readonly memory = new Map<string, string>()
   private readonly attempts = new Map<string, Attempt>()
@@ -48,6 +51,7 @@ export class Connections {
         kind: "team",
         status: "auth_required",
         persistentAuth: !!saved.encryptedCredential,
+        runtime: saved.runtime ?? LOCAL_RUNTIME,
       }),
     )
   }
@@ -61,12 +65,13 @@ export class Connections {
     this.memory.set("personal", token)
     this.live.set("personal", {
       id: "personal",
-      name: "Personal research",
+      name: "Local",
       kind: "personal",
       url,
       user,
       status: "ready",
       persistentAuth: false,
+      runtime: LOCAL_RUNTIME,
     })
     this.changed()
 
@@ -143,7 +148,7 @@ export class Connections {
         expires_in: Schema.Number,
         interval: Schema.Number,
       }),
-      { method: "POST", data: { name: "OpenCode MarkovStudio" }, signal },
+      { method: "POST", data: { name: "MarkovStudio desktop" }, signal },
     )
 
     signal?.throwIfAborted()
@@ -213,6 +218,8 @@ export class Connections {
     this.epochs.set(connectionID, (this.epochs.get(connectionID) ?? 0) + 1)
     const encryptedCredential = this.cipher.seal(data.token)
 
+    const previous = this.store.value.connections.find((item) => item.id === connectionID)
+
     const connection: ConnectionInfo = {
       id: connectionID,
       name: attempt.name,
@@ -221,6 +228,7 @@ export class Connections {
       status: "ready",
       user: me.user,
       persistentAuth: !!encryptedCredential,
+      runtime: previous?.runtime ?? LOCAL_RUNTIME,
     }
 
     this.memory.set(connectionID, data.token)
@@ -235,6 +243,7 @@ export class Connections {
           url: attempt.url,
           encryptedCredential,
           user: me.user,
+          runtime: previous?.runtime,
         },
       ],
     })
@@ -242,6 +251,39 @@ export class Connections {
     this.changed()
 
     return { status: "connected", connection }
+  }
+
+  /** A team location's agent work runs on this native server; Local always runs on this computer. */
+  setRuntime(id: string, runtime: string) {
+    const info = this.live.get(id)
+
+    if (!info) throw new HubError("CONNECTION_NOT_FOUND")
+
+    if (info.kind === "personal") {
+      if (runtime !== LOCAL_RUNTIME) throw new HubError("LOCAL_RUNS_ON_THIS_COMPUTER")
+
+      return
+    }
+
+    if (!runtime.trim() || runtime.length > 200) throw new HubError("INVALID_RUNTIME")
+    this.live.set(id, { ...info, runtime })
+    this.store.set({
+      ...this.store.value,
+      connections: this.store.value.connections.map((item) => (item.id === id ? { ...item, runtime } : item)),
+    })
+    this.changed()
+  }
+
+  /** Signs out and forgets a team location. Saved results stay in the outbox until archived. */
+  async forget(id: string) {
+    await this.disconnect(id)
+    this.live.delete(id)
+    this.store.set({
+      ...this.store.value,
+      connections: this.store.value.connections.filter((item) => item.id !== id),
+      selected: this.store.value.selected === id ? "personal" : this.store.value.selected,
+    })
+    this.changed()
   }
 
   async disconnect(id: string) {

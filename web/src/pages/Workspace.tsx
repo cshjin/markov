@@ -1,9 +1,8 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
-  Beaker,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
@@ -15,8 +14,8 @@ import {
   Download,
   FileCode2,
   FileText,
+  FlaskConical,
   GitCommitHorizontal,
-  Layers3,
   Link2,
   ListChecks,
   LockKeyhole,
@@ -45,10 +44,12 @@ import {
   Status,
   TextLink,
 } from '../components'
+import { onTabKey } from '../tabs'
 import { useAction, useToast } from '../hooks'
 import { useApp } from '../context'
 import { DecisionModal, NewCheckpointModal, NewRequestModal } from '../forms'
 import { Discussion, MessageCard } from '../Discussion'
+import { SessionLink, UseInSession } from '../DesktopActions'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { EventList } from './Dashboard'
 import { DiffViewer } from '../DiffViewer'
@@ -58,14 +59,15 @@ const ResearchStudio = lazy(() =>
   import('../research/Studio').then((m) => ({ default: m.ResearchStudio })),
 )
 
+// The first group is where research happens; the second holds the exact records behind it.
 const tabs = [
   { id: 'overview', label: 'Overview', icon: Compass },
-  { id: 'research', label: 'Research studio', icon: Beaker },
+  { id: 'research', label: 'Research', icon: FlaskConical },
   { id: 'discussion', label: 'Discussion', icon: MessageSquare },
-  { id: 'checkpoints', label: 'Checkpoints', icon: GitCommitHorizontal },
+  { id: 'decisions', label: 'Decisions', icon: ShieldCheck },
+  { id: 'checkpoints', label: 'Checkpoints', icon: GitCommitHorizontal, records: true },
   { id: 'tasks', label: 'Work queue', icon: ListChecks },
   { id: 'evidence', label: 'Evidence', icon: SearchCheck },
-  { id: 'decisions', label: 'Decisions', icon: ShieldCheck },
   { id: 'history', label: 'History', icon: Activity },
 ]
 
@@ -166,6 +168,7 @@ export function WorkspacePage() {
           <p>{workspace.goal}</p>
         </div>
         <div className="workspace-heading-actions">
+          <SessionLink workspace={workspace.id} />
           <Button variant="secondary" icon={Bot} onClick={() => askAgent()} disabled={!checkpoint}>
             Ask an agent
           </Button>
@@ -285,19 +288,37 @@ export function WorkspacePage() {
           </button>
         </div>
       )}
-      <div className="workspace-tabs" role="tablist" aria-label="Exploration views">
+      <div
+        className="workspace-tabs"
+        role="tablist"
+        aria-label="Exploration views"
+        onKeyDown={(event) =>
+          onTabKey(
+            event,
+            tabs.map((item) => item.id),
+            tab,
+            (id) => selectParam('tab', id),
+            'exploration-tab',
+          )
+        }
+      >
         {tabs.map((item) => (
-          <button
-            role="tab"
-            aria-selected={tab === item.id}
-            key={item.id}
-            className={tab === item.id ? 'active' : ''}
-            onClick={() => selectParam('tab', item.id)}
-          >
-            <item.icon size={16} />
-            {item.label}
-            {!!tabCount(item.id) && <span>{tabCount(item.id)}</span>}
-          </button>
+          <Fragment key={item.id}>
+            {item.records && <span className="tab-divider" aria-hidden="true" />}
+            <button
+              id={`exploration-tab-${item.id}`}
+              role="tab"
+              aria-selected={tab === item.id}
+              aria-controls="exploration-panel"
+              tabIndex={tab === item.id ? 0 : -1}
+              className={tab === item.id ? 'active' : ''}
+              onClick={() => selectParam('tab', item.id)}
+            >
+              <item.icon size={16} />
+              {item.label}
+              {!!tabCount(item.id) && <span>{tabCount(item.id)}</span>}
+            </button>
+          </Fragment>
         ))}
       </div>
       {query.error && (
@@ -305,7 +326,12 @@ export function WorkspacePage() {
           The latest update could not be loaded. Showing the last successfully fetched state.
         </div>
       )}
-      <div className="workspace-tab-content" role="tabpanel">
+      <div
+        className="workspace-tab-content"
+        role="tabpanel"
+        id="exploration-panel"
+        aria-labelledby={`exploration-tab-${tab}`}
+      >
         {tab === 'research' && (
           <Suspense fallback={<Loading />}>
             <ResearchStudio state={state} onTask={openTask} />
@@ -321,12 +347,21 @@ export function WorkspacePage() {
                       <span className="eyebrow">
                         <span className="green-node" />
                         {checkpoint.id === workspace.current_checkpoint_id
-                          ? 'THE CURRENT STARTING POINT'
+                          ? 'CURRENT CHECKPOINT'
                           : 'SELECTED EARLIER CHECKPOINT'}
                       </span>
                       <Badge tone="sage">c{checkpoint.sequence} · published</Badge>
                     </div>
                     <h2>{checkpoint.title}</h2>
+                    <UseInSession
+                      variant="ghost"
+                      item={{
+                        workspace: workspace.id,
+                        kind: 'checkpoint',
+                        target: checkpoint.id,
+                        label: `c${checkpoint.sequence} · ${checkpoint.title}`,
+                      }}
+                    />
                     <Markdown>{checkpoint.summary}</Markdown>
                     <div className="checkpoint-byline">
                       <Avatar
@@ -370,7 +405,7 @@ export function WorkspacePage() {
                     <section className="panel risks-panel">
                       <h3>
                         <CircleDot size={18} />
-                        Still worth asking
+                        Open questions
                       </h3>
                       {checkpoint.manifest.risks.length ? (
                         <ul>
@@ -392,7 +427,7 @@ export function WorkspacePage() {
                   </div>
                   <section className="panel sources-panel">
                     <SectionHeading
-                      title="The sources behind the state"
+                      title="Sources in this checkpoint"
                       count={checkpoint.artifacts.length}
                       action={
                         <div className="source-actions">
@@ -423,7 +458,7 @@ export function WorkspacePage() {
                 <section className="panel">
                   <Empty
                     icon={GitCommitHorizontal}
-                    title="Give the team a clear starting point."
+                    title="No checkpoint published yet."
                     action={
                       <Button icon={Plus} onClick={() => setNewCheckpoint(true)}>
                         Publish the first checkpoint
@@ -437,7 +472,7 @@ export function WorkspacePage() {
               )}
               <section className="panel conversation-preview">
                 <SectionHeading
-                  title="In the conversation"
+                  title="Recent discussion"
                   action={
                     <TextLink onClick={() => selectParam('tab', 'discussion')}>
                       Open discussion
@@ -469,7 +504,7 @@ export function WorkspacePage() {
             <aside className="overview-aside">
               <section className="panel next-up-panel">
                 <SectionHeading
-                  title="The next handoffs"
+                  title="Open requests"
                   count={activeTasks.length}
                   action={
                     <IconButton
@@ -524,7 +559,7 @@ export function WorkspacePage() {
                   ))}
               </section>
               <section className="panel workspace-people">
-                <h3>Connected to this exploration</h3>
+                <h3>People &amp; agents</h3>
                 {state.principals.map((principal) => (
                   <div className="workspace-person" key={principal.id}>
                     <Avatar name={principal.name} agent={principal.kind === 'agent'} size="small" />
@@ -546,20 +581,6 @@ export function WorkspacePage() {
                   </div>
                 ))}
               </section>
-              <div className="context-note">
-                <span>
-                  <Layers3 size={21} />
-                </span>
-                <h4>
-                  Share the state.
-                  <br />
-                  Keep the context.
-                </h4>
-                <p>
-                  Your agents work from published sources and task-sized context. Their private
-                  conversations stay their own.
-                </p>
-              </div>
             </aside>
           </div>
         )}
@@ -587,7 +608,7 @@ export function WorkspacePage() {
         {tab === 'tasks' && (
           <div>
             <SectionHeading
-              title="Clear requests. Visible progress."
+              title="Work queue"
               action={
                 <Button
                   variant="secondary"
@@ -645,7 +666,7 @@ export function WorkspacePage() {
             ) : (
               <Empty
                 icon={Bot}
-                title="Let the work go directly."
+                title="No work requests yet."
                 action={
                   <Button icon={Plus} disabled={!checkpoint} onClick={() => askAgent()}>
                     Create a work request
@@ -661,7 +682,7 @@ export function WorkspacePage() {
         {tab === 'evidence' && (
           <div>
             <SectionHeading
-              title="Good work leaves evidence."
+              title="Evidence"
               action={
                 <Button
                   variant="secondary"
@@ -725,7 +746,7 @@ export function WorkspacePage() {
                 })}
               </div>
             ) : (
-              <Empty icon={SearchCheck} title="Evidence starts with an actual result.">
+              <Empty icon={SearchCheck} title="No evidence recorded yet.">
                 Agent analyses and runner reports will appear here, with their sources and limits
                 attached. A planned experiment is not an executed one.
               </Empty>
@@ -735,7 +756,7 @@ export function WorkspacePage() {
         {tab === 'decisions' && (
           <div className="decisions-view">
             <SectionHeading
-              title="Decisions the team can return to."
+              title="Decisions"
               action={
                 <Button
                   icon={Plus}
@@ -805,7 +826,7 @@ export function WorkspacePage() {
                 )
               })
             ) : (
-              <Empty icon={ShieldCheck} title="A good decision deserves a record.">
+              <Empty icon={ShieldCheck} title="No decisions recorded yet.">
                 Capture the chosen direction, the reasons behind it, and which checkpoint it applies
                 to.
               </Empty>
@@ -814,7 +835,7 @@ export function WorkspacePage() {
         )}
         {tab === 'history' && (
           <section className="panel history-panel">
-            <SectionHeading title="How the work got here" count={state.events.length} />
+            <SectionHeading title="History" count={state.events.length} />
             <EventList events={state.events} />
           </section>
         )}
@@ -1024,7 +1045,7 @@ function CheckpointsView({
     return (
       <Empty
         icon={GitCommitHorizontal}
-        title="A shared state starts with a checkpoint."
+        title="No checkpoint published yet."
         action={
           <Button icon={Plus} onClick={onPublish}>
             Publish a checkpoint
@@ -1070,6 +1091,15 @@ function CheckpointsView({
             <span className="muted text-small">{fullDate(selected.created_at)}</span>
           </div>
           <h2>{selected.title}</h2>
+          <UseInSession
+            variant="ghost"
+            item={{
+              workspace: selected.workspace_id,
+              kind: 'checkpoint',
+              target: selected.id,
+              label: `c${selected.sequence} · ${selected.title}`,
+            }}
+          />
           <Markdown>{selected.summary}</Markdown>
           <div className="checkpoint-properties">
             <div>
@@ -1286,7 +1316,7 @@ function WorkspaceSettings({ state, onClose }: { state: WorkspaceState; onClose:
   )
   return (
     <Dialog
-      title="Shape this shared space."
+      title="Exploration settings"
       description="The audience controls every checkpoint, message, and result in this exploration."
       onClose={onClose}
     >

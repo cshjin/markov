@@ -3,7 +3,7 @@ name: Windows desktop preview
 on:
   workflow_dispatch:
   push:
-    branches: [studio/windows-x64]
+    branches: [studio/windows-x64, studio/markovstudio-brand]
     paths:
       - 'desktop/**'
       - 'src/markov/**'

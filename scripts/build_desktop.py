@@ -1,4 +1,4 @@
-"""Build the pinned native workbench on Linux or Windows x64, including its personal service."""
+"""Build the pinned native workbench on Linux or Windows x64, including its engine and personal service."""
 
 import argparse
 import hashlib
@@ -46,7 +46,7 @@ def build(source: Path, output: Path, targets: list[str] | None = None) -> None:
         or subprocess.check_output([bun, "--version"], text=True).strip() != pin["bun_version"]
     ):
         raise RuntimeError(f"Put the pinned Bun {pin['bun_version']} on PATH before building.")
-    prepare(source, download_cli=True)
+    prepare(source, download_cli=False)
     run(["npm", "--prefix", "web", "ci"], ROOT)
     run(["npm", "--prefix", "web", "run", "build"], ROOT)
     run(["npm", "--prefix", "desktop", "ci"], ROOT)
@@ -134,6 +134,32 @@ def build(source: Path, output: Path, targets: list[str] | None = None) -> None:
         ["node", "-e", "require(require.resolve('electron/install.js'))"],
         source / "packages/desktop",
     )
+    # The engine is built from the pinned source so its Global.Path honours MARKOV_ENGINE_ROOT instead of
+    # changing XDG or TMP for every command it starts. The desktop build then copies this exact binary.
+    cli_target = "windows-x64-baseline" if windows else "linux-x64-baseline"
+    cli_environment = {
+        **os.environ,
+        "OPENCODE_CHANNEL": "latest",
+        "OPENCODE_VERSION": pin["sdk_version"],
+        "OPENCODE_TARGET": cli_target,
+    }
+    run([bun, "run", "script/build.ts", "--skip-web-ui"], source / "packages/cli", cli_environment)
+    cli_binary = (
+        source
+        / "packages/cli/dist"
+        / f"cli-{cli_target}"
+        / "bin"
+        / ("opencode.exe" if windows else "opencode")
+    )
+    if not cli_binary.is_file():
+        raise RuntimeError("The pinned engine build did not produce its executable.")
+    manifest["cli_build"] = {
+        "source": pin["commit"],
+        "target": cli_target,
+        "sha256": sha256(cli_binary),
+    }
+    (resources / "build.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
     environment = {
         **os.environ,
         "OPENCODE_CHANNEL": "prod",

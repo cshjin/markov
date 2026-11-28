@@ -234,8 +234,8 @@ export class NativeJobs {
       signal,
       data: {
         enrollment_token: code.enrollment_token,
-        name: "OpenCode native analysis",
-        platform: "Owned OpenCode V2 endpoint",
+        name: "MarkovStudio agent runtime",
+        platform: "MarkovStudio engine (OpenCode 2.2.5)",
         adapter: "opencode",
       },
     })
@@ -392,7 +392,7 @@ export class NativeJobs {
           signal,
           data: {
             epoch,
-            error: "The owned OpenCode generation failed, returned no text, or exceeded its time/output limit.",
+            error: "The MarkovStudio engine generation failed, returned no text, or exceeded its time/output limit.",
           },
         })
         continue
@@ -412,8 +412,8 @@ export class NativeJobs {
         unknowns.push("Some shared sources were omitted or excerpted to fit the frozen context budget.")
 
       unknowns.push(
-        "OpenCode stateless analysis used only the frozen shared input; no experiment was run.",
-        "Provider token limits follow the owned OpenCode configuration; token use and cost were not reported.",
+        "Stateless analysis on the MarkovStudio engine (OpenCode) used only the frozen shared input; no experiment was run.",
+        "Provider token limits follow this engine's model configuration; token use and cost were not reported.",
       )
 
       if (parsed.human_question) unknowns.push("Question for the agent owner: " + parsed.human_question.slice(0, 2000))

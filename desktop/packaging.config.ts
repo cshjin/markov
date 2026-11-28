@@ -10,12 +10,16 @@ export default {
   appId,
   productName: "MarkovStudio",
   artifactName: "MarkovStudio-${version}-${os}-${arch}.${ext}",
+  copyright: "Copyright © 2026 Markov contributors. Includes OpenCode (MIT).",
   publish: null,
+  // MarkovStudio registers its own scheme; it never takes over an installed OpenCode's opencode:// handler.
+  protocols: { name: "MarkovStudio", schemes: ["markovstudio"] },
   extraMetadata: {
     ...upstream.extraMetadata,
     name: "markovstudio",
     version: process.env.MARKOV_STUDIO_VERSION,
-    description: "OpenCode-native collaborative research workbench",
+    description: "MarkovStudio: collaborative research with your agents",
+    author: { name: "Markov contributors" },
     homepage: "https://github.com/cshjin/markov",
     desktopName: `${appId}.desktop`,
   },

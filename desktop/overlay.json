@@ -49,11 +49,376 @@
     ]
   },
   {
+    "path": "packages/desktop/electron.vite.config.ts",
+    "replacements": [
+      [
+        "input: { index: \"src/preload/index.ts\" },",
+        "input: {\n            index: \"src/preload/index.ts\",\n            // MarkovStudio: the narrow bridge for its embedded workspace view.\n            markovstudio: \"../gui-plugins/src/markovstudio/embed-preload.ts\",\n          },"
+      ],
+      [
+        "\"import.meta.env.OPENCODE_VERSION\": JSON.stringify(process.env.OPENCODE_VERSION),",
+        "\"import.meta.env.OPENCODE_VERSION\": JSON.stringify(process.env.OPENCODE_VERSION),\n        \"import.meta.env.MARKOV_STUDIO_VERSION\": JSON.stringify(process.env.MARKOV_STUDIO_VERSION),"
+      ]
+    ]
+  },
+  {
     "path": "packages/gui-plugins/src/updater/main.ts",
     "replacements": [
       [
         "const enabled = build.packaged",
         "const enabled = false // Downstream builds update through MarkovStudio releases."
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/src/main/windows/appearance.ts",
+    "replacements": [["title: \"OpenCode\",", "title: \"MarkovStudio\","]]
+  },
+  {
+    "path": "packages/desktop/src/main/windows/early.ts",
+    "replacements": [["title: \"OpenCode\",", "title: \"MarkovStudio\","]]
+  },
+  {
+    "path": "packages/desktop/src/renderer/index.html",
+    "replacements": [["<title data-sm>OpenCode</title>", "<title data-sm>MarkovStudio</title>"]]
+  },
+  {
+    "path": "packages/app/index.html",
+    "replacements": [["<title data-sm>OpenCode</title>", "<title data-sm>MarkovStudio</title>"]]
+  },
+  {
+    "path": "packages/desktop/src/renderer/platform/notifications.ts",
+    "replacements": [["\"https://opencode.ai/favicon-96x96-v3.png\"", "\"./favicon-96x96-v3.png\""]]
+  },
+  {
+    "path": "packages/app/src/runtime/platform/web.ts",
+    "replacements": [["\"https://opencode.ai/favicon-96x96-v3.png\"", "\"/favicon-96x96-v3.png\""]]
+  },
+  {
+    "path": "packages/app/src/app.tsx",
+    "replacements": [["<Title>OpenCode</Title>", "<Title>MarkovStudio</Title>"]]
+  },
+  {
+    "path": "packages/app/src/session/route.tsx",
+    "replacements": [["`${value} · OpenCode`", "`${value} · MarkovStudio`"]]
+  },
+  {
+    "path": "packages/app/src/shell/titlebar/windows-menu.tsx",
+    "replacements": [
+      [
+        "<Menu.GroupLabel class=\"desktop-app-menu-heading\">OpenCode</Menu.GroupLabel>",
+        "<Menu.GroupLabel class=\"desktop-app-menu-heading\">MarkovStudio</Menu.GroupLabel>"
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/servers/connect/screen.tsx",
+    "replacements": [["aria-label=\"OpenCode\"", "aria-label=\"MarkovStudio\""]]
+  },
+  {
+    "path": "packages/ui/src/components/favicon.tsx",
+    "replacements": [["content=\"OpenCode\"", "content=\"MarkovStudio\""]]
+  },
+  {
+    "path": "packages/ui/src/theme/context.tsx",
+    "replacements": [["\"oc-2\": \"OpenCode\",", "\"oc-2\": \"MarkovStudio\","]]
+  },
+  {
+    "path": "packages/app/src/voice/spec.ts",
+    "replacements": [
+      ["You are OpenCode's voice assistant", "You are MarkovStudio's voice assistant"],
+      ["behind OpenCode's Desktop voice assistant", "behind MarkovStudio's desktop voice assistant"]
+    ]
+  },
+  {
+    "path": "packages/app/src/shell/commands/desktop-menu.ts",
+    "replacements": [
+      ["      { type: \"item\", labelKey: \"desktop.menu.installCli\", action: \"app.installCli\" },\n", ""],
+      ["href: \"https://opencode.ai/v2/docs\"", "href: \"https://cshjin.github.io/markov/opencode-desktop/\""],
+      [
+        "      { type: \"item\", labelKey: \"desktop.menu.supportForum\", href: \"https://discord.com/invite/opencode\" },\n",
+        ""
+      ],
+      [
+        "https://github.com/anomalyco/opencode/issues/new?template=feature_request.yml",
+        "https://github.com/cshjin/markov/issues/new"
+      ],
+      [
+        "https://github.com/anomalyco/opencode/issues/new?template=bug_report.yml",
+        "https://github.com/cshjin/markov/issues/new"
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/home/projects/controller.tsx",
+    "replacements": [
+      ["\"https://opencode.ai/desktop-feedback\"", "\"https://github.com/cshjin/markov/issues/new\""],
+      [
+        "  function choose(conn: ServerConnection.Any) {",
+        "  function importFrom(conn: ServerConnection.Any) {\n    void import(\"./import\").then(({ DialogImportProjects }) =>\n      dialog.show(() => (\n        <DialogImportProjects\n          server={conn}\n          add={(directories) => home.project.add(conn, directories)}\n          reload={() => home.server.context(conn).sdk.api.location.reload()}\n          existing={home.project.forServer(conn).map((project) => project.worktree)}\n        />\n      )),\n    )\n  }\n\n  function choose(conn: ServerConnection.Any) {"
+      ],
+      [
+        "      choose: (conn: ServerConnection.Any) => {\n        if (authenticate(conn, (next) => choose(next))) return\n\n        if (home.server.health(conn)?.healthy === false) return\n        choose(conn)\n      },",
+        "      choose: (conn: ServerConnection.Any) => {\n        if (authenticate(conn, (next) => choose(next))) return\n\n        if (home.server.health(conn)?.healthy === false) return\n        choose(conn)\n      },\n      import: (conn: ServerConnection.Any) => {\n        if (authenticate(conn, (next) => importFrom(next))) return\n\n        if (home.server.health(conn)?.healthy === false) return\n        importFrom(conn)\n      },"
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/shell/errors/error.tsx",
+    "replacements": [["\"https://opencode.ai/desktop-feedback\"", "\"https://github.com/cshjin/markov/issues/new\""]]
+  },
+  {
+    "path": "packages/app/src/shell/titlebar/titlebar.tsx",
+    "replacements": [["\"https://opencode.ai/desktop-feedback\"", "\"https://github.com/cshjin/markov/issues/new\""]]
+  },
+  {
+    "path": "packages/app/src/settings/appearance/appearance.tsx",
+    "replacements": [
+      [
+        "\"https://opencode.ai/v2/docs/themes\"",
+        "\"https://cshjin.github.io/markov/opencode-desktop/#engine-configuration\""
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/settings/providers/extensions.tsx",
+    "replacements": [
+      [
+        "\"https://opencode.ai/v2/docs/skills\"",
+        "\"https://cshjin.github.io/markov/opencode-desktop/#engine-configuration\""
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/settings/workspaces/project-extensions.tsx",
+    "replacements": [
+      [
+        "\"https://opencode.ai/v2/docs/skills\"",
+        "\"https://cshjin.github.io/markov/opencode-desktop/#engine-configuration\""
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/providers/catalog/order.ts",
+    "replacements": [["  \"opencode-go\",\n  \"opencode\",\n", ""]]
+  },
+  {
+    "path": "packages/app/src/providers/connect/dialog.tsx",
+    "replacements": [
+      [
+        "const POPULAR = [\"opencode\", \"opencode-go\", \"openai\", \"github-copilot\", \"anthropic\", \"google\"]",
+        "const POPULAR = [\"openai\", \"anthropic\", \"google\", \"github-copilot\"]"
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/settings/providers/providers.tsx",
+    "replacements": [
+      [
+        "<Show when={item.id === \"opencode\" || item.id === \"opencode-go\"}>\n                          <Badge>{language.t(\"dialog.provider.tag.recommended\")}</Badge>",
+        "<Show when={false}>\n                          <Badge>{language.t(\"dialog.provider.tag.recommended\")}</Badge>"
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/session/usage-exceeded-dialogs.tsx",
+    "replacements": [
+      [
+        "if (error.type === \"provider.free-limit\") return whenGoUpsellReady(showFreeLimitDialog, evt)",
+        "if (error.type === \"provider.free-limit\") return void [whenGoUpsellReady, showFreeLimitDialog] // MarkovStudio does not upsell OpenCode Go."
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/runtime/i18n/en.ts",
+    "replacements": [
+      [
+        "\"command.provider.connect.description\": \"Sign in to OpenCode Go, OpenCode Console, or another model provider\"",
+        "\"command.provider.connect.description\": \"Connect a model provider such as OpenAI, Anthropic, or a local endpoint\""
+      ],
+      ["\"server.thisComputer\": \"This computer\"", "\"server.thisComputer\": \"Local\""],
+      ["\"settings.tab.servers\": \"Servers\"", "\"settings.tab.servers\": \"Engines\""],
+      ["\"settings.section.server\": \"Server\"", "\"settings.section.server\": \"Engine\""],
+      [
+        "\"settings.servers.description\": \"Manage server connections\"",
+        "\"settings.servers.description\": \"The engines that run your sessions and agents\""
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/runtime/i18n/zh.ts",
+    "replacements": [
+      ["\"settings.tab.servers\": \"服务器\"", "\"settings.tab.servers\": \"引擎\""],
+      ["\"settings.section.server\": \"服务器\"", "\"settings.section.server\": \"引擎\""],
+      [
+        "\"settings.servers.description\": \"管理服务器连接\"",
+        "\"settings.servers.description\": \"运行会话与 Agent 的引擎\""
+      ]
+    ]
+  },
+  {
+    "name": "app and desktop-native locales",
+    "glob": ["packages/app/src/runtime/i18n/*.ts"],
+    "rebrand": {
+      "pattern": "(?<![A-Za-z0-9])OpenCode(?![A-Za-z0-9])(?!\\s+(?:Go|Console|Zen|Free)\\b)",
+      "replacement": "MarkovStudio",
+      "exclude_keys": "^(?:server\\.|session\\.error\\.incompatible|provider\\.connect\\.(?:opencode|console)\\.|dialog\\.model\\.unpaid\\.|usage\\.|command\\.usage\\.|settings\\.about\\.(?!notices))"
+    },
+    "expected": 1080
+  },
+  {
+    "name": "plugin locales",
+    "glob": [
+      "packages/gui-plugins/src/details/i18n/*.ts",
+      "packages/gui-plugins/src/pairing/i18n/*.ts",
+      "packages/gui-plugins/src/updater/i18n/*.ts"
+    ],
+    "rebrand": {
+      "pattern": "(?<![A-Za-z0-9])OpenCode(?![A-Za-z0-9])(?!\\s+(?:Go|Console|Zen|Free)\\b)",
+      "replacement": "MarkovStudio",
+      "exclude_keys": "\\.prompt$"
+    },
+    "expected": 326
+  },
+  {
+    "path": "packages/desktop/src/main/lifecycle/configure.ts",
+    "replacements": [
+      [
+        "import { APP_ID, APP_NAME, CHANNEL } from \"../constants\"",
+        "import { APP_ID, APP_NAME, CHANNEL } from \"../constants\"\nimport { appDataDirectory, prepareMarkovHome } from \"./markov-home\""
+      ],
+      [
+        "  const testRoot = createTestRoot()\n  app.setPath(\"userData\", testRoot ? path.join(testRoot, \"desktop\") : path.join(app.getPath(\"appData\"), APP_ID))",
+        "  const testRoot = createTestRoot()\n\n  // MarkovStudio keeps its own settings, history, engine data and imports, separate from an OpenCode install.\n  const markov = testRoot\n    ? undefined\n    : prepareMarkovHome({ home: homedir(), appData: appDataDirectory({ home: homedir() }), appId: APP_ID })\n\n  if (markov) {\n    process.env.MARKOV_HOME = markov.layout.home\n\n    // The bundled engine reads MarkovStudio's own configuration, never the shell's OpenCode overrides.\n    for (const key of [\"OPENCODE_CONFIG\", \"OPENCODE_CONFIG_DIR\", \"OPENCODE_CONFIG_CONTENT\", \"OPENCODE_DB\"]) {\n      const value = process.env[key]\n\n      if (!value || value === \":memory:\") continue\n      process.env[`MARKOV_IMPORT_${key}`] = value\n      delete process.env[key]\n    }\n  }\n\n  const userData = testRoot ? path.join(testRoot, \"desktop\") : markov?.layout.desktop\n\n  if (!userData) throw new Error(\"MarkovStudio could not resolve its data directory.\")\n\n  app.setPath(\"userData\", userData)"
+      ],
+      ["  app.setPath(\"userData\", userData)", "  app.setPath(\"userData\", userData)"],
+      [
+        "  enableCompileCache(path.join(app.getPath(\"userData\"), \"compile-cache\"))",
+        "  enableCompileCache(path.join(app.getPath(\"userData\"), \"compile-cache\"))"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/src/main/service/background-service.ts",
+    "replacements": [
+      [
+        "import { SidecarCredentials } from \"./sidecar-credentials\"",
+        "import { SidecarCredentials } from \"./sidecar-credentials\"\nimport { markovEngine } from \"./markov-engine\""
+      ],
+      [
+        "  const version = serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")",
+        "  const version = serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })\n  const markov = markovEngine()\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")"
+      ],
+      [
+        "  const file =\n    process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n      ? path.join(\n          process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n          \"opencode\",\n          \"service-local.json\",\n        )\n      : undefined",
+        "  const file =\n    markov?.file ??\n    (process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n      ? path.join(\n          process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n          \"opencode\",\n          \"service-local.json\",\n        )\n      : undefined)"
+      ],
+      [
+        "    client.Service.ensure({\n      file,\n      version: required,",
+        "    client.Service.ensure({\n      file,\n      env: markov?.env,\n      version: required,"
+      ],
+      [
+        "import { markovEngine } from \"./markov-engine\"",
+        "import { ensureEnginePort, markovEngine } from \"./markov-engine\""
+      ],
+      [
+        "  const markov = markovEngine()\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")",
+        "  const markov = markovEngine()\n\n  if (markov) yield* Effect.promise(() => ensureEnginePort(markov))\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/src/main/service/sidecar-probe.ts",
+    "replacements": [
+      [
+        "import { CHANNEL } from \"../constants\"",
+        "import { CHANNEL } from \"../constants\"\nimport { markovEngine } from \"./markov-engine\""
+      ],
+      [
+        "  probe = import(\"@opencode/client/service\")\n    .then(({ Service }) => Service.discover({ version }))",
+        "  const service = markovEngine()\n\n  probe = import(\"@opencode/client/service\")\n    .then(({ Service }) => Service.discover({ version, file: service?.file }))"
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/home/projects/view.tsx",
+    "replacements": [
+      [
+        "  onChooseProject: (server: ServerConnection.Any) => void",
+        "  onChooseProject: (server: ServerConnection.Any) => void\n  onImportProjects: (server: ServerConnection.Any) => void"
+      ],
+      [
+        "          <Show when={props.servers.length === 1}>\n            <Tooltip placement=\"bottom\" value={props.language.t(\"home.project.add\")}>\n              <IconButton\n                data-action=\"home-add-project\"\n                variant=\"ghost-muted\"\n                size=\"large\"\n                class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                icon={<Icon name=\"folder-add-left\" />}\n                disabled={props.serverHealth(props.servers[0])?.healthy === false}\n                onClick={() => props.onChooseProject(props.servers[0])}\n                aria-label={props.language.t(\"home.project.add\")}\n              />\n            </Tooltip>\n          </Show>",
+        "          <div class=\"flex items-center gap-0.5\">\n            <Show when={props.servers.length === 1}>\n              <Tooltip placement=\"bottom\" value={props.language.t(\"home.project.add\")}>\n                <IconButton\n                  data-action=\"home-add-project\"\n                  variant=\"ghost-muted\"\n                  size=\"large\"\n                  class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                  icon={<Icon name=\"folder-add-left\" />}\n                  disabled={props.serverHealth(props.servers[0])?.healthy === false}\n                  onClick={() => props.onChooseProject(props.servers[0])}\n                  aria-label={props.language.t(\"home.project.add\")}\n                />\n              </Tooltip>\n            </Show>\n            <Show when={localServer()}>\n              {(server) => (\n                <Tooltip placement=\"bottom\" value={importLabel()}>\n                  <IconButton\n                    data-action=\"home-import-projects\"\n                    variant=\"ghost-muted\"\n                    size=\"large\"\n                    class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                    icon={<Icon name=\"download\" />}\n                    disabled={props.serverHealth(server())?.healthy === false}\n                    onClick={() => props.onImportProjects(server())}\n                    aria-label={importLabel()}\n                  />\n                </Tooltip>\n              )}\n            </Show>\n          </div>"
+      ],
+      [
+        "                          <Icon name=\"folder-add-left\" size=\"small\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n                        </HomeProjectNavButton>\n                      </Show>",
+        "                          <Icon name=\"folder-add-left\" size=\"small\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n                        </HomeProjectNavButton>\n                        <HomeProjectNavButton\n                          type=\"button\"\n                          data-action=\"home-import-projects-row\"\n                          class=\"mt-1 disabled:opacity-60\"\n                          disabled={props.serverHealth(server())?.healthy === false}\n                          onClick={() => props.onImportProjects(server())}\n                        >\n                          <Icon name=\"download\" size=\"small\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{importLabel()}…</span>\n                        </HomeProjectNavButton>\n                      </Show>"
+      ],
+      [
+        "    <HomeProjectNavButton\n      type=\"button\"\n      data-action=\"home-add-project-row\"\n      class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n      disabled={unreachable()}\n      onClick={() => props.onChooseProject(props.server)}\n    >\n      <Icon name=\"folder-add-left\" size=\"small\" />\n      <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n    </HomeProjectNavButton>\n  )",
+        "    <>\n      <HomeProjectNavButton\n        type=\"button\"\n        data-action=\"home-add-project-row\"\n        class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n        disabled={unreachable()}\n        onClick={() => props.onChooseProject(props.server)}\n      >\n        <Icon name=\"folder-add-left\" size=\"small\" />\n        <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n      </HomeProjectNavButton>\n      <HomeProjectNavButton\n        type=\"button\"\n        data-action=\"home-import-projects-empty\"\n        class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n        disabled={unreachable()}\n        onClick={() => props.onImportProjects(props.server)}\n      >\n        <Icon name=\"download\" size=\"small\" />\n        <span class={HOME_PROJECT_NAV_LABEL}>\n          {props.language.locale().startsWith(\"zh\") ? \"从其他 agent 导入…\" : \"Import from another agent…\"}\n        </span>\n      </HomeProjectNavButton>\n    </>\n  )"
+      ],
+      [
+        "  const [contextMenu, setContextMenu] = createStore<{ open: string | undefined }>({ open: undefined })\n  const updateFades = (element: HTMLDivElement) => {",
+        "  const [contextMenu, setContextMenu] = createStore<{ open: string | undefined }>({ open: undefined })\n\n  const updateFades = (element: HTMLDivElement) => {"
+      ],
+      [
+        "  }\n  onCleanup(() => {\n    observer?.disconnect()",
+        "  }\n\n  onCleanup(() => {\n    observer?.disconnect()"
+      ],
+      [
+        "  const [contextMenu, setContextMenu] = createStore<{ open: string | undefined }>({ open: undefined })",
+        "  const [contextMenu, setContextMenu] = createStore<{ open: string | undefined }>({ open: undefined })\n  const localServer = () => props.servers.find((server) => server.type === \"sidecar\")\n  const importLabel = () => (props.language.locale().startsWith(\"zh\") ? \"从其他 agent 导入\" : \"Import from another agent\")"
+      ],
+      [
+        "              onChooseProject={(server) => {\n                setState(\"open\", false)\n                props.onChooseProject(server)\n              }}",
+        "              onChooseProject={(server) => {\n                setState(\"open\", false)\n                props.onChooseProject(server)\n              }}\n              onImportProjects={(server) => {\n                setState(\"open\", false)\n                props.onImportProjects(server)\n              }}"
+      ],
+      [
+        "                      <Show when={healthy() && !authentication() && !connecting() && hasProjects() && !collapsed()}>\n                        <div class=\"mx-3 h-px bg-v2-border-border-base\" />\n                        <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />\n                      </Show>",
+        "                      <Show when={healthy() && !authentication() && !connecting() && hasProjects() && !collapsed()}>\n                        <div class=\"mx-3 h-px bg-v2-border-border-base\" />\n                        <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />\n                        <Show when={item.type === \"sidecar\"}>\n                          <HomeProjectNavButton\n                            type=\"button\"\n                            data-action=\"home-import-projects-row\"\n                            class=\"mt-1 disabled:opacity-60\"\n                            onClick={() => props.onImportProjects(item)}\n                          >\n                            <Icon name=\"download\" size=\"small\" />\n                            <span class={HOME_PROJECT_NAV_LABEL}>{importLabel()}…</span>\n                          </HomeProjectNavButton>\n                        </Show>\n                      </Show>"
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/home/projects/region.tsx",
+    "replacements": [
+      [
+        "      onChooseProject={props.projects.project.choose}",
+        "      onChooseProject={props.projects.project.choose}\n      onImportProjects={props.projects.project.import}"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/src/preload/index.ts",
+    "replacements": [
+      [
+        "  getPathForFile: (file: File) => webUtils.getPathForFile(file),\n})",
+        "  getPathForFile: (file: File) => webUtils.getPathForFile(file),\n})\n\ntype ImportRequest = {\n  readonly config?: boolean\n  readonly projects?: readonly { readonly source: string; readonly directory: string }[]\n}\n\n// The Home project list talks to the MarkovStudio plugin in the main process; only these requests.\ncontextBridge.exposeInMainWorld(\"markovImport\", {\n  scan: () => ipcRenderer.invoke(\"markovstudio:import\", { action: \"scan\" }),\n  apply: (request: ImportRequest) =>\n    ipcRenderer.invoke(\"markovstudio:import\", { action: \"apply\", input: request }),\n  home: () => ipcRenderer.invoke(\"markovstudio:import\", { action: \"home\" }),\n})"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/src/main/lifecycle/environment.ts",
+    "replacements": [
+      [
+        "import { applySpellcheck, spellcheckMenuItems } from \"../native/spellcheck\"",
+        "import { applySpellcheck, spellcheckMenuItems } from \"../native/spellcheck\"\nimport { sanitizeShellEnvironment } from \"./markov-home\""
+      ],
+      [
+        "  yield* Effect.sync(() => {\n    if (!shellEnv?.XDG_STATE_HOME) delete process.env.XDG_STATE_HOME\n    Object.assign(process.env, {\n      ...shellEnv,\n      OPENCODE_EXPERIMENTAL_ICON_DISCOVERY: \"true\",\n      OPENCODE_EXPERIMENTAL_FILEWATCHER: \"true\",\n      OPENCODE_CLIENT: \"desktop\",\n    })\n  })",
+        "  yield* Effect.sync(() => {\n    const { adopt, imported, markovHome } = sanitizeShellEnvironment({ shellEnv })\n\n    if (!shellEnv?.XDG_STATE_HOME && !process.env.OPENCODE_DESKTOP_TEST_ROOT) delete process.env.XDG_STATE_HOME\n    Object.assign(process.env, adopt, imported, {\n      OPENCODE_EXPERIMENTAL_ICON_DISCOVERY: \"true\",\n      OPENCODE_EXPERIMENTAL_FILEWATCHER: \"true\",\n      OPENCODE_CLIENT: \"desktop\",\n    })\n\n    for (const key of [\n      \"OPENCODE_CONFIG\",\n      \"OPENCODE_CONFIG_DIR\",\n      \"OPENCODE_CONFIG_CONTENT\",\n      \"OPENCODE_DB\",\n      \"OPENCODE_TEST_HOME\",\n    ])\n      delete process.env[key]\n\n    if (markovHome === undefined) delete process.env.MARKOV_HOME\n    else process.env.MARKOV_HOME = markovHome\n  })"
+      ],
+      ["app.setAsDefaultProtocolClient(\"opencode\")", "app.setAsDefaultProtocolClient(\"markovstudio\")"]
+    ]
+  },
+  {
+    "path": "packages/desktop/src/main/lifecycle/index.ts",
+    "replacements": [
+      [
+        "const urls = argv.filter((arg) => arg.startsWith(\"opencode://\"))",
+        "const urls = argv.filter((arg) => arg.startsWith(\"markovstudio://\"))"
       ]
     ]
   }

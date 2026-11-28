@@ -5,6 +5,8 @@
   <p>Multi-user Agent Relay for Knowledge, Orchestration, and Verification.</p>
   <p>
     <a href="#quick-start">Quick start</a> ·
+    <a href="docs/tutorial.md">Tutorial</a> ·
+    <a href="docs/tutorial.zh-CN.md">教程</a> ·
     <a href="docs/index.md">Documentation</a> ·
     <a href="docs/quickstart.zh-CN.md">中文指南</a> ·
     <a href="docs/architecture.md">Architecture</a> ·
@@ -19,10 +21,14 @@ for a real decision, and keep the inputs and evidence attached to the result.
 
 **Private contexts stay independent. Shared work stays connected.**
 
-**OpenCode-native MarkovStudio** extends the pinned OpenCode V2 desktop directly:
-private local/remote sessions, personal research, optional team hubs, native Agent
-handoffs and a research capability directory share one workbench.
-[Desktop guide](docs/opencode-desktop.md) · [原生桌面使用与验收](docs/opencode-desktop.zh-CN.md).
+**MarkovStudio desktop** is the Markov client, built on the pinned OpenCode V2 engine.
+Work in **Local** (this computer, no account) or on a team **Server**: the same Markov
+workspace opens beside your private agent sessions, and your agents receive requests on
+the runtime you choose. MarkovStudio keeps its own data in `~/.markov` and imports
+projects and configuration from OpenCode, Claude Code or Antigravity only when asked.
+[Desktop guide](docs/opencode-desktop.md) ·
+[桌面端使用与验收](docs/opencode-desktop.zh-CN.md) ·
+[Windows 试用](docs/windows-client.zh-CN.md).
 
 **MarkovStudio v0.2 preview** adds versioned experiments, explicit local/remote
 pairing, finite compute plans, traceable figures and scientific decisions.
@@ -33,7 +39,7 @@ After installing dependencies and building the web app, run
 `uv run python scripts/studio_preview.py` for an isolated, seeded preview on
 port 8012 with three actual tiny numerical runs and labeled fixture Agent responses.
 
-![The Markov workspace: shared explorations, active work, and the people behind it](docs/assets/overview.png)
+![Home: what needs you, explorations in progress, agent work and recent activity](docs/assets/overview.png)
 
 ## What you can do
 
@@ -81,9 +87,16 @@ uv sync --all-extras
 uv run markov up --demo
 ```
 
-Open **http://localhost:8000** and choose **Explore the demo workspace**. The second
-demo entrance lets you join as Maya in another browser session and experience the
-other side of a handoff.
+When the server is ready it prints the address to open, the SSH tunnel to use from a
+laptop when you started it on a remote host, and the `markov login` command for your
+terminal. Open **http://localhost:8000** and choose **Explore the demo workspace**. The
+second demo entrance lets you join as Maya in another browser session and experience
+the other side of a handoff. **Get started** in the app is a live checklist of the next
+steps.
+
+New to Markov? The [20-minute tutorial](docs/tutorial.md) ([中文](docs/tutorial.zh-CN.md))
+walks through the server, the browser, your terminal and an optional runner, including
+HPC access and troubleshooting.
 
 `up` creates `.env`, migrates the database, seeds example work, builds the frontend
 when needed, and starts the app. On subsequent starts:
@@ -94,7 +107,7 @@ uv run markov serve
 
 For a clean team workspace, use `uv run markov up` without `--demo`, then create an
 account. Demo mode is an explicit fictional-account entrance; turn it off with
-`MARKOV_DEMO_ENABLED=false` when using real accounts.
+`uv run markov up --no-demo` (`MARKOV_DEMO_ENABLED=false`) when using real accounts.
 
 ### Model configuration
 
@@ -120,9 +133,11 @@ unknown rather than inventing a zero cost.
 
 ### Running remotely / on Perlmutter
 
-Keep the API bound to loopback and use SSH forwarding. The model listener must be
-reachable from the API/runner host. See the [Perlmutter and deployment guide](docs/operations.md#perlmutter--remote-access)
-for same-host and internal-node tunnels, persistent storage, and user-space browser
+Keep the API bound to loopback and use SSH forwarding; `markov serve` prints the exact
+tunnel for the host it runs on, and `--port` picks another port when 8000 is taken.
+The model listener must be reachable from the API/runner host. See the
+[Perlmutter and deployment guide](docs/operations.md#perlmutter--remote-access) for
+same-host and internal-node tunnels, persistent storage, and user-space browser
 installation.
 
 ## A workflow worth trying
@@ -135,7 +150,7 @@ installation.
 5. Open **Inbox** to approve a specific manifest or answer a concrete human request.
 6. Review a result and choose **Use in a new checkpoint** to publish the next shared state.
 
-![An exploration with versioned sources, human requests, and agent work](docs/assets/exploration.png)
+![An exploration's Research tab: figures, runs, inputs and compute](docs/assets/exploration.png)
 
 ## Your tools can come along
 

@@ -16,11 +16,15 @@ npm --prefix web run build
 uv run python scripts/studio_preview.py
 ```
 
-Open **http://127.0.0.1:8012**, sign in through the Jin or Maya demo entrance, and
-choose **Research studio**. The script creates an isolated database under
+Open **http://localhost:8012**, sign in through the Jin or Maya demo entrance, open
+**Numerical convergence · MarkovStudio example** under **Explorations**, and choose its
+**Research** tab. The script creates an isolated database under
 `.markov/studio-preview/` and preserves it on subsequent starts. Its three numerical
 integrations actually execute on the local Python runner. Agent responses use the
-explicitly labeled deterministic fixture. The example uses no scheduler allocation.
+explicitly labeled deterministic fixture; add `--model configured` to use the
+`MARKOV_MODEL_*` service from your environment or `./.env` instead. The example uses no scheduler
+allocation. On start, the terminal prints the browser address and, on a remote host,
+the SSH tunnel to use.
 For remote access, forward port 8012 as described in the
 [operations guide](operations.md#perlmutter-remote-access).
 

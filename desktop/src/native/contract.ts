@@ -80,6 +80,8 @@ export const Connection = Schema.Struct({
   status: Schema.Literals(["ready", "offline", "auth_required"]),
   persistentAuth: Schema.Boolean,
   user: Schema.optional(User),
+  /** The native OpenCode server that executes this location's agent work; "sidecar" is this computer. */
+  runtime: Schema.String,
 })
 
 export const Binding = Schema.Struct({
@@ -96,6 +98,7 @@ export const SavedConnection = Schema.Struct({
   url: Schema.String,
   encryptedCredential: Schema.optional(Schema.String),
   user: Schema.optional(User),
+  runtime: Schema.optional(Schema.String),
 })
 
 export const SavedRunner = Schema.Struct({
@@ -129,11 +132,45 @@ export const PersistentState = Schema.Struct({
   bindings: Schema.Array(Binding),
   runners: Schema.Array(SavedRunner),
   outbox: Schema.Array(PendingResult),
+  /** The location every window works in: "personal" (Local) or a saved team server. */
+  selected: Schema.optional(Schema.String),
+})
+
+/** Something the embedded workspace asked to place in the window's private composer. */
+export const AttachmentRequest = Schema.Struct({
+  workspace: Id,
+  kind: Schema.Literals(["exploration", "checkpoint", "artifact", "task", "publication"]),
+  target: Id,
+  label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+})
+
+export const Attachment = Schema.Struct({
+  ...AttachmentRequest.fields,
+  id: Schema.String,
+  window: Schema.Number,
+  connection: Schema.String,
+})
+
+/** What the embedded workspace may ask of the desktop, decoded where it crosses the IPC boundary. */
+export const DesktopRequest = Schema.Union([
+  Schema.Struct({ method: Schema.Literal("context") }),
+  Schema.Struct({ method: Schema.Literal("link"), workspace: Id }),
+  Schema.Struct({ method: Schema.Literal("attach"), item: AttachmentRequest }),
+  Schema.Struct({ method: Schema.Literal("runAgent"), agent: Id, project: Id }),
+  Schema.Struct({ method: Schema.Literal("stopAgent"), agent: Id }),
+  Schema.Struct({ method: Schema.Literal("openExternal"), url: Schema.String.check(Schema.isMaxLength(2000)) }),
+])
+
+/** The native session a window shows; the embedded workspace can link or attach to it. */
+export const NativeContext = Schema.Struct({
+  server: Schema.String,
+  session: Schema.String,
+  title: Schema.String,
 })
 
 export const State = Schema.Struct({
   connections: Schema.Array(Connection),
-  selected: Schema.optional(Schema.String),
+  selected: Schema.String,
   local: Schema.Literals(["stopped", "starting", "ready", "failed"]),
   outbox: Schema.Array(PendingResult),
   jobs: Schema.Array(
@@ -147,6 +184,8 @@ export const State = Schema.Struct({
       error: Schema.optional(Schema.String),
     }),
   ),
+  attachments: Schema.Array(Attachment),
+  bindings: Schema.Array(Binding),
 })
 
 export const DeviceAttempt = Schema.Struct({
@@ -183,7 +222,35 @@ export const Studio = Ipc.define({
       output: Schema.Struct({ status: Schema.String, connection: Schema.optional(Connection) }),
     },
     disconnect: { input: Schema.Struct(scoped) },
+    /** Chooses the location for every window; it also decides where agent work runs. */
     select: { input: Schema.Struct(scoped) },
+    /** Chooses which native server runs a team location's agent work. */
+    setRuntime: { input: Schema.Struct({ ...scoped, runtime: Schema.String }) },
+    /** Signs out of and forgets a team location, keeping saved results for reconciliation. */
+    forget: { input: Schema.Struct(scoped) },
+    /** Reports the native session a window shows, or null on Home. */
+    context: {
+      input: Schema.Struct({
+        session: Schema.NullOr(NativeContext),
+        /** Display names of the native servers this window knows, for "runs on" wording. */
+        runtimes: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })).check(
+          Schema.isMaxLength(100),
+        ),
+      }),
+    },
+    /** Shows the location's workspace (the same web interface as the server) in the caller's window. */
+    showWorkspace: {
+      input: Schema.Struct({
+        ...scoped,
+        path: Schema.String.check(Schema.isMaxLength(2000)),
+        /** The caller's own token: the view closes once every claim on it is released. */
+        claim: Schema.String.check(Schema.isMinLength(8), Schema.isMaxLength(100)),
+      }),
+      output: Schema.String,
+    },
+    closeWorkspace: { input: Schema.Struct({ id: Schema.String, claim: Schema.String }) },
+    /** Marks an attachment as placed in the private composer, or declined. */
+    settleAttachment: { input: Schema.Struct({ id: Schema.String }) },
     projects: { input: Schema.Struct(scoped), output: Schema.Array(Project) },
     project: { input: Schema.Struct({ ...scoped, project: Id }), output: ProjectState },
     workspace: { input: Schema.Struct(inWorkspace), output: WorkspaceState },
@@ -311,3 +378,7 @@ export type WorkspaceData = typeof WorkspaceState.Type
 export type AgentInfo = typeof Agent.Type
 
 export type TaskInfo = typeof Task.Type
+
+export type AttachmentInfo = typeof Attachment.Type
+
+export type NativeContextInfo = typeof NativeContext.Type

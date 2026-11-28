@@ -21,6 +21,7 @@ from markov.models import (
     User,
     Workspace,
 )
+from markov.onboarding import onboarding
 from markov.policy import (
     project_access,
     project_handle_available,
@@ -119,6 +120,13 @@ def project_detail(project_id: str, user: Human, db: DB, config: Config) -> dict
         "workspaces": [record(w) for w in workspaces],
         "tasks": [task_view(db, task) for task in tasks],
     }
+
+
+@router.get("/projects/{project_id}/onboarding")
+def project_onboarding(project_id: str, user: Human, db: DB) -> dict:
+    """The signed-in person's setup progress, from recorded state only."""
+    project = project_access(db, user.id, project_id)
+    return onboarding(db, user.id, project.id)
 
 
 @router.post("/projects/{project_id}/invitations", status_code=201)

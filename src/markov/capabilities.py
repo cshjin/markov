@@ -159,9 +159,9 @@ def capability_catalog(
     builtins = [
         capability(
             "opencode-analysis",
-            "OpenCode analysis",
+            "Agent analysis",
             "analysis",
-            "Version-bound shared analysis on an owned local or remote OpenCode runtime.",
+            "Version-bound shared analysis by your MarkovStudio agent on its Local or server runtime.",
             "analysis_request",
             "opencode",
         ),
