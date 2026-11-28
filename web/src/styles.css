@@ -7250,6 +7250,7 @@ body {
   padding: 6px 12px;
   font-size: 13px;
   cursor: pointer;
+}
 #root .exploration-row .home-row-main small {
   color: var(--ink-2);
   white-space: normal;

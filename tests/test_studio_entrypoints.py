@@ -11,7 +11,7 @@ from sqlalchemy import select
 from typer.testing import CliRunner
 
 from markov.cli import app
-from markov.models import Event
+from markov.models import Event, EventSeq
 
 
 def test_cli_runs_actual_bounded_example_and_preserves_private_bindings(
@@ -67,8 +67,12 @@ def test_event_cursor_recovers_late_insert_and_respects_current_audience(client,
             .where(Event.workspace_id == team["workspace"]["id"])
             .order_by(Event.created_at)
         )
+        # Every event takes the next sequence number; only its timestamp is late.
+        counter = db.get(EventSeq, 1)
+        counter.value += 1
         db.add(
             Event(
+                seq=counter.value,
                 tenant_id=source.tenant_id,
                 project_id=source.project_id,
                 workspace_id=source.workspace_id,
