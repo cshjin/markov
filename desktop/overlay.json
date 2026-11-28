@@ -36,16 +36,15 @@
     ]
   },
   {
-    "path": "packages/desktop/src/main/constants.ts",
+    "path": "packages/desktop/src/main/identity.ts",
     "replacements": [
       ["\"OpenCode Dev\"", "\"MarkovStudio Dev\""],
       ["\"OpenCode Beta\"", "\"MarkovStudio Beta\""],
       ["\"OpenCode\"", "\"MarkovStudio\""],
+      ["\"ai.opencode.desktop.local\"", "\"org.markovstudio.desktop.local\""],
       ["\"ai.opencode.desktop.dev\"", "\"org.markovstudio.desktop.dev\""],
       ["\"ai.opencode.desktop.beta\"", "\"org.markovstudio.desktop.beta\""],
-      ["\"ai.opencode.desktop\"", "\"org.markovstudio.desktop\""],
-      ["const appNames: Record<string, string> = {", "const appNames = {\n  local: \"MarkovStudio Dev\","],
-      ["const appIDs: Record<string, string> = {", "const appIDs = {\n  local: \"org.markovstudio.desktop.dev\","]
+      ["\"ai.opencode.desktop\"", "\"org.markovstudio.desktop\""]
     ]
   },
   {
@@ -65,8 +64,14 @@
     "path": "packages/gui-plugins/src/updater/main.ts",
     "replacements": [
       [
-        "const enabled = build.packaged",
-        "const enabled = false // Downstream builds update through MarkovStudio releases."
+        "  const enabled = build.packaged && existsSync(join(process.resourcesPath, \"app-update.yml\"))",
+        "  const enabled = false // Downstream builds update through MarkovStudio releases."
+      ],
+      ["import { existsSync } from \"node:fs\"\n", ""],
+      ["import { join } from \"node:path\"\n", ""],
+      [
+        "\"auto updater disabled, app-update.yml is missing\"",
+        "\"auto updater disabled; MarkovStudio updates through its own releases\""
       ]
     ]
   },
@@ -134,7 +139,7 @@
     "path": "packages/app/src/shell/commands/desktop-menu.ts",
     "replacements": [
       ["      { type: \"item\", labelKey: \"desktop.menu.installCli\", action: \"app.installCli\" },\n", ""],
-      ["href: \"https://opencode.ai/v2/docs\"", "href: \"https://cshjin.github.io/markov/opencode-desktop/\""],
+      ["href: \"https://opencode.ai/docs\"", "href: \"https://cshjin.github.io/markov/opencode-desktop/\""],
       [
         "      { type: \"item\", labelKey: \"desktop.menu.supportForum\", href: \"https://discord.com/invite/opencode\" },\n",
         ""
@@ -154,12 +159,20 @@
     "replacements": [
       ["\"https://opencode.ai/desktop-feedback\"", "\"https://github.com/cshjin/markov/issues/new\""],
       [
-        "  function choose(conn: ServerConnection.Any) {",
-        "  function importFrom(conn: ServerConnection.Any) {\n    void import(\"./import\").then(({ DialogImportProjects }) =>\n      dialog.show(() => (\n        <DialogImportProjects\n          server={conn}\n          add={(directories) => home.project.add(conn, directories)}\n          reload={() => home.server.context(conn).sdk.api.location.reload()}\n          existing={home.project.forServer(conn).map((project) => project.worktree)}\n        />\n      )),\n    )\n  }\n\n  function choose(conn: ServerConnection.Any) {"
+        "import { createProjectActions } from \"./actions\"\n",
+        "import { createProjectActions } from \"./actions\"\nimport { useDialog } from \"@opencode/ui/context/dialog\"\n"
       ],
       [
-        "      choose: (conn: ServerConnection.Any) => {\n        if (authenticate(conn, (next) => choose(next))) return\n\n        if (home.server.health(conn)?.healthy === false) return\n        choose(conn)\n      },",
-        "      choose: (conn: ServerConnection.Any) => {\n        if (authenticate(conn, (next) => choose(next))) return\n\n        if (home.server.health(conn)?.healthy === false) return\n        choose(conn)\n      },\n      import: (conn: ServerConnection.Any) => {\n        if (authenticate(conn, (next) => importFrom(next))) return\n\n        if (home.server.health(conn)?.healthy === false) return\n        importFrom(conn)\n      },"
+        "  const actions = createProjectActions()\n",
+        "  const actions = createProjectActions()\n\n  const dialog = useDialog()\n"
+      ],
+      [
+        "  function choose(conn: ServerConnection.Any) {",
+        "  function importFrom(conn: ServerConnection.Any) {\n    void import(\"./import\").then(({ DialogImportProjects }) =>\n      dialog.show(() => (\n        <DialogImportProjects\n          server={conn}\n          add={async (directories) => home.project.add(conn, directories)}\n          reload={async () => {\n            const context = home.server.context(conn)\n\n            if (!context) throw new Error(\"The local engine is not connected.\")\n            await context.sdk.api.location.reload()\n          }}\n          existing={home.project.forServer(conn).map((project) => project.worktree)}\n        />\n      )),\n    )\n  }\n\n  function choose(conn: ServerConnection.Any) {"
+      ],
+      [
+        "      choose: (conn: ServerConnection.Any) => {\n        if (actions.authenticate(conn, (next) => choose(next))) return\n\n        if (isServerFailed(home.server.health(conn))) return\n        choose(conn)\n      },\n",
+        "      choose: (conn: ServerConnection.Any) => {\n        if (actions.authenticate(conn, (next) => choose(next))) return\n\n        if (isServerFailed(home.server.health(conn))) return\n        choose(conn)\n      },\n      import: (conn: ServerConnection.Any) => {\n        if (actions.authenticate(conn, (next) => importFrom(next))) return\n\n        if (isServerFailed(home.server.health(conn))) return\n        importFrom(conn)\n      },\n"
       ]
     ]
   },
@@ -175,7 +188,7 @@
     "path": "packages/app/src/settings/appearance/appearance.tsx",
     "replacements": [
       [
-        "\"https://opencode.ai/v2/docs/themes\"",
+        "\"https://opencode.ai/docs/themes\"",
         "\"https://cshjin.github.io/markov/opencode-desktop/#engine-configuration\""
       ]
     ]
@@ -184,7 +197,7 @@
     "path": "packages/app/src/settings/providers/extensions.tsx",
     "replacements": [
       [
-        "\"https://opencode.ai/v2/docs/skills\"",
+        "\"https://opencode.ai/docs/skills\"",
         "\"https://cshjin.github.io/markov/opencode-desktop/#engine-configuration\""
       ]
     ]
@@ -193,7 +206,7 @@
     "path": "packages/app/src/settings/workspaces/project-extensions.tsx",
     "replacements": [
       [
-        "\"https://opencode.ai/v2/docs/skills\"",
+        "\"https://opencode.ai/docs/skills\"",
         "\"https://cshjin.github.io/markov/opencode-desktop/#engine-configuration\""
       ]
     ]
@@ -206,7 +219,7 @@
     "path": "packages/app/src/providers/connect/dialog.tsx",
     "replacements": [
       [
-        "const POPULAR = [\"opencode\", \"opencode-go\", \"openai\", \"github-copilot\", \"anthropic\", \"google\"]",
+        "const POPULAR = [\"opencode-go\", \"opencode\", \"openai\", \"github-copilot\", \"anthropic\", \"google\"]",
         "const POPULAR = [\"openai\", \"anthropic\", \"google\", \"github-copilot\"]"
       ]
     ]
@@ -264,7 +277,7 @@
       "replacement": "MarkovStudio",
       "exclude_keys": "^(?:server\\.|session\\.error\\.incompatible|provider\\.connect\\.(?:opencode|console)\\.|dialog\\.model\\.unpaid\\.|usage\\.|command\\.usage\\.|settings\\.about\\.(?!notices))"
     },
-    "expected": 1080
+    "expected": 1933
   },
   {
     "name": "plugin locales",
@@ -278,18 +291,18 @@
       "replacement": "MarkovStudio",
       "exclude_keys": "\\.prompt$"
     },
-    "expected": 326
+    "expected": 633
   },
   {
     "path": "packages/desktop/src/main/lifecycle/configure.ts",
     "replacements": [
       [
-        "import { APP_ID, APP_NAME, CHANNEL } from \"../constants\"",
-        "import { APP_ID, APP_NAME, CHANNEL } from \"../constants\"\nimport { appDataDirectory, prepareMarkovHome } from \"./markov-home\""
+        "import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL } from \"../constants\"",
+        "import { APP_ID, APP_NAME, APP_USER_MODEL_ID, CHANNEL } from \"../constants\"\nimport { appDataDirectory, prepareMarkovHome } from \"./markov-home\""
       ],
       [
-        "  const testRoot = createTestRoot()\n  app.setPath(\"userData\", testRoot ? path.join(testRoot, \"desktop\") : path.join(app.getPath(\"appData\"), APP_ID))",
-        "  const testRoot = createTestRoot()\n\n  // MarkovStudio keeps its own settings, history, engine data and imports, separate from an OpenCode install.\n  const markov = testRoot\n    ? undefined\n    : prepareMarkovHome({ home: homedir(), appData: appDataDirectory({ home: homedir() }), appId: APP_ID })\n\n  if (markov) {\n    process.env.MARKOV_HOME = markov.layout.home\n\n    // The bundled engine reads MarkovStudio's own configuration, never the shell's OpenCode overrides.\n    for (const key of [\"OPENCODE_CONFIG\", \"OPENCODE_CONFIG_DIR\", \"OPENCODE_CONFIG_CONTENT\", \"OPENCODE_DB\"]) {\n      const value = process.env[key]\n\n      if (!value || value === \":memory:\") continue\n      process.env[`MARKOV_IMPORT_${key}`] = value\n      delete process.env[key]\n    }\n  }\n\n  const userData = testRoot ? path.join(testRoot, \"desktop\") : markov?.layout.desktop\n\n  if (!userData) throw new Error(\"MarkovStudio could not resolve its data directory.\")\n\n  app.setPath(\"userData\", userData)"
+        "  const testRoot = createTestRoot()\n  const customUserData = debugBuild(build) && !testRoot ? process.env.OPENCODE_DESKTOP_USER_DATA : undefined\n  app.setPath(\n    \"userData\",\n    customUserData ?? (testRoot ? path.join(testRoot, \"desktop\") : path.join(app.getPath(\"appData\"), APP_ID)),\n  )\n",
+        "  const testRoot = createTestRoot()\n  const customUserData = debugBuild(build) && !testRoot ? process.env.OPENCODE_DESKTOP_USER_DATA : undefined\n\n  // MarkovStudio keeps its own settings, history, engine data and imports, separate from an OpenCode install.\n  const markov = testRoot\n    ? undefined\n    : prepareMarkovHome({ home: homedir(), appData: appDataDirectory({ home: homedir() }), appId: APP_ID })\n\n  if (markov) {\n    process.env.MARKOV_HOME = markov.layout.home\n\n    // The bundled engine reads MarkovStudio's own configuration, never the shell's OpenCode overrides.\n    for (const key of [\"OPENCODE_CONFIG\", \"OPENCODE_CONFIG_DIR\", \"OPENCODE_CONFIG_CONTENT\", \"OPENCODE_DB\"]) {\n      const value = process.env[key]\n\n      if (!value || value === \":memory:\") continue\n      process.env[`MARKOV_IMPORT_${key}`] = value\n      delete process.env[key]\n    }\n  }\n\n  const userData = customUserData ?? (testRoot ? path.join(testRoot, \"desktop\") : markov?.layout.desktop)\n\n  if (!userData) throw new Error(\"MarkovStudio could not resolve its data directory.\")\n\n  app.setPath(\"userData\", userData)\n"
       ],
       ["  app.setPath(\"userData\", userData)", "  app.setPath(\"userData\", userData)"],
       [
@@ -303,27 +316,23 @@
     "replacements": [
       [
         "import { SidecarCredentials } from \"./sidecar-credentials\"",
-        "import { SidecarCredentials } from \"./sidecar-credentials\"\nimport { markovEngine } from \"./markov-engine\""
+        "import { SidecarCredentials } from \"./sidecar-credentials\"\nimport { ensureEnginePort, markovEngine } from \"./markov-engine\""
       ],
       [
-        "  const version = serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")",
-        "  const version = serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })\n  const markov = markovEngine()\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")"
+        "  const version = reuse ? undefined : serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")\n",
+        "  const version = reuse ? undefined : serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })\n  // MarkovStudio's engine keeps its state, port and configuration under the Markov home.\n  const markov = reuse ? undefined : markovEngine()\n\n  if (markov) yield* Effect.promise(() => ensureEnginePort(markov))\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")\n"
       ],
       [
-        "  const file =\n    process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n      ? path.join(\n          process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n          \"opencode\",\n          \"service-local.json\",\n        )\n      : undefined",
-        "  const file =\n    markov?.file ??\n    (process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n      ? path.join(\n          process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n          \"opencode\",\n          \"service-local.json\",\n        )\n      : undefined)"
+        "  const file = reuse\n    ? reuseFile\n    : process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n      ? path.join(\n          process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n          \"opencode\",\n          \"service-local.json\",\n        )\n      : undefined\n",
+        "  const file = reuse\n    ? reuseFile\n    : (markov?.file ??\n      (process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n        ? path.join(\n            process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n            \"opencode\",\n            \"service-local.json\",\n          )\n        : undefined))\n"
       ],
       [
-        "    client.Service.ensure({\n      file,\n      version: required,",
-        "    client.Service.ensure({\n      file,\n      env: markov?.env,\n      version: required,"
+        "  return { cli, client, file, isolated, version }\n",
+        "  return { cli, client, file, isolated, markov, version }\n"
       ],
       [
-        "import { markovEngine } from \"./markov-engine\"",
-        "import { ensureEnginePort, markovEngine } from \"./markov-engine\""
-      ],
-      [
-        "  const markov = markovEngine()\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")",
-        "  const markov = markovEngine()\n\n  if (markov) yield* Effect.promise(() => ensureEnginePort(markov))\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")"
+        "    setup.client.Service.ensure({\n      file: setup.file,\n      version,\n",
+        "    setup.client.Service.ensure({\n      file: setup.file,\n      env: setup.markov?.env,\n      version,\n"
       ]
     ]
   },
@@ -335,8 +344,8 @@
         "import { CHANNEL } from \"../constants\"\nimport { markovEngine } from \"./markov-engine\""
       ],
       [
-        "  probe = import(\"@opencode/client/service\")\n    .then(({ Service }) => Service.discover({ version }))",
-        "  const service = markovEngine()\n\n  probe = import(\"@opencode/client/service\")\n    .then(({ Service }) => Service.discover({ version, file: service?.file }))"
+        "  probe = import(\"@opencode/client/service\").then(({ Service }) => Service.discover({ version })).catch(() => undefined)\n",
+        "  const service = markovEngine()\n\n  probe = import(\"@opencode/client/service\")\n    .then(({ Service }) => Service.discover({ version, file: service?.file }))\n    .catch(() => undefined)\n"
       ]
     ]
   },
@@ -348,24 +357,16 @@
         "  onChooseProject: (server: ServerConnection.Any) => void\n  onImportProjects: (server: ServerConnection.Any) => void"
       ],
       [
-        "          <Show when={props.servers.length === 1}>\n            <Tooltip placement=\"bottom\" value={props.language.t(\"home.project.add\")}>\n              <IconButton\n                data-action=\"home-add-project\"\n                variant=\"ghost-muted\"\n                size=\"large\"\n                class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                icon={<Icon name=\"folder-add-left\" />}\n                disabled={props.serverHealth(props.servers[0])?.healthy === false}\n                onClick={() => props.onChooseProject(props.servers[0])}\n                aria-label={props.language.t(\"home.project.add\")}\n              />\n            </Tooltip>\n          </Show>",
-        "          <div class=\"flex items-center gap-0.5\">\n            <Show when={props.servers.length === 1}>\n              <Tooltip placement=\"bottom\" value={props.language.t(\"home.project.add\")}>\n                <IconButton\n                  data-action=\"home-add-project\"\n                  variant=\"ghost-muted\"\n                  size=\"large\"\n                  class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                  icon={<Icon name=\"folder-add-left\" />}\n                  disabled={props.serverHealth(props.servers[0])?.healthy === false}\n                  onClick={() => props.onChooseProject(props.servers[0])}\n                  aria-label={props.language.t(\"home.project.add\")}\n                />\n              </Tooltip>\n            </Show>\n            <Show when={localServer()}>\n              {(server) => (\n                <Tooltip placement=\"bottom\" value={importLabel()}>\n                  <IconButton\n                    data-action=\"home-import-projects\"\n                    variant=\"ghost-muted\"\n                    size=\"large\"\n                    class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                    icon={<Icon name=\"download\" />}\n                    disabled={props.serverHealth(server())?.healthy === false}\n                    onClick={() => props.onImportProjects(server())}\n                    aria-label={importLabel()}\n                  />\n                </Tooltip>\n              )}\n            </Show>\n          </div>"
+        "          <Show when={props.servers.length === 1}>\n            <Tooltip placement=\"bottom\" value={props.language.t(\"home.project.add\")}>\n              <IconButton\n                data-action=\"home-add-project\"\n                variant=\"ghost-muted\"\n                size=\"large\"\n                class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                icon={<Icon name=\"folder-add-left\" />}\n                disabled={isServerFailed(props.serverHealth(props.servers[0]))}\n                onClick={() => props.onChooseProject(props.servers[0])}\n                aria-label={props.language.t(\"home.project.add\")}\n              />\n            </Tooltip>\n          </Show>\n",
+        "          <div class=\"flex items-center gap-0.5\">\n            <Show when={props.servers.length === 1}>\n              <Tooltip placement=\"bottom\" value={props.language.t(\"home.project.add\")}>\n                <IconButton\n                  data-action=\"home-add-project\"\n                  variant=\"ghost-muted\"\n                  size=\"large\"\n                  class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                  icon={<Icon name=\"folder-add-left\" />}\n                  disabled={isServerFailed(props.serverHealth(props.servers[0]))}\n                  onClick={() => props.onChooseProject(props.servers[0])}\n                  aria-label={props.language.t(\"home.project.add\")}\n                />\n              </Tooltip>\n            </Show>\n            <Show when={localServer()}>\n              {(server) => (\n                <Tooltip placement=\"bottom\" value={importLabel()}>\n                  <IconButton\n                    data-action=\"home-import-projects\"\n                    variant=\"ghost-muted\"\n                    size=\"large\"\n                    class=\"titlebar-icon [&_[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n                    icon={<Icon name=\"download\" />}\n                    disabled={isServerFailed(props.serverHealth(server()))}\n                    onClick={() => props.onImportProjects(server())}\n                    aria-label={importLabel()}\n                  />\n                </Tooltip>\n              )}\n            </Show>\n          </div>\n"
       ],
       [
-        "                          <Icon name=\"folder-add-left\" size=\"small\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n                        </HomeProjectNavButton>\n                      </Show>",
-        "                          <Icon name=\"folder-add-left\" size=\"small\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n                        </HomeProjectNavButton>\n                        <HomeProjectNavButton\n                          type=\"button\"\n                          data-action=\"home-import-projects-row\"\n                          class=\"mt-1 disabled:opacity-60\"\n                          disabled={props.serverHealth(server())?.healthy === false}\n                          onClick={() => props.onImportProjects(server())}\n                        >\n                          <Icon name=\"download\" size=\"small\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{importLabel()}…</span>\n                        </HomeProjectNavButton>\n                      </Show>"
+        "                          <Icon name=\"folder-add-left\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n                        </HomeProjectNavButton>\n                      </Show>\n",
+        "                          <Icon name=\"folder-add-left\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n                        </HomeProjectNavButton>\n                        <HomeProjectNavButton\n                          type=\"button\"\n                          data-action=\"home-import-projects-row\"\n                          class=\"mt-1 disabled:opacity-60\"\n                          disabled={isServerFailed(props.serverHealth(server()))}\n                          onClick={() => props.onImportProjects(server())}\n                        >\n                          <Icon name=\"download\" />\n                          <span class={HOME_PROJECT_NAV_LABEL}>{importLabel()}…</span>\n                        </HomeProjectNavButton>\n                      </Show>\n"
       ],
       [
-        "    <HomeProjectNavButton\n      type=\"button\"\n      data-action=\"home-add-project-row\"\n      class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n      disabled={unreachable()}\n      onClick={() => props.onChooseProject(props.server)}\n    >\n      <Icon name=\"folder-add-left\" size=\"small\" />\n      <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n    </HomeProjectNavButton>\n  )",
-        "    <>\n      <HomeProjectNavButton\n        type=\"button\"\n        data-action=\"home-add-project-row\"\n        class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n        disabled={unreachable()}\n        onClick={() => props.onChooseProject(props.server)}\n      >\n        <Icon name=\"folder-add-left\" size=\"small\" />\n        <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n      </HomeProjectNavButton>\n      <HomeProjectNavButton\n        type=\"button\"\n        data-action=\"home-import-projects-empty\"\n        class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n        disabled={unreachable()}\n        onClick={() => props.onImportProjects(props.server)}\n      >\n        <Icon name=\"download\" size=\"small\" />\n        <span class={HOME_PROJECT_NAV_LABEL}>\n          {props.language.locale().startsWith(\"zh\") ? \"从其他 agent 导入…\" : \"Import from another agent…\"}\n        </span>\n      </HomeProjectNavButton>\n    </>\n  )"
-      ],
-      [
-        "  const [contextMenu, setContextMenu] = createStore<{ open: string | undefined }>({ open: undefined })\n  const updateFades = (element: HTMLDivElement) => {",
-        "  const [contextMenu, setContextMenu] = createStore<{ open: string | undefined }>({ open: undefined })\n\n  const updateFades = (element: HTMLDivElement) => {"
-      ],
-      [
-        "  }\n  onCleanup(() => {\n    observer?.disconnect()",
-        "  }\n\n  onCleanup(() => {\n    observer?.disconnect()"
+        "    <HomeProjectNavButton\n      type=\"button\"\n      data-action=\"home-add-project-row\"\n      class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n      disabled={unreachable()}\n      onClick={() => props.onChooseProject(props.server)}\n    >\n      <Icon name=\"folder-add-left\" />\n      <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n    </HomeProjectNavButton>\n  )\n",
+        "    <>\n      <HomeProjectNavButton\n        type=\"button\"\n        data-action=\"home-add-project-row\"\n        class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n        disabled={unreachable()}\n        onClick={() => props.onChooseProject(props.server)}\n      >\n        <Icon name=\"folder-add-left\" />\n        <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t(\"home.project.add\")}</span>\n      </HomeProjectNavButton>\n      <HomeProjectNavButton\n        type=\"button\"\n        data-action=\"home-import-projects-empty\"\n        class=\"disabled:opacity-60 [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted\"\n        disabled={unreachable()}\n        onClick={() => props.onImportProjects(props.server)}\n      >\n        <Icon name=\"download\" />\n        <span class={HOME_PROJECT_NAV_LABEL}>\n          {props.language.locale().startsWith(\"zh\") ? \"从其他 agent 导入…\" : \"Import from another agent…\"}\n        </span>\n      </HomeProjectNavButton>\n    </>\n  )\n"
       ],
       [
         "  const [contextMenu, setContextMenu] = createStore<{ open: string | undefined }>({ open: undefined })",
@@ -376,8 +377,8 @@
         "              onChooseProject={(server) => {\n                setState(\"open\", false)\n                props.onChooseProject(server)\n              }}\n              onImportProjects={(server) => {\n                setState(\"open\", false)\n                props.onImportProjects(server)\n              }}"
       ],
       [
-        "                      <Show when={healthy() && !authentication() && !connecting() && hasProjects() && !collapsed()}>\n                        <div class=\"mx-3 h-px bg-v2-border-border-base\" />\n                        <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />\n                      </Show>",
-        "                      <Show when={healthy() && !authentication() && !connecting() && hasProjects() && !collapsed()}>\n                        <div class=\"mx-3 h-px bg-v2-border-border-base\" />\n                        <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />\n                        <Show when={item.type === \"sidecar\"}>\n                          <HomeProjectNavButton\n                            type=\"button\"\n                            data-action=\"home-import-projects-row\"\n                            class=\"mt-1 disabled:opacity-60\"\n                            onClick={() => props.onImportProjects(item)}\n                          >\n                            <Icon name=\"download\" size=\"small\" />\n                            <span class={HOME_PROJECT_NAV_LABEL}>{importLabel()}…</span>\n                          </HomeProjectNavButton>\n                        </Show>\n                      </Show>"
+        "                      <Show when={healthy() && !authentication() && !connecting(item) && hasProjects() && !collapsed()}>\n                        <div class=\"mx-3 h-px bg-v2-border-border-base\" />\n                        <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />\n                      </Show>\n",
+        "                      <Show when={healthy() && !authentication() && !connecting(item) && hasProjects() && !collapsed()}>\n                        <div class=\"mx-3 h-px bg-v2-border-border-base\" />\n                        <HomeProjectList {...props} {...contextMenuProps} server={item} items={projects()} />\n                        <Show when={item.type === \"sidecar\"}>\n                          <HomeProjectNavButton\n                            type=\"button\"\n                            data-action=\"home-import-projects-row\"\n                            class=\"mt-1 disabled:opacity-60\"\n                            onClick={() => props.onImportProjects(item)}\n                          >\n                            <Icon name=\"download\" />\n                            <span class={HOME_PROJECT_NAV_LABEL}>{importLabel()}…</span>\n                          </HomeProjectNavButton>\n                        </Show>\n                      </Show>\n"
       ]
     ]
   },
@@ -385,8 +386,8 @@
     "path": "packages/app/src/home/projects/region.tsx",
     "replacements": [
       [
-        "      onChooseProject={props.projects.project.choose}",
-        "      onChooseProject={props.projects.project.choose}\n      onImportProjects={props.projects.project.import}"
+        "      onChooseProject={(server) => {\n        props.projects.project.choose(server)\n        props.onPick?.()\n      }}\n",
+        "      onChooseProject={(server) => {\n        props.projects.project.choose(server)\n        props.onPick?.()\n      }}\n      onImportProjects={(server) => {\n        props.projects.project.import(server)\n        props.onPick?.()\n      }}\n"
       ]
     ]
   },
@@ -414,11 +415,11 @@
     ]
   },
   {
-    "path": "packages/desktop/src/main/lifecycle/index.ts",
+    "path": "packages/desktop/src/main/lifecycle/launch-links.ts",
     "replacements": [
       [
-        "const urls = argv.filter((arg) => arg.startsWith(\"opencode://\"))",
-        "const urls = argv.filter((arg) => arg.startsWith(\"markovstudio://\"))"
+        "  return argv.filter((arg) => arg.startsWith(\"opencode://\"))",
+        "  return argv.filter((arg) => arg.startsWith(\"markovstudio://\"))"
       ]
     ]
   }
