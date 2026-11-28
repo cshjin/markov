@@ -111,8 +111,12 @@ profile, engine service registration and engine database are under it, that the 
 OpenCode variables are not adopted and that `opencode://` is not claimed, then checks the
 MarkovStudio window, status bar and About page and drives the embedded Local workspace
 through a session link, selected publication, an evidence attachment, the capability
-directory and agent analysis on this computer. On headless Linux it uses Xvfb. Both harnesses isolate HOME, XDG paths, the native
-database and service registration. They stop only their owned fixture processes.
+directory and agent analysis on this computer. On headless Linux it uses Xvfb. Packaged
+production builds cannot be driven, because their Electron fuses turn off the inspector and
+remote debugging; with `MARKOV_DESKTOP_EXECUTABLE` set, `smoke-packaged.mjs` checks the
+package's resources and pinned engine, launches it, and waits for its engine to start under
+the fresh `MARKOV_HOME`. Both harnesses isolate HOME, XDG paths, the native database and
+service registration. They stop only their owned fixture processes.
 
 ## Traceable collaboration evaluation
 

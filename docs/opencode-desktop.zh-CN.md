@@ -244,7 +244,10 @@ MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:d
 MarkovStudio 窗口标题、状态栏和关于页，私有会话，面板中的 Local 工作区，
 Link to my session，用 Use in my session 附加已发表的 checkpoint，能力目录，在本机接收
 请求的 Agent 及其结果，并确认私有会话内容没有进入共享提示。无显示器的 Linux 使用 Xvfb；
-报告和截图保存在 `.markov/verification/`。
+报告和截图保存在 `.markov/verification/`。以上界面检查在未打包的构建上运行：打包后的正式版
+通过 Electron fuses 关闭了 Node inspector 和远程调试（OpenCode 2.4 起），测试无法操作它的
+窗口。设置 `MARKOV_DESKTOP_EXECUTABLE` 时，`test:desktop` 改为检查安装包的资源和固定版本的
+引擎，启动安装包，并确认内置引擎在全新的 `MARKOV_HOME` 下启动、数据也保存在那里。
 
 人工验收请换成你自己的模型、两个人的账号、一台运行端为远程引擎的服务器，以及一台
 故意断开的服务器，检查所选摘录、结果归属、断线行为以及图表到研究证据的追溯。真实

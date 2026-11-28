@@ -15,6 +15,11 @@ const playwright = createRequire(join(root, "web/package.json"))("playwright")
 const { expect } = createRequire(join(root, "web/package.json"))("@playwright/test")
 const packaged = !!process.env.MARKOV_DESKTOP_EXECUTABLE
 const binary = process.env.MARKOV_DESKTOP_EXECUTABLE || nativeRequire("electron")
+if (packaged) {
+  // A packaged production build cannot be driven by a test; smoke-packaged.mjs checks what it starts.
+  await import("./smoke-packaged.mjs")
+  process.exit()
+}
 const cli = join(
   upstream,
   "packages/desktop/resources",
@@ -142,7 +147,11 @@ try {
   await status.getByRole("button", { name: "Open MarkovStudio workspace", exact: true }).click()
   const workspace = await bounded(opened, 45000)
   workspace.setDefaultTimeout(20000)
-  await workspace.getByText("Active explorations", { exact: true }).first().waitFor({ timeout: 30000 })
+  // The heading also carries the count, so match its start.
+  await workspace
+    .getByRole("heading", { name: /^Explorations in progress/ })
+    .first()
+    .waitFor({ timeout: 30000 })
   const studio = page.locator(".markov-studio")
   await expect(studio.locator(".markov-location")).toContainText("Local")
   await workspace.locator('a[href^="/explorations/"]').first().click()

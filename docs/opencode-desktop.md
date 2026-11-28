@@ -357,6 +357,12 @@ service with a controlled localhost model fixture. It checks two-person attribut
 frozen-only prompts, unchanged private sessions, delivery loss before/after commit,
 cancellation, uncertain outcomes and memory-only restart recovery.
 
+`test:desktop` drives the interface on the unpackaged build. Packaged production builds
+turn off the Node inspector and remote debugging (Electron fuses, since OpenCode 2.4), so
+no test can drive their windows. With `MARKOV_DESKTOP_EXECUTABLE` set, it instead checks
+the package's resources and pinned engine, launches it with a fresh `MARKOV_HOME`, and
+waits for the bundled engine to start and keep its data under that home.
+
 `npm --prefix desktop test` also covers the Markov home and its migration, the host shell
 environment sanitizer, and the import scanner and writer: a custom `OPENCODE_DB`,
 Antigravity's real `conversation_summaries.db`, fallbacks, temporary-copy cleanup, Windows
