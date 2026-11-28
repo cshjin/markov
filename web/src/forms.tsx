@@ -536,7 +536,11 @@ export function NewRequestModal({
                   : 'Peer review adds one critic. A roundtable asks up to three agents for independent answers, then synthesizes them.'
               }
             >
-              <div className="segmented pattern-picker" role="radiogroup" aria-label="Collaboration pattern">
+              <div
+                className="segmented pattern-picker"
+                role="radiogroup"
+                aria-label="Collaboration pattern"
+              >
                 {(
                   [
                     ['solo', 'Solo'],
