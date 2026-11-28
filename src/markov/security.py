@@ -46,6 +46,8 @@ def issue_credential(
     name: str,
     ttl: int,
     runner_id: str | None = None,
+    *,
+    device_login: bool = False,
 ) -> tuple[str, Credential]:
     token = "mk_" + secrets.token_urlsafe(36)
     credential = persist(
@@ -56,6 +58,7 @@ def issue_credential(
             kind=kind,
             name=name,
             runner_id=runner_id,
+            device_login=device_login,
             expires_at=time.time() + ttl,
         ),
     )

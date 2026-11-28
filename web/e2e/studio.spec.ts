@@ -117,6 +117,10 @@ test('two users discuss a traceable figure and hand a direct question to an agen
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   const { workspace, error, steps } = await setup(page)
+  await page.getByRole('tab', { name: 'Runs & budgets' }).click()
+  await expect(page.getByRole('columnheader', { name: 'Human review' })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: /Coarse simulation/ })).toBeVisible()
+  await expect(page.getByRole('rowheader', { name: /Fine simulation/ })).toBeVisible()
   await page.getByRole('tab', { name: 'Figures & discussion' }).click()
   await page.getByRole('button', { name: 'Create comparison' }).click()
   let dialog = page.getByRole('dialog')
@@ -134,6 +138,7 @@ test('two users discuss a traceable figure and hand a direct question to an agen
   page.on('request', (request) => {
     if (request.method() === 'POST') writes.push(request.url())
   })
+  await page.getByText('Filter my view', { exact: true }).click()
   await page.getByLabel('Personal maximum Step-count').fill('15')
   await expect(
     page.getByText('Personal view · 1 of 2 published points', { exact: false }),
@@ -159,8 +164,39 @@ test('two users discuss a traceable figure and hand a direct question to an agen
   await bob.goto('/')
   await bob.getByRole('button', { name: /Or join as Maya/ }).click()
   await expect(bob.getByRole('heading', { name: /Good (morning|afternoon|evening)/ })).toBeVisible()
+  // An agent whose only runner computes cannot answer questions, so it is not offered.
+  const project = (await (await bob.request.get('/v1/projects')).json())[0]
+  const computeHandle = `maya-compute-${Date.now().toString(36)}`
+  const compute = await (
+    await bob.request.post('/v1/agents', {
+      headers,
+      data: {
+        project_id: project.id,
+        name: 'Maya compute',
+        handle: computeHandle,
+        execution_mode: 'connector',
+      },
+    })
+  ).json()
+  const enrollment = await (
+    await bob.request.post(`/v1/agents/${compute.id}/enrollments`, { headers })
+  ).json()
+  const enrolled = await bob.request.post('/v1/runners/enroll', {
+    headers,
+    data: {
+      enrollment_token: enrollment.enrollment_token,
+      name: 'Maya numerical runner',
+      platform: 'Linux test',
+      adapter: 'science',
+    },
+  })
+  expect(enrolled.ok(), await enrolled.text()).toBeTruthy()
   await bob.goto(`/explorations/${workspace.id}?tab=research`)
-  await bob.getByRole('tab', { name: 'Figures & discussion' }).click()
+  // With a published figure, the research view opens on the evidence.
+  await expect(bob.getByRole('tab', { name: /Figures & discussion/ })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  )
   await bob
     .getByRole('button', { name: /^Select result/ })
     .first()
@@ -174,6 +210,9 @@ test('two users discuss a traceable figure and hand a direct question to an agen
   )
   await bob.getByRole('button', { name: 'Request agent analysis' }).click()
   dialog = bob.getByRole('dialog')
+  const addressed = dialog.getByLabel('Addressed agent')
+  await expect(addressed.locator('option').first()).toBeAttached()
+  await expect(addressed.locator('option', { hasText: `@${computeHandle}` })).toHaveCount(0)
   await dialog.getByLabel('Research request title').fill('Check the selected convergence evidence')
   await dialog.getByRole('button', { name: 'Send analysis request' }).click()
   await expect(bob).toHaveURL(/task=/)

@@ -68,6 +68,8 @@ validation:
 nav:
   - Home: index.md
   - Get started:
+      - Tutorial (20 minutes): tutorial.md
+      - 教程（20 分钟）: tutorial.zh-CN.md
       - Quick start: quickstart.md
       - 中文上手指南: quickstart.zh-CN.md
   - Guides:

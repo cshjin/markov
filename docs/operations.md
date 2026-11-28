@@ -12,8 +12,8 @@ example team, builds the frontend if necessary, and starts a single-origin app a
 `http://127.0.0.1:8000`. It needs user-owned Python/uv and Node, not sudo or Docker.
 
 For ordinary restarts, use `uv run markov serve`. Demo mode is an explicit,
-passwordless entrance to fictional accounts. Create real accounts and set
-`MARKOV_DEMO_ENABLED=false` for a real team instance.
+passwordless entrance to fictional accounts. Create real accounts and turn it off
+with `uv run markov up --no-demo` (`MARKOV_DEMO_ENABLED=false`) for a real team instance.
 
 Configuration is documented inline in [`.env.example`](https://github.com/cshjin/markov/blob/main/.env.example).
 Environment variables override `.env`. Keep `.env`, `.markov/`, client profiles,
@@ -24,8 +24,12 @@ and database backups outside Git tracking.
 The model endpoint is `http://localhost:11445/v1` **on the machine running the API
 or connector**. A different node or laptop does not inherit that listener.
 
-Keep the API on loopback and forward it over SSH. When the API is running on the
-same host as your SSH session:
+Keep the API on loopback and forward it over SSH. You rarely need to work the tunnel
+out yourself: when `markov serve` or `markov up` starts in an SSH session or a Slurm
+job, it prints the exact command for that host. On NERSC it jumps through
+`perlmutter.nersc.gov` to the node the server runs on.
+
+When the API is running on the same host as your SSH session:
 
 ```bash
 ssh -N -L 8000:127.0.0.1:8000 USER@SERVER
@@ -41,6 +45,21 @@ ssh -J USER@perlmutter.nersc.gov -N \
 Run `hostname -f` beside the API to get `EXACT_NODE_HOSTNAME`. Open
 `http://localhost:8000` on your computer. This avoids relying on the load-balanced
 login name returning to the same machine.
+
+Login and compute nodes are shared, so port 8000 may already be taken. `serve` and
+`up` check before starting and suggest a free port; pass it with `--port` (or set
+`MARKOV_PORT`) and use the same number on both sides of the tunnel. With the local
+loopback profile, the browser origins and device-login links follow the served port
+while `MARKOV_APP_URL` is the shipped `http://localhost:8000` or names the configured
+port. Another loopback address, such as a local proxy, is kept, and the startup message
+points out when it differs from the served port. An instance with a non-loopback
+`MARKOV_APP_URL` keeps its configured origins exactly.
+
+Loopback is private to the machine, not to you: other people logged in to a shared node
+can reach the server. There, keep the demo entrance off (`uv run markov up --no-demo`)
+and set `MARKOV_ALLOW_REGISTRATION=false` once your team has accounts; existing
+accounts can still accept invitations. `serve` prints both reminders when it runs in an
+SSH session or a Slurm job.
 
 The preview lives for the lifetime of its process/node allocation. Long-lived
 hosting belongs on a service-appropriate host. Scratch is useful for development

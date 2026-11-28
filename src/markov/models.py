@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -95,6 +96,8 @@ class Credential(Record, Base):
     kind: Mapped[str] = mapped_column(String(20))
     name: Mapped[str] = mapped_column(String(100), default="")
     runner_id: Mapped[str | None] = mapped_column(ForeignKey("runners.id"))
+    # Issued to a terminal through the device-login flow, not created in the browser.
+    device_login: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     expires_at: Mapped[float] = mapped_column(Float)
     revoked_at: Mapped[float | None] = mapped_column(Float)
 
@@ -246,7 +249,10 @@ class WorkRequest(Record, ProjectScoped, Base):
 
 class Task(Record, ProjectScoped, Base):
     __tablename__ = "tasks"
-    __table_args__ = (Index("ix_tasks_routing", "agent_id", "status", "created_at"),)
+    __table_args__ = (
+        Index("ix_tasks_routing", "agent_id", "status", "created_at"),
+        Index("ix_tasks_requester", "project_id", "requester_id"),
+    )
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
     request_id: Mapped[str] = mapped_column(ForeignKey("work_requests.id"), unique=True)
     checkpoint_id: Mapped[str] = mapped_column(ForeignKey("checkpoints.id"))

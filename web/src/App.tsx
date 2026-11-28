@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   Link,
   NavLink,
@@ -13,18 +13,17 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
   ArrowRight,
-  Bot,
-  Beaker,
   Blocks,
+  ChartScatter,
   Check,
   ChevronDown,
-  CircleHelp,
   Command,
   Compass,
   FileText,
+  FlaskConical,
+  House,
   Inbox,
   KeyRound,
-  LayoutDashboard,
   LogOut,
   Menu,
   Network,
@@ -33,7 +32,6 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
-  Terminal,
   Users,
 } from 'lucide-react'
 import { api, ApiError, post } from './api'
@@ -59,11 +57,8 @@ import { WorkspacePage } from './pages/Workspace'
 import { SettingsPage, TeamPage } from './pages/Team'
 import { FleetsPage } from './pages/Fleets'
 import { CapabilitiesPage } from './pages/Capabilities'
+import { GetStartedPage } from './pages/Start'
 import { NewExplorationModal, NewProjectModal } from './forms'
-
-const ResearchSpacesPage = lazy(() =>
-  import('./research/Studio').then((m) => ({ default: m.ResearchSpacesPage })),
-)
 
 export function App() {
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false })
@@ -123,70 +118,53 @@ function AuthScreen() {
       <section className="auth-story">
         <Logo />
         <div className="auth-story-content">
-          <div className="eyebrow light">SHARED STATE. INDEPENDENT AGENTS.</div>
-          <h1>
-            Great work starts
-            <br />
-            with a better
-            <br />
-            <em>connection.</em>
-          </h1>
+          <div className="eyebrow light">MARKOVSTUDIO · RESEARCH WORKBENCH</div>
+          <h1>A shared lab notebook for people and their agents.</h1>
           <p>
-            Your people. Their agents. One shared place
-            <br className="desktop-only" /> to move the work forward.
+            Pose the question, run bounded experiments, discuss the figures and record what you
+            decided. Every result stays traceable to its exact inputs.
           </p>
-          <div className="auth-network" aria-hidden="true">
-            <div className="network-wire wire-one" />
-            <div className="network-wire wire-two" />
-            <div className="network-wire wire-three" />
-            <div className="network-hub">
-              <img src="/markov.svg" width="56" alt="" />
-              <span>Shared work</span>
-            </div>
-            <div className="network-node node-one">
-              <Avatar name="Hongwei Jin" />
+          <ul className="auth-points">
+            <li>
+              <FlaskConical size={19} />
               <div>
-                <b>You</b>
-                <small>Your ideas & decisions</small>
+                <b>Questions, not chat threads</b>
+                <span>
+                  Each exploration keeps its goal, versions, results and decisions together.
+                </span>
               </div>
-            </div>
-            <div className="network-node node-two">
-              <Avatar name="Maya Chen" />
+            </li>
+            <li>
+              <ChartScatter size={19} />
               <div>
-                <b>Your team</b>
-                <small>A little closer</small>
+                <b>Ask on the evidence</b>
+                <span>
+                  Select a point on a figure and hand the exact data to an agent or colleague.
+                </span>
               </div>
-            </div>
-            <div className="network-node node-three">
-              <Avatar name="Agent" agent />
+            </li>
+            <li>
+              <ShieldCheck size={19} />
               <div>
-                <b>Your agents</b>
-                <small>Independent by design</small>
+                <b>Honest provenance</b>
+                <span>
+                  A finished run is not an accepted result. Each step is recorded on its own.
+                </span>
               </div>
-            </div>
-          </div>
-          <div className="story-caption">
-            <span />
-            <span>Connected work. Clear ownership.</span>
-          </div>
+            </li>
+          </ul>
         </div>
-        <footer>
-          Move work, not messages.<span>MARKOV / 01</span>
-        </footer>
       </section>
       <section className="auth-main">
         <div className="auth-mobile-brand">
           <Logo />
         </div>
         <div className="auth-form">
-          <div className="auth-kicker">
-            <Network size={20} />
-          </div>
-          <h2>{mode === 'login' ? 'Welcome to your workspace.' : 'Make room for better work.'}</h2>
+          <h2>{mode === 'login' ? 'Sign in' : 'Create your account'}</h2>
           <p>
             {mode === 'login'
-              ? 'Pick up where the work stands.'
-              : 'Create your account. Bring the team along.'}
+              ? 'Use your team account, or look around the demo first.'
+              : 'This creates your account and your own team. Invite colleagues when you are ready.'}
           </p>
           <div className="segmented auth-tabs">
             <button className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>
@@ -268,7 +246,7 @@ function AuthScreen() {
               </div>
             )}
             <Button type="submit" loading={signIn.isPending} className="full-width">
-              {mode === 'login' ? 'Sign in to Markov' : 'Create your workspace'}
+              {mode === 'login' ? 'Sign in to Markov' : 'Create your account'}
               <ArrowRight size={16} />
             </Button>
           </form>
@@ -287,7 +265,7 @@ function AuthScreen() {
                 </span>
                 <span>
                   <strong>Explore the demo workspace</strong>
-                  <small>Two people, two agents, a real collaboration.</small>
+                  <small>Two researchers, their agents, and example studies.</small>
                 </span>
                 <ArrowRight size={18} />
               </button>
@@ -313,6 +291,8 @@ function AuthScreen() {
   )
 }
 
+const shortcut = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘' : 'Ctrl'
+
 function Shell({ me }: { me: Me }) {
   const navigate = useNavigate()
   const location = useLocation()
@@ -323,8 +303,12 @@ function Shell({ me }: { me: Me }) {
   const [newProject, setNewProject] = useState(false)
   const [newExploration, setNewExploration] = useState(false)
   const [search, setSearch] = useState(false)
-  const [help, setHelp] = useState(false)
   const [mobile, setMobile] = useState(false)
+  const config = useQuery({
+    queryKey: ['public-config'],
+    queryFn: () => api<{ version: string }>('/config'),
+    staleTime: Infinity,
+  })
   const projects = useQuery({ queryKey: ['projects'], queryFn: () => api<Project[]>('/projects') })
   const projectId = projects.data?.some((project) => project.id === selected)
     ? selected
@@ -364,15 +348,15 @@ function Shell({ me }: { me: Me }) {
   }, [])
   useEffect(() => setMobile(false), [location.pathname])
   const titles: Record<string, string> = {
-    '/': 'Overview',
+    '/': 'Home',
     '/inbox': 'Inbox',
     '/explorations': 'Explorations',
-    '/studio': 'Research studio',
     '/team': 'People & agents',
     '/fleets': 'Agent fleets',
     '/capabilities': 'Capabilities',
     '/activity': 'Activity',
     '/settings': 'Settings',
+    '/start': 'Get started',
     '/connect': 'Connect a device',
     '/join': 'Join a project',
   }
@@ -401,36 +385,63 @@ function Shell({ me }: { me: Me }) {
           <Link to="/" className="sidebar-brand" aria-label="Markov home">
             <Logo />
           </Link>
-          <div className="team-switcher">
-            <span className="team-monogram">{(project.data?.team.name ?? 'M')[0]}</span>
-            <div>
-              <b>{project.data?.team.name ?? me.teams[0]?.name ?? 'Your team'}</b>
-              <small>Team workspace</small>
+          <div className="project-picker">
+            <div className="project-picker-label">
+              <span>{project.data?.team.name ?? me.teams[0]?.name ?? 'Your team'}</span>
+              <button
+                title="Create a project"
+                aria-label="Create a project"
+                onClick={() => setNewProject(true)}
+              >
+                <Plus size={14} />
+              </button>
             </div>
+            {projects.data?.length ? (
+              <div className="project-select">
+                <select
+                  aria-label="Current project"
+                  value={projectId}
+                  onChange={(e) => {
+                    setProjectId(e.target.value)
+                    navigate('/')
+                  }}
+                >
+                  {projects.data.map((p) => (
+                    <option value={p.id} key={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={14} />
+              </div>
+            ) : (
+              <button className="sidebar-create" onClick={() => setNewProject(true)}>
+                <Plus size={15} />
+                Create your first project
+              </button>
+            )}
           </div>
           <button className="sidebar-search" onClick={() => setSearch(true)}>
             <Search size={16} />
             <span>Find anything</span>
-            <kbd>⌘ K</kbd>
+            <kbd>{shortcut} K</kbd>
           </button>
-          <div className="nav-label">WORKSPACE</div>
-          <nav className="main-nav">
+          <nav className="main-nav" aria-label="Research">
             <NavLink to="/" end>
-              <LayoutDashboard size={18} />
-              Overview
+              <House size={18} />
+              Home
             </NavLink>
             <NavLink to="/inbox">
               <Inbox size={18} />
               Inbox{unread > 0 && <span className="nav-count">{unread}</span>}
             </NavLink>
             <NavLink to="/explorations">
-              <Compass size={18} />
+              <FlaskConical size={18} />
               Explorations
             </NavLink>
-            <NavLink to="/studio">
-              <Beaker size={18} />
-              Research studio
-            </NavLink>
+          </nav>
+          <div className="nav-label">Team &amp; agents</div>
+          <nav className="main-nav" aria-label="Team and agents">
             <NavLink to="/team">
               <Users size={18} />
               People & agents
@@ -448,66 +459,15 @@ function Shell({ me }: { me: Me }) {
               Activity
             </NavLink>
           </nav>
-          <div className="nav-label project-nav-label">
-            <span>PROJECT</span>
-            <button
-              title="Create a project"
-              aria-label="Create a project"
-              onClick={() => setNewProject(true)}
-            >
-              <Plus size={14} />
-            </button>
-          </div>
-          {projects.data?.length ? (
-            <div className="project-select">
-              <span className="project-dot" />
-              <select
-                aria-label="Current project"
-                value={projectId}
-                onChange={(e) => {
-                  setProjectId(e.target.value)
-                  navigate('/')
-                }}
-              >
-                {projects.data.map((p) => (
-                  <option value={p.id} key={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown size={13} />
-            </div>
-          ) : (
-            <button className="sidebar-create" onClick={() => setNewProject(true)}>
-              <Plus size={15} />
-              Create your first project
-            </button>
-          )}
-          <div className="sidebar-guide">
-            <span className="guide-icon">
-              <Network size={19} />
-            </span>
-            <h4>A shared starting point.</h4>
-            <p>
-              Keep your context.
-              <br />
-              Connect your work.
-            </p>
-            <button onClick={() => setHelp(true)}>
-              Meet your workspace
-              <ArrowRight size={13} />
-            </button>
-          </div>
           <div className="sidebar-bottom">
+            <NavLink to="/start">
+              <Compass size={17} />
+              Get started
+            </NavLink>
             <NavLink to="/settings">
               <Settings size={17} />
               Settings & connections
             </NavLink>
-            <button onClick={() => setHelp(true)}>
-              <CircleHelp size={17} />
-              Quick guide
-              <span className="shortcut-dot" />
-            </button>
           </div>
           <div className="user-menu">
             <Avatar name={me.user.name} />
@@ -545,11 +505,18 @@ function Shell({ me }: { me: Me }) {
               />
             </div>
             <div className="topbar-actions">
-              <span className={`sync-status ${project.error ? 'sync-error' : ''}`}>
+              <span
+                className={`sync-status ${project.error ? 'sync-error' : ''}`}
+                role="status"
+                title={
+                  project.error
+                    ? 'The latest shared state could not be loaded.'
+                    : 'Showing the latest shared state.'
+                }
+              >
                 <span />
-                {project.error ? 'Connection interrupted' : 'Shared work, in sync'}
+                {project.error ? 'Connection interrupted' : 'Up to date'}
               </span>
-              <div className="topbar-divider" />
               <IconButton label="Search workspace" icon={Search} onClick={() => setSearch(true)} />
               <Button
                 icon={Plus}
@@ -559,7 +526,6 @@ function Shell({ me }: { me: Me }) {
               >
                 New exploration
               </Button>
-              <Avatar name={me.user.name} size="small" />
             </div>
           </header>
           <main className="page-main">
@@ -573,14 +539,7 @@ function Shell({ me }: { me: Me }) {
               <Routes>
                 <Route path="/" element={<Dashboard />} />
                 <Route path="/explorations" element={<Explorations />} />
-                <Route
-                  path="/studio"
-                  element={
-                    <Suspense fallback={<Loading />}>
-                      <ResearchSpacesPage />
-                    </Suspense>
-                  }
-                />
+                <Route path="/studio" element={<Navigate to="/explorations" replace />} />
                 <Route path="/explorations/:workspaceId" element={<WorkspacePage />} />
                 <Route path="/inbox" element={<InboxPage />} />
                 <Route path="/team" element={<TeamPage />} />
@@ -589,6 +548,7 @@ function Shell({ me }: { me: Me }) {
                 <Route path="/capabilities" element={<CapabilitiesPage />} />
                 <Route path="/activity" element={<ActivityPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
+                <Route path="/start" element={<GetStartedPage />} />
                 <Route path="/join" element={<JoinProject />} />
                 <Route path="/connect" element={<ConnectDevice />} />
                 <Route path="/login" element={<Navigate to="/" replace />} />
@@ -596,10 +556,10 @@ function Shell({ me }: { me: Me }) {
                   path="*"
                   element={
                     <Empty
-                      title="This page wandered off."
-                      action={<Button onClick={() => navigate('/')}>Back to your workspace</Button>}
+                      title="This page does not exist."
+                      action={<Button onClick={() => navigate('/')}>Back to Home</Button>}
                     >
-                      The work is still here. Let's find the right starting point.
+                      The link may be outdated. Your explorations are unchanged.
                     </Empty>
                   }
                 />
@@ -607,10 +567,12 @@ function Shell({ me }: { me: Me }) {
             )}
           </main>
           <footer className="app-footer">
-            <span>Move work, not messages.</span>
+            <span>Markov {config.data?.version ?? ''}</span>
             <span>
-              Shared state. Independent agents.
-              <span className="footer-node" />
+              <Link to="/start">Get started</Link>
+              <a href="/v1/docs" target="_blank" rel="noreferrer">
+                API reference
+              </a>
             </span>
           </footer>
         </div>
@@ -618,7 +580,6 @@ function Shell({ me }: { me: Me }) {
       {newProject && <NewProjectModal onClose={() => setNewProject(false)} />}
       {newExploration && <NewExplorationModal onClose={() => setNewExploration(false)} />}
       {search && <SearchDialog onClose={() => setSearch(false)} />}
-      {help && <QuickGuide onClose={() => setHelp(false)} />}
     </AppContext.Provider>
   )
 }
@@ -639,7 +600,7 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
     enabled: !!projectId && debounced.length >= 2,
   })
   return (
-    <Dialog title="Find a shared starting point" onClose={onClose} wide>
+    <Dialog title="Search this project" onClose={onClose} wide>
       <div className="search-box">
         <Search size={20} />
         <input
@@ -703,69 +664,6 @@ function SearchDialog({ onClose }: { onClose: () => void }) {
           Try a source filename, a discussion phrase, a task, or a decision.
         </Empty>
       )}
-    </Dialog>
-  )
-}
-
-function QuickGuide({ onClose }: { onClose: () => void }) {
-  const navigate = useNavigate()
-  return (
-    <Dialog
-      title="A better handoff, in three steps."
-      description="Your private context stays yours. Share what the team needs to keep moving."
-      onClose={onClose}
-    >
-      <div className="guide-steps">
-        {[
-          {
-            icon: Compass,
-            title: 'Give the work a home',
-            text: 'Create an exploration with a clear goal. Publish a checkpoint of selected findings and files, even before anything is pushed to GitHub.',
-          },
-          {
-            icon: Bot,
-            title: 'Talk to the right participant',
-            text: 'Mention someone to notify them. Ask an agent for version-bound analysis, or ask a person for a review or decision.',
-          },
-          {
-            icon: ShieldCheck,
-            title: 'Keep the evidence attached',
-            text: 'Every result links to its inputs and actual execution source. Approval, technical evidence, and human acceptance stay distinct.',
-          },
-        ].map((step, i) => (
-          <div key={step.title}>
-            <span className="guide-step-number">0{i + 1}</span>
-            <div>
-              <step.icon size={20} />
-              <h3>{step.title}</h3>
-              <p>{step.text}</p>
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className="info-callout">
-        <Terminal size={20} />
-        <div>
-          <b>Your tools can come along.</b>
-          <p>
-            Use the Markov CLI or MCP tools from a compatible desktop client. Enroll a local or
-            remote runner when work needs its own environment.
-          </p>
-        </div>
-      </div>
-      <div className="dialog-actions">
-        <Button
-          variant="secondary"
-          onClick={() => {
-            onClose()
-            navigate('/settings')
-          }}
-        >
-          Connect your tools
-          <ArrowRight size={15} />
-        </Button>
-        <Button onClick={onClose}>Got it</Button>
-      </div>
     </Dialog>
   )
 }

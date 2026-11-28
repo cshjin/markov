@@ -1,13 +1,11 @@
 import { useState } from 'react'
 import './research.css'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
-  ArrowRight,
   Beaker,
   ChartScatter,
-  FileJson2,
   GitCommitHorizontal,
   Link2,
   Plus,
@@ -26,6 +24,7 @@ import {
   Loading,
   SectionHeading,
 } from '../components'
+import { onTabKey } from '../tabs'
 import { useAction } from '../hooks'
 import { useApp } from '../context'
 import type { WorkspaceState } from '../types'
@@ -41,61 +40,25 @@ import {
 } from './Forms'
 import { FigureViewer } from './Figure'
 import { useResearchEvents } from './useResearchEvents'
+import type { LiveState } from './useResearchEvents'
 import { isFigure } from './types'
 import type { Campaign, FacilityJob, Pairing, Publication, ResearchRun } from './types'
 
-export function ResearchSpacesPage() {
-  const { project, openNewExploration } = useApp()
-  return (
-    <div className="page">
-      <div className="page-heading">
-        <div>
-          <div className="eyebrow">MARKOVSTUDIO / RESEARCH PREVIEW</div>
-          <h1>Research, together.</h1>
-          <p>Connect experimental inputs, compute, figures and the next team decision.</p>
-        </div>
-        <Button icon={Plus} onClick={openNewExploration}>
-          New research space
-        </Button>
-      </div>
-      <div className="research-intro">
-        <Beaker size={26} />
-        <div>
-          <h2>A shared state the next researcher can continue.</h2>
-          <p>
-            Use your existing project audience and independent agents. Pair a local or remote
-            runner, freeze an experiment, and discuss its results in context.
-          </p>
-          <code>markov studio example --help</code>
-        </div>
-      </div>
-      <div className="research-space-grid">
-        {project?.workspaces.map((w) => (
-          <Link
-            className="panel research-space-card"
-            key={w.id}
-            to={`/explorations/${w.id}?tab=research`}
-          >
-            <Beaker size={22} />
-            <h3>{w.title}</h3>
-            <p>{w.goal}</p>
-            <span>
-              Open research studio <ArrowRight size={14} />
-            </span>
-          </Link>
-        ))}
-      </div>
-      {!project?.workspaces.length && (
-        <Empty
-          title="Give your research a shared space."
-          action={<Button onClick={openNewExploration}>Create research space</Button>}
-        >
-          Publish exact inputs, then bring your collaborators and execution endpoints.
-        </Empty>
-      )}
-    </div>
-  )
-}
+const views = ['figures', 'runs', 'definitions', 'connections'] as const
+type View = (typeof views)[number]
+const isView = (value: string | null): value is View =>
+  !!value && (views as readonly string[]).includes(value)
+
+// Definitions read in the order a scientist states a study: question, rules, methods, measures.
+const kindGroups: [string, string][] = [
+  ['problem', 'Problems'],
+  ['contract', 'Experiment contracts'],
+  ['candidate', 'Candidate methods'],
+  ['metric', 'Metrics'],
+  ['spec', 'Experiment specifications'],
+  ['decision', 'Research decisions'],
+  ['research_checkpoint', 'Research checkpoints'],
+]
 
 export function ResearchStudio({
   state,
@@ -104,12 +67,7 @@ export function ResearchStudio({
   state: WorkspaceState
   onTask: (id: string) => void
 }) {
-  const { me } = useApp()
-  const eventConnected = useResearchEvents(state.workspace.id)
-  const [params, setParams] = useSearchParams()
-  const [tab, setTab] = useState(params.get('studio') === 'runs' ? 'runs' : 'definitions')
-  const [modal, setModal] = useState('')
-  const [revision, setRevision] = useState<Publication>()
+  const live = useResearchEvents(state.workspace.id)
   const base = `/workspaces/${state.workspace.id}/research`
   const publications = useQuery({
     queryKey: ['research-publications', state.workspace.id],
@@ -137,16 +95,6 @@ export function ResearchStudio({
     refetchInterval: 10000,
   })
   const error = publications.error || runs.error || campaigns.error || pairings.error || jobs.error
-  const inspect = (id?: string) =>
-    setParams(
-      (current) => {
-        const next = new URLSearchParams(current)
-        if (id) next.set('research', id)
-        else next.delete('research')
-        return next
-      },
-      { replace: true },
-    )
   if (error)
     return (
       <ErrorState
@@ -162,253 +110,305 @@ export function ResearchStudio({
     )
   if (!publications.data || !runs.data || !campaigns.data || !pairings.data || !jobs.data)
     return <Loading text="Opening the research state…" />
-  const records = publications.data
+  return (
+    // Keyed by exploration: its default view is chosen anew for each one.
+    <ResearchViews
+      key={state.workspace.id}
+      state={state}
+      onTask={onTask}
+      live={live}
+      records={publications.data}
+      runs={runs.data}
+      campaigns={campaigns.data}
+      pairings={pairings.data}
+      jobs={jobs.data}
+    />
+  )
+}
+
+function ResearchViews({
+  state,
+  onTask,
+  live,
+  records,
+  runs,
+  campaigns,
+  pairings,
+  jobs,
+}: {
+  state: WorkspaceState
+  onTask: (id: string) => void
+  live: LiveState
+  records: Publication[]
+  runs: ResearchRun[]
+  campaigns: Campaign[]
+  pairings: Pairing[]
+  jobs: FacilityJob[]
+}) {
+  const { me } = useApp()
+  const [params, setParams] = useSearchParams()
+  const [modal, setModal] = useState('')
+  const [revision, setRevision] = useState<Publication>()
+  // Without an explicit choice, open on the evidence; a new space starts at its inputs.
+  // The default is fixed when the view opens, so a first published figure does not move it.
+  const [fallback] = useState<View>(() => (records.some(isFigure) ? 'figures' : 'definitions'))
+  const requested = params.get('studio')
+  const tab: View = isView(requested) ? requested : fallback
+  const updateParams = (key: string, value?: string) =>
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current)
+        if (value) next.set(key, value)
+        else next.delete(key)
+        return next
+      },
+      { replace: true },
+    )
+  const inspect = (id?: string) => updateParams('research', id)
   const figures = records.filter(isFigure)
+  const inputs = records.filter((p) => !['figure', 'result'].includes(p.kind))
+  const groups = [
+    ...kindGroups,
+    ...[...new Set(inputs.map((p) => p.kind))]
+      .filter((kind) => !kindGroups.some(([known]) => known === kind))
+      .map((kind): [string, string] => [kind, kind.replaceAll('_', ' ')]),
+  ]
+    .map(([kind, label]) => ({ kind, label, items: inputs.filter((p) => p.kind === kind) }))
+    .filter((group) => group.items.length)
+  const activePairings = pairings.filter((p) => p.status === 'active' && !p.expired)
+  const tabs = [
+    { id: 'figures', label: 'Figures & discussion', count: figures.length },
+    { id: 'runs', label: 'Runs & budgets', count: runs.length },
+    { id: 'definitions', label: 'Inputs & decisions', count: inputs.length },
+    { id: 'connections', label: 'Compute & facilities', count: activePairings.length },
+  ]
   const close = () => {
     setModal('')
     setRevision(undefined)
   }
   return (
     <div className="research-studio">
-      <p className="research-limits" role="status">
-        {eventConnected
-          ? 'Live research events connected'
-          : 'Reconnecting live events · snapshot refresh remains available'}
-      </p>
-      <SectionHeading
-        title="Computational research studio"
-        eyebrow="MARKOVSTUDIO v0.2 PREVIEW"
-        action={
-          <div className="research-actions">
-            <Button
-              variant="secondary"
-              icon={ShieldCheck}
-              onClick={() => setModal('decision')}
-              disabled={!records.length}
+      <div className="research-toolbar">
+        <div
+          className="segmented research-tabs"
+          role="tablist"
+          aria-label="Research views"
+          onKeyDown={(event) =>
+            onTabKey(
+              event,
+              tabs.map((t) => t.id),
+              tab,
+              (id) => updateParams('studio', id),
+              'research-view',
+            )
+          }
+        >
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              id={`research-view-${t.id}`}
+              role="tab"
+              aria-selected={tab === t.id}
+              aria-controls="research-view-panel"
+              tabIndex={tab === t.id ? 0 : -1}
+              className={tab === t.id ? 'active' : ''}
+              onClick={() => updateParams('studio', t.id)}
             >
-              Research decision
-            </Button>
-            <Button
-              icon={GitCommitHorizontal}
-              onClick={() => setModal('checkpoint')}
-              disabled={!records.length}
-            >
-              Research checkpoint
-            </Button>
-          </div>
-        }
-      />
-      <div className="research-summary">
-        {[
-          {
-            value: records.filter((p) =>
-              ['problem', 'candidate', 'spec', 'contract', 'metric'].includes(p.kind),
-            ).length,
-            label: 'Versioned definitions',
-            icon: FileJson2,
-          },
-          { value: runs.data.length, label: 'Scientific runs', icon: Beaker },
-          { value: figures.length, label: 'Published figures', icon: ChartScatter },
-          {
-            value: pairings.data.filter((p) => p.status === 'active' && !p.expired).length,
-            label: 'Active pairings',
-            icon: Link2,
-          },
-        ].map((item) => (
-          <div key={item.label}>
-            <item.icon size={20} />
-            <strong>{item.value}</strong>
-            <span>{item.label}</span>
-          </div>
-        ))}
-      </div>
-      <div className="segmented research-tabs" role="tablist" aria-label="Research studio views">
-        {[
-          { id: 'definitions', label: 'Inputs & decisions' },
-          { id: 'runs', label: 'Runs & budgets' },
-          { id: 'figures', label: 'Figures & discussion' },
-          { id: 'connections', label: 'Connections & facilities' },
-        ].map((t) => (
-          <button
-            key={t.id}
-            role="tab"
-            aria-selected={tab === t.id}
-            className={tab === t.id ? 'active' : ''}
-            onClick={() => setTab(t.id)}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-      {tab === 'definitions' && (
-        <section>
-          <SectionHeading
-            title="Fixed inputs. Explainable decisions."
-            action={
-              <Button icon={Plus} variant="secondary" onClick={() => setModal('definition')}>
-                Publish definition
-              </Button>
-            }
-          />
-          {!records.length ? (
-            <Empty icon={Beaker} title="Start from a computational question.">
-              Publish a problem, contract, candidate and metrics, then freeze an experiment
-              specification. The CLI numerical example provides an inspectable starting point.
-            </Empty>
-          ) : (
-            <div className="research-publication-grid">
-              {records
-                .filter((p) => !['figure', 'result'].includes(p.kind))
-                .map((p) => (
-                  <button
-                    className="panel research-publication-card"
-                    key={p.id}
-                    onClick={() => inspect(p.id)}
-                  >
-                    <div className="research-card-heading">
-                      <Badge>{p.kind.replaceAll('_', ' ')}</Badge>
-                      <Badge>v{p.version}</Badge>
-                    </div>
-                    <h3>{p.title}</h3>
-                    <code>{p.sha256.slice(0, 20)}…</code>
-                    <div className="research-card-heading">
-                      <small>{timeAgo(p.created_at)}</small>
-                      {p.possibly_stale ? (
-                        <Badge tone="amber">Inputs superseded</Badge>
-                      ) : p.confirmation ? (
-                        <Badge tone="sage">Definition confirmed</Badge>
-                      ) : (
-                        <Badge>Published</Badge>
-                      )}
-                    </div>
-                  </button>
-                ))}
-            </div>
-          )}
-        </section>
-      )}
-      {tab === 'runs' && (
-        <section>
-          <SectionHeading
-            title="Finite plans, visible outcomes"
-            action={
-              <div className="research-actions">
-                <Button variant="secondary" onClick={() => setModal('import')}>
-                  Import result
-                </Button>
-                <Button icon={Plus} onClick={() => setModal('campaign')}>
-                  Plan campaign
-                </Button>
-              </div>
-            }
-          />
-          {campaigns.data.map((c) => (
-            <CampaignCard key={c.id} campaign={c} userId={me.user.id} />
+              {t.label}
+              <span className="research-tab-count">{t.count}</span>
+            </button>
           ))}
-          <div className="research-run-grid">
-            {runs.data.map((run) => (
-              <RunCard
-                key={run.id}
-                run={run}
+        </div>
+        <div className="research-actions">
+          {/* Live updates are the normal state; only their loss needs attention. */}
+          <span className="research-live" role="status">
+            {live === 'offline' ? 'Live updates unavailable · refreshing every 5 s' : ''}
+          </span>
+          <Button
+            variant="secondary"
+            icon={ShieldCheck}
+            onClick={() => setModal('decision')}
+            disabled={!records.length}
+          >
+            Research decision
+          </Button>
+          <Button
+            variant="secondary"
+            icon={GitCommitHorizontal}
+            onClick={() => setModal('checkpoint')}
+            disabled={!records.length}
+          >
+            Research checkpoint
+          </Button>
+        </div>
+      </div>
+      <div role="tabpanel" id="research-view-panel" aria-labelledby={`research-view-${tab}`}>
+        {tab === 'definitions' && (
+          <section>
+            <SectionHeading
+              title="Inputs & decisions"
+              action={
+                <Button icon={Plus} variant="secondary" onClick={() => setModal('definition')}>
+                  Publish definition
+                </Button>
+              }
+            />
+            {!inputs.length ? (
+              <Empty icon={Beaker} title="Start from a computational question.">
+                Publish the problem, the experiment contract, candidate methods and metrics, then
+                freeze an experiment specification. <code>markov studio example</code> creates a
+                complete, inspectable example.
+              </Empty>
+            ) : (
+              groups.map((group) => (
+                <div className="research-group" key={group.kind}>
+                  <h3>
+                    {group.label}
+                    <span className="heading-count">{group.items.length}</span>
+                  </h3>
+                  <div className="research-publication-grid">
+                    {group.items.map((p) => (
+                      <button
+                        className="panel research-publication-card"
+                        key={p.id}
+                        onClick={() => inspect(p.id)}
+                      >
+                        <h4>{p.title}</h4>
+                        <div className="research-card-heading">
+                          <small>
+                            v{p.version} · {timeAgo(p.created_at)}
+                          </small>
+                          {p.possibly_stale ? (
+                            <Badge tone="amber">Inputs superseded</Badge>
+                          ) : p.confirmation ? (
+                            <Badge tone="sage">Confirmed</Badge>
+                          ) : (
+                            <Badge>Published</Badge>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))
+            )}
+          </section>
+        )}
+        {tab === 'runs' && (
+          <section>
+            <SectionHeading
+              title="Runs & budgets"
+              action={
+                <div className="research-actions">
+                  <Button variant="secondary" onClick={() => setModal('import')}>
+                    Import result
+                  </Button>
+                  <Button icon={Plus} onClick={() => setModal('campaign')}>
+                    Plan campaign
+                  </Button>
+                </div>
+              }
+            />
+            {campaigns.map((c) => (
+              <CampaignCard key={c.id} campaign={c} userId={me.user.id} />
+            ))}
+            {runs.length ? (
+              <RunTable
+                runs={runs}
+                records={records}
                 onInspect={inspect}
                 owner={me.user.id === state.workspace.owner_id}
-                canControl={
-                  !jobs.data!.some((job) => job.run_id === run.id) &&
+                canControl={(run) =>
+                  !jobs.some((job) => job.run_id === run.id) &&
                   (me.user.id === run.requester_id ||
-                    campaigns.data!.some(
+                    campaigns.some(
                       (c) => c.owner_id === me.user.id && c.runs.some((r) => r.id === run.id),
                     ))
                 }
               />
+            ) : (
+              <Empty icon={Activity} title="No scientific runs yet.">
+                Plan bounded work or import existing output. A completed process, parsed metrics,
+                scientific validity and human acceptance are recorded separately.
+              </Empty>
+            )}
+          </section>
+        )}
+        {tab === 'figures' && (
+          <section>
+            <SectionHeading
+              title="Figures & discussion"
+              action={
+                <Button icon={ChartScatter} variant="secondary" onClick={() => setModal('figure')}>
+                  Create comparison
+                </Button>
+              }
+            />
+            {figures.length ? (
+              figures.map((f) => (
+                <FigureViewer
+                  key={f.id}
+                  figure={f}
+                  state={state}
+                  onInspect={inspect}
+                  onTask={onTask}
+                />
+              ))
+            ) : (
+              <Empty icon={ChartScatter} title="Turn results into a shared comparison.">
+                Publish a scatter or line figure with fixed metric versions, units and an explicit
+                exclusion summary. Colleagues and agents can then discuss individual points.
+              </Empty>
+            )}
+          </section>
+        )}
+        {tab === 'connections' && (
+          <section>
+            <SectionHeading
+              title="Working copies & pairings"
+              action={
+                <Button icon={Link2} onClick={() => setModal('pairing')}>
+                  Pair working copy
+                </Button>
+              }
+            />
+            <div className="research-publication-grid">
+              {pairings.map((p) => (
+                <PairingCard key={p.id} pairing={p} userId={me.user.id} />
+              ))}
+            </div>
+            {!pairings.length && (
+              <Empty icon={Link2} title="Connect your local or remote research copy.">
+                Enroll a science or Slurm runner with the CLI, register an opaque working-copy
+                reference, then preview and authorize its scope here.
+              </Empty>
+            )}
+            <SectionHeading
+              title="Facility jobs"
+              eyebrow="OWNER-MANAGED · LIVE FACILITY VERIFICATION PENDING"
+            />
+            {jobs.map((job) => (
+              <FacilityCard key={job.id} job={job} userId={me.user.id} />
             ))}
-          </div>
-          {!runs.data.length && (
-            <Empty icon={Activity} title="No scientific runs yet.">
-              Plan bounded work or import existing output. A completed process, parsed metrics,
-              scientific validity and human acceptance are recorded separately.
-            </Empty>
-          )}
-        </section>
-      )}
-      {tab === 'figures' && (
-        <section>
-          <SectionHeading
-            title="Ask directly on the evidence"
-            action={
-              <Button icon={ChartScatter} onClick={() => setModal('figure')}>
-                Create comparison
-              </Button>
-            }
-          />
-          {figures.length ? (
-            figures.map((f) => (
-              <FigureViewer
-                key={f.id}
-                figure={f}
-                state={state}
-                onInspect={inspect}
-                onTask={onTask}
-              />
-            ))
-          ) : (
-            <Empty icon={ChartScatter} title="Turn results into a shared comparison.">
-              Publish a scatter or line figure with fixed metric versions, units and an explicit
-              exclusion summary.
-            </Empty>
-          )}
-        </section>
-      )}
-      {tab === 'connections' && (
-        <section>
-          <SectionHeading
-            title="One space, independent execution endpoints"
-            action={
-              <Button icon={Link2} onClick={() => setModal('pairing')}>
-                Pair working copy
-              </Button>
-            }
-          />
-          <div className="research-publication-grid">
-            {pairings.data.map((p) => (
-              <PairingCard key={p.id} pairing={p} userId={me.user.id} />
-            ))}
-          </div>
-          {!pairings.data.length && (
-            <Empty icon={Link2} title="Connect your local or remote research copy.">
-              Enroll a science or Slurm runner with the CLI, register an opaque working-copy
-              reference, then preview and authorize its scope here.
-            </Empty>
-          )}
-          <SectionHeading
-            title="Facility jobs"
-            eyebrow="OWNER-MANAGED · LIVE FACILITY VERIFICATION PENDING"
-          />
-          {jobs.data.map((job) => (
-            <FacilityCard key={job.id} job={job} userId={me.user.id} />
-          ))}
-          {!jobs.data.length && (
-            <p className="muted">
-              No facility submissions. Use a reviewed facility profile and an approved campaign to
-              enter the job lifecycle.
-            </p>
-          )}
-        </section>
-      )}
+            {!jobs.length && (
+              <p className="muted">
+                No facility submissions. Use a reviewed facility profile and an approved campaign to
+                enter the job lifecycle.
+              </p>
+            )}
+          </section>
+        )}
+      </div>
       <p className="research-limits">
-        View limits: 500 publications, 200 runs, 100 campaigns/jobs. Full authorized state is
-        available in the exploration export.
+        This view shows up to 500 publications, 200 runs and 100 campaigns or jobs. The exploration
+        export contains the complete authorized state.
       </p>
       {modal === 'definition' && (
         <DefinitionForm state={state} publications={records} initial={revision} onClose={close} />
       )}
       {modal === 'import' && <ImportForm state={state} publications={records} onClose={close} />}
       {modal === 'campaign' && (
-        <CampaignForm
-          state={state}
-          publications={records}
-          pairings={pairings.data}
-          onClose={close}
-        />
+        <CampaignForm state={state} publications={records} pairings={pairings} onClose={close} />
       )}
       {modal === 'figure' && <FigureForm state={state} publications={records} onClose={close} />}
       {modal === 'decision' && (
@@ -418,7 +418,7 @@ export function ResearchStudio({
         <CheckpointForm
           state={state}
           publications={records}
-          campaigns={campaigns.data}
+          campaigns={campaigns}
           onClose={close}
         />
       )}
@@ -441,8 +441,13 @@ export function ResearchStudio({
   )
 }
 
+// Pause and Stop affect only runs that have not started; with none left they change nothing.
+const startsMoreRuns = (campaign: Campaign) =>
+  campaign.runs.some((run) => ['planned', 'ready'].includes(run.status))
+
 function CampaignCard({ campaign: c, userId }: { campaign: Campaign; userId: string }) {
   const [approve, setApprove] = useState(false)
+  const open = startsMoreRuns(c)
   const submit = useAction(
     () => post(`/research/campaigns/${c.id}/approve`, { manifest_sha256: c.manifest_sha256 }),
     () => setApprove(false),
@@ -498,7 +503,7 @@ function CampaignCard({ campaign: c, userId }: { campaign: Campaign; userId: str
           {c.status === 'proposed' && (
             <Button onClick={() => setApprove(true)}>Review & approve plan</Button>
           )}
-          {['active', 'paused'].includes(c.status) && (
+          {open && ['active', 'paused'].includes(c.status) && (
             <Button
               variant="secondary"
               loading={control.isPending}
@@ -507,13 +512,13 @@ function CampaignCard({ campaign: c, userId }: { campaign: Campaign; userId: str
               {c.status === 'active' ? 'Pause new runs' : 'Resume plan'}
             </Button>
           )}
-          {c.status !== 'stopped' && (
+          {(open || c.status === 'proposed') && c.status !== 'stopped' && (
             <Button
               variant="secondary"
               loading={control.isPending}
               onClick={() => control.mutate('stop')}
             >
-              Stop new runs
+              {c.status === 'proposed' ? 'Stop plan' : 'Stop new runs'}
             </Button>
           )}
         </div>
@@ -544,61 +549,194 @@ function CampaignCard({ campaign: c, userId }: { campaign: Campaign; userId: str
   )
 }
 
-function RunCard({
+const stateTones: Record<string, string> = {
+  completed: 'sage',
+  collected: 'sage',
+  parsed: 'sage',
+  valid: 'sage',
+  accepted: 'sage',
+  accepted_with_risk: 'amber',
+  unknown: 'amber',
+  not_observed: 'amber',
+  running: 'blue',
+  failed: 'red',
+  invalid: 'red',
+  unparsed: 'red',
+  rejected: 'red',
+}
+
+const formatValue = (value: unknown) =>
+  typeof value === 'number'
+    ? Number.isInteger(value)
+      ? value.toLocaleString()
+      : value.toPrecision(3)
+    : value === null || value === undefined
+      ? 'not reported'
+      : String(value)
+
+function RunTable({
+  runs,
+  records,
+  onInspect,
+  owner,
+  canControl,
+}: {
+  runs: ResearchRun[]
+  records: Publication[]
+  onInspect: (id: string) => void
+  owner: boolean
+  canControl: (run: ResearchRun) => boolean
+}) {
+  const byId = new Map(records.map((p) => [p.id, p]))
+  return (
+    <div className="research-table-wrap run-table-wrap">
+      <table className="research-table run-table">
+        <caption>
+          Each state is recorded separately: a completed process is not a valid or accepted result.
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Run</th>
+            <th scope="col">Method</th>
+            <th scope="col">Results</th>
+            <th scope="col">Execution</th>
+            <th scope="col">Collection</th>
+            <th scope="col">Parsing</th>
+            <th scope="col">Validity</th>
+            <th scope="col">Human review</th>
+            <th scope="col">Inspect</th>
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((run) => {
+            const spec = byId.get(run.spec_id)
+            const candidate = byId.get(String(spec?.content.candidate_id ?? ''))
+            const result = run.result_id ? byId.get(run.result_id) : undefined
+            const metrics = (result?.content.metrics ?? {}) as Record<string, unknown>
+            return (
+              <RunRow
+                key={run.id}
+                run={run}
+                method={candidate?.title ?? spec?.title ?? 'Specification not shown'}
+                results={Object.entries(metrics).map(([id, value]) => {
+                  const metric = byId.get(id)
+                  const unit = String(metric?.content.unit ?? '')
+                  return {
+                    id,
+                    text: `${metric?.title ?? 'Metric'}: ${formatValue(value)}${unit && unit !== '1' ? ` ${unit}` : ''}`,
+                  }
+                })}
+                onInspect={onInspect}
+                owner={owner}
+                canControl={canControl(run)}
+              />
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function RunRow({
   run,
+  method,
+  results,
   onInspect,
   owner,
   canControl,
 }: {
   run: ResearchRun
+  method: string
+  results: { id: string; text: string }[]
   onInspect: (id: string) => void
   owner: boolean
   canControl: boolean
 }) {
+  const [open, setOpen] = useState(false)
   const attempt = run.attempts.at(-1)
   return (
-    <article className="panel research-run">
-      <div className="research-card-heading">
-        <h3>{run.title}</h3>
-        <Badge>{run.status.replaceAll('_', ' ')}</Badge>
-      </div>
-      <div className="research-evidence-strip">
+    <>
+      <tr>
+        <th scope="row">
+          <span className="run-title">{run.title}</span>
+          <small>
+            {run.status.replaceAll('_', ' ')} · {run.attempts.length}{' '}
+            {run.attempts.length === 1 ? 'attempt' : 'attempts'}
+          </small>
+        </th>
+        <td className="run-method">{method}</td>
+        <td>
+          {results.length ? (
+            <ul className="run-results">
+              {results.map((line) => (
+                <li key={line.id}>{line.text}</li>
+              ))}
+            </ul>
+          ) : (
+            <span className="muted">No parsed metrics</span>
+          )}
+        </td>
         {attempt ? (
           [
-            ['Execution', attempt.execution_status],
-            ['Collection', attempt.collection_status],
-            ['Parsing', attempt.parse_status],
-            ['Validity', attempt.validity_status],
-            ['Human', attempt.review_status],
-          ].map(([label, value]) => (
-            <span key={label}>
-              <small>{label}</small>
-              <b>{value.replaceAll('_', ' ')}</b>
-            </span>
+            attempt.execution_status,
+            attempt.collection_status,
+            attempt.parse_status,
+            attempt.validity_status,
+            attempt.review_status,
+          ].map((value, i) => (
+            <td key={i}>
+              <Badge tone={stateTones[value] ?? 'neutral'}>{value.replaceAll('_', ' ')}</Badge>
+            </td>
           ))
         ) : (
-          <p className="muted">No execution attempt has started.</p>
+          <td colSpan={5} className="muted">
+            No execution attempt has started.
+          </td>
         )}
-      </div>
-      <div className="research-actions">
-        <Button variant="secondary" onClick={() => onInspect(run.spec_id)}>
-          Inspect frozen spec
-        </Button>
-        {run.result_id && (
-          <Button variant="secondary" onClick={() => onInspect(run.result_id!)}>
-            Inspect raw result
-          </Button>
-        )}
-      </div>
-      {attempt && (
-        <p className="muted text-small">
-          {run.attempts.length} attempt(s) · {attempt.origin.replaceAll('_', ' ')} ·{' '}
-          {attempt.reason}
-        </p>
+        <td>
+          <span className="run-actions">
+            <button
+              className="text-link"
+              aria-label={`Inspect the frozen spec of ${run.title}`}
+              onClick={() => onInspect(run.spec_id)}
+            >
+              Spec
+            </button>
+            {run.result_id && (
+              <button
+                className="text-link"
+                aria-label={`Inspect the raw result of ${run.title}`}
+                onClick={() => onInspect(run.result_id!)}
+              >
+                Result
+              </button>
+            )}
+            <button
+              className="text-link"
+              aria-expanded={open}
+              aria-label={`${open ? 'Hide' : 'Show'} the attempt history of ${run.title}`}
+              onClick={() => setOpen(!open)}
+            >
+              History
+            </button>
+          </span>
+          <RunControls run={run} owner={owner} canControl={canControl} />
+        </td>
+      </tr>
+      {open && (
+        <tr className="run-detail-row">
+          <td colSpan={9}>
+            {attempt && (
+              <p className="muted text-small">
+                Latest attempt: {attempt.origin.replaceAll('_', ' ')} · {attempt.reason}
+              </p>
+            )}
+            <JsonDetails value={run.attempts} title="Attempt history" />
+          </td>
+        </tr>
       )}
-      <RunControls run={run} owner={owner} canControl={canControl} />
-      <JsonDetails value={run.attempts} title="Attempt history" />
-    </article>
+    </>
   )
 }
 

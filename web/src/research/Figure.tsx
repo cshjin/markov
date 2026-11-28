@@ -14,7 +14,9 @@ import {
   Markdown,
 } from '../components'
 import { useAction } from '../hooks'
-import type { WorkspaceState } from '../types'
+import { canAnalyze } from '../agents'
+import { useApp } from '../context'
+import type { Agent, WorkspaceState } from '../types'
 import type { Annotation, FigureContent, FigurePublication, FigureRow } from './types'
 import { JsonDetails } from './Forms'
 
@@ -253,25 +255,29 @@ export function FigureViewer({
           Upstream inputs have newer versions. This published figure retains its original data.
         </p>
       )}
-      <div className="research-form-grid research-personal-view">
-        <Field label="Personal method filter">
-          <select value={series} onChange={(e) => setSeries(e.target.value)}>
-            <option value="">All methods</option>
-            {[...new Set(content.rows.map((r) => r.series))].map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
-        </Field>
-        <Field label={`Personal maximum ${content.x_axis.title}`}>
-          <input
-            type="number"
-            step="any"
-            value={maximum}
-            onChange={(e) => setMaximum(e.target.value)}
-            placeholder="All values"
-          />
-        </Field>
-      </div>
+      {/* Filters change only this person's view; they stay folded until needed. */}
+      <details className="research-personal-view">
+        <summary>Filter my view</summary>
+        <div className="research-form-grid">
+          <Field label="Personal method filter">
+            <select value={series} onChange={(e) => setSeries(e.target.value)}>
+              <option value="">All methods</option>
+              {[...new Set(content.rows.map((r) => r.series))].map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label={`Personal maximum ${content.x_axis.title}`}>
+            <input
+              type="number"
+              step="any"
+              value={maximum}
+              onChange={(e) => setMaximum(e.target.value)}
+              placeholder="All values"
+            />
+          </Field>
+        </div>
+      </details>
       <p className="muted text-small">
         Personal view · {rows.length} of {content.rows.length} published points ·{' '}
         {content.excluded.length} excluded at publication. Filtering reads existing results.
@@ -445,8 +451,17 @@ function AnnotationRequest({
   onClose: () => void
   onTask: (id: string) => void
 }) {
-  const agents = state.principals.filter((p) => p.kind === 'agent')
-  const [agent, setAgent] = useState(agents[0]?.id ?? '')
+  const { me, project } = useApp()
+  const participants = new Set(state.principals.map((p) => p.id))
+  // Only identities that can answer a question; runner-only agents compute. Yours first,
+  // and hosted ones (which answer without a runner) before the rest.
+  const rank = (a: Agent) =>
+    (a.owner_id === me.user.id ? 0 : 2) + (a.execution_mode === 'hosted' ? 0 : 1)
+  const agents = (project?.agents ?? [])
+    .filter((a) => participants.has(a.id) && canAnalyze(a))
+    .sort((a, b) => rank(a) - rank(b))
+  const [choice, setChoice] = useState('')
+  const agent = agents.some((a) => a.id === choice) ? choice : (agents[0]?.id ?? '')
   const [body, setBody] = useState(annotation.body)
   const [title, setTitle] = useState('Analyze annotated research evidence')
   const [key] = useState(idempotency)
@@ -487,7 +502,7 @@ function AnnotationRequest({
           <input required value={title} onChange={(e) => setTitle(e.target.value)} />
         </Field>
         <Field label="Addressed agent">
-          <select required value={agent} onChange={(e) => setAgent(e.target.value)}>
+          <select required value={agent} onChange={(e) => setChoice(e.target.value)}>
             {agents.map((a) => (
               <option key={a.id} value={a.id}>
                 @{a.handle}
@@ -498,7 +513,12 @@ function AnnotationRequest({
         <Field label="Question and expected output">
           <textarea rows={4} required value={body} onChange={(e) => setBody(e.target.value)} />
         </Field>
-        {!agents.length && <Empty title="Connect an agent identity first." />}
+        {!agents.length && (
+          <Empty title="No agent here can answer questions yet.">
+            Add your agent under People &amp; agents. Agents whose runners only compute cannot take
+            an analysis request.
+          </Empty>
+        )}
         <div className="dialog-actions">
           <Button type="submit" loading={send.isPending} disabled={!agent}>
             Send analysis request

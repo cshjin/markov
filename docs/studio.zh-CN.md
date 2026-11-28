@@ -19,9 +19,10 @@ npm --prefix web run build
 uv run python scripts/studio_preview.py
 ```
 
-浏览器打开 **http://127.0.0.1:8012**，选择 Jin 的演示入口，再进入左侧
-**Research studio**。默认数据保存在当前 worktree 的 `.markov/studio-preview/`，
-下次启动会保留。使用不同 `--data-dir` 可以创建另一套独立验收数据。
+浏览器打开 **http://localhost:8012**，选择 Jin 的演示入口，在 **Explorations** 中打开
+**Numerical convergence · MarkovStudio example**，再切到 **Research** 标签。默认数据保存在
+当前 worktree 的 `.markov/studio-preview/`，下次启动会保留。使用不同 `--data-dir`
+可以创建另一套独立验收数据。启动时终端会打印浏览器地址和远程访问需要的 SSH 隧道命令。
 
 如果运行在远程服务器，把端口转发到运行该进程的实际主机：
 
@@ -31,8 +32,9 @@ ssh -N -L 8012:127.0.0.1:8012 USER@EXACT_SERVER
 
 跳板机和 Perlmutter 内部节点的转发方式见[部署文档](operations.md#perlmutter-remote-access)。
 
-预览包含三次**实际执行的本地数值积分**和两张图。Agent 对话使用带标签的
-deterministic fixture。示例是无量纲 `y'=-y` 的显式 Euler 积分，用解析解
+预览包含三次**实际执行的本地数值积分**和两张图。Agent 对话默认使用带标签的
+deterministic fixture；加上 `--model configured` 则使用环境变量或 `./.env` 中
+`MARKOV_MODEL_*` 指定的真实模型服务（默认 `http://localhost:11445/v1` 上的 `muse-spark-bf16`）。示例是无量纲 `y'=-y` 的显式 Euler 积分，用解析解
 `exp(-1)` 核对误差；它不是你的真实 Hamiltonian / encoding 方法。
 
 ## 建议按这个顺序验收

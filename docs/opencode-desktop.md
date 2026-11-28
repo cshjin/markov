@@ -79,7 +79,7 @@ engine password, and switching location never changes a task's research audience
 ## One workspace interface
 
 The **MarkovStudio** panel is pinned beside every session. It shows the selected
-location's own web interface — Overview, Inbox, Explorations, the research studio,
+location's own web interface — Home, Inbox, Explorations (each with its Research tab),
 People & agents, Agent fleets, Capabilities, Activity and Settings — with the same names,
 structure and design a browser shows for that server. There is no separate native copy of
 these pages.
@@ -362,7 +362,7 @@ compiler reports the same error.
 For human acceptance, repeat the handoff with two accounts, your own model, a server
 whose runtime is a remote engine, and a deliberately disconnected server. Compare the
 published excerpt with your private conversation, inspect result attribution and
-unknowns, then open a figure in the research studio. Real scientific/facility
+unknowns, then open a figure in an exploration's Research tab. Real scientific/facility
 acceptance remains tracked in [#38](https://github.com/cshjin/markov/issues/38);
 heterogeneous OS and deployment acceptance remains in
 [#39](https://github.com/cshjin/markov/issues/39). Windows x64 packaging and extracted-ZIP

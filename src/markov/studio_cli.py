@@ -265,21 +265,36 @@ def ask(
     workspace: str,
     agent: str,
     question: str,
-    publication: Annotated[list[str] | None, typer.Option("--publication")] = None,
+    publication: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--publication", help="Freeze this figure, result or definition into the request."
+        ),
+    ] = None,
     annotation: str | None = None,
     key: str | None = None,
+    wait: bool = False,
 ) -> None:
+    """Ask an agent about exact research evidence; --wait prints the answer."""
+    from markov.cli import wait_task
+
     with MarkovClient() as client:
-        output(
-            client.ask(
-                workspace,
-                agent,
-                question,
-                key=key or uuid.uuid4().hex,
-                research_publication_ids=publication,
-                source_annotation_id=annotation,
-            )
+        result = client.ask(
+            workspace,
+            agent,
+            question,
+            key=key or uuid.uuid4().hex,
+            research_publication_ids=publication,
+            source_annotation_id=annotation,
         )
+        task = result["task"]
+        console.print(
+            f"[green]Handed off[/green] → task {task['id']} · c{task['checkpoint_sequence']} · {task['status']}"
+        )
+        if wait:
+            wait_task(client, task["id"])
+        else:
+            output(result)
 
 
 @app.command("decision")
