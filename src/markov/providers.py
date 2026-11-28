@@ -109,6 +109,8 @@ def prompt_context(
         "decisions": manifest["decisions"],
         "human_responses": manifest.get("human_responses", []),
         "prior_results": manifest.get("prior_results", []),
+        "research_refs": manifest.get("research_refs", []),
+        "research_annotations": manifest.get("research_annotations", []),
         "constraints": manifest["constraints"],
         "output_contract": manifest["output_contract"],
         "sources": [],
@@ -201,6 +203,7 @@ async def analyze(
         | {f"decision:{d['id']}" for d in manifest["decisions"]}
     )
     allowed |= {f"response:{r['request_id']}" for r in manifest.get("human_responses", [])}
+    allowed |= {f"annotation:{r['id']}" for r in manifest.get("research_annotations", [])}
     if settings.model_provider == "mock":
         paths = [source["path"] for source in context["sources"]]
         result = ResultPayload(

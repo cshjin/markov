@@ -18,16 +18,25 @@ from markov.events import emit
 from markov.models import (
     Agent,
     ArtifactVersion,
+    BudgetReservation,
+    Campaign,
     Checkpoint,
     CheckpointDraft,
     Decision,
     Event,
     Evidence,
+    FacilityJob,
+    FigureAnnotation,
     FleetMember,
     InboxItem,
     Message,
     MessageAttachment,
+    Pairing,
+    ResearchConfirmation,
+    ResearchPublication,
+    ResearchRun,
     Task,
+    WorkingCopy,
     WorkRequest,
 )
 from markov.policy import (
@@ -145,7 +154,7 @@ def post_message(
             workspace_id,
             data,
             key,
-            source if source in {"web", "cli", "mcp"} else "api",
+            source if source in {"web", "cli", "mcp", "opencode"} else "api",
             config,
         ),
     )
@@ -198,7 +207,7 @@ def post_request(
         data,
         key,
         config,
-        source if source in {"web", "cli", "mcp"} else "api",
+        source if source in {"web", "cli", "mcp", "opencode"} else "api",
     )
     task = db.get(Task, request.task_id) if request.task_id else None
     return {"request": record(request), "task": task_view(db, task, detail=True) if task else None}
@@ -707,8 +716,72 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
                 ],
             }
         )
+    from markov.research import publication_view
+    from markov.research_runs import run_view
+
+    research: dict = {"schema_version": "1.0"}
+    export_models: list[
+        tuple[
+            type[
+                ResearchPublication
+                | ResearchConfirmation
+                | Pairing
+                | Campaign
+                | BudgetReservation
+                | ResearchRun
+                | FacilityJob
+                | FigureAnnotation
+            ],
+            str,
+        ]
+    ] = [
+        (ResearchPublication, "publications"),
+        (ResearchConfirmation, "confirmations"),
+        (Pairing, "pairings"),
+        (Campaign, "campaigns"),
+        (BudgetReservation, "budget_reservations"),
+        (ResearchRun, "runs"),
+        (FacilityJob, "facility_jobs"),
+        (FigureAnnotation, "annotations"),
+    ]
+    for model, name in export_models:
+        rows = list(
+            db.scalars(
+                select(model)
+                .where(
+                    model.workspace_id == workspace_id,
+                    model.project_id == data["workspace"]["project_id"],
+                    model.tenant_id == data["workspace"]["tenant_id"],
+                )
+                .order_by(model.created_at, model.id)
+            )
+        )
+        research[name] = [
+            publication_view(db, row)
+            if isinstance(row, ResearchPublication)
+            else run_view(db, row)
+            if isinstance(row, ResearchRun)
+            else record(row)
+            for row in rows
+        ]
+    copy_ids = {pairing["working_copy_id"] for pairing in research["pairings"]}
+    research["working_copies"] = (
+        [
+            record(copy)
+            for copy in db.scalars(
+                select(WorkingCopy).where(
+                    WorkingCopy.id.in_(copy_ids),
+                    WorkingCopy.project_id == data["workspace"]["project_id"],
+                    WorkingCopy.tenant_id == data["workspace"]["tenant_id"],
+                )
+            )
+        ]
+        if copy_ids
+        else []
+    )
+    data["research"] = research
     data["exported_at"] = time.time()
-    data["schema_version"] = "1.0"
+    data["schema_version"] = "1.1"
     return Response(
         json.dumps(data, indent=2, ensure_ascii=False),
         media_type="application/json",

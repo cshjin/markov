@@ -39,4 +39,4 @@ authorization questions) or recompute them on every page load. A single
 explicit click has neither problem, works identically with a self-hosted or
 mock model, and keeps the cost visible to the person who triggered it.
 
-See also [ADR 0004](0004-wait-endpoint-and-message-attachments.md), [the API contracts](../api.md#drafting-a-handoff-from-a-discussion) and [the comparison with Pachat, SharedNet and Octo](../comparison.md).
+See also [ADR 0007](0007-wait-endpoint-and-message-attachments.md), [the API contracts](../api.md#drafting-a-handoff-from-a-discussion) and [the comparison with Pachat, SharedNet and Octo](../comparison.md).

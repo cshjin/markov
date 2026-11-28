@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     port: int = Field(default=8000, ge=1, le=65535)
     app_url: str = "http://localhost:8000"
     data_dir: Path = Path(".markov")
+    web_dist: Path | None = None
     database_url: str = "sqlite:///.markov/markov.db"
     cookie_secure: bool = False
     allowed_origins: list[str] = [

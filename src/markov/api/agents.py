@@ -85,12 +85,26 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
             401, "ENROLLMENT_EXPIRED", "This one-use enrollment token is invalid or expired."
         )
     agent = agent_access(db, enrollment.owner_id, enrollment.agent_id, owner=True)
-    if data.adapter == "openai" and data.recipes:
+    if data.adapter == "opencode" and agent.execution_mode != "opencode":
+        raise Problem(
+            422,
+            "INVALID_CAPABILITIES",
+            "Create an OpenCode-mode agent to freeze the native provider's analysis contract.",
+        )
+    if data.adapter != "recipes" and data.recipes:
         raise Problem(
             422, "INVALID_CAPABILITIES", "A shared-only model runner cannot also execute recipes."
         )
     if data.adapter == "recipes" and not data.recipes:
         raise Problem(422, "INVALID_CAPABILITIES", "Enroll at least one locally configured recipe.")
+    if (data.adapter == "slurm") != bool(data.facility_profiles):
+        raise Problem(
+            422,
+            "INVALID_CAPABILITIES",
+            "Only a Slurm runner enrolls reviewed facility profiles, and it needs at least one.",
+        )
+    if len({profile.id for profile in data.facility_profiles}) != len(data.facility_profiles):
+        raise Problem(422, "INVALID_CAPABILITIES", "Facility profile identifiers must be distinct.")
     recipes = []
     seen = set()
     for recipe in data.recipes:
@@ -109,8 +123,15 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
             name=data.name,
             platform=data.platform,
             adapter=data.adapter,
-            capabilities=["analyze"] if data.adapter == "openai" else ["recipe"],
+            capabilities={
+                "openai": ["analyze"],
+                "opencode": ["analyze"],
+                "recipes": ["recipe"],
+                "science": ["local_compute", "publish_result"],
+                "slurm": ["submit_job", "cancel_job", "publish_result"],
+            }[data.adapter],
             recipes=recipes,
+            facility_profiles=[profile.model_dump() for profile in data.facility_profiles],
         ),
     )
     enrollment.used = True
@@ -128,7 +149,7 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
         refs={
             "runner_id": runner.id,
             "agent_id": agent.id,
-            "profile": "owner_managed" if data.adapter == "recipes" else "shared_only",
+            "profile": "shared_only" if data.adapter in {"openai", "opencode"} else "owner_managed",
         },
     )
     return {

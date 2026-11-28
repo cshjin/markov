@@ -7,6 +7,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from markov.client import MarkovClient
+from markov.studio_schemas import AnnotationCreate, CampaignCreate, PublicationCreate
 
 server = FastMCP(
     "Markov",
@@ -61,6 +62,8 @@ def ask_agent(
     peer_agent: str | None = None,
     roundtable_agents: list[str] | None = None,
     acceptance_criteria: list[str] | None = None,
+    research_publication_ids: list[str] | None = None,
+    source_annotation_id: str | None = None,
 ) -> dict[str, Any]:
     """Create bounded shared-context analysis. Reuse the same idempotency key when retrying.
 
@@ -80,6 +83,8 @@ def ask_agent(
             roundtable=roundtable_agents,
             key=idempotency_key,
             acceptance_criteria=acceptance_criteria,
+            research_publication_ids=research_publication_ids,
+            source_annotation_id=source_annotation_id,
         )
 
 
@@ -103,6 +108,62 @@ def leave_message(
             f"/workspaces/{workspace_id}/messages",
             {"body": body, "checkpoint_id": checkpoint_id},
             key=idempotency_key or str(uuid.uuid4()),
+        )
+
+
+@server.tool(annotations=READ)
+def list_research_publications(workspace_id: str) -> list[dict[str, Any]]:
+    """List authorized versioned scientific inputs, results, figures and checkpoints."""
+    with MarkovClient(source="mcp") as client:
+        return client.get(f"/workspaces/{workspace_id}/research/publications")
+
+
+@server.tool(annotations=READ)
+def read_research_publication(publication_id: str) -> dict[str, Any]:
+    """Read exact scientific content, source hashes and possible-staleness indicators."""
+    with MarkovClient(source="mcp") as client:
+        return client.get(f"/research/publications/{publication_id}")
+
+
+@server.tool(annotations=READ)
+def read_research_run(run_id: str) -> dict[str, Any]:
+    """Inspect execution, collection, parsing, validity and human assessment separately."""
+    with MarkovClient(source="mcp") as client:
+        return client.get(f"/research/runs/{run_id}")
+
+
+@server.tool(annotations=READ)
+def read_research_campaign(campaign_id: str) -> dict[str, Any]:
+    """Read the exact finite plan, approval state and unit-separated budgets."""
+    with MarkovClient(source="mcp") as client:
+        return client.get(f"/research/campaigns/{campaign_id}")
+
+
+@server.tool(annotations=WRITE)
+def propose_research_campaign(workspace_id: str, plan: dict[str, Any]) -> dict[str, Any]:
+    """Propose finite experimental work. This tool cannot approve or submit a computation."""
+    data = CampaignCreate.model_validate(plan)
+    with MarkovClient(source="mcp") as client:
+        return client.post(f"/workspaces/{workspace_id}/research/campaigns", data.model_dump())
+
+
+@server.tool(annotations=WRITE)
+def publish_research_definition(workspace_id: str, definition: dict[str, Any]) -> dict[str, Any]:
+    """Publish typed versioned definitions for human confirmation; no execution is authorized."""
+    data = PublicationCreate.model_validate(definition)
+    with MarkovClient(source="mcp") as client:
+        return client.post(f"/workspaces/{workspace_id}/research/publications", data.model_dump())
+
+
+@server.tool(annotations=WRITE)
+def annotate_research_figure(
+    figure_id: str, annotation: dict[str, Any], idempotency_key: str
+) -> dict[str, Any]:
+    """Comment on exact result IDs or data-coordinate regions; never starts a simulation."""
+    data = AnnotationCreate.model_validate(annotation)
+    with MarkovClient(source="mcp") as client:
+        return client.post(
+            f"/research/figures/{figure_id}/annotations", data.model_dump(), key=idempotency_key
         )
 
 

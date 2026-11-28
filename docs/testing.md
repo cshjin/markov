@@ -59,6 +59,61 @@ downloads, mobile layouts, and automated accessibility checks.
 The task handoff journey also exercises criterion-level acceptance, retained review
 notes, versioned follow-up references, queued work guidance and nullable evidence.
 
+The Studio journey checks cross-user graph-to-agent handoff, semantic selection,
+private filtering without computation, scientific definition publication, mobile
+layout, accessibility and offline writes that require an explicit online retry.
+
+## Research integration and recovery
+
+`tests/test_studio_*.py` exercises definitions, scoped references, working-copy
+authority, result dimensions, budget races, figure provenance, loss/retry/cancellation,
+genuine HTTP and MCP transport, SSE revocation, schema upgrade and backup restoration.
+The numerical adapter really executes a bounded analytic example. Slurm uses a
+deterministic command fixture.
+
+```bash
+uv run python scripts/studio_preview.py --verify-only \
+  --report .markov/verification/studio/scenario.json
+uv run --with pgserver python scripts/verify_postgres.py
+```
+
+The optional `pgserver` command downloads a user-space PostgreSQL binary, starts a
+disposable local database named `markov_test_studio`, runs the suite, then stops and
+removes it. It is a test-only dependency. No deployment database is used. The CI
+PostgreSQL service remains an alternative.
+
+## Native desktop contracts
+
+The [MarkovStudio desktop guide](opencode-desktop.md#verification-and-acceptance)
+describes source preparation and the native verification commands. `desktop/test/`
+checks the typed IPC boundary against real personal/team HTTP services. It covers
+explicit publication, mention/request separation, the persisted Local/Server location
+and server runtimes, native-session links, window-scoped evidence attachments,
+sign-out/sign-in identity preservation, server removal and continued Local use after a
+server outage. `tests/test_desktop_prepare.py` covers the downstream overlay: anchored
+edits, pinned rebrand counts and locked whole-file replacements.
+
+`desktop/scripts/verify-runtime.mjs` runs a real isolated OpenCode 2.2.5 service with a
+controlled local model. It checks private-session isolation, two-person/Agent
+attribution, cancellation, lease uncertainty, lost result delivery before/after commit,
+and retained outbox payloads after a memory-only restart. It does not evaluate model
+quality or independently verify science.
+
+`npm --prefix desktop test` also covers the MarkovStudio home and its migration from the
+previous profile, the host shell environment sanitizer, and the import scanner and writer
+(14 tests): a custom `OPENCODE_DB`, Antigravity's real `conversation_summaries.db`,
+fallbacks, temporary-copy cleanup, Windows path identity and the target configuration. Only
+project names, folders and an OpenCode configuration are read, and one directory is offered
+once across sources.
+
+`desktop/scripts/smoke-desktop.mjs` runs with a fresh `MARKOV_HOME`, asserts that the app
+profile, engine service registration and engine database are under it, that the shell
+OpenCode variables are not adopted and that `opencode://` is not claimed, then checks the
+MarkovStudio window, status bar and About page and drives the embedded Local workspace
+through a session link, selected publication, an evidence attachment, the capability
+directory and agent analysis on this computer. On headless Linux it uses Xvfb. Both harnesses isolate HOME, XDG paths, the native
+database and service registration. They stop only their owned fixture processes.
+
 ## Traceable collaboration evaluation
 
 ```bash
@@ -99,6 +154,15 @@ recipe output is self-reported execution evidence.
 The [CI workflow](https://github.com/cshjin/markov/actions/workflows/ci.yml) runs
 Python checks on Linux, macOS, and Windows, a PostgreSQL contract job, and browser
 tests on Linux. It uses deterministic model fixtures.
+
+Run the workflow on a candidate branch from **Actions → CI → Run workflow**, or
+use `gh workflow run ci.yml --ref BRANCH`. Each Python platform job retains its
+JUnit report as `python-contracts-Linux`, `python-contracts-macOS`, or
+`python-contracts-Windows`; the PostgreSQL job retains `postgres-contracts`.
+Reports are available for 14 days. Record the run URL and source revision when
+using these results as compatibility evidence. These jobs exercise the CLI and
+connectors; packaged desktop interaction has its own
+[native verification](opencode-desktop.md#verification-and-acceptance).
 
 The [Docs workflow](https://github.com/cshjin/markov/actions/workflows/docs.yml)
 builds the documentation in strict mode and saves the generated site. See
