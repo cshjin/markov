@@ -80,4 +80,6 @@ test('search opens the exact checkpoint, message, and task behind each hit', asy
   await expect(
     page.getByRole('dialog').getByRole('heading', { name: taskTitle, exact: true }),
   ).toBeVisible()
+  // A wait-driven refresh can still be passing through the stub when the test ends.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
 })
