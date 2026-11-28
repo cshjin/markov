@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 import threading
 import time
@@ -10,7 +11,9 @@ from sqlalchemy import event, select
 from sqlalchemy.orm.attributes import flag_modified
 from test_collaboration import create_request
 from test_execution import claim, enroll, result_payload
+from typer.testing import CliRunner
 
+from markov.cli import app
 from markov.drift import MAX_ITEMS, MAX_PATHS, describe, event_cursor, task_drift
 from markov.models import Event, Task, Workspace
 from markov.runner import OutboundRunner
@@ -761,6 +764,19 @@ def test_outbound_runner_stops_only_when_asked(
         # The result is still bound to its frozen inputs; drift is recorded with it.
         assert finished["status"] == "succeeded" and marker.read_text() == "ran"
         assert finished["result"]["drift_at_publication"]["material"] is True
+
+
+def test_science_and_slurm_runner_profiles_refuse_to_stop_on_drift(tmp_path):
+    profile = tmp_path / "runner.json"
+    for adapter in ("science", "slurm"):
+        profile.write_text(
+            json.dumps({"adapter": adapter, "runner_id": "r" * 32, "url": "http://127.0.0.1:9"})
+        )
+        outcome = CliRunner().invoke(
+            app, ["runner", "start", "--profile", str(profile), "--once", "--stop-on-drift"]
+        )
+        assert outcome.exit_code != 0
+        assert "do not accept --stop-on-drift" in str(outcome.exception)
 
 
 def test_outbound_runner_stops_a_running_recipe_on_drift(

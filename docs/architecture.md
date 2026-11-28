@@ -234,6 +234,7 @@ provenance in task details. See [Fleet workflows](fleets.md) and
 | --- | --- | --- |
 | Hosted shared-only | Configured model sees published task context; no local tools | `shared_context` |
 | Outbound OpenAI connector | Same task contract, model credentials stay on runner | `self_reported` |
+| Native OpenCode V2 worker | Frozen shared prompt through an owned native runtime's stateless endpoint | `self_reported`; validation `not_run` |
 | Named recipe connector | Exact enrolled argv/cwd; owner approval; minimal environment | `self_reported` |
 | Deterministic test adapter | Synthetic fixture output | `synthetic` |
 
@@ -272,3 +273,63 @@ suggestion and submits it through the ordinary request endpoint, which is where
 idempotency, authorization and manifest freezing live. There is deliberately no
 background extractor and no auto-created task: a mention, a draft, and an actual
 handoff stay three distinct acts.
+
+## MarkovStudio research extension
+
+The exploration is also the research-space boundary. Opaque working copies and
+time-bounded pairings describe independent execution endpoints without publishing
+local path bindings. Typed immutable scientific publications reuse that boundary;
+campaigns, reservations, runs, attempts and facility jobs retain distinct lifecycle
+records. [ADR 0004](adr/0004-versioned-research-publications.md) records the trade-off.
+
+Approval freezes exact specs and pairing/profile authority, then creates runs and
+reservations transactionally. Execution writes lock campaign → pairing → runner →
+run, with one campaign per claim transaction. An endpoint heartbeat must not
+autoflush a runner update before acquiring those locks. Output publication and
+budget settlement occur together; resource dimensions are independent.
+
+The installed numerical plugin executes on an outbound owner-managed endpoint.
+Slurm uses separately journaled external operations. A submission intent commits
+before `sbatch`, and ambiguous delivery never creates another submission.
+Post-submission monitoring is independent of task lease expiry and explicitly
+depends on the enrolled facility monitor.
+
+Figures publish fixed result/metric selections and semantic annotations. Research
+references and selections enter task-sized context packages; private sessions do
+not. New source versions mark downstream evidence possibly stale while preserving
+every original publication.
+
+The Studio adds authorized SSE notifications, with database reads on threads and
+sessions closed before stream yields. Cursor resets handle late commits and
+backfill ([ADR 0005](adr/0005-reset-aware-event-cursors.md)). Snapshot polling remains
+available; events advise clients to refetch state, never re-execute work.
+
+See the [research guide](studio.md), [facility matrix](facilities/compatibility-matrix.md)
+and [runtime matrix](adapters/runtime-capabilities.md) for precise capabilities.
+
+## Native OpenCode workbench
+
+The desktop adds built-in GUI contributions to pinned OpenCode V2 source. Main-process
+IPC owns team credentials, per-window connection selection, private native-session
+bindings, runner credentials and the result outbox. The renderer receives typed scoped
+objects and never native endpoint passwords or team/runner tokens. The full research
+web view has a separate in-memory Electron partition and authenticates only to its
+hub's API origin.
+
+A lazily started personal sidecar owns a loopback listener, local identity and database.
+A private stdio handshake gives its temporary credential to the parent; an OS lock
+rejects a second owner, and parent EOF stops the service. Remote team connections use
+device authorization and current membership. They do not control the native runtime's
+provider configuration or its private conversations.
+
+OpenCode-mode tasks freeze `operation.runtime=opencode` and match only OpenCode runners.
+The pinned stateless endpoint receives the bounded shared prompt and an optional model.
+Its provider configuration owns output-token limits; Markov separately bounds duration
+and published characters. Native results use the existing lease, cancellation,
+idempotent submission and human-reconciliation protocol. Local outbox archival is
+explicit and requires a terminal outcome from the authenticated hub.
+
+Project capability descriptors are immutable versions. Both catalog and version reads
+require current project membership; publication requires project-owner authority.
+Discovery and stable external launch links confer no runner, provider or facility
+authority. See the [native workbench guide](opencode-desktop.md).

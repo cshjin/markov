@@ -4,6 +4,7 @@ import time
 from fastapi import APIRouter, Request, Response
 from sqlalchemy import func, select
 
+from markov import __version__
 from markov.api.dependencies import DB, Auth, Config, Human
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
@@ -40,7 +41,7 @@ def public_config(config: Config) -> dict:
     return {
         "demo_enabled": config.demo_enabled,
         "allow_registration": config.allow_registration,
-        "version": "0.1.0",
+        "version": __version__,
         "model_name": config.model_name,
         "model_provider": config.model_provider,
     }
@@ -224,5 +225,7 @@ def poll_device(data: DevicePoll, db: DB) -> dict:
     if not device.user_id:
         return {"status": "authorization_pending", "interval": 5}
     device.consumed = True
-    token, credential = issue_credential(db, device.user_id, "api", device.name, 30 * 86400)
+    token, credential = issue_credential(
+        db, device.user_id, "api", device.name, 30 * 86400, device_login=True
+    )
     return {"status": "approved", "token": token, "expires_at": credential.expires_at}

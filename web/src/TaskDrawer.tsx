@@ -7,6 +7,8 @@ import {
   Check,
   FileText,
   GitCommitHorizontal,
+  Info,
+  ShieldAlert,
   ShieldCheck,
   Square,
   Upload,
@@ -25,6 +27,7 @@ import {
   Status,
 } from './components'
 import { useAction } from './hooks'
+import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
 import { DriftPanel } from './InputDrift'
 import type { CriterionAssessment, Task, WorkRequest, WorkspaceState } from './types'
@@ -343,8 +346,16 @@ export function TaskDrawer({
                   </Badge>
                 </div>
                 <Markdown>{task.result.summary}</Markdown>
-                <div className="validation-note">
-                  <ShieldCheck size={16} />
+                <div
+                  className={`validation-note validation-${task.result.validation_status === 'not_run' ? 'not-run' : task.result.validation_status === 'passed' ? 'passed' : 'failed'}`}
+                >
+                  {task.result.validation_status === 'not_run' ? (
+                    <Info size={16} />
+                  ) : task.result.validation_status === 'passed' ? (
+                    <ShieldCheck size={16} />
+                  ) : (
+                    <ShieldAlert size={16} />
+                  )}
                   <strong>
                     {task.result.validation_status === 'not_run'
                       ? 'Analysis only · no experiment run'
@@ -396,6 +407,14 @@ export function TaskDrawer({
                 <Button className="full-width" icon={Upload} onClick={() => onPublish(task)}>
                   Use in a new checkpoint
                 </Button>
+                <UseInSession
+                  item={{
+                    workspace: task.workspace_id,
+                    kind: 'task',
+                    target: task.id,
+                    label: task.title,
+                  }}
+                />
               </section>
             )}
             <section className="task-inputs">
@@ -407,6 +426,15 @@ export function TaskDrawer({
                   <code>{input.sha256.slice(0, 8)}</code>
                   <ArrowRight size={14} />
                 </button>
+              ))}
+              {task.manifest?.research_refs?.map((ref) => (
+                <Link
+                  key={ref.id}
+                  className="text-link"
+                  to={`/explorations/${task.workspace_id}?tab=research&research=${ref.id}`}
+                >
+                  {ref.kind} v{ref.version} · {ref.id.slice(0, 8)} · sha256 {ref.sha256.slice(0, 8)}
+                </Link>
               ))}
               <div className="hash-box">
                 <span>INPUT MANIFEST · SHA-256</span>

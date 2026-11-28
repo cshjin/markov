@@ -118,7 +118,8 @@ stop instead when the drift is material: the task fails with the reason
 `inputs_drifted`, a running recipe is stopped, and nothing is rerun. A file that a
 newer checkpoint merely leaves out, without deleting it, is not material. Runners
 receive only a summary of drift, without titles or paths. See
-[input drift](api.md#input-drift).
+[input drift](api.md#input-drift). Science and Slurm runner profiles do not accept
+`--stop-on-drift`.
 
 ## Named, owner-managed recipes
 

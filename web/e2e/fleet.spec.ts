@@ -124,7 +124,7 @@ test('owner manages a fleet, fans out work and inspects frozen pool references',
   const { project, workspace, checkpoint, agents } = await setup(page)
   await page.goto(`/explorations/${workspace.id}`)
   await page.getByRole('link', { name: 'Delegate via fleet', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Your agents. One shared effort.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Agent fleets', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Create fleet', exact: true }).click()
   let dialog = page.getByRole('dialog')
   await dialog.getByLabel('Fleet name', { exact: true }).fill('Delivery reviewers')

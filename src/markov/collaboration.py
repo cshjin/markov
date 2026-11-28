@@ -180,6 +180,11 @@ def submit_request(
     if not payload.get("roundtable_agent_ids"):
         # Preserve retry hashes for requests created before roundtables existed.
         payload.pop("roundtable_agent_ids", None)
+    # Optional v0.2 references must not change retry identity for existing work.
+    if not data.research_publication_ids:
+        payload.pop("research_publication_ids")
+    if not data.source_annotation_id:
+        payload.pop("source_annotation_id")
     digest = canonical_hash({"workspace_id": workspace_id, **payload})
     previous = db.scalar(
         select(WorkRequest).where(
@@ -215,6 +220,8 @@ def submit_request(
         or data.runner_id
         or data.source_task_id
         or data.acceptance_criteria
+        or data.research_publication_ids
+        or data.source_annotation_id
     ):
         raise Problem(
             422,
@@ -392,6 +399,9 @@ def resolve_request(
                     target_id=agent.id,
                     kind="analysis",
                     source_task_id=prior.id,
+                    research_publication_ids=[
+                        ref["id"] for ref in prior.manifest.get("research_refs", [])
+                    ],
                     acceptance_criteria=[
                         criterion["description"]
                         for criterion in prior.manifest.get("acceptance_criteria", [])

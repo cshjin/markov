@@ -92,7 +92,7 @@ def runner_view(runner: Runner, settings: Settings) -> dict[str, Any]:
         **record(runner),
         "online": online,
         "profile": "shared_only"
-        if runner.adapter == "hosted" or runner.adapter == "openai"
+        if runner.adapter in {"hosted", "openai", "opencode"}
         else "owner_managed",
     }
 

@@ -15,6 +15,30 @@ A team initiative with its own members and shared goals, optionally associated w
 A bounded piece of collaborative work within a project, with a goal, an audience, and a sequence of published checkpoints.
 _Avoid_: Chat room, repository
 
+**Research space**:
+An exploration organized around a computational research objective, its experiments, figures, and decisions.
+_Avoid_: Local directory, shared kernel
+
+**Working copy**:
+A particular copy of code and inputs associated with an execution endpoint, with its own observed baseline.
+_Avoid_: Research space, automatically synchronized source
+
+**Pairing**:
+An owner's time-bounded authorization connecting a working copy and runner to a research space.
+_Avoid_: Remote shell, shared filesystem
+
+**Collaboration hub**:
+The authority that stores a person's or team's shared research objects and enforces their audience.
+_Avoid_: Agent runtime, automatic synchronization of private sessions
+
+**Native session binding**:
+A private association between an execution session and a particular research space in a particular collaboration hub.
+_Avoid_: Published conversation, transferable execution authority
+
+**Capability**:
+A declared research function with a provider, inputs, outputs, availability and an explicit way to request or launch it.
+_Avoid_: Permission, arbitrary downloaded code
+
 **Agent identity**:
 A stable collaboration participant owned by a person, independent of the model, machine, or session used to perform its work.
 _Avoid_: Model, runner, digital twin
@@ -60,6 +84,40 @@ One execution of a task by a particular runner.
 **Input drift**:
 An observation of what changed in an exploration after a task's inputs were frozen; it never changes those inputs or the result.
 _Avoid_: Stale, conflict
+
+**Experiment contract**:
+The agreed input, output, execution, parsing, and validation rules for a scientific computation.
+
+**Experiment specification**:
+The fixed problem, candidate, code, environment, methods, and metric definitions for one scientific comparison.
+
+**Campaign**:
+A finite collection of planned experiments governed by a resource budget and stopping conditions.
+
+**Run**:
+A logical computation of an experiment specification.
+_Avoid_: Task, scheduler job
+
+**Run attempt**:
+One execution or recovery of a run using the same fixed scientific inputs.
+
+**Facility job**:
+A submission to a particular computing facility under a particular execution identity and allocation.
+_Avoid_: Run, successful scientific result
+
+**Result bundle**:
+An immutable publication of raw outputs, extracted metrics, validity observations, and execution provenance.
+
+**Figure version**:
+A published visual comparison with fixed result versions, units, transformations, and exclusions.
+
+**Research checkpoint**:
+A publication of the research objective, fixed evidence and decisions, open work, and resource constraints needed to continue the study.
+_Avoid_: Simulation restart file, complete private context
+
+**Execution checkpoint**:
+A program-specific state file that may permit a compatible simulation to resume.
+_Avoid_: Research checkpoint
 
 **Approval**:
 A person's authorization for one precisely described action on particular versions.

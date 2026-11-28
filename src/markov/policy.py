@@ -1,20 +1,190 @@
 """All entry points, including downloads and connector calls, use these checks."""
 
+import json
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from markov.errors import Problem, conflict, not_found
 from markov.models import (
     Agent,
+    Campaign,
+    CapabilityVersion,
+    FacilityJob,
+    FigureAnnotation,
     Fleet,
     FleetMember,
     Membership,
+    Pairing,
     Project,
     ProjectMember,
+    ResearchPublication,
+    ResearchRun,
     Runner,
     User,
+    WorkingCopy,
     Workspace,
 )
+from markov.security import canonical_hash
+
+
+def research_integrity(publication: ResearchPublication) -> None:
+    envelope = {
+        "kind": publication.kind,
+        "key": publication.key,
+        "title": publication.title,
+        "content": publication.content,
+        "input_refs": publication.input_refs,
+    }
+    try:
+        json.dumps(envelope, allow_nan=False)
+        matches = canonical_hash(envelope) == publication.sha256
+    except (ValueError, TypeError, RecursionError):
+        matches = False
+    if not matches:
+        raise Problem(
+            409,
+            "INPUT_INTEGRITY_ERROR",
+            "The research publication failed its content integrity check.",
+        )
+
+
+def capability_access(db: Session, user_id: str, identifier: str) -> CapabilityVersion:
+    version = db.get(CapabilityVersion, identifier)
+    if not version:
+        raise not_found()
+    project = project_access(db, user_id, version.project_id)
+    if version.tenant_id != project.tenant_id:
+        raise not_found()
+    return version
+
+
+def working_copy_access(db: Session, user_id: str, copy_id: str) -> WorkingCopy:
+    copy = db.get(WorkingCopy, copy_id)
+    if not copy or copy.owner_id != user_id:
+        raise not_found()
+    project_access(db, user_id, copy.project_id)
+    return copy
+
+
+def research_access(
+    db: Session,
+    user_id: str,
+    publication_id: str,
+    *,
+    workspace_id: str | None = None,
+    kind: str | None = None,
+) -> ResearchPublication:
+    publication = db.get(ResearchPublication, publication_id)
+    if not publication or (kind and publication.kind != kind):
+        raise not_found()
+    space = workspace_access(db, user_id, publication.workspace_id)
+    if (publication.project_id, publication.tenant_id) != (space.project_id, space.tenant_id):
+        raise not_found()
+    if workspace_id and publication.workspace_id != workspace_id:
+        raise not_found()
+    research_integrity(publication)
+    return publication
+
+
+def annotation_access(db: Session, user_id: str, annotation_id: str) -> FigureAnnotation:
+    annotation = db.get(FigureAnnotation, annotation_id)
+    if not annotation:
+        raise not_found()
+    figure = research_access(
+        db, user_id, annotation.figure_id, workspace_id=annotation.workspace_id, kind="figure"
+    )
+    if (annotation.tenant_id, annotation.project_id) != (figure.tenant_id, figure.project_id):
+        raise not_found()
+    return annotation
+
+
+def facility_job_access(
+    db: Session, user_id: str, job_id: str, *, owner: bool = False
+) -> FacilityJob:
+    job = db.get(FacilityJob, job_id)
+    if not job:
+        raise not_found()
+    space = workspace_access(db, user_id, job.workspace_id)
+    if (job.project_id, job.tenant_id) != (space.project_id, space.tenant_id):
+        raise not_found()
+    if owner and job.owner_id != user_id:
+        raise Problem(
+            403, "FORBIDDEN", "Only the facility execution identity's owner can control this job."
+        )
+    return job
+
+
+def run_access(db: Session, user_id: str, run_id: str, *, lock: bool = False) -> ResearchRun:
+    query = (
+        select(ResearchRun)
+        .where(ResearchRun.id == run_id)
+        .execution_options(populate_existing=True)
+    )
+    run = db.scalar(query.with_for_update() if lock else query)
+    if not run:
+        raise not_found()
+    space = workspace_access(db, user_id, run.workspace_id)
+    if (run.project_id, run.tenant_id) != (space.project_id, space.tenant_id):
+        raise not_found()
+    return run
+
+
+def campaign_access(
+    db: Session, user_id: str, campaign_id: str, *, owner: bool = False, lock: bool = False
+) -> Campaign:
+    query = (
+        select(Campaign).where(Campaign.id == campaign_id).execution_options(populate_existing=True)
+    )
+    campaign = db.scalar(query.with_for_update() if lock else query)
+    if not campaign:
+        raise not_found()
+    space = workspace_access(db, user_id, campaign.workspace_id)
+    if (campaign.tenant_id, campaign.project_id) != (space.tenant_id, space.project_id):
+        raise not_found()
+    if owner and campaign.owner_id != user_id:
+        raise Problem(
+            403, "FORBIDDEN", "Only the execution owner can approve or control this campaign."
+        )
+    return campaign
+
+
+def pairing_access(
+    db: Session,
+    user_id: str,
+    pairing_id: str,
+    *,
+    owner: bool = False,
+    action: str | None = None,
+    lock: bool = False,
+) -> Pairing:
+    import time
+
+    query = (
+        select(Pairing).where(Pairing.id == pairing_id).execution_options(populate_existing=True)
+    )
+    pairing = db.scalar(query.with_for_update() if lock else query)
+    if not pairing:
+        raise not_found()
+    space = workspace_access(db, user_id, pairing.workspace_id)
+    if (pairing.tenant_id, pairing.project_id) != (space.tenant_id, space.project_id):
+        raise not_found()
+    if owner and pairing.owner_id != user_id:
+        raise Problem(403, "FORBIDDEN", "Only the pairing owner can authorize this action.")
+    if action:
+        if canonical_hash(pairing.manifest) != pairing.manifest_sha256:
+            raise Problem(
+                409,
+                "INPUT_INTEGRITY_ERROR",
+                "The pairing authorization manifest failed its integrity check.",
+            )
+        workspace_access(db, pairing.owner_id, space.id)
+        active_runner(db, pairing.owner_id, pairing.runner_id)
+        if pairing.status != "active" or pairing.expires_at <= time.time():
+            raise Problem(409, "PAIRING_INACTIVE", "This pairing is paused, revoked or expired.")
+        if action not in pairing.manifest["actions"]:
+            raise Problem(403, "FORBIDDEN", "This action is outside the pairing's authorization.")
+    return pairing
 
 
 def project_access(db: Session, user_id: str, project_id: str, *, admin: bool = False) -> Project:
