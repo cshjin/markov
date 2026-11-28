@@ -423,4 +423,3 @@ def resolve_request(
                 },
             )
     return request
-

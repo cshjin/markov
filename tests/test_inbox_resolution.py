@@ -21,8 +21,10 @@ def add_notices(database, workspace, recipient_id, specs):
         from markov.models import EventSeq
 
         counter = session.get(EventSeq, 1)
-        top = counter.value if counter else (
-            session.execute(select(func.max(Event.seq))).scalar() or 0
+        top = (
+            counter.value
+            if counter
+            else (session.execute(select(func.max(Event.seq))).scalar() or 0)
         )
     for index, (kind, refs) in enumerate(specs, start=1):
         event_id, item_id = new_id(), new_id()

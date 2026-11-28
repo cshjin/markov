@@ -229,9 +229,7 @@ async def request_draft(
             workspace = workspace_access(session, user.id, workspace_id)
             if workspace.status == "archived":
                 raise conflict("Reopen this exploration before drafting work from it.")
-            checkpoint = (
-                session.get(Checkpoint, data.checkpoint_id) if data.checkpoint_id else None
-            )
+            checkpoint = session.get(Checkpoint, data.checkpoint_id) if data.checkpoint_id else None
             if data.checkpoint_id and (not checkpoint or checkpoint.workspace_id != workspace.id):
                 raise not_found()
             if data.message_ids:
@@ -271,8 +269,11 @@ async def request_draft(
                 if checkpoint
                 else "unpublished checkpoint"
             )
-            return transcript, (workspace.goal or workspace.title), label, (
-                checkpoint.id if checkpoint else None
+            return (
+                transcript,
+                (workspace.goal or workspace.title),
+                label,
+                (checkpoint.id if checkpoint else None),
             )
 
     transcript, goal, label, checkpoint_id = await anyio.to_thread.run_sync(load)
@@ -789,7 +790,6 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
     )
 
 
-
 def _attachment_payload(attachment: MessageAttachment) -> dict:
     return {
         "id": attachment.id,
@@ -830,7 +830,9 @@ def download_attachment(message_id: str, attachment_id: str, user: Human, db: DB
         or attachment.workspace_id != message.workspace_id
     ):
         raise not_found()
-    inline = attachment.content_type.startswith("image/") or attachment.content_type == "application/pdf"
+    inline = (
+        attachment.content_type.startswith("image/") or attachment.content_type == "application/pdf"
+    )
     disposition = "inline" if inline else "attachment"
     safe_name = attachment.filename.replace('"', "")
     return Response(
