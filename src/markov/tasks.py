@@ -29,6 +29,7 @@ from markov.models import (
     Workspace,
     new_id,
 )
+from markov.objections import allowed_sources, critique_agent_ids, unresolved, validate_ledger
 from markov.policy import (
     active_runner,
     agent_access,
@@ -148,6 +149,30 @@ def make_task(
                 "Peer review needs an available hosted agent with shared-analysis delegation enabled.",
             )
         max_runtime = 3 * settings.model_timeout_seconds + 30
+    gap_finder = None
+    if data.gap_finder_agent_id:
+        gap_finder = agent_access(db, request.requester_id, data.gap_finder_agent_id)
+        workspace_access(db, gap_finder.owner_id, workspace.id)
+        if (
+            gap_finder.id in {agent.id, peer.id if peer else None}
+            or gap_finder.id in data.roundtable_agent_ids
+            or gap_finder.project_id != workspace.project_id
+        ):
+            raise Problem(
+                422, "INVALID_PEER", "The gap-finder must be a different agent in this project."
+            )
+        if (
+            operation["kind"] != "analyze"
+            or agent.execution_mode != "hosted"
+            or gap_finder.execution_mode != "hosted"
+            or gap_finder.policy != "auto"
+            or gap_finder.paused
+        ):
+            raise Problem(
+                422,
+                "CAPABILITY_UNAVAILABLE",
+                "A gap-finder needs an available hosted agent with shared-analysis delegation enabled.",
+            )
     roundtable: list[Agent] = []
     for peer_id in dict.fromkeys(data.roundtable_agent_ids):
         member = agent_access(db, request.requester_id, peer_id)
@@ -169,8 +194,13 @@ def make_task(
         if peer and member.id == peer.id:
             raise Problem(422, "INVALID_PEER", "A roundtable peer cannot also be the reviewer.")
         roundtable.append(member)
-    if roundtable:
-        max_runtime = (len(roundtable) + 1) * settings.model_timeout_seconds + 30
+    rounds = (len(roundtable) + 1) if roundtable else (3 if peer else 1)
+    if gap_finder:
+        # One more critique, and the synthesis that answers every objection.
+        rounds += 1 if peer else 2
+    if roundtable or gap_finder:
+        max_runtime = rounds * settings.model_timeout_seconds + 30
+    critics = [("challenger", peer), ("gap_finder", gap_finder)]
     files = list(
         db.scalars(
             select(ArtifactVersion)
@@ -178,6 +208,7 @@ def make_task(
             .order_by(ArtifactVersion.path)
         )
     )
+    previous_task: Task | None = None
     if data.source_task_id:
         previous_task = db.get(Task, data.source_task_id)
         if (
@@ -327,6 +358,14 @@ def make_task(
         }
         if peer
         else None,
+        "gap_finder": {
+            "id": gap_finder.id,
+            "name": gap_finder.name,
+            "handle": gap_finder.handle,
+            "instructions": gap_finder.instructions,
+        }
+        if gap_finder
+        else None,
         "roundtable": [
             {
                 "id": member.id,
@@ -336,7 +375,25 @@ def make_task(
             }
             for member in roundtable
         ],
-        "collaboration_mode": ("roundtable" if roundtable else "peer_review" if peer else "solo"),
+        "collaboration_mode": (
+            "roundtable" if roundtable else "peer_review" if peer or gap_finder else "solo"
+        ),
+        # Who does what. Independent seats answer blind; critique seats see the draft.
+        "seats": [
+            {"role": "lead", "agent_id": agent.id, "handle": agent.handle},
+            *(
+                {"role": "independent", "agent_id": member.id, "handle": member.handle}
+                for member in roundtable
+            ),
+            *(
+                {"role": role, "agent_id": critic.id, "handle": critic.handle}
+                for role, critic in critics
+                if critic
+            ),
+        ],
+        # Critique seats must raise structured objections, each answered by the synthesis.
+        "objection_protocol": "1.0" if peer or gap_finder else None,
+        "open_objections": unresolved(db, previous_task) if previous_task else [],
         # Exact skill versions, resolved once: publishing a new version never changes this task.
         "skills": skills,
         "inputs": [
@@ -381,7 +438,7 @@ def make_task(
         "output_contract": ["summary", "citations", "unknowns"],
         "limits": {
             "max_runtime_seconds": min(max_runtime, 1800),
-            "max_agent_rounds": (len(roundtable) + 1) if roundtable else (3 if peer else 1),
+            "max_agent_rounds": rounds,
             "max_output_tokens": None
             if operation.get("runtime") == "opencode"
             else settings.model_max_tokens,
@@ -636,7 +693,7 @@ def runner_matches_task(runner: Runner, task: Task) -> bool:
     if native != (runner.adapter == "opencode"):
         return False
     return "analyze" in runner.capabilities and (
-        not task.peer_agent_id or runner.adapter == "hosted"
+        not critique_agent_ids(task) or runner.adapter == "hosted"
     )
 
 
@@ -721,15 +778,15 @@ def claim_task(
         ):
             create_approval(db, workspace, task, agent.owner_id)
             continue
-        if task.peer_agent_id:
-            peer = db.get(Agent, task.peer_agent_id)
-            if (
-                not peer
-                or peer.paused
-                or peer.policy != "auto"
-                or not can_see_workspace(db, peer.owner_id, workspace.id)
-            ):
-                continue
+        critics = [db.get(Agent, critic_id) for critic_id in critique_agent_ids(task)]
+        if any(
+            not critic
+            or critic.paused
+            or critic.policy != "auto"
+            or not can_see_workspace(db, critic.owner_id, workspace.id)
+            for critic in critics
+        ):
+            continue
         package = context_package(db, task, runner.owner_id)
         task.epoch += 1
         task.status = "running"
@@ -862,7 +919,7 @@ def submit_result(
     task, attempt, workspace = check_lease(
         db, runner, task_id, attempt_id, epoch, allow_completed=True
     )
-    result_hash = canonical_hash(result.model_dump())
+    result_hash = canonical_hash(result.published())
     if manifest_hash != task.manifest_sha256 or canonical_hash(task.manifest) != manifest_hash:
         raise conflict("The result is based on a different input manifest.")
     if attempt.status == "completed":
@@ -875,22 +932,13 @@ def submit_result(
             "CANCELLATION_REQUESTED",
             "Acknowledge cancellation instead of publishing a late result.",
         )
-    allowed_sources = (
-        {r["path"] for r in task.manifest["inputs"]}
-        | {"checkpoint"}
-        | {f"decision:{d['id']}" for d in task.manifest["decisions"]}
-    )
-    allowed_sources |= {
-        f"response:{r['request_id']}" for r in task.manifest.get("human_responses", [])
-    }
-    allowed_sources |= {f"research:{r['id']}" for r in task.manifest.get("research_refs", [])}
-    allowed_sources |= {
-        f"annotation:{r['id']}" for r in task.manifest.get("research_annotations", [])
-    }
-    if set(result.citations) - allowed_sources:
+    if set(result.citations) - allowed_sources(task.manifest):
         raise Problem(422, "INVALID_CITATION", "Citations must refer to this task's frozen inputs.")
-    payload = result.model_dump()
+    payload = result.published()
     payload["summary"] = redact_secrets(result.summary)
+    ledger_state = validate_ledger(task.manifest, result.ledger, payload["summary"])
+    if ledger_state is not None:
+        payload["ledger_state"] = ledger_state
     evidence_details = payload.pop("evidence")
     if task.operation == "recipe":
         recipe = task.manifest["operation"]["recipe"]

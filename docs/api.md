@@ -548,3 +548,51 @@ them. Results carry `manifest.collaboration_mode` (`solo`, `peer_review` or
 `roundtable`) and the intermediate, separately attributed outputs appear in the task
 activity and as messages. Roundtables cost more model calls than a solo run; the
 per-mode call count is frozen into the manifest.
+
+### Critique seats and the objection ledger
+
+`peer_agent_id` names the **challenger**, and `gap_finder_agent_id` an optional
+**gap-finder**; both must be available hosted agents with shared-analysis delegation,
+distinct from the lead and each other. A gap-finder can also join a roundtable. With
+either seat, the manifest records `seats` (`lead`, `independent`, `challenger`,
+`gap_finder`) and `objection_protocol: "1.0"`, and the result carries a `ledger`:
+
+```json
+{
+  "schema_version": "1.0",
+  "objections": [
+    {
+      "id": "obj-1",
+      "seat": "challenger",
+      "agent_id": "…",
+      "kind": "overreach",
+      "severity": "blocker",
+      "target": { "kind": "criterion", "criterion_id": "ac-1" },
+      "rationale": "The conclusion is stronger than the data supports.",
+      "citations": ["proposal.md"]
+    }
+  ],
+  "dispositions": [
+    { "objection_id": "obj-1", "status": "rejected", "rationale": "The criterion asks for exactly this." }
+  ]
+}
+```
+
+`kind` is `unsupported_claim`, `missing_coverage`, `overreach`, `contradiction`,
+`method` or `citation`; `severity` is `blocker`, `major` or `minor`; a `target` is
+`{"kind": "claim", "quote"}`, `{"kind": "input", "path"}` or `{"kind": "criterion",
+"criterion_id"}`. Publication rejects a ledger on a task without critique seats
+(`INVALID_LEDGER`), a missing one (`LEDGER_REQUIRED`), citations outside the frozen
+inputs (`INVALID_CITATION`), unknown paths (`INVALID_TARGET`) or criterion IDs
+(`UNKNOWN_CRITERION`), and a ledger that leaves any objection without exactly one
+disposition (`INCOMPLETE_LEDGER`). `addressed` needs a `passage` and `rejected` a
+`rationale`. The stored result adds `ledger_state`: counts by status, `open_blockers`,
+`rejected_blockers`, and `unlocated_passages` (addressed objections whose quoted
+passage is not in the published summary).
+
+`POST /v1/tasks/{id}/objections/{objection_id}/disputes` with `{"note": "…"}` records
+a person's disagreement with a disposition as an `objection.disputed` event. The
+requester, the exploration owner and the agent owner can do this; it never changes the
+result. Task detail lists them as `objection_disputes`. A request with
+`source_task_id` freezes that result's open or disputed objections into its manifest
+as `open_objections`, and the agent receives them with its context.

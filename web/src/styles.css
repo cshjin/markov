@@ -8076,3 +8076,58 @@ body {
   font-size: 11px;
   font-style: italic;
 }
+
+/* Objection ledger */
+.objection-ledger {
+  margin: 14px 0;
+}
+.objection-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.objection {
+  padding: 10px 12px;
+  border: 1px solid #e8e6de;
+  border-radius: 7px;
+}
+.objection.blocker {
+  border-color: #e3b9a9;
+  background: #fff8f5;
+}
+.objection-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.objection-header small,
+.objection-target {
+  color: #616966;
+  font-size: 11px;
+}
+.disposition {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 6px;
+}
+.disposition-warning {
+  display: block;
+  margin-top: 4px;
+  color: #8a5a00;
+}
+.objection-dispute {
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid #d8b46a;
+  background: #fffaeb;
+  font-size: 12px;
+}
+.dispute-form {
+  margin-top: 8px;
+}

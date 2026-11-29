@@ -180,6 +180,8 @@ def submit_request(
     if not payload.get("roundtable_agent_ids"):
         # Preserve retry hashes for requests created before roundtables existed.
         payload.pop("roundtable_agent_ids", None)
+    if not data.gap_finder_agent_id:
+        payload.pop("gap_finder_agent_id")
     # Optional v0.2 references must not change retry identity for existing work.
     if not data.research_publication_ids:
         payload.pop("research_publication_ids")
@@ -213,6 +215,10 @@ def submit_request(
             422,
             "INVALID_REQUEST",
             "A roundtable is up to three hosted peer agents answering one analysis request, alongside the lead agent.",
+        )
+    if data.gap_finder_agent_id and (data.target_kind != "agent" or data.kind != "analysis"):
+        raise Problem(
+            422, "INVALID_REQUEST", "A gap-finder reviews an agent's analysis, not other work."
         )
     if data.target_kind == "human" and (
         data.kind in {"analysis", "experiment"}

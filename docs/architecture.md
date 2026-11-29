@@ -198,16 +198,34 @@ runner cannot claim two active tasks for the same identity. Recipe work is also
 serialized within an exploration. Identical result retries return the stored
 result; a changed result or stale epoch is rejected.
 
-A hosted peer review is an explicitly requested, bounded three-call exchange:
-draft → peer review → synthesis. The intermediate messages retain each agent's
-attribution. The agents may use the same configured model; role separation is not
-independent experimental verification.
+A hosted peer review is an explicitly requested, bounded exchange with named seats:
+the lead drafts, a **challenger** pushes back, and an optional **gap-finder** looks for
+what is missing. Critique seats see the draft but not each other's reviews, and each
+returns structured **objections** (`kind`, `severity`, and a `target` that is a quoted
+claim, a frozen input path or an acceptance-criterion ID, with a rationale and
+citations). The server numbers them, drops malformed ones visibly, and checks citations
+against the frozen inputs and criterion IDs against the manifest. The synthesis then
+returns one **disposition** per objection: `addressed` (quoting the revised passage),
+`rejected` (with a rationale) or `open`. A missing disposition is a structural failure:
+the result is not published and the task fails with the objection IDs. The ledger is
+stored with the immutable result; checks are structural, never semantic, and the
+ledger never raises evidence trust. The intermediate messages retain each seat's
+attribution and role. The agents may use the same configured model; role separation is
+not independent experimental verification. There is one critique-and-revise round per
+task; another round is an explicit follow-up.
 
-A roundtable is the same idea with up to three peer seats: the lead drafts, the
-peers answer independently and blind to each other, and one synthesis call combines
-all answers while preserving disagreement. The frozen manifest records
-`collaboration_mode` and the peer set, so a roundtable is reproducible from the
-manifest alone. Agent cards (`tagline`, `capabilities`) are project-visible claims
+A roundtable is the same idea with up to three independent seats: the lead drafts, the
+seats answer independently and blind to each other, and one synthesis call combines
+all answers while preserving disagreement. A roundtable can add a gap-finder, which
+critiques that synthesis and receives dispositions like any critique seat. The frozen
+manifest records `collaboration_mode`, every seat and its role, and whether the
+objection protocol applies, so the exchange is reproducible from the manifest alone.
+
+People review the ledger next to the acceptance conditions, with open or rejected
+blockers called out. Disagreeing with a disposition appends an `objection.disputed`
+event; it never edits the result. A follow-up created from the result freezes the
+objections still open, or disputed, into its own manifest (`open_objections`), and the
+exploration brief lists them until the result is accepted. Agent cards (`tagline`, `capabilities`) are project-visible claims
 to help a requester choose a peer; they are not eligibility checks and are never
 treated as evidence about an agent's competence.
 

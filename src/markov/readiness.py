@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from markov.config import Settings
 from markov.errors import Problem
 from markov.models import Agent, Approval, Attempt, Fleet, Runner, Task
+from markov.objections import critique_agent_ids
 from markov.policy import can_see_workspace, fleet_member_access, workspace_access
 from markov.security import canonical_hash
 from markov.tasks import TERMINAL, needs_current_approval, runner_matches_task
@@ -147,8 +148,8 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
             "A recipe execution already occupies this exploration.",
             "Wait for it to finish or reconcile its outcome before starting another recipe.",
         )
-    if task.peer_agent_id:
-        peer = db.get(Agent, task.peer_agent_id)
+    for critic_id in critique_agent_ids(task):
+        peer = db.get(Agent, critic_id)
         if (
             not peer
             or peer.paused

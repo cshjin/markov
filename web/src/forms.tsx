@@ -316,6 +316,7 @@ export function NewRequestModal({
     rerunOf?.peer_agent_id ? 'peer' : rerunRoundtable.length ? 'roundtable' : 'solo',
   )
   const [peer, setPeer] = useState(rerunOf?.peer_agent_id ?? '')
+  const [gapFinder, setGapFinder] = useState(rerunOf?.manifest?.gap_finder?.id ?? '')
   const [roundtable, setRoundtable] = useState<string[]>(rerunRoundtable)
   const rerunRecipe = rerunOf?.manifest?.operation.recipe
   const [recipeKey, setRecipeKey] = useState(
@@ -338,6 +339,7 @@ export function NewRequestModal({
     if (!agentsLoaded) return
     const eligible = new Set(eligibleKey.split(','))
     setPeer((current) => (current && !eligible.has(current) ? '' : current))
+    setGapFinder((current) => (current && !eligible.has(current) ? '' : current))
     setRoundtable((current) =>
       current.every((id) => eligible.has(id)) ? current : current.filter((id) => eligible.has(id)),
     )
@@ -354,9 +356,13 @@ export function NewRequestModal({
         r.recipes.map((recipe) => ({ key: `${r.id}:${recipe.id}`, runner: r, recipe })),
       ) ?? []
   const selectedRecipe = recipes.find((r) => r.key === recipeKey)
+  // The gap-finder is a separate seat: never the challenger or a roundtable member.
+  const gapFinders = eligiblePeers.filter((a) => a.id !== peer && !roundtable.includes(a.id))
+  const activeGapFinder = gapFinders.some((a) => a.id === gapFinder) ? gapFinder : ''
   const changeKind = (next: string) => {
     setKind(next)
     setPeer('')
+    setGapFinder('')
     setRoundtable([])
     setMode('solo')
     setRecipeKey('')
@@ -382,6 +388,7 @@ export function NewRequestModal({
       if (kind === 'analysis' && agent?.execution_mode === 'hosted') {
         if (mode === 'peer' && peer) data.peer_agent_id = peer
         if (mode === 'roundtable' && roundtable.length) data.roundtable_agent_ids = roundtable
+        if (mode !== 'solo' && activeGapFinder) data.gap_finder_agent_id = activeGapFinder
       }
       if (!human) {
         data.acceptance_criteria = acceptance
@@ -533,7 +540,7 @@ export function NewRequestModal({
               hint={
                 patternIncomplete
                   ? 'Choose an available agent for this pattern, or switch to Solo.'
-                  : 'Peer review adds one critic. A roundtable asks up to three agents for independent answers, then synthesizes them.'
+                  : 'Peer review adds a challenger. A roundtable asks up to three agents for independent answers. Either can add a gap-finder; the synthesis answers every objection.'
               }
             >
               <div
@@ -558,6 +565,7 @@ export function NewRequestModal({
                       setMode(value)
                       if (value !== 'peer') setPeer('')
                       if (value !== 'roundtable') setRoundtable([])
+                      if (value === 'solo') setGapFinder('')
                     }}
                   >
                     {label}
@@ -570,7 +578,7 @@ export function NewRequestModal({
                   onChange={(e) => setPeer(e.target.value)}
                   aria-label="Peer reviewer"
                 >
-                  <option value="">Choose a peer…</option>
+                  <option value="">Choose a challenger…</option>
                   {eligiblePeers.map((a) => (
                     <option key={a.id} value={a.id}>
                       @{a.handle}
@@ -608,6 +616,20 @@ export function NewRequestModal({
                     synthesizes
                   </small>
                 </div>
+              )}
+              {mode !== 'solo' && (
+                <select
+                  value={activeGapFinder}
+                  onChange={(e) => setGapFinder(e.target.value)}
+                  aria-label="Gap-finder"
+                >
+                  <option value="">No gap-finder</option>
+                  {gapFinders.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      Gap-finder: @{a.handle}
+                    </option>
+                  ))}
+                </select>
               )}
             </Field>
           )}
@@ -675,9 +697,9 @@ export function NewRequestModal({
                   ? 'This task waits for its agent owner to approve the frozen action manifest.'
                   : `The agent receives the selected checkpoint and relevant decisions. ${
                       mode === 'peer'
-                        ? 'Draft → peer review → synthesis, in three calls.'
+                        ? `Draft → ${activeGapFinder ? 'challenger and gap-finder' : 'challenger'} objections → a synthesis that answers each one.`
                         : mode === 'roundtable'
-                          ? `Lead draft plus ${roundtable.length || 'up to 3'} independent answer(s), then synthesis.`
+                          ? `Lead draft plus ${roundtable.length || 'up to 3'} independent answer(s), then synthesis${activeGapFinder ? ', a gap-finder’s objections and a revision that answers each one' : ''}.`
                           : 'One model call, with sources and unknowns attached.'
                     }`}
             </p>

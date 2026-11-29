@@ -301,6 +301,27 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
               </ul>
             </>
           )}
+          {!!data.open_objections.length && (
+            <>
+              <h4>Objections still open or disputed ({data.open_objections.length})</h4>
+              <ul className="brief-list">
+                {data.open_objections.map((item) => (
+                  <li key={`${item.task_id}:${item.objection_id}`}>
+                    <button className="brief-link" onClick={() => open.task(item.task_id)}>
+                      {item.objection_id} on {item.task_title}
+                    </button>{' '}
+                    <Badge tone={item.severity === 'blocker' ? 'red' : 'neutral'}>
+                      {item.severity}
+                    </Badge>
+                    <small className="brief-reason">
+                      {item.kind.replaceAll('_', ' ')} · {item.status ?? 'no disposition'}
+                      {item.disputed ? ' · disputed by a person' : ''}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           {!!data.input_drift.length && (
             <>
               <h3>Inputs that changed after freezing</h3>

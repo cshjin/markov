@@ -38,6 +38,7 @@ from markov.models import (
     WorkRequest,
     Workspace,
 )
+from markov.objections import unresolved
 from markov.policy import can_see_workspace
 from markov.readiness import task_readiness
 from markov.tasks import ACTIVE
@@ -268,6 +269,7 @@ def exploration_brief(
             for task in [*open_tasks, *reviews]
             if drift[task.id]["material"]
         ],
+        "open_objections": _open_objections(db, workspace.id),
         "recent_activity": [
             record(event)
             for event in db.scalars(
@@ -479,6 +481,39 @@ def _visible_since(block: dict[str, Any] | None, shown: set[str]) -> dict[str, A
     return {**block, "changed_ids": sorted(changed & shown)}
 
 
+def _open_objections(db: Session, workspace_id: str) -> list[dict[str, Any]]:
+    """Objections left open, or disputed by a person, on results not yet accepted."""
+    output = []
+    for task in db.scalars(
+        select(Task)
+        .where(
+            Task.workspace_id == workspace_id,
+            Task.status == "succeeded",
+            Task.review_status != "accepted",
+        )
+        .order_by(Task.finished_at.desc())
+        .limit(MAX_REVIEWS)
+    ):
+        for objection in unresolved(db, task):
+            target = objection["target"]
+            output.append(
+                {
+                    "task_id": task.id,
+                    "task_title": task.title,
+                    "objection_id": objection["id"],
+                    "seat": objection["seat"],
+                    "kind": objection["kind"],
+                    "severity": objection["severity"],
+                    "target": target.get("quote")
+                    or target.get("path")
+                    or target.get("criterion_id"),
+                    "status": objection["disposition"].get("status"),
+                    "disputed": bool(objection["disputes"]),
+                }
+            )
+    return output
+
+
 def _since(
     db: Session,
     user_id: str,
@@ -599,6 +634,14 @@ def summary_input(
                 "reviewers": [who(reviewer) for reviewer in item["reviewer_ids"]],
             }
             for item in brief["awaiting_review"]
+        ],
+        "open_objections": [
+            {
+                key: item[key]
+                for key in ("task_id", "objection_id", "severity", "kind", "target", "status")
+            }
+            | {"disputed": item["disputed"]}
+            for item in brief["open_objections"]
         ],
         "material_input_drift": [
             {"task_id": item["task_id"], "title": item["title"], "summary": item["summary"]}

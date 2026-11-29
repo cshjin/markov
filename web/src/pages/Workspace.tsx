@@ -1082,17 +1082,24 @@ function TaskCard({
           )}
         </Badge>
       </div>
-      {!compact && task.peer_agent_id && (
-        <div className="task-peer">
-          <Users size={12} />
-          With agent peer review
-        </div>
-      )}
+      {!compact &&
+        (task.peer_agent_id || task.manifest?.gap_finder) &&
+        !task.manifest?.roundtable?.length && (
+          <div className="task-peer">
+            <Users size={12} />
+            {task.peer_agent_id && task.manifest?.gap_finder
+              ? 'With a challenger and a gap-finder'
+              : task.peer_agent_id
+                ? 'With agent peer review'
+                : 'With a gap-finder'}
+          </div>
+        )}
       {!compact && !!task.manifest?.roundtable?.length && (
         <div className="task-peer">
           <Users size={12} />
           Roundtable with {task.manifest.roundtable.length} independent reviewer
           {task.manifest.roundtable.length === 1 ? '' : 's'}
+          {task.manifest.gap_finder ? ', plus a gap-finder' : ''}
         </div>
       )}
     </button>

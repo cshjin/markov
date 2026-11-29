@@ -3,7 +3,7 @@
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
@@ -87,6 +87,9 @@ class ModelReply:
     result: ResultPayload
     metadata: dict[str, Any]
     human_question: str | None = None
+    # Structured collaboration output, such as a seat's objections or the synthesis's
+    # dispositions. The worker validates it; nothing here is trusted as is.
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 def skill_text(skill: dict[str, Any]) -> dict[str, Any]:
@@ -145,6 +148,9 @@ def prompt_context(
         "omitted": list(omissions.values()),
         "collaboration": collaboration,
     }
+    if manifest.get("open_objections"):
+        # A follow-up carries the objections its source left open or a person disputed.
+        context["open_objections"] = manifest["open_objections"]
     if skills:
         # Versioned team methods. Delivering one is not evidence that the model followed it.
         context["skill_guidance"] = (
@@ -275,8 +281,12 @@ async def analyze(
     allowed |= {f"annotation:{r['id']}" for r in manifest.get("research_annotations", [])}
     if settings.model_provider == "mock":
         paths = [source["path"] for source in context["sources"]]
+        summary = f"## Deterministic test response\n\n**{agent['name']}** received this request against **c{manifest['checkpoint']['sequence']}**:\n\n> {manifest['goal']}\n\nThe shared checkpoint contains {len(paths)} selected source file(s). This is a **mock adapter fixture**, not a real model analysis or a test execution.\n\n### Next step\nReview the referenced inputs and use the real model adapter for substantive analysis."
+        extra = _mock_collaboration(collaboration, manifest, paths)
+        if extra.get("dispositions"):
+            summary += f"\n\n{MOCK_REVISION}"
         result = ResultPayload(
-            summary=f"## Deterministic test response\n\n**{agent['name']}** received this request against **c{manifest['checkpoint']['sequence']}**:\n\n> {manifest['goal']}\n\nThe shared checkpoint contains {len(paths)} selected source file(s). This is a **mock adapter fixture**, not a real model analysis or a test execution.\n\n### Next step\nReview the referenced inputs and use the real model adapter for substantive analysis.",
+            summary=summary,
             citations=paths or ["checkpoint"],
             unknowns=[
                 "No experiment was executed.",
@@ -297,6 +307,7 @@ async def analyze(
                 "omitted": context["omitted"],
                 "skills_included": included_skills(context, package),
             },
+            extra=extra,
         )
     payload = {
         "model": settings.model_name,
@@ -405,7 +416,92 @@ async def analyze(
         result,
         metadata,
         question[:4000] if isinstance(question, str) and question.strip() else None,
+        {key: parsed[key] for key in ("objections", "dispositions") if key in parsed},
     )
+
+
+MOCK_REVISION = "Revised: each claim now names the frozen input it rests on."
+
+
+def _mock_collaboration(
+    collaboration: dict[str, Any] | None, manifest: dict[str, Any], paths: list[str]
+) -> dict[str, Any]:
+    """Deterministic objections and dispositions, so the ledger can be tested end to end."""
+    if not collaboration:
+        return {}
+    if collaboration.get("objection_contract"):
+        draft = str((collaboration.get("draft") or {}).get("summary") or "")
+        quote = next(
+            (
+                line.strip()
+                for line in draft.splitlines()
+                if line.strip() and not line.lstrip().startswith(("#", ">"))
+            ),
+            "The draft",
+        )[:300]
+        claim = {"kind": "claim", "quote": quote}
+        criteria = manifest.get("acceptance_criteria") or []
+        if collaboration.get("role") == "challenger":
+            return {
+                "objections": [
+                    {
+                        "kind": "unsupported_claim",
+                        "severity": "blocker",
+                        "target": claim,
+                        "rationale": "Deterministic fixture: this sentence names no frozen input.",
+                        "citations": paths[:1] or ["checkpoint"],
+                    },
+                    {
+                        "kind": "overreach",
+                        "severity": "major",
+                        "target": {"kind": "criterion", "criterion_id": criteria[0]["id"]}
+                        if criteria
+                        else claim,
+                        "rationale": "Deterministic fixture: the draft claims more than it shows.",
+                        "citations": [],
+                    },
+                ]
+            }
+        return {
+            "objections": [
+                {
+                    "kind": "missing_coverage",
+                    "severity": "minor",
+                    "target": {"kind": "input", "path": paths[0]} if paths else claim,
+                    "rationale": "Deterministic fixture: the draft does not discuss this input.",
+                    "citations": paths[:1],
+                }
+            ]
+        }
+    if collaboration.get("disposition_contract"):
+        dispositions = []
+        for index, objection in enumerate(collaboration.get("objections") or []):
+            if index == 0:
+                dispositions.append(
+                    {
+                        "objection_id": objection["id"],
+                        "status": "addressed",
+                        "passage": MOCK_REVISION,
+                    }
+                )
+            elif index == 1:
+                dispositions.append(
+                    {
+                        "objection_id": objection["id"],
+                        "status": "rejected",
+                        "rationale": "Deterministic fixture: the draft stays within what was asked.",
+                    }
+                )
+            else:
+                dispositions.append(
+                    {
+                        "objection_id": objection["id"],
+                        "status": "open",
+                        "rationale": "Deterministic fixture: this needs a person's judgment.",
+                    }
+                )
+        return {"dispositions": dispositions}
+    return {}
 
 
 DRAFT_SYSTEM = """You turn a collaboration transcript into a single, concrete handoff proposal.

@@ -27,6 +27,7 @@ from markov.models import (
     WorkRequest,
     Workspace,
 )
+from markov.objections import disputes
 from markov.reviews import latest_review
 
 
@@ -208,6 +209,9 @@ def task_view(
                     )
                 ],
                 "failure_reason": failure_reason(db, task),
+                "objection_disputes": disputes(db, task)
+                if (task.result or {}).get("ledger")
+                else [],
             }
         )
     return result
