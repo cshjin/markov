@@ -87,7 +87,7 @@ nav:
       - MarkovStudio design: design/markovstudio.md
       - Glossary: glossary.md
       - API and task contracts: api.md
-      - Comparison with Pachat, SharedNet, Octo: comparison.md
+      - Comparison with similar products: comparison.md
       - Security boundaries: security.md
       - Research threat model: security/threat-model.md
       - Facility compatibility: facilities/compatibility-matrix.md
