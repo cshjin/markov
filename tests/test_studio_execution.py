@@ -174,3 +174,57 @@ def test_lost_heartbeat_preserves_outbox_and_recovery_never_recomputes(
     ).json()
     assert len(run["attempts"]) == 1 and run["result_id"]
     assert list((tmp_path / "private" / "research-outbox").glob("*.json")) == []
+
+
+def test_the_numerical_plugin_refuses_configurations_it_does_not_implement(client, team):
+    import copy
+
+    import pytest
+
+    from markov.errors import Problem
+
+    _, runner, _, _ = campaign(client, team, adapter="science", count=1)
+    work = client.post("/v1/runner/research/claim", headers=runner["headers"]).json()
+    package = work["package"]
+    plugin = plugin_for(package)
+    plugin.validate(package)
+
+    def refused(changes, code="INVALID_SCIENTIFIC_CONFIGURATION"):
+        """Apply {item: {field: value}} edits to a copy; execution must refuse it."""
+        broken = copy.deepcopy(package)
+        for item, fields in changes.items():
+            for path, value in fields.items():
+                *parents, leaf = path.split(".")
+                target = broken[item]["content"]
+                for parent in parents:
+                    target = target[parent]
+                target[leaf] = value
+        with pytest.raises(Problem) as error:
+            plugin.execute(broken)
+        assert error.value.code == code, error.value.message
+        return error.value.message
+
+    assert "dimensionless" in refused({"problem": {"unit_system": "SI"}})
+    refused({"problem": {"definition.rate": -1}})
+    refused({"problem": {"definition.time": float("inf")}})
+    refused({"candidate": {"configuration.steps": 0}})
+    refused({"candidate": {"configuration.steps": "10"}})
+    refused({"candidate": {"method": "runge-kutta-4"}})
+    refused({"spec": {"parameters": {"tolerance": 1e-6}}})
+    unstable = {"problem": {"definition.rate": 10, "definition.time": 10}}
+    assert "rate*time/steps" in refused({**unstable, "candidate": {"configuration.steps": 1}})
+    bindings = dict(package["spec"]["content"]["metric_bindings"])
+    bindings.pop("steps")
+    refused({"spec": {"metric_bindings": bindings}})
+    refused({"contract": {"validator": "another-validator"}}, code="CAPABILITY_UNAVAILABLE")
+    mismatched = copy.deepcopy(package)
+    for metric in mismatched["metrics"]:
+        metric["content"]["unit"] = "seconds"
+    with pytest.raises(Problem) as error:
+        plugin.execute(mismatched)
+    assert error.value.code == "INVALID_SCIENTIFIC_CONFIGURATION"
+    unknown = copy.deepcopy(package)
+    unknown["contract"]["content"]["plugin"] = "not-installed-v1"
+    with pytest.raises(Problem) as error:
+        plugin_for(unknown)
+    assert error.value.code == "CAPABILITY_UNAVAILABLE"

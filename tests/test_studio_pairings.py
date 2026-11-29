@@ -122,3 +122,37 @@ def test_pairings_never_grant_space_access_or_publish_paths(client, team):
         ).status_code
         == 404
     )
+
+
+def test_a_working_copy_cannot_be_paired_with_another_projects_space(client, team):
+    runner = enroll(client, team)
+    headers = team["alice"]["headers"]
+    copy = client.post(
+        "/v1/working-copies",
+        headers=headers,
+        json={"runner_id": runner["runner"]["id"], "opaque_ref": "local-copy-01", "label": "A"},
+    ).json()
+    other = client.post(
+        "/v1/projects",
+        headers=headers,
+        json={"tenant_id": team["alice"]["team"]["id"], "name": "Elsewhere"},
+    ).json()
+    space = client.post(
+        f"/v1/projects/{other['id']}/workspaces",
+        headers=headers,
+        json={"title": "Elsewhere", "goal": "Another project's research."},
+    ).json()
+    data = {
+        "workspace_id": space["id"],
+        "working_copy_id": copy["id"],
+        "actions": ["analyze"],
+        "expires_at": time.time() + 3600,
+    }
+    preview = client.post("/v1/pairings/preview", headers=headers, json=data)
+    assert preview.status_code == 404, preview.text
+    created = client.post(
+        "/v1/pairings", headers=headers, json={**data, "manifest_sha256": "0" * 64}
+    )
+    assert created.status_code == 404, created.text
+    listed = client.get(f"/v1/workspaces/{space['id']}/pairings", headers=headers)
+    assert listed.status_code == 200 and listed.json() == []
