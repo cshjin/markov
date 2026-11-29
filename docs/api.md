@@ -102,18 +102,22 @@ and everything is shown.
 `POST /v1/workspaces/{id}/brief/summary` with `{"since": null | "last_viewed" |
 "<position>"}` asks the configured model for a short prose summary of the same brief and
 the discussion the caller can read, trimmed to the context budget (oldest messages and
-activity first). It returns `{label, text, citations, rejected_citations, cursor,
+activity first). With a `since` window, the model is told the window (`after`, `total`,
+`counts`) and leads with what changed in it. It returns `{label, text, citations, rejected_citations, cursor,
 since, omitted, model}`, where `omitted` counts what was left out of the model's
 input. Citations are written into `text` as
 `[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]` or `[message:ID]`;
-near-miss forms (other capitalisation, spaces, several in one bracket) are checked too
-and rewritten canonically. Each kept one names a record in this exploration and has a
+every other way a model writes a reference is checked too: other capitalisation or
+spacing, several references or extra words in one bracket, and a bare `kind:ID` in
+prose or parentheses. Kept ones are rewritten canonically. Each kept one names a record in this exploration and has a
 `label`. Any other citation is
 replaced with `[citation removed]` and listed with the reason `not_in_exploration`,
 whether or not the ID exists elsewhere. The `label` is always "Model summary — not
 evidence", and control characters are removed from the model's text. Nothing is
-stored or emitted. Without a working model the endpoint returns `503
-SUMMARY_UNAVAILABLE`, and an empty answer returns `502 SUMMARY_INVALID`. See
+stored or emitted. After the model answers, the caller's credential and access are
+checked again. Without a working model the endpoint returns `503 SUMMARY_UNAVAILABLE`,
+an empty or unusable answer returns `502 SUMMARY_INVALID`, and a brief too large for
+the context budget even after trimming returns `422 BRIEF_TOO_LARGE`. See
 [ADR 0009](adr/0009-exploration-brief.md).
 
 ## Waiting for changes

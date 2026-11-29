@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   CheckCircle2,
   CircleDot,
@@ -29,6 +29,7 @@ export interface BriefTargets {
 
 /** A catch-up on one exploration, computed from current records. Nothing here is stored. */
 export function BriefView({ workspaceId, open }: { workspaceId: string; open: BriefTargets }) {
+  const queryClient = useQueryClient()
   const [mode, setMode] = useState<'since' | 'all'>('since')
   // The window stays fixed while the page is open, even after the marker moves on.
   const [frozen, setFrozen] = useState<{
@@ -36,7 +37,8 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
     marker: BriefMarker | null
     reset: boolean
   }>()
-  const marked = useRef(false)
+  // The cursor of the first brief fetched on this visit, which marks it as seen.
+  const [seen, setSeen] = useState<number>()
   const since = mode === 'all' ? undefined : frozen ? String(frozen.after) : 'last_viewed'
   const query = useQuery({
     queryKey: ['brief', workspaceId, since ?? 'all'],
@@ -46,23 +48,30 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
     gcTime: since === 'last_viewed' ? 0 : undefined,
     // Keep the page steady while the window freezes or the period changes.
     placeholderData: (previous) => previous,
+    staleTime: 30000,
     refetchInterval: 60000,
   })
   const data = query.data
   const fresh = query.isFetchedAfterMount && !query.isPlaceholderData
   useEffect(() => {
-    if (!data || !fresh || marked.current || !data.since || frozen) return
-    setFrozen({ after: data.since.after, marker: data.since.marker, reset: data.since.reset })
-  }, [data, fresh, frozen])
+    if (!data || !fresh || seen !== undefined) return
+    if (data.since && !frozen) {
+      // The frozen window starts from this very response, so it is not fetched twice.
+      queryClient.setQueryData(['brief', workspaceId, String(data.since.after)], data, {
+        updatedAt: query.dataUpdatedAt,
+      })
+      setFrozen({ after: data.since.after, marker: data.since.marker, reset: data.since.reset })
+    }
+    setSeen(data.cursor)
+  }, [data, fresh, frozen, seen, queryClient, workspaceId, query.dataUpdatedAt])
   useEffect(() => {
-    if (!data || !fresh || marked.current) return
+    if (seen === undefined) return
     // Looking means staying a moment: arrowing past the tab does not use up the window.
     const timer = window.setTimeout(() => {
-      marked.current = true
-      void post(`/workspaces/${workspaceId}/viewed`, { cursor: data.cursor }).catch(() => undefined)
+      void post(`/workspaces/${workspaceId}/viewed`, { cursor: seen }).catch(() => undefined)
     }, 1500)
     return () => window.clearTimeout(timer)
-  }, [data, fresh, workspaceId])
+  }, [seen, workspaceId])
   if (query.isPending) return <Loading text="Gathering the brief…" />
   if (!data) return <ErrorState error={query.error} retry={() => void query.refetch()} />
   const people = data.principals
@@ -149,29 +158,34 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
           ) : (
             <p className="muted text-small">No checkpoint has been accepted.</p>
           )}
-          {difference && !!(difference.added.length + difference.changed.length) && (
-            <details className="brief-paths">
-              <summary>Changed files</summary>
-              <ul>
-                {difference.changed.map((path) => (
-                  <li key={`c:${path}`}>
-                    <code>{path}</code> changed
-                  </li>
-                ))}
-                {difference.added.map((path) => (
-                  <li key={`a:${path}`}>
-                    <code>{path}</code> added
-                  </li>
-                ))}
-                {difference.not_in_current.map((path) => (
-                  <li key={`n:${path}`}>
-                    <code>{path}</code> not in the current checkpoint
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
-          <h4>Decisions in effect ({data.decisions.counts.in_effect})</h4>
+          {difference &&
+            !!(
+              difference.added.length +
+              difference.changed.length +
+              difference.not_in_current.length
+            ) && (
+              <details className="brief-paths">
+                <summary>Changed files</summary>
+                <ul>
+                  {difference.changed.map((path) => (
+                    <li key={`c:${path}`}>
+                      <code>{path}</code> changed
+                    </li>
+                  ))}
+                  {difference.added.map((path) => (
+                    <li key={`a:${path}`}>
+                      <code>{path}</code> added
+                    </li>
+                  ))}
+                  {difference.not_in_current.map((path) => (
+                    <li key={`n:${path}`}>
+                      <code>{path}</code> not in the current checkpoint
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          <h3>Decisions in effect ({data.decisions.counts.in_effect})</h3>
           {data.decisions.in_effect.length ? (
             <ul className="brief-list">
               {data.decisions.in_effect.map((decision) => (
@@ -235,34 +249,42 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
           )}
           {data.open_requests.map((group) => (
             <Fragment key={group.addressee.id}>
-              <h4>
+              <h3>
                 Waiting on {group.addressee.name}{' '}
                 <small>
                   @{group.addressee.handle} ·{' '}
                   {group.addressee.kind === 'agent' ? 'agent' : 'person'}
                 </small>
-              </h4>
+              </h3>
               <ul className="brief-list">
-                {group.requests.map((item) => (
-                  <li key={item.request_id}>
-                    <button
-                      className="brief-link"
-                      onClick={() =>
-                        item.task_id ? open.task(item.task_id) : open.request(item.request_id)
-                      }
-                    >
-                      {item.title}
-                    </button>{' '}
-                    <Status value={item.status} /> {isNew(item.task_id ?? item.request_id)}
-                    <small className="brief-reason">{item.readiness.summary}</small>
-                  </li>
-                ))}
+                {group.requests.map((item) => {
+                  // Agent work is followed on its task; a question for a person is answered
+                  // on the request, even when an agent asked it during a task.
+                  const task = group.addressee.kind === 'agent' ? item.task_id : null
+                  return (
+                    <li key={item.request_id}>
+                      <button
+                        className="brief-link"
+                        onClick={() => (task ? open.task(task) : open.request(item.request_id))}
+                      >
+                        {item.title}
+                      </button>{' '}
+                      <Status value={item.status} /> {isNew(task ?? item.request_id)}
+                      <small className="brief-reason">{item.readiness.summary}</small>
+                    </li>
+                  )
+                })}
               </ul>
             </Fragment>
           ))}
           {!!data.awaiting_review.length && (
             <>
-              <h4>Results awaiting review ({data.totals.awaiting_review})</h4>
+              <h3>Results awaiting review ({data.totals.awaiting_review})</h3>
+              {data.truncated.awaiting_review && (
+                <p className="muted text-small">
+                  Showing the latest {data.awaiting_review.length}.
+                </p>
+              )}
               <ul className="brief-list">
                 {data.awaiting_review.map((item) => (
                   <li key={item.task_id}>
@@ -281,7 +303,7 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
           )}
           {!!data.input_drift.length && (
             <>
-              <h4>Inputs that changed after freezing</h4>
+              <h3>Inputs that changed after freezing</h3>
               <ul className="brief-list">
                 {data.input_drift.map((item) => (
                   <li key={item.task_id}>
@@ -327,19 +349,28 @@ function ModelSummary({
 }) {
   const toast = useToast()
   const [summary, setSummary] = useState<BriefSummary>()
-  // A summary describes one window; a different window needs a new summary.
-  useEffect(() => setSummary(undefined), [since])
+  // A summary describes one window; a different window needs a new summary, and an
+  // answer to an earlier window that arrives late is dropped.
+  const window_ = useRef(since)
+  useEffect(() => {
+    window_.current = since
+    setSummary(undefined)
+  }, [since])
   // Read-only: nothing to invalidate afterwards.
   const action = useMutation({
-    mutationFn: () =>
+    mutationFn: (asked?: number) =>
       post<BriefSummary>(`/workspaces/${workspaceId}/brief/summary`, {
-        since: since === undefined ? null : String(since),
+        since: asked === undefined ? null : String(asked),
       }),
     networkMode: 'always',
     retry: false,
-    onSuccess: setSummary,
-    onError: (error) =>
-      toast(error instanceof Error ? error.message : 'Unable to summarize right now.', true),
+    onSuccess: (result, asked) => {
+      if (asked === window_.current) setSummary(result)
+    },
+    onError: (error, asked) => {
+      if (asked === window_.current)
+        toast(error instanceof Error ? error.message : 'Unable to summarize right now.', true)
+    },
   })
   return (
     <section className="panel brief-section brief-summary" aria-labelledby="brief-summary">
@@ -352,7 +383,7 @@ function ModelSummary({
           variant="secondary"
           icon={Sparkles}
           loading={action.isPending}
-          onClick={() => action.mutate()}
+          onClick={() => action.mutate(since)}
         >
           {summary ? 'Summarize again' : 'Summarize with the model'}
         </Button>
@@ -371,7 +402,7 @@ function ModelSummary({
               · {summary.model.name} ·{' '}
               {summary.since === null
                 ? 'covers the whole brief'
-                : `covers what changed after event ${summary.since}`}
+                : `covers the brief, leading with what changed after event ${summary.since}`}
             </small>
           </p>
           {!!Object.keys(summary.omitted).length && (

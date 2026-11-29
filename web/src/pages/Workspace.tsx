@@ -359,9 +359,10 @@ export function WorkspacePage() {
                 checkpoint: (id) => selectParams({ tab: 'checkpoints', checkpoint: id }),
                 decision: () => selectParams({ tab: 'decisions' }),
                 request: (id) => {
-                  // Agent work opens its task; only a question for a person has a dialog.
-                  const task = state.requests.find((request) => request.id === id)?.task_id
-                  if (task) openTask(task)
+                  // Agent work opens its task; a question for a person opens its dialog,
+                  // even when an agent asked it during a task.
+                  const request = state.requests.find((item) => item.id === id)
+                  if (request?.target_kind === 'agent' && request.task_id) openTask(request.task_id)
                   else selectParams({ request: id })
                 },
                 task: openTask,

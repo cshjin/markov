@@ -4,12 +4,13 @@ from typing import Annotated, Any
 import anyio
 from fastapi import APIRouter, Query, Request
 
-from markov.api.dependencies import DB, BriefAuth, Config, Human
+from markov.api.dependencies import DB, BriefAuth, Config, Human, request_token
 from markov.brief import LABEL, check_citations, exploration_brief, mark_viewed, summary_input
 from markov.errors import Problem
 from markov.policy import workspace_access
 from markov.providers import BRIEF_SYSTEM, ModelError, summarize_brief
 from markov.schemas import BriefSummaryRequest, Since, ViewedUpdate
+from markov.security import authenticate
 
 router = APIRouter(prefix="/v1", tags=["shared work"])
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -69,8 +70,12 @@ async def summarize(
         raise Problem(502, "SUMMARY_INVALID", "The model did not return a usable summary.")
 
     def verify() -> dict[str, Any]:
-        # Access is checked again: it may have changed while the model was answering.
+        # The model can take minutes: the credential, the account and access are checked
+        # again before anything is returned.
         with database.session() as session:
+            principal = authenticate(session, request_token(request))
+            if principal.user.id != user_id:
+                raise Problem(401, "UNAUTHORIZED", "Sign in again.")
             workspace = workspace_access(session, user_id, workspace_id)
             return check_citations(session, workspace, text)
 

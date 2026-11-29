@@ -7976,17 +7976,18 @@ body {
   grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
   gap: 16px;
 }
-.brief-section h3 {
+.brief-section > h2,
+.brief-summary-heading > h2 {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
 }
-.brief-section h4 {
+.brief-section > h3 {
   margin: 14px 0 6px;
   font-size: 12px;
 }
-.brief-section h4 small {
+.brief-section > h3 small {
   color: #616966;
   font-weight: 400;
 }

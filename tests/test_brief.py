@@ -594,4 +594,178 @@ def test_the_brief_command_prints_and_marks(client, team, http_server, tmp_path,
     assert "Settled" in text.output and "Model summary — not evidence" in text.output
     marked = runner.invoke(app, ["brief", team["workspace"]["id"], "--mark-seen", "--json"])
     assert marked.exit_code == 0, marked.output
+    assert json.loads(marked.output)["cursor"] > 0  # one parseable JSON document
     assert brief(client, team)["last_viewed"]["seq"] > 0
+
+
+def summarize(client, team, who="alice", **body):
+    return client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/brief/summary",
+        headers=team[who]["headers"],
+        json=body,
+    )
+
+
+def test_every_citation_form_is_checked(client, team, monkeypatch):
+    decision = decide(client, team, "Use leases", team["checkpoint"]["id"])
+    checkpoint = team["checkpoint"]["id"]
+    foreign = uuid.uuid4().hex
+
+    async def creative(settings, material):
+        return {
+            "summary": (
+                f"A [see checkpoint:{checkpoint}] B [checkpoint:{checkpoint} and "
+                f"decision:{foreign}] C [checkpoint:{checkpoint} decision:{decision['id']}] "
+                f"D (checkpoint:{foreign}) E decision: {decision['id']} F [see task: draft it] "
+                f"G [Decision:{decision['id'].upper()}]"
+            )
+        }
+
+    monkeypatch.setattr(brief_api, "summarize_brief", creative)
+    result = summarize(client, team).json()
+    assert result["text"] == (
+        f"A [checkpoint:{checkpoint}] B [checkpoint:{checkpoint}] "
+        f"C [checkpoint:{checkpoint}] [decision:{decision['id']}] "
+        f"D ([citation removed]) E [decision:{decision['id']}] F [see task: draft it] "
+        f"G [decision:{decision['id']}]"
+    )
+    assert [r["ref"] for r in result["rejected_citations"]] == [
+        f"decision:{foreign}",
+        f"checkpoint:{foreign}",
+    ]
+
+
+def test_summaries_fail_visibly_on_unusable_or_unsafe_answers(client, team, config, monkeypatch):
+    import asyncio
+
+    from markov.providers import json_object, summarize_brief
+
+    assert json_object("Use { braces in prose without closing them.") is None
+    assert json_object("Unbalanced } then {") is None
+    assert json_object("[" * 100000) is None
+    settings = config.model_copy(update={"model_provider": "openai"})
+
+    async def no_summary(*args, **kwargs):
+        return '{"summary": null, "text": "Elsewhere."}'
+
+    monkeypatch.setattr("markov.providers._complete", no_summary)
+    assert asyncio.run(summarize_brief(settings, {})) == {"summary": ""}
+
+    async def prose(*args, **kwargs):
+        return "Plain prose is { still a summary."
+
+    monkeypatch.setattr("markov.providers._complete", prose)
+    assert asyncio.run(summarize_brief(settings, {}))["summary"].startswith("Plain prose")
+
+    async def empty(settings, material):
+        return {"summary": ""}
+
+    monkeypatch.setattr(brief_api, "summarize_brief", empty)
+    assert summarize(client, team).json()["error"]["code"] == "SUMMARY_INVALID"
+
+    async def noisy(settings, material):
+        return {"summary": "Clear\x1b[2J the screen\x07 and\tkeep\nlines."}
+
+    monkeypatch.setattr(brief_api, "summarize_brief", noisy)
+    assert summarize(client, team).json()["text"] == "Clear[2J the screen and\tkeep\nlines."
+
+    from markov.providers import BRIEF_SYSTEM
+
+    # Not even the shortest brief fits a budget this small.
+    monkeypatch.setattr(config, "context_max_chars", len(BRIEF_SYSTEM) + 100)
+    too_large = summarize(client, team)
+    assert too_large.status_code == 422
+    assert too_large.json()["error"]["code"] == "BRIEF_TOO_LARGE"
+
+
+def test_the_summary_is_told_which_window_it_covers(client, team, monkeypatch):
+    seen: list[dict] = []
+
+    async def record(settings, material):
+        seen.append(material)
+        return {"summary": "Nothing to add."}
+
+    monkeypatch.setattr(brief_api, "summarize_brief", record)
+    cursor = brief(client, team)["cursor"]
+    say(client, team, "A new question about leases.")
+    summarize(client, team, since=str(cursor)).raise_for_status()
+    summarize(client, team).raise_for_status()
+    window, whole = seen
+    assert window["since"] == {"after": cursor, "total": 1, "counts": {"message.created": 1}}
+    assert "since" not in whole
+
+
+def test_a_revoked_credential_gets_no_summary(client, team, database, monkeypatch):
+    from markov.models import Credential
+    from markov.security import sha256
+
+    async def revoke_meanwhile(settings, material):
+        with database.session(write=True) as db:
+            db.execute(
+                update(Credential)
+                .where(Credential.token_hash == sha256(team["bob"]["token"]))
+                .values(revoked_at=1.0)
+            )
+        return {"summary": "Too late."}
+
+    monkeypatch.setattr(brief_api, "summarize_brief", revoke_meanwhile)
+    assert summarize(client, team, "bob").status_code == 401
+
+
+def test_runner_credentials_cannot_read_or_mark_briefs(client, team):
+    runner = enroll(client, team)
+    workspace = team["workspace"]["id"]
+    assert get_brief(client, runner["headers"], workspace).status_code == 403
+    assert (
+        client.post(
+            f"/v1/workspaces/{workspace}/viewed", headers=runner["headers"], json={"cursor": 1}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/v1/workspaces/{workspace}/brief/summary", headers=runner["headers"], json={}
+        ).status_code
+        == 403
+    )
+
+
+def test_a_question_an_agent_asked_is_answered_on_the_request(
+    client, team, database, config, http_server, tmp_path, monkeypatch
+):
+    import asyncio
+
+    from typer.testing import CliRunner
+
+    from markov.cli import app
+    from markov.models import Agent
+    from markov.providers import ModelReply
+    from markov.schemas import ResultPayload
+    from markov.worker import HostedWorker
+
+    with database.session(write=True) as db:
+        db.get(Agent, team["agent"]["id"]).execution_mode = "hosted"
+
+    async def asks(*args, **kwargs):
+        return ModelReply(
+            ResultPayload(summary="Which clock?", citations=["proposal.md"]),
+            {"provider": "mock", "model": "fixture"},
+            "Which clock should the report use?",
+        )
+
+    monkeypatch.setattr("markov.worker.analyze", asks)
+    task = create_request(client, team).json()["task"]
+    asyncio.run(
+        HostedWorker(database, config).run_claimed(*HostedWorker(database, config).tick()[0])
+    )
+    groups = brief(client, team)["open_requests"]
+    [question] = [g for g in groups if g["addressee"]["kind"] == "human"]
+    [item] = question["requests"]
+    # The question names the task it came from, yet a person answers it on the request.
+    assert item["task_id"] == task["id"] and item["readiness"]["code"] == "awaiting_answer"
+    monkeypatch.setenv("MARKOV_URL", http_server)
+    monkeypatch.setenv("MARKOV_TOKEN", team["alice"]["token"])
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "cli"))
+    shown = CliRunner().invoke(app, ["brief", team["workspace"]["id"]])
+    assert shown.exit_code == 0, shown.output
+    assert item["request_id"] in shown.output

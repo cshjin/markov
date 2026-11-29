@@ -50,7 +50,8 @@ def brief(
             render(data, model)
         if mark_seen:
             client.post(f"/workspaces/{workspace_id}/viewed", {"cursor": data["cursor"]})
-            console.print("[dim]Marked as seen.[/dim]")
+            if not as_json:  # JSON output stays one parseable document.
+                console.print("[dim]Marked as seen.[/dim]")
 
 
 def when(timestamp: float | None) -> str:
@@ -113,17 +114,32 @@ def render(data: dict[str, Any], model: dict[str, Any] | None) -> None:
         console.print("  No checkpoint has been published.")
     if not data["open_requests"]:
         console.print("  No open requests.")
+    elif data["truncated"]["open_requests"]:
+        console.print(
+            f"  The oldest open requests are listed; {data['totals']['open_requests']} are open."
+        )
     for group in data["open_requests"]:
         addressee = group["addressee"]
         console.print(f"  Waiting on {escape(addressee['name'])} (@{addressee['handle']}):")
         for item in group["requests"]:
-            identifier = item["task_id"] or item["request_id"]
+            # Work for an agent is followed through its task; a question for a person is
+            # answered on the request, even when an agent asked it during a task.
+            identifier = (
+                item["task_id"]
+                if addressee["kind"] == "agent" and item["task_id"]
+                else item["request_id"]
+            )
             console.print(
                 f"    - {escape(item['title'])} [dim]({item['status']}, {identifier})[/dim]\n"
                 f"      {escape(item['readiness']['summary'])}"
             )
     if data["awaiting_review"]:
-        console.print(f"  Results awaiting review: {len(data['awaiting_review'])}")
+        shown = len(data["awaiting_review"])
+        total = data["totals"]["awaiting_review"]
+        console.print(
+            f"  Results awaiting review: {total}"
+            + (f" (the latest {shown} are listed)" if total > shown else "")
+        )
         for item in data["awaiting_review"]:
             reviewers = ", ".join(who(reviewer) for reviewer in item["reviewer_ids"])
             console.print(

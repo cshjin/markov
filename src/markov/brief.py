@@ -166,13 +166,27 @@ def exploration_brief(
     )
     people = principals(db, workspace)
     names = {person["id"]: person for person in people}
-    open_tasks = list(
+    requests = list(
         db.scalars(
-            select(Task)
-            .where(Task.workspace_id == workspace.id, Task.status.in_(ACTIVE))
-            .order_by(Task.created_at)
+            select(WorkRequest)
+            .where(WorkRequest.workspace_id == workspace.id, WorkRequest.status.in_(OPEN_REQUESTS))
+            .order_by(WorkRequest.created_at, WorkRequest.id)
             .limit(MAX_REQUESTS)
         )
+    )
+    task_ids = [r.task_id for r in requests if r.target_kind == "agent" and r.task_id]
+    open_tasks = (
+        list(
+            db.scalars(
+                select(Task).where(
+                    Task.id.in_(task_ids),
+                    Task.workspace_id == workspace.id,
+                    Task.status.in_(ACTIVE),
+                )
+            )
+        )
+        if task_ids
+        else []
     )
     reviews = list(
         db.scalars(
@@ -206,10 +220,11 @@ def exploration_brief(
         or 0,
     }
     open_requests = _open_requests(
-        db, user_id, workspace, settings, {task.id: task for task in open_tasks}, names
+        db, user_id, workspace, settings, requests, {task.id: task for task in open_tasks}, names
     )
+    decisions = _decisions(db, workspace.id, sequences)
     since_block = _since(db, user_id, workspace.id, cursor, marker, since) if since else None
-    shown = _shown_ids(sequences, open_requests, reviews)
+    shown = _shown_ids(current, accepted, decisions, open_requests, reviews)
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": time.time(),
@@ -230,7 +245,7 @@ def exploration_brief(
             "accepted": _checkpoint(accepted),
             "difference": _difference(db, accepted, current),
         },
-        "decisions": _decisions(db, workspace.id, sequences),
+        "decisions": decisions,
         "open_requests": open_requests,
         "awaiting_review": [_review(db, workspace, task, drift[task.id]) for task in reviews],
         "totals": totals,
@@ -263,7 +278,7 @@ def exploration_brief(
             )
         ],
         "last_viewed": marker_view(marker),
-        "since": _visible_since(since_block, shown, db),
+        "since": _visible_since(since_block, shown),
         "principals": people,
     }
 
@@ -375,17 +390,13 @@ def _open_requests(
     user_id: str,
     workspace: Workspace,
     settings: Settings,
+    requests: list[WorkRequest],
     tasks: dict[str, Task],
     names: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Open requests grouped by whom they wait on, each with the reason it is waiting."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for request in db.scalars(
-        select(WorkRequest)
-        .where(WorkRequest.workspace_id == workspace.id, WorkRequest.status.in_(OPEN_REQUESTS))
-        .order_by(WorkRequest.created_at, WorkRequest.id)
-        .limit(MAX_REQUESTS)
-    ):
+    for request in requests:
         if request.target_kind == "agent":
             task = tasks.get(request.task_id or "")
             if not task:
@@ -445,10 +456,15 @@ def _review(db: Session, workspace: Workspace, task: Task, drift: dict[str, Any]
 
 
 def _shown_ids(
-    sequences: dict[str, int], open_requests: list[dict[str, Any]], reviews: list[Task]
+    current: Checkpoint | None,
+    accepted: Checkpoint | None,
+    decisions: dict[str, Any],
+    open_requests: list[dict[str, Any]],
+    reviews: list[Task],
 ) -> set[str]:
     """Records the brief itself lists, which are the only ones marked as changed."""
-    shown = set(sequences)
+    shown = {checkpoint.id for checkpoint in (current, accepted) if checkpoint}
+    shown.update(item["id"] for item in [*decisions["in_effect"], *decisions["superseded"]])
     for group in open_requests:
         for item in group["requests"]:
             shown.update(filter(None, (item["request_id"], item["task_id"])))
@@ -456,18 +472,11 @@ def _shown_ids(
     return shown
 
 
-def _visible_since(
-    block: dict[str, Any] | None, shown: set[str], db: Session
-) -> dict[str, Any] | None:
+def _visible_since(block: dict[str, Any] | None, shown: set[str]) -> dict[str, Any] | None:
     if block is None:
         return None
     changed = set(block.pop("changed_ids"))
-    decisions = (
-        {row for row in db.scalars(select(Decision.id).where(Decision.id.in_(changed)))}
-        if changed
-        else set()
-    )
-    return {**block, "changed_ids": sorted(changed & (shown | decisions))}
+    return {**block, "changed_ids": sorted(changed & shown)}
 
 
 def _since(
@@ -545,6 +554,8 @@ def summary_input(
     checkpoints = brief["checkpoints"]
     decisions = brief["decisions"]
     material: dict[str, Any] = {
+        # Present only for "since you last looked": the window the summary should lead with.
+        **({"since": {key: since[key] for key in ("after", "total", "counts")}} if since else {}),
         "exploration": {
             "title": workspace.title,
             "goal": _clip(workspace.goal, 2000),
@@ -648,32 +659,47 @@ def _fit(material: dict[str, Any], budget: int) -> dict[str, Any]:
     return material
 
 
-# Any bracket that holds at least one `kind:ID` is treated as a citation group.
-BRACKET = re.compile(r"\[([^\[\]]{1,400})\]")
-REFERENCE = re.compile(
-    r"\s*(checkpoint|decision|request|task|message)\s*:\s*([^\s,;\]]{1,64})\s*", re.IGNORECASE
+KINDS = "checkpoint|decision|request|task|message"
+# A bracket holding at least one `kind:token` is a citation group, whatever else it says.
+# Outside brackets, only a `kind:` followed by an ID-shaped token counts, so prose such as
+# "task: draft the summary" is left alone.
+CITATION_SCAN = re.compile(
+    rf"\[(?P<group>[^\[\]]{{1,400}})\]|\b(?P<bare>(?:{KINDS})\s*:\s*[a-f0-9]{{32}})\b",
+    re.IGNORECASE,
 )
+REFERENCE = re.compile(rf"\b({KINDS})\s*:\s*([A-Za-z0-9_-]{{1,64}})", re.IGNORECASE)
+RECORD_ID = re.compile(r"[a-f0-9]{32}", re.IGNORECASE)
+# Words a model puts between references, as in "[see checkpoint:A and decision:B]".
+CONNECTORS = re.compile(r"(?:\s|[,;.]|\band\b|\bsee\b|\balso\b|\bcf\b)*", re.IGNORECASE)
+
+
+def _references(source: str) -> list[tuple[str, str]]:
+    """The `kind:ID` references in a bracket group or a bare match.
+
+    A group made only of references counts whatever its tokens look like, so an invalid
+    ID is rejected rather than ignored. In a group that also holds prose, only ID-shaped
+    tokens count, so "[see task: draft it]" stays text.
+    """
+    matches = list(REFERENCE.finditer(source))
+    if not CONNECTORS.fullmatch(REFERENCE.sub(" ", source)):
+        matches = [match for match in matches if RECORD_ID.fullmatch(match.group(2))]
+    return [(match.group(1).lower(), match.group(2).lower()) for match in matches]
 
 
 def check_citations(db: Session, workspace: Workspace, text: str) -> dict[str, Any]:
     """Keep citations of records in this exploration; remove and report every other one.
 
-    Near-miss forms (other capitalisation, spaces, lists in one bracket) are checked too
-    and rewritten canonically. A rejected citation never says whether the ID exists
-    elsewhere.
+    Every reference the model wrote is found, in any bracket form or bare with an ID, and
+    kept ones are rewritten canonically. A rejected citation never says whether the ID
+    exists elsewhere.
     """
-    groups: list[tuple[re.Match[str], list[tuple[str, str]]]] = []
-    for match in BRACKET.finditer(text):
-        parts = re.split(r"[,;]", match.group(1))
-        refs = [
-            (found.group(1).lower(), found.group(2))
-            for part in parts
-            if (found := REFERENCE.fullmatch(part))
-        ]
+    found: list[tuple[re.Match[str], list[tuple[str, str]]]] = []
+    for match in CITATION_SCAN.finditer(text):
+        refs = _references(match.group("group") or match.group("bare"))
         if refs:
-            groups.append((match, refs))
+            found.append((match, refs))
     wanted: dict[str, set[str]] = defaultdict(set)
-    for _, refs in groups:
+    for _, refs in found:
         for kind, identifier in refs:
             wanted[kind].add(identifier)
     labels: dict[tuple[str, str], str] = {}
@@ -695,7 +721,7 @@ def check_citations(db: Session, workspace: Workspace, text: str) -> dict[str, A
     rejected: dict[str, dict[str, Any]] = {}
     pieces: list[str] = []
     last = 0
-    for match, refs in groups:
+    for match, refs in found:
         kept = []
         for kind, identifier in refs:
             ref = f"{kind}:{identifier}"
@@ -713,7 +739,7 @@ def check_citations(db: Session, workspace: Workspace, text: str) -> dict[str, A
             else:
                 rejected.setdefault(ref, {"ref": ref, "reason": "not_in_exploration"})
         pieces.append(text[last : match.start()])
-        pieces.append(" ".join(kept) if kept else "[citation removed]")
+        pieces.append(" ".join(dict.fromkeys(kept)) if kept else "[citation removed]")
         last = match.end()
     pieces.append(text[last:])
     return {
