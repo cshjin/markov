@@ -80,3 +80,24 @@ Markov tables in that database. Normal tests create temporary SQLite files.
 
 Use fictional fixtures. Real private context, API credentials, model keys, local
 runner profiles, and generated databases are not source artifacts.
+
+## Versions and releases
+
+Markov has one version. `pyproject.toml` holds it, and `src/markov/__init__.py`,
+`uv.lock`, the `web/` and `desktop/` packages (in npm form: `0.2.0a5` is
+`0.2.0-alpha.5`) and the sample outputs in the guides repeat it. Between releases it
+names the latest release. `uv run python scripts/versions.py` checks that every record
+agrees; CI runs it.
+
+To release, record the new version everywhere in one commit, then tag that commit:
+
+```bash
+uv run python scripts/versions.py --set 0.2.0a6
+uv run python scripts/versions.py --upstream --tag v0.2.0a6-windows-preview.1
+```
+
+A tag is `v<version>`, optionally followed by a channel such as `-windows-preview.1`.
+`--upstream` fails while a newer stable OpenCode V2 release exists: MarkovStudio
+follows the newest one, so upgrade the pin first, in a pull request of its own (see
+[the desktop guide](docs/opencode-desktop.md#following-opencode-releases)). Release
+notes name the OpenCode version a build includes.

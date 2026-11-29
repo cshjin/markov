@@ -55,7 +55,7 @@ uv run markov up --demo
 运行时构建网页界面，然后启动服务器。就绪后会打印访问方式：
 
 ```text
-Markov 0.2.0a1 is serving 127.0.0.1:8000
+Markov 0.2.0a5 is serving 127.0.0.1:8000
 
   Open             http://localhost:8000
   Terminal client  markov login --url http://localhost:8000

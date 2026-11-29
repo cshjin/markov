@@ -13,6 +13,55 @@ const Enrolled = Schema.Struct({ runner: Schema.Struct({ id: Id }), token: Schem
 
 const Lease = Schema.Struct({ cancellation_requested: Schema.Boolean, expires_at: Schema.Number })
 
+// The engine release this runner was verified against; desktop/upstream.json pins the same version.
+export const ENGINE_VERSION = "2.4.2"
+
+type Engine = ReturnType<typeof OpenCode.make>
+
+/**
+ * The engine's default model. Since OpenCode 2.4.0 the engine loads plugins in the background, so right after it
+ * starts the default can be missing for a moment; wait for it until `check` expires, unless `signal` stops the job.
+ */
+async function defaultModel(native: Engine, signal: AbortSignal, check: AbortSignal) {
+  for (;;) {
+    try {
+      const found = (await native.model.default(undefined, { signal: check })).data
+
+      if (found) return found
+      await setTimeout(250, undefined, { signal: check })
+    } catch (error) {
+      if (check.aborted && !signal.aborted) return undefined
+      throw error
+    }
+  }
+}
+
+// The engine has not called the model after these errors, so asking again sends nothing twice.
+const LOADING = new Set(["ModelNotFoundError", "ServiceUnavailableError"])
+
+/**
+ * Stateless generation. Since OpenCode 2.4.0 the engine loads providers in the background, so for a moment after it
+ * starts or reloads its configuration it can report a configured model as missing. Ask again for up to 15 seconds.
+ */
+async function generate(
+  native: Engine,
+  input: Parameters<Engine["experimental"]["generate"]["text"]>[0],
+  signal: AbortSignal,
+) {
+  const until = Date.now() + 15000
+
+  for (;;) {
+    try {
+      return await native.experimental.generate.text(input, { signal })
+    } catch (error) {
+      const tag = error instanceof Error ? (error as Error & { _tag?: string })._tag : undefined
+
+      if (!tag || !LOADING.has(tag) || Date.now() > until) throw error
+      await setTimeout(500, undefined, { signal })
+    }
+  }
+}
+
 const Claim = Schema.Struct({
   task: Schema.NullOr(Task),
   attempt: Schema.optional(Schema.Struct({ id: Id, epoch: Schema.Number })),
@@ -128,9 +177,9 @@ export class NativeJobs {
       const check = AbortSignal.any([signal, AbortSignal.timeout(15000)])
       const info = await native.server.info({ signal: check })
 
-      if (info.version !== "2.2.5") throw new HubError("NATIVE_VERSION_UNTESTED")
+      if (info.version !== ENGINE_VERSION) throw new HubError("NATIVE_VERSION_UNTESTED")
 
-      const fallback = input.model ? undefined : (await native.model.default(undefined, { signal: check })).data
+      const fallback = input.model ? undefined : await defaultModel(native, signal, check)
       const model = input.model ?? (fallback ? { providerID: fallback.providerID, id: fallback.id } : undefined)
 
       if (!model) throw new HubError("NATIVE_MODEL_UNAVAILABLE")
@@ -235,7 +284,7 @@ export class NativeJobs {
       data: {
         enrollment_token: code.enrollment_token,
         name: "MarkovStudio agent runtime",
-        platform: "MarkovStudio engine (OpenCode 2.2.5)",
+        platform: `MarkovStudio engine (OpenCode ${ENGINE_VERSION})`,
         adapter: "opencode",
       },
     })
@@ -297,7 +346,7 @@ export class NativeJobs {
       const native = OpenCode.make({ baseUrl: target.url, headers: target.headers })
       const info = await native.server.info({ signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) })
 
-      if (info.version !== "2.2.5") throw new HubError("NATIVE_VERSION_UNTESTED")
+      if (info.version !== ENGINE_VERSION) throw new HubError("NATIVE_VERSION_UNTESTED")
 
       const work = await hub.request(`/runners/${runner}/claim`, Claim, { method: "POST", data: {}, signal })
 
@@ -367,12 +416,10 @@ export class NativeJobs {
         controller.abort()
       })
 
-      const answer = await native.experimental.generate
-        .text({ prompt: runtime.prompt, model: input.model }, { signal: generationSignal })
-        .then(
-          (value) => ({ text: value.text, failed: false }),
-          () => ({ text: "", failed: true }),
-        )
+      const answer = await generate(native, { prompt: runtime.prompt, model: input.model }, generationSignal).then(
+        (value) => ({ text: value.text, failed: false }),
+        () => ({ text: "", failed: true }),
+      )
 
       monitoring.finished = true
       controller.abort()
@@ -433,7 +480,7 @@ export class NativeJobs {
             evidence: {
               provider: "opencode-v2",
               model: input.model ? `${input.model.providerID}/${input.model.id}` : "native-default",
-              opencode_version: "2.2.5",
+              opencode_version: ENGINE_VERSION,
               duration_seconds: (Date.now() - started) / 1000,
               rounds: 1,
               prompt_sha256: runtime.prompt_sha256,

@@ -1,7 +1,7 @@
 {
   "packages/app/src/home/projects/import.tsx": null,
-  "packages/app/src/new-session/wordmark.tsx": "316f5fadcc4c448ad9e973b59db7779f969595f2006afbd9cf29890879456631",
-  "packages/app/src/settings/about/about.tsx": "fe7f2c9cc7bd4db4803116efb47254d57c02561dfb90db21b1188733c3a24fb4",
+  "packages/app/src/new-session/wordmark.tsx": "cedb581d4b639cfdbb6c17bb8cba3c97652ceb1b2e01d5b978e2a0ee2e7abd11",
+  "packages/app/src/settings/about/about.tsx": "c533b91d698a2f651495f3c912061894b1a415b81ce91efcba967678d73007fb",
   "packages/desktop/icons/dev/128x128.png": "b976ca975540f9740ff39dd720c4266aa88541bac7fdb1b8e3136dc6a6d66117",
   "packages/desktop/icons/dev/128x128@2x.png": "f47fe377796032b1615faa94c3c30e4414c11f44b5efa4da2a6d6f5338d486dc",
   "packages/desktop/icons/dev/32x32.png": "19c7eeaa1a9f923eedc45ed1423a620dabb5174943446c0e482c18e0dee04a38",
@@ -128,7 +128,7 @@
   "packages/ui/src/assets/images/social-share.png": "69ca6a2678f7d033d1eb0f2f5b6a91d1df92d97e372babd8576c19c0cbf42312",
   "packages/ui/src/components/logo.tsx": "eaa160ae3d3e54f184694f361185c6b0f5a923a5b23bc5fbffd810cfef37838a",
   "packages/ui/src/components/markov-brand.tsx": null,
-  "packages/ui/src/theme/themes/oc-2.json": "768835833d70aa4a047b5dcd492b0c16fbdebbc0e2e25fc9c66f70369b66a6e6",
+  "packages/ui/src/theme/themes/oc-2.json": "a19d574546349678c4ae6e5784678dd035be477a5f644405574d94871d4edc81",
   "packages/ui/src/typography/wordmark/wordmark.tsx": "f4002b46b618176d0f3b754369919068725e150968c31339428f237491d75785",
   "packages/util/src/global-roots.ts": "6cdc234ac155e308dadeb62682c687468ba656fd463482d00fce025c9dc819b6"
 }

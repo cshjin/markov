@@ -939,7 +939,7 @@ wheels = [
 
 [[package]]
 name = "markov-collab"
-version = "0.2.0a1"
+version = "0.2.0a5"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },

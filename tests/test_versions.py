@@ -1,0 +1,145 @@
+"""Markov records one version everywhere, and every OpenCode reference follows the pin."""
+
+import importlib.util
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+specification = importlib.util.spec_from_file_location(
+    "versions", Path(__file__).parents[1] / "scripts/versions.py"
+)
+assert specification and specification.loader
+versions = importlib.util.module_from_spec(specification)
+specification.loader.exec_module(versions)
+
+RECORDS = (
+    "pyproject.toml",
+    "src/markov/__init__.py",
+    "uv.lock",
+    "web/package.json",
+    "web/package-lock.json",
+    "desktop/package.json",
+    "desktop/package-lock.json",
+    "docs/tutorial.md",
+    "desktop/upstream.json",
+    versions.WORKFLOW,
+    versions.ABOUT,
+    versions.ENGINE,
+    *versions.GUIDES,
+)
+
+
+@pytest.fixture
+def tree(tmp_path):
+    for path in RECORDS:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(versions.ROOT / path, tmp_path / path)
+    return tmp_path
+
+
+def test_the_repository_records_one_version_and_a_consistent_pin():
+    assert versions.version_problems(versions.ROOT) == []
+    assert versions.pin_problems(versions.ROOT) == []
+
+
+def test_npm_notation_and_unsupported_versions():
+    assert versions.npm_version("0.2.0") == "0.2.0"
+    assert versions.npm_version("0.2.0a5") == "0.2.0-alpha.5"
+    assert versions.npm_version("1.0.0b2") == "1.0.0-beta.2"
+    assert versions.npm_version("1.0.0rc1") == "1.0.0-rc.1"
+    for unsupported in ("0.2.0-alpha.5", "0.2", "0.2.0.dev1", "v0.2.0"):
+        with pytest.raises(ValueError):
+            versions.npm_version(unsupported)
+
+
+def test_setting_a_version_records_it_everywhere(tree):
+    versions.set_version(tree, "0.3.0rc1")
+    assert versions.version_problems(tree) == []
+    assert versions.project_version(tree) == "0.3.0rc1"
+    assert 'version = "0.3.0rc1"' in (tree / "uv.lock").read_text()
+    assert json.loads((tree / "desktop/package.json").read_text())["version"] == "0.3.0-rc.1"
+    locked = json.loads((tree / "web/package-lock.json").read_text())
+    assert locked["version"] == locked["packages"][""]["version"] == "0.3.0-rc.1"
+    assert "Markov 0.3.0rc1 is serving" in (tree / "docs/tutorial.md").read_text()
+    assert "MarkovStudio-0.3.0-rc.1-linux-x64.tar.gz" in (tree / versions.GUIDES[0]).read_text()
+    # Nothing else in a lock file changes.
+    original = json.loads((versions.ROOT / "web/package-lock.json").read_text())
+    locked["version"] = locked["packages"][""]["version"] = original["version"]
+    assert locked == original
+
+
+def test_a_disagreeing_record_is_named(tree):
+    init = tree / "src/markov/__init__.py"
+    init.write_text(init.read_text().replace(versions.project_version(tree), "0.1.0"))
+    manifest = json.loads((tree / "web/package.json").read_text())
+    manifest["version"] = "0.1.0"
+    (tree / "web/package.json").write_text(json.dumps(manifest))
+    version = versions.project_version(tree)
+    assert versions.version_problems(tree) == [
+        f"src/markov/__init__.py: 0.1.0 (expected {version})",
+        f"web/package.json: 0.1.0 (expected {versions.npm_version(version)})",
+    ]
+
+
+def test_a_release_tag_names_the_version(tree):
+    versions.set_version(tree, "0.2.0a5")
+    assert versions.tag_problems(tree, "v0.2.0a5") == []
+    assert versions.tag_problems(tree, "v0.2.0a5-windows-preview.1") == []
+    for wrong in ("v0.2.0a4", "0.2.0a5", "v0.2.0a5windows", "v0.2.0-alpha.5"):
+        assert versions.tag_problems(tree, wrong), wrong
+
+
+def test_a_stale_opencode_reference_is_named(tree):
+    pin = json.loads((tree / "desktop/upstream.json").read_text())
+    sdk = pin["sdk_version"]
+    about = tree / versions.ABOUT
+    about.write_text(about.read_text().replace(f'?? "{sdk}"', '?? "2.0.0"'))
+    guide = tree / versions.GUIDES[0]
+    guide.write_text(guide.read_text() + "\nThe bundled OpenCode 2.0.0 engine.\n")
+    manifest = json.loads((tree / "desktop/package.json").read_text())
+    manifest["dependencies"]["@opencode/client"] = "2.0.0"
+    (tree / "desktop/package.json").write_text(json.dumps(manifest))
+    engine = tree / versions.ENGINE
+    engine.write_text(
+        engine.read_text().replace(f'ENGINE_VERSION = "{sdk}"', 'ENGINE_VERSION = "2.0.0"')
+    )
+    assert versions.pin_problems(tree) == [
+        f"desktop/package.json @opencode/client: 2.0.0 (expected {sdk})",
+        f"{versions.ABOUT} fallback: 2.0.0 (expected {sdk})",
+        f"{versions.ENGINE} ENGINE_VERSION: 2.0.0 (expected {sdk})",
+        f"{versions.GUIDES[0]}: 2.0.0 (expected {sdk})",
+    ]
+
+
+def test_upstream_follows_stable_releases_in_the_pinned_major_line():
+    releases = [
+        {"tag_name": tag, "draft": False, "prerelease": False}
+        for tag in (
+            "v2.4.2",
+            "v2.4.1",
+            "process-daemon-v0.6.0",
+            "v1.19.6",
+            "v2.3.0",
+            "v2.2.5",
+            "v2.2.4",
+        )
+    ] + [
+        {"tag_name": "v2.5.0", "draft": False, "prerelease": True},
+        {"tag_name": "v2.5.1", "draft": True, "prerelease": False},
+    ]
+    status = versions.upstream_status("v2.2.5", releases)
+    assert status == {
+        "pinned": "v2.2.5",
+        "newer": ["v2.3.0", "v2.4.1", "v2.4.2"],
+        "newer_major": None,
+    }
+    message, current = versions.describe_upstream(status)
+    assert not current and "v2.4.2 is the newest stable OpenCode V2 release (3 newer" in message
+
+    releases.append({"tag_name": "v3.0.0", "draft": False, "prerelease": False})
+    status = versions.upstream_status("v2.4.2", releases)
+    assert status["newer"] == [] and status["newer_major"] == "v3.0.0"
+    message, current = versions.describe_upstream(status)
+    assert current and "separate decision" in message
