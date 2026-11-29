@@ -47,7 +47,7 @@ export function Dashboard() {
     queryKey: ['activity', projectId],
     queryFn: () => api<Event[]>(`/activity?project_id=${projectId}&limit=6`),
     enabled: !!projectId,
-    refetchInterval: 2500,
+    refetchInterval: 30000,
   })
   useWait(
     projectId ? `/activity/wait?project_id=${projectId}` : '',
@@ -475,7 +475,7 @@ export function ActivityPage() {
     queryKey: ['activity-full', projectId],
     queryFn: () =>
       api<Event[]>(`/activity${projectId ? `?project_id=${projectId}&limit=300` : ''}`),
-    refetchInterval: 2500,
+    refetchInterval: 30000,
   })
   const filtered = events.data?.filter((e) => type === 'all' || e.kind.startsWith(type)) ?? []
   return (

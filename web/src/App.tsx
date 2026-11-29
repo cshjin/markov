@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import {
   Link,
   NavLink,
@@ -53,13 +53,30 @@ import { useAction } from './hooks'
 import { desktop } from './desktop'
 import { AppContext, useApp } from './context'
 import type { InboxItem, Me, Project, ProjectState, SearchResult } from './types'
-import { Dashboard, Explorations, ActivityPage, InboxPage } from './pages/Dashboard'
-import { WorkspacePage } from './pages/Workspace'
-import { SettingsPage, TeamPage } from './pages/Team'
-import { FleetsPage } from './pages/Fleets'
-import { CapabilitiesPage } from './pages/Capabilities'
-import { GetStartedPage } from './pages/Start'
-import { NewExplorationModal, NewProjectModal } from './forms'
+const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })))
+const Explorations = lazy(() =>
+  import('./pages/Dashboard').then((m) => ({ default: m.Explorations })),
+)
+const ActivityPage = lazy(() =>
+  import('./pages/Dashboard').then((m) => ({ default: m.ActivityPage })),
+)
+const InboxPage = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.InboxPage })))
+const WorkspacePage = lazy(() =>
+  import('./pages/Workspace').then((m) => ({ default: m.WorkspacePage })),
+)
+const SettingsPage = lazy(() => import('./pages/Team').then((m) => ({ default: m.SettingsPage })))
+const TeamPage = lazy(() => import('./pages/Team').then((m) => ({ default: m.TeamPage })))
+const FleetsPage = lazy(() => import('./pages/Fleets').then((m) => ({ default: m.FleetsPage })))
+const NewExplorationModal = lazy(() =>
+  import('./forms').then((m) => ({ default: m.NewExplorationModal })),
+)
+const NewProjectModal = lazy(() => import('./forms').then((m) => ({ default: m.NewProjectModal })))
+const CapabilitiesPage = lazy(() =>
+  import('./pages/Capabilities').then((m) => ({ default: m.CapabilitiesPage })),
+)
+const GetStartedPage = lazy(() =>
+  import('./pages/Start').then((m) => ({ default: m.GetStartedPage })),
+)
 
 export function App() {
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false })
@@ -542,34 +559,36 @@ function Shell({ me }: { me: Me }) {
             ) : project.error && !project.data ? (
               <ErrorState error={project.error} retry={() => void project.refetch()} />
             ) : (
-              <Routes>
-                <Route path="/" element={<Dashboard />} />
-                <Route path="/explorations" element={<Explorations />} />
-                <Route path="/studio" element={<Navigate to="/explorations" replace />} />
-                <Route path="/explorations/:workspaceId" element={<WorkspacePage />} />
-                <Route path="/inbox" element={<InboxPage />} />
-                <Route path="/team" element={<TeamPage />} />
-                <Route path="/fleets" element={<FleetsPage />} />
-                <Route path="/fleets/:fleetId" element={<FleetsPage />} />
-                <Route path="/capabilities" element={<CapabilitiesPage />} />
-                <Route path="/activity" element={<ActivityPage />} />
-                <Route path="/settings" element={<SettingsPage />} />
-                <Route path="/start" element={<GetStartedPage />} />
-                <Route path="/join" element={<JoinProject />} />
-                <Route path="/connect" element={<ConnectDevice />} />
-                <Route path="/login" element={<Navigate to="/" replace />} />
-                <Route
-                  path="*"
-                  element={
-                    <Empty
-                      title="This page does not exist."
-                      action={<Button onClick={() => navigate('/')}>Back to Home</Button>}
-                    >
-                      The link may be outdated. Your explorations are unchanged.
-                    </Empty>
-                  }
-                />
-              </Routes>
+              <Suspense fallback={<Loading />}>
+                <Routes>
+                  <Route path="/" element={<Dashboard />} />
+                  <Route path="/explorations" element={<Explorations />} />
+                  <Route path="/studio" element={<Navigate to="/explorations" replace />} />
+                  <Route path="/explorations/:workspaceId" element={<WorkspacePage />} />
+                  <Route path="/inbox" element={<InboxPage />} />
+                  <Route path="/team" element={<TeamPage />} />
+                  <Route path="/fleets" element={<FleetsPage />} />
+                  <Route path="/fleets/:fleetId" element={<FleetsPage />} />
+                  <Route path="/capabilities" element={<CapabilitiesPage />} />
+                  <Route path="/activity" element={<ActivityPage />} />
+                  <Route path="/settings" element={<SettingsPage />} />
+                  <Route path="/start" element={<GetStartedPage />} />
+                  <Route path="/join" element={<JoinProject />} />
+                  <Route path="/connect" element={<ConnectDevice />} />
+                  <Route path="/login" element={<Navigate to="/" replace />} />
+                  <Route
+                    path="*"
+                    element={
+                      <Empty
+                        title="This page does not exist."
+                        action={<Button onClick={() => navigate('/')}>Back to Home</Button>}
+                      >
+                        The link may be outdated. Your explorations are unchanged.
+                      </Empty>
+                    }
+                  />
+                </Routes>
+              </Suspense>
             )}
           </main>
           <footer className="app-footer">
@@ -583,8 +602,10 @@ function Shell({ me }: { me: Me }) {
           </footer>
         </div>
       </div>
-      {newProject && <NewProjectModal onClose={() => setNewProject(false)} />}
-      {newExploration && <NewExplorationModal onClose={() => setNewExploration(false)} />}
+      <Suspense fallback={null}>
+        {newProject && <NewProjectModal onClose={() => setNewProject(false)} />}
+        {newExploration && <NewExplorationModal onClose={() => setNewExploration(false)} />}
+      </Suspense>
       {search && <SearchDialog onClose={() => setSearch(false)} />}
     </AppContext.Provider>
   )
