@@ -81,6 +81,10 @@ _Avoid_: Message, attempt
 **Attempt**:
 One execution of a task by a particular runner.
 
+**Input drift**:
+An observation of what changed in an exploration after a task's inputs were frozen; it never changes those inputs or the result.
+_Avoid_: Stale, conflict
+
 **Experiment contract**:
 The agreed input, output, execution, parsing, and validation rules for a scientific computation.
 

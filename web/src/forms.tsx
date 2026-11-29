@@ -11,6 +11,7 @@ import {
   GitCommitHorizontal,
   LockKeyhole,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Terminal,
   Upload,
@@ -258,6 +259,7 @@ export function NewRequestModal({
   targetId,
   initialKind = 'analysis',
   sourceTask,
+  rerunOf,
 }: {
   state: WorkspaceState
   checkpoint?: Checkpoint
@@ -266,6 +268,8 @@ export function NewRequestModal({
   targetId?: string
   initialKind?: string
   sourceTask?: Task
+  /** Repeat this task's request on newer inputs; its result is not an input. */
+  rerunOf?: Task
 }) {
   const { project: projectCtx, me } = useApp()
   const navigate = useNavigate()
@@ -298,22 +302,51 @@ export function NewRequestModal({
     if (target && !targetOptions.some((p) => p.id === target)) setTarget('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.principals])
-  const [title, setTitle] = useState(initialBody ? initialBody.split('\n')[0].slice(0, 100) : '')
+  const [title, setTitle] = useState(
+    rerunOf?.title ?? (initialBody ? initialBody.split('\n')[0].slice(0, 100) : ''),
+  )
   const [body, setBody] = useState(initialBody)
   const [acceptance, setAcceptance] = useState(
-    sourceTask?.manifest?.acceptance_criteria
+    (rerunOf ?? sourceTask)?.manifest?.acceptance_criteria
       ?.map((criterion) => criterion.description)
       .join('\n') ?? '',
   )
-  const [mode, setMode] = useState<'solo' | 'peer' | 'roundtable'>('solo')
-  const [peer, setPeer] = useState('')
-  const [roundtable, setRoundtable] = useState<string[]>([])
-  const [recipeKey, setRecipeKey] = useState('')
+  const rerunRoundtable = rerunOf?.manifest?.roundtable?.map((member) => member.id) ?? []
+  const [mode, setMode] = useState<'solo' | 'peer' | 'roundtable'>(
+    rerunOf?.peer_agent_id ? 'peer' : rerunRoundtable.length ? 'roundtable' : 'solo',
+  )
+  const [peer, setPeer] = useState(rerunOf?.peer_agent_id ?? '')
+  const [roundtable, setRoundtable] = useState<string[]>(rerunRoundtable)
+  const rerunRecipe = rerunOf?.manifest?.operation.recipe
+  const [recipeKey, setRecipeKey] = useState(
+    rerunRecipe ? `${rerunOf?.manifest?.operation.runner_id}:${rerunRecipe.id}` : '',
+  )
   const [cpId, setCpId] = useState(checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '')
   const key = useRef(idempotency())
   const selectedTarget = targetOptions.find((p) => p.id === target)
   const effectiveTarget = selectedTarget ? target : ''
   const agent = agents.find((a) => a.id === effectiveTarget)
+  // Peers must still be hosted, auto-delegating and active, and differ from the lead.
+  const eligiblePeers = agents.filter(
+    (a) =>
+      a.id !== effectiveTarget && a.execution_mode === 'hosted' && a.policy === 'auto' && !a.paused,
+  )
+  const eligibleKey = eligiblePeers.map((a) => a.id).join(',')
+  // Only judge eligibility once this exploration's own project and agents have loaded.
+  const agentsLoaded = project?.project.id === state.workspace.project_id
+  useEffect(() => {
+    if (!agentsLoaded) return
+    const eligible = new Set(eligibleKey.split(','))
+    setPeer((current) => (current && !eligible.has(current) ? '' : current))
+    setRoundtable((current) =>
+      current.every((id) => eligible.has(id)) ? current : current.filter((id) => eligible.has(id)),
+    )
+  }, [eligibleKey, agentsLoaded])
+  // A chosen pattern without a peer would silently run solo.
+  const patternIncomplete =
+    kind === 'analysis' &&
+    agent?.execution_mode === 'hosted' &&
+    ((mode === 'peer' && !peer) || (mode === 'roundtable' && !roundtable.length))
   const recipes =
     agent?.runners
       .filter((r) => r.status === 'active')
@@ -346,7 +379,7 @@ export function NewRequestModal({
         target_id: effectiveTarget,
         kind,
       }
-      if (kind === 'analysis') {
+      if (kind === 'analysis' && agent?.execution_mode === 'hosted') {
         if (mode === 'peer' && peer) data.peer_agent_id = peer
         if (mode === 'roundtable' && roundtable.length) data.roundtable_agent_ids = roundtable
       }
@@ -470,6 +503,16 @@ export function NewRequestModal({
             </p>
           </div>
         )}
+        {rerunOf && (
+          <div className="info-callout">
+            <RefreshCw size={18} />
+            <p>
+              Re-running “{rerunOf.title}” on the selected checkpoint. Its earlier result stays
+              bound to c{rerunOf.checkpoint_sequence} and is not an input. To build on that result,
+              create a follow-up request instead.
+            </p>
+          </div>
+        )}
         <div className="form-row">
           <Field label="Based on checkpoint">
             <select required value={cpId} onChange={(e) => setCpId(e.target.value)}>
@@ -487,7 +530,11 @@ export function NewRequestModal({
           {kind === 'analysis' && agent?.execution_mode === 'hosted' && (
             <Field
               label="Collaboration pattern"
-              hint="Peer review adds one critic. A roundtable asks up to three agents for independent answers, then synthesizes them."
+              hint={
+                patternIncomplete
+                  ? 'Choose an available agent for this pattern, or switch to Solo.'
+                  : 'Peer review adds one critic. A roundtable asks up to three agents for independent answers, then synthesizes them.'
+              }
             >
               <div
                 className="segmented pattern-picker"
@@ -524,54 +571,38 @@ export function NewRequestModal({
                   aria-label="Peer reviewer"
                 >
                   <option value="">Choose a peer…</option>
-                  {agents
-                    .filter(
-                      (a) =>
-                        a.id !== target &&
-                        a.execution_mode === 'hosted' &&
-                        a.policy === 'auto' &&
-                        !a.paused,
-                    )
-                    .map((a) => (
-                      <option key={a.id} value={a.id}>
-                        @{a.handle}
-                      </option>
-                    ))}
+                  {eligiblePeers.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      @{a.handle}
+                    </option>
+                  ))}
                 </select>
               )}
               {mode === 'roundtable' && (
                 <div className="roundtable-choices">
-                  {agents
-                    .filter(
-                      (a) =>
-                        a.id !== target &&
-                        a.execution_mode === 'hosted' &&
-                        a.policy === 'auto' &&
-                        !a.paused,
+                  {eligiblePeers.map((a) => {
+                    const checked = roundtable.includes(a.id)
+                    return (
+                      <label key={a.id} className={checked ? 'checked' : ''}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={!checked && roundtable.length >= 3}
+                          onChange={() =>
+                            setRoundtable((current) =>
+                              checked
+                                ? current.filter((id) => id !== a.id)
+                                : [...current, a.id].slice(0, 3),
+                            )
+                          }
+                        />
+                        <span>
+                          <b>@{a.handle}</b>
+                          {a.tagline && <small>{a.tagline}</small>}
+                        </span>
+                      </label>
                     )
-                    .map((a) => {
-                      const checked = roundtable.includes(a.id)
-                      return (
-                        <label key={a.id} className={checked ? 'checked' : ''}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={!checked && roundtable.length >= 3}
-                            onChange={() =>
-                              setRoundtable((current) =>
-                                checked
-                                  ? current.filter((id) => id !== a.id)
-                                  : [...current, a.id].slice(0, 3),
-                              )
-                            }
-                          />
-                          <span>
-                            <b>@{a.handle}</b>
-                            {a.tagline && <small>{a.tagline}</small>}
-                          </span>
-                        </label>
-                      )
-                    })}
+                  })}
                   <small className="muted">
                     {roundtable.length}/3 selected · each answers independently; the lead agent
                     synthesizes
@@ -659,7 +690,12 @@ export function NewRequestModal({
           <Button
             type="submit"
             loading={action.isPending}
-            disabled={!effectiveTarget || !cpId || (kind === 'experiment' && !selectedRecipe)}
+            disabled={
+              !effectiveTarget ||
+              !cpId ||
+              (kind === 'experiment' && !selectedRecipe) ||
+              patternIncomplete
+            }
             icon={ArrowRight}
           >
             {human ? 'Send request' : 'Hand off work'}

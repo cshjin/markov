@@ -363,6 +363,12 @@ class LeaseInput(Input):
     epoch: int = Field(ge=1)
 
 
+class LeaseRenewal(LeaseInput):
+    # The `drift_cursor` from the previous renewal. When no event that can change
+    # drift was recorded since, the response omits a recomputed drift.
+    drift_cursor: int | None = Field(default=None, ge=0)
+
+
 class ResultPayload(Input):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
@@ -405,6 +411,8 @@ class AttemptResult(LeaseInput):
 
 class AttemptFailure(LeaseInput):
     error: str = Field(min_length=1, max_length=2000)
+    # Set when a runner stops because the task's inputs drifted after freezing.
+    reason: Literal["inputs_drifted"] | None = None
 
 
 class AttemptMessage(LeaseInput):

@@ -111,6 +111,16 @@ markov runner enroll --url https://your-markov-server \
 Use `--profile /private/path/runner.json` to keep multiple endpoints separate.
 Existing profile files are never overwritten by enrollment.
 
+A runner prints a line when the task's inputs drift after they were frozen, for
+example after a teammate publishes a changed file. By default it still finishes and
+the result records that drift. Start it with `markov runner start --stop-on-drift` to
+stop instead when the drift is material: the task fails with the reason
+`inputs_drifted`, a running recipe is stopped, and nothing is rerun. A file that a
+newer checkpoint merely leaves out, without deleting it, is not material. Runners
+receive only a summary of drift, without titles or paths. See
+[input drift](api.md#input-drift). Science and Slurm runner profiles do not accept
+`--stop-on-drift`.
+
 ## Named, owner-managed recipes
 
 Copy [the recipe example](https://github.com/cshjin/markov/blob/main/examples/recipes.toml) and configure a **specific**

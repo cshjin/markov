@@ -60,7 +60,14 @@ from markov.schemas import (
 )
 from markov.snapshots import create_draft, prepare_snapshot, publish_draft
 from markov.tasks import scope_fields
-from markov.views import artifact_view, checkpoint_view, message_view, record, task_view
+from markov.views import (
+    artifact_view,
+    checkpoint_view,
+    message_view,
+    record,
+    task_view,
+    task_views,
+)
 
 router = APIRouter(prefix="/v1", tags=["shared work"])
 
@@ -95,7 +102,7 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
         "workspace": record(workspace),
         "checkpoints": [checkpoint_view(db, cp) for cp in checkpoints],
         "messages": [message_view(db, m) for m in reversed(messages)],
-        "tasks": [task_view(db, task) for task in tasks],
+        "tasks": task_views(db, tasks),
         "requests": [
             record(r)
             for r in db.scalars(
@@ -653,12 +660,11 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
             select(Message).where(Message.workspace_id == workspace_id).order_by(Message.created_at)
         )
     ]
-    data["tasks"] = [
-        task_view(db, task, detail=True)
-        for task in db.scalars(
-            select(Task).where(Task.workspace_id == workspace_id).order_by(Task.created_at)
-        )
-    ]
+    data["tasks"] = task_views(
+        db,
+        db.scalars(select(Task).where(Task.workspace_id == workspace_id).order_by(Task.created_at)),
+        detail=True,
+    )
     data["requests"] = [
         record(request)
         for request in db.scalars(

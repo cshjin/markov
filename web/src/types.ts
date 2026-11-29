@@ -284,6 +284,59 @@ export interface TaskResult {
   evidence_id: string
   attempt_id: string
   input_manifest_sha256: string
+  drift_at_publication?: InputDrift
+}
+export type InputDriftCode =
+  | 'checkpoint_advanced'
+  | 'input_changed'
+  | 'input_removed'
+  | 'input_not_selected'
+  | 'decision_superseded'
+  | 'decision_added'
+  | 'response_added'
+  | 'source_review_changed'
+export interface InputDriftItem {
+  code: InputDriftCode
+  material: boolean
+  path?: string
+  frozen_sha256?: string
+  current_sha256?: string
+  current_artifact_id?: string
+  deleted_in_sequence?: number | null
+  checkpoints?: number
+  file_inputs?: number
+  inputs_affected?: boolean
+  added_paths?: string[]
+  added_paths_omitted?: number
+  decision_id?: string
+  title?: string
+  superseded_by?: string
+  superseded_by_title?: string
+  in_effect_id?: string
+  in_effect_title?: string
+  accepts_checkpoint?: boolean
+  request_id?: string
+  task_id?: string
+  frozen_review_status?: string | null
+  current_review_status?: string
+}
+export interface InputDrift {
+  schema_version: string
+  basis: { checkpoint_id: string; sequence: number }
+  /** The exploration's current checkpoint when the task was frozen. */
+  frozen_current?: { checkpoint_id: string; sequence: number }
+  current: { checkpoint_id: string | null; sequence: number | null }
+  material: boolean
+  counts: Partial<Record<InputDriftCode, number>>
+  items: InputDriftItem[]
+  omitted_items: number
+  observed_at?: number
+}
+export interface InputDriftSummary {
+  material: boolean
+  counts: Partial<Record<InputDriftCode, number>>
+  basis_sequence: number
+  current_sequence: number | null
 }
 export interface AcceptanceCriterion {
   id: string
@@ -323,7 +376,11 @@ export interface Task extends RecordBase {
   finished_at: number | null
   approval: Approval | null
   checkpoint_sequence: number
+  /** Coarse legacy flag: the frozen checkpoint is not the current one. */
   stale: boolean
+  input_drift: InputDrift
+  /** A runner's structured reason for a failure, such as `inputs_drifted`. */
+  failure_reason?: string | null
   readiness?: TaskReadiness
   latest_review?: {
     id: string
@@ -333,11 +390,13 @@ export interface Task extends RecordBase {
     note?: string
     input_manifest_sha256?: string
     evidence_id?: string
+    drift_at_review?: InputDriftSummary
   } | null
   manifest?: {
     checkpoint: { id: string; sequence: number }
     acceptance_criteria?: AcceptanceCriterion[]
     parent_task_id?: string | null
+    source_task_id?: string | null
     fleet_policy?: FleetPolicy | null
     fleet_pool_refs?: PoolReference[]
     fleet_pool_omitted?: PoolOmission[]

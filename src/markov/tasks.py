@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from markov.config import Settings
 from markov.db import persist
+from markov.drift import drift_snapshot, drift_summary, task_drift
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.fleets import effective_policy, pool_inputs, pool_ref, requires_approval
@@ -267,6 +268,12 @@ def make_task(
             "title": checkpoint.title,
             "summary": checkpoint.summary,
             "sha256": checkpoint.manifest_sha256,
+        },
+        # The exploration's current checkpoint when this task was frozen. A request may
+        # deliberately use an older one; only later publications are input drift.
+        "current_checkpoint": {
+            "id": workspace.current_checkpoint_id,
+            "sequence": workspace.checkpoint_seq,
         },
         "goal": data.body,
         "acceptance_criteria": [
@@ -900,6 +907,9 @@ def submit_result(
             "runner_id": runner.id,
             "attempt_id": attempt.id,
             "input_manifest_sha256": manifest_hash,
+            # What had changed since freezing when this result was published. The
+            # result stays bound to its frozen inputs; drift only informs review.
+            "drift_at_publication": drift_snapshot(db, task),
         }
     )
     task.result = payload
@@ -969,6 +979,7 @@ def submit_result(
             "evidence_id": evidence.id,
             "message_id": message.id,
             "artifact_id": artifact.id,
+            "drift_at_publication": drift_summary(payload["drift_at_publication"]),
         },
         notify=[("human", task.requester_id)],
         inbox_kind="result",
@@ -985,10 +996,22 @@ def fail_attempt(
     error: str,
     *,
     cancelled: bool = False,
+    reason: str | None = None,
 ) -> Task:
     task, attempt, workspace = check_lease(db, runner, task_id, attempt_id, epoch)
     if cancelled and task.status != "cancellation_requested":
         raise conflict("Cancellation has not been requested.")
+    refs: dict[str, Any] = {"task_id": task.id, "attempt_id": attempt.id}
+    summary = f"{'Cancelled' if cancelled else 'Execution failed'}: {task.title}"
+    if reason == "inputs_drifted" and not cancelled:
+        # A runner may stop instead of finishing on inputs that changed after freezing.
+        # This ends the task; nothing is repeated automatically.
+        refs.update(reason=reason, drift_at_stop=drift_summary(task_drift(db, task)))
+        summary = f"Stopped after its inputs changed: {task.title}"
+        error = (
+            "The runner stopped because this task's inputs changed after they were frozen. "
+            f"Nothing was rerun. {error}"
+        )
     task.status = "cancelled" if cancelled else "failed"
     task.error = redact_secrets(error)[:2000]
     task.finished_at = time.time()
@@ -1003,11 +1026,11 @@ def fail_attempt(
         db,
         workspace,
         f"task.{task.status}",
-        f"{'Cancelled' if cancelled else 'Execution failed'}: {task.title}",
+        summary,
         task.agent_id,
         actor_kind="agent",
         on_behalf_of=runner.owner_id,
-        refs={"task_id": task.id, "attempt_id": attempt.id},
+        refs=refs,
         notify=[("human", task.requester_id)],
         inbox_kind="update",
     )

@@ -22,14 +22,26 @@ from markov.schemas import (
     FleetMemberCreate,
     FleetUpdate,
 )
-from markov.views import artifact_view, fleet_view, record, task_view
+from markov.views import (
+    artifact_view,
+    fleet_view,
+    record,
+    runner_result,
+    runner_task_view,
+    task_views,
+)
 
 router = APIRouter(prefix="/v1", tags=["fleets"])
 
 
-def delegation_view(db: DB, request: WorkRequest) -> dict:
-    task = db.get(Task, request.task_id) if request.task_id else None
-    return {"request": record(request), "task": task_view(db, task) if task else None}
+def delegation_views(db: DB, requests: list[WorkRequest]) -> list[dict]:
+    """People's delegation receipts, with drift computed once per exploration."""
+    tasks = [db.get(Task, request.task_id) if request.task_id else None for request in requests]
+    views = iter(task_views(db, [task for task in tasks if task]))
+    return [
+        {"request": record(request), "task": next(views) if task else None}
+        for request, task in zip(requests, tasks, strict=True)
+    ]
 
 
 @router.post("/fleets", status_code=201)
@@ -228,10 +240,7 @@ def list_fleet_tasks(
     query = select(Task).where(Task.fleet_id == fleet.id, Task.workspace_id.in_(workspace_ids))
     if status:
         query = query.where(Task.status == status)
-    return [
-        task_view(db, t)
-        for t in db.scalars(query.order_by(Task.created_at.desc(), Task.id).limit(limit))
-    ]
+    return task_views(db, db.scalars(query.order_by(Task.created_at.desc(), Task.id).limit(limit)))
 
 
 @router.post("/fleets/{fleet_id}/delegations", status_code=201)
@@ -254,7 +263,7 @@ def create_fleet_delegations(
         config,
         client_source=source if source in {"web", "cli", "mcp"} else "api",
     )
-    return {"delegations": [delegation_view(db, r) for r in requests]}
+    return {"delegations": delegation_views(db, requests)}
 
 
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/delegations", status_code=201)
@@ -268,7 +277,8 @@ def agent_delegate(
     key: IdempotencyKey,
 ) -> dict:
     request = delegate_work(db, endpoint, task_id, attempt_id, data, key, config)
-    return delegation_view(db, request)
+    task = db.get(Task, request.task_id) if request.task_id else None
+    return {"request": record(request), "task": runner_task_view(db, task) if task else None}
 
 
 @router.get("/tasks/{task_id}/attempts/{attempt_id}/delegations")
@@ -284,7 +294,7 @@ def observe_delegations(
                 "agent_id": task.agent_id,
                 "checkpoint_id": task.checkpoint_id,
                 "status": task.status,
-                "result": task.result,
+                "result": runner_result(task.result),
                 "error": task.error,
                 "review_status": task.review_status,
             }
