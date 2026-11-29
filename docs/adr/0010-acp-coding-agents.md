@@ -30,8 +30,9 @@ Add a runner adapter, `acp`, that is the ACP client for one agent owner's runner
 
 The owner enrolls named ACP profiles on the runner's computer. A profile holds:
 
-- the exact argv, and the version probe argv;
-- `timeout_seconds`;
+- the exact argv, the version probe argv, and optionally an auth probe argv that exits
+  zero only when the agent is signed in;
+- `timeout_seconds`, at most 900 as for recipes;
 - an allowlist of environment variable names. Names starting with `MARKOV_`, compared
   without regard to case, are refused at enrollment and again at launch;
 - the configuration directory variables the profile sets (for example
@@ -63,7 +64,8 @@ on that computer, or re-enroll the agent.
 ### Server and manifest contract
 
 - **Agents and runners.** An agent with `execution_mode: "acp"` accepts only runners
-  enrolled with the `acp` adapter. It starts with `policy: "manual"` whatever the
+  enrolled with the `acp` adapter, and the `acp` adapter is refused for any other
+  agent. It starts with `policy: "manual"` whatever the
   request to create it says, so its owner approves each task's exact manifest. The
   owner may later switch it to automatic acceptance for `acp_read` only, with the
   warning that it runs a tool-using program on their computer whenever someone in the
@@ -71,13 +73,19 @@ on that computer, or re-enroll the agent.
 - **Operations.** There are two task operations, `acp_read` for analysis and
   `acp_execute` for experiments. Requests and fleet delegations gain an optional
   `acp_profile`:
-  - an `acp_read` request without one takes the runner's default read profile;
+  - an `acp_read` request may name a runner (`runner_id` is accepted for ACP analysis)
+    and a profile. Without a runner it takes the agent's only active ACP runner whose
+    default read profile is `ready`; with none or several, it is refused with `422`
+    asking for a runner. Profile names are resolved on the chosen runner;
   - an `acp_execute` request names its runner and profile.
 
   Either way the manifest freezes the runner, the profile's name and hash, and for
   `acp_execute` its policy rules. With no active runner or profile to freeze, the
-  request is refused with `422 CAPABILITY_UNAVAILABLE`. A person's answer that
-  continues an agent's task keeps that task's runner and profile.
+  request is refused with `422 CAPABILITY_UNAVAILABLE`.
+- **Answers that continue a task.** They keep the earlier task's runner and profile only
+  when that task was `acp_read` and both are still active and `ready`. Otherwise the
+  continuation takes the default read profile as above. If there is none, the answer is
+  recorded and no continuation is filed, with a notice; the answer is never rolled back.
 - **Approval.** `acp_execute` always needs approval, including from a fleet, as recipe
   runs do. The approval panel shows:
   - the operation, the argv, the environment names and the policy rules;
@@ -106,8 +114,8 @@ route, `GET /v1/tasks/{id}/attempts/{attempt}/inputs/{artifact_id}?epoch=`:
 
 Like the context route, it checks the attempt's epoch and lease and serves only
 artifacts the manifest lists, unaffected by the prompt's `context_max_chars` budget.
-The runner stops at twice `max_checkpoint_bytes` in total and fails the attempt with
-`acp_inputs_too_large`. Each file is checked against its frozen hash and written
+The manifest freezes the input limit, twice `max_checkpoint_bytes`, and the runner
+stops at it and fails the attempt with `acp_inputs_too_large`. Each file is checked against its frozen hash and written
 through the checkpoint path rules (no `..`, no symlinks) under `inputs/`.
 
 **Prompt-only material.** Everything that is not a file goes into the prompt only:
@@ -152,13 +160,18 @@ It does not override the agent's system prompt.
 ### Two operation profiles
 
 Both operations share these rules:
-- **Handlers.** `fs/read_text_file` resolves the path inside the root without
-  following symlinks and with a size cap, and nothing under `.markov/` can be written.
+- **Handlers.** `fs/read_text_file`, and `fs/write_text_file` where it is offered,
+  resolve the path inside the root without following symlinks or junctions, with a size
+  cap. Nothing under `.markov/` can be written.
+- **Allowed in both.** `read` and `search` calls whose locations are present and inside
+  the root and whose raw input names no path outside it, and `think`.
 - **Permissions.** No `allow_always` option is ever selected, and `switch_mode` and
   `other` are rejected.
 - **Tracking.** Each tool call is tracked by `toolCallId`. A call that reaches
   `in_progress` or `completed` without an allow decision for that id is a violation
   when it is one of:
+  - any `execute`, `edit`, `delete`, `move` or `fetch` call, so a command, change or
+    request the agent runs without asking, or after a rejection, fails the attempt;
   - a kind the operation rejects;
   - a `read` or `search` whose locations are missing or point outside the root, or
     whose raw input names a path outside it.
@@ -172,8 +185,7 @@ Both operations share these rules:
 **`acp_read`, for analysis.**
 - **Capabilities.** The client advertises reading only: no `fs/write_text_file` and no
   terminals, and it rejects either if an agent calls it anyway.
-- **Allowed.** Its policy selects an allow option only for `read` and `search` calls
-  whose locations resolve inside the root, and for `think`.
+- **Allowed.** Nothing beyond the reads and `think` allowed in both operations.
 - **End of session.** A working directory that differs from its starting hash when the
   session ends is also a violation.
 
@@ -183,14 +195,19 @@ Both operations share these rules:
   `terminal/create` requests itself, without a shell, in the root, with the allowlisted
   environment. Only a structured argv matching a prefix is run.
 - **Agent-run commands.** For an `execute` permission request (a command the agent
-  would run itself), the raw input is accepted only as a structured argv or a single
-  command string without shell syntax: `;`, `&`, `|`, backticks, `$(`, redirections or
-  newlines. It is split with POSIX quoting rules and allowed only if it matches a prefix.
+  would run itself), the raw input is accepted as a structured argv. On POSIX hosts it
+  may also be a single command string made only of letters, digits, spaces, quotes
+  and `-_./=:,@+%`. Anything a shell would expand or chain is refused: `$`, `~`,
+  globs, parentheses, braces, `;`, `&`, `|`, backticks, redirections, `\r` or newlines.
+  The string is split with POSIX quoting rules and allowed only if it matches a prefix.
+  On Windows, where `cmd.exe` and PowerShell follow other rules, only structured argv
+  and the client's own terminals are accepted. The agent's shell still runs what it was
+  allowed to; the prompt-injection section counts that as residual risk.
 - **Writes.** Path patterns inside the root, applied to `fs/write_text_file`, to
   `edit`, `delete` and `move` permissions, and to the end-of-session comparison:
   changes outside the patterns are a violation and are not published.
-- **Network.** On or off. Off rejects `fetch`, and a reported `fetch` is a violation.
-  It cannot stop the agent's own connection to its model provider, or a connection the
+- **Network.** On or off. On allows `fetch` when the agent asks; off rejects it. It
+  cannot stop the agent's own connection to its model provider, or a connection the
   agent never reports.
 
 The rules are part of the profile hash, frozen into the manifest, shown at approval and
@@ -218,8 +235,9 @@ Every permission request and the decision taken are recorded.
   - **Parsing.** It is parsed with the shared parser that accepts JSON with or without
     a fence or preamble. Prose falls back to an unstructured summary that says so in
     `unknowns`.
-  - **Citations.** A leading `inputs/` is removed before they are checked against the
-    frozen inputs, and citations outside them are dropped with a note.
+  - **Citations.** Each is checked against the frozen inputs as written, then with a
+    leading `inputs/` removed, so a checkpoint path that really starts with `inputs/`
+    still counts. Citations outside the inputs are dropped with a note.
   - **Stop reason.** Only `end_turn` publishes a result. `max_tokens`, `refusal`,
     `cancelled` or an empty answer fail the attempt, and nothing partial is published.
 - **Changed files.** Under `acp_execute`, changed text files become result artifact
@@ -255,9 +273,12 @@ as it does for results.
 
 An agent that answers `auth_required` fails that attempt with `acp_auth_required`.
 The profile becomes `auth_required` on the next heartbeat, so no further tasks are
-claimed for it. The runner re-probes every five minutes and at start, and
-`markov runner start` reports the state, so signing in on that computer clears it.
-Markov never relays an interactive sign-in.
+claimed for it. The version probe cannot tell whether the agent is signed in, so it
+never clears the state. A profile enrolled with an auth probe is checked again every
+five minutes and becomes `ready` when the probe succeeds. Without one, the owner clears
+it after signing in, by restarting the runner or with `markov runner ready <profile>`,
+and `markov runner start` reports the state either way. Markov never relays an
+interactive sign-in.
 
 ### Lifecycle
 
@@ -290,8 +311,8 @@ An injected instruction would try to:
 
 | Attempt | `acp_read` | `acp_execute` |
 | --- | --- | --- |
-| Run a command | Rejected when asked; failed when reported. An unreported command is not detected | Only a structured argv matching the frozen prefixes, after exact approval |
-| Write, delete or move a file | Rejected when asked; changes inside the root are detected. Writes elsewhere are not | Only inside the frozen write patterns; changes elsewhere in the root fail the attempt |
+| Run a command | Rejected when asked; failed when reported. An unreported command is not detected | A structured argv, or on POSIX a plain command string, matching the frozen prefixes after exact approval; anything else fails when reported. An unreported command is not prevented |
+| Write, delete or move a file | Rejected when asked; changes inside the root are detected. Writes elsewhere are not | Only inside the frozen write patterns; other reported changes, and changes elsewhere in the root, fail the attempt. Unreported writes outside the root are not detected |
 | Read outside the root | Rejected when asked; failed when reported. Not detected when not asked | Same |
 | Send data out | Rejected when asked; a reported `fetch` fails the attempt | Only with network on; nothing prevents an unreported connection |
 | Lower oversight or make a grant stick | Mode switches rejected; `allow_always` never chosen | Same |
