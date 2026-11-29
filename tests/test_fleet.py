@@ -200,6 +200,45 @@ def test_fleet_delegations_freeze_criteria_and_pool_review_feedback(client, squa
     assert source["review"]["criteria"][0]["status"] == "not_met"
 
 
+def test_pool_review_changes_appear_as_drift_and_runners_see_summaries(client, squad):
+    runner, work = root(client, squad)
+    completed = complete(client, runner, work)
+    followup = submit(client, squad, items=[item(squad, 2)]).json()["delegations"][0]["task"]
+    frozen = client.get(f"/v1/tasks/{followup['id']}", headers=squad["bob"]["headers"]).json()
+    assert frozen["manifest"]["prior_results"][0]["review_status"] == "unreviewed"
+    review = client.post(
+        f"/v1/tasks/{completed['id']}/review",
+        headers={**squad["alice"]["headers"], "If-Match": str(completed["version"])},
+        json={"status": "changes_requested", "note": "Check the pool result."},
+    )
+    assert review.status_code == 200, review.text
+    detail = client.get(f"/v1/tasks/{followup['id']}", headers=squad["bob"]["headers"]).json()
+    assert detail["input_drift"]["material"] is True
+    assert detail["input_drift"]["items"][0] == {
+        "code": "source_review_changed",
+        "material": True,
+        "task_id": completed["id"],
+        "title": completed["title"],
+        "frozen_review_status": "unreviewed",
+        "current_review_status": "changes_requested",
+    }
+    listed = client.get(
+        f"/v1/fleets/{squad['fleet']['id']}/tasks", headers=squad["alice"]["headers"]
+    ).json()
+    assert (
+        next(t for t in listed if t["id"] == followup["id"])["input_drift"]
+        == (detail["input_drift"])
+    )
+    next_runner = enroll(client, {**squad, "agent": squad["agents"][2]})
+    next_work = claim(client, next_runner)
+    assert next_work["task"]["input_drift"] == {
+        "material": True,
+        "counts": {"source_review_changed": 1},
+        "basis_sequence": 1,
+        "current_sequence": 1,
+    }
+
+
 def test_fleet_task_detail_attributes_the_actual_delegating_agent(client, squad):
     runner, work = root(client, squad)
     child = delegate(client, squad, runner, work).json()["task"]

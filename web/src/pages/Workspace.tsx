@@ -1,6 +1,7 @@
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
+import { useWait } from '../useWait'
 import {
   Activity,
   ArrowLeft,
@@ -85,14 +86,20 @@ export function WorkspacePage() {
   const [requestTarget, setRequestTarget] = useState<string | undefined>()
   const [requestKind, setRequestKind] = useState('analysis')
   const [requestSource, setRequestSource] = useState<Task | undefined>()
+  const [rerunTask, setRerunTask] = useState<Task | undefined>()
   const [supersedes, setSupersedes] = useState<string | undefined>()
   const toast = useToast()
   const query = useQuery({
     queryKey: ['workspace', workspaceId],
     queryFn: () => api<WorkspaceState>(`/workspaces/${workspaceId}`),
     enabled: !!workspaceId,
-    refetchInterval: 3000,
+    refetchInterval: 30000,
   })
+  useWait(
+    workspaceId ? `/workspaces/${workspaceId}/wait` : '',
+    [['workspace', workspaceId], ['projects'], ['project']],
+    !!workspaceId,
+  )
   const state = query.data
   useEffect(() => {
     if (state && state.workspace.project_id !== projectId) setProjectId(state.workspace.project_id)
@@ -854,14 +861,16 @@ export function WorkspacePage() {
       {newRequest && (
         <NewRequestModal
           state={state}
-          checkpoint={checkpoint}
+          checkpoint={rerunTask ? current : checkpoint}
           initialBody={requestBody}
           targetId={requestTarget}
           initialKind={requestKind}
           sourceTask={requestSource}
+          rerunOf={rerunTask}
           onClose={() => {
             setNewRequest(false)
             setRequestSource(undefined)
+            setRerunTask(undefined)
           }}
         />
       )}
@@ -890,7 +899,30 @@ export function WorkspacePage() {
             setRequestSource(task)
             setRequestTarget(task.agent_id)
             setRequestKind('analysis')
+            setRerunTask(undefined)
             setNewRequest(true)
+          }}
+          onRerun={(task) => {
+            const open = (source?: Task) => {
+              selectParam('task')
+              setRequestBody(task.goal)
+              // Keep the same upstream result, if any; the re-run task's own result is
+              // not an input.
+              setRequestSource(source?.status === 'succeeded' ? source : undefined)
+              setRequestTarget(task.agent_id)
+              setRequestKind(task.operation === 'recipe' ? 'experiment' : 'analysis')
+              setRerunTask(task)
+              setNewRequest(true)
+            }
+            const sourceId = task.manifest?.source_task_id
+            const known = state.tasks.find((item) => item.id === sourceId)
+            // The exploration view lists recent tasks only; fetch an older source.
+            if (!sourceId || known) open(known)
+            else
+              void api<Task>(`/tasks/${sourceId}`).then(
+                (source) => open(source),
+                () => open(),
+              )
           }}
         />
       )}
@@ -1016,12 +1048,24 @@ function TaskCard({
       <div className="task-card-footer">
         <Avatar name={personName(task.agent_id, state.principals)} size="small" agent />
         <span>{state.principals.find((p) => p.id === task.agent_id)?.handle ?? 'Agent'}</span>
-        <Badge tone={task.stale ? 'amber' : 'neutral'}>c{task.checkpoint_sequence}</Badge>
+        <Badge tone={task.input_drift?.material ? 'amber' : 'neutral'}>
+          c{task.checkpoint_sequence}
+          {task.input_drift?.material && (
+            <span className="visually-hidden"> · inputs changed since then</span>
+          )}
+        </Badge>
       </div>
-      {task.peer_agent_id && !compact && (
+      {!compact && task.peer_agent_id && (
         <div className="task-peer">
           <Users size={12} />
           With agent peer review
+        </div>
+      )}
+      {!compact && !!task.manifest?.roundtable?.length && (
+        <div className="task-peer">
+          <Users size={12} />
+          Roundtable with {task.manifest.roundtable.length} independent reviewer
+          {task.manifest.roundtable.length === 1 ? '' : 's'}
         </div>
       )}
     </button>

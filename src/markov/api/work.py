@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from markov.api.dependencies import DB, Config, Endpoint, Human, Version
 from markov.db import persist
+from markov.drift import changed_since, drift_summary, event_cursor, task_drift
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.models import Agent, Message, Task, WorkRequest
@@ -16,6 +17,7 @@ from markov.schemas import (
     AttemptMessage,
     AttemptResult,
     LeaseInput,
+    LeaseRenewal,
     Reconcile,
     TaskReview,
 )
@@ -32,7 +34,7 @@ from markov.tasks import (
     scope_fields,
     submit_result,
 )
-from markov.views import record, task_view
+from markov.views import message_view, record, runner_task_view, task_view
 
 router = APIRouter(prefix="/v1", tags=["delegated work"])
 
@@ -104,6 +106,7 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
     task.review_note = data.note
     task.reviewed_by = user.id
     task.version += 1
+    drift = task_drift(db, task)
     emit(
         db,
         workspace,
@@ -119,6 +122,8 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
             "input_manifest_sha256": task.manifest_sha256,
             "evidence_id": task.result["evidence_id"] if task.result else None,
             "result_sha256": canonical_hash(task.result),
+            # The drift in front of the reviewer when this judgment was recorded.
+            "drift_at_review": drift_summary(drift),
         },
         notify=[
             ("human", recipient)
@@ -127,7 +132,7 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
         ],
         inbox_kind="reply",
     )
-    return task_view(db, task, detail=True)
+    return task_view(db, task, detail=True, drift=drift)
 
 
 def same_runner(endpoint: Endpoint, runner_id: str) -> None:
@@ -152,7 +157,7 @@ def claim(runner_id: str, endpoint: Endpoint, db: DB, config: Config) -> dict:
     from markov.opencode_runtime import native_prompt
 
     return {
-        "task": task_view(db, task),
+        "task": runner_task_view(db, task),
         "attempt": record(attempt),
         "context": package,
         "lease_seconds": config.lease_seconds,
@@ -164,14 +169,32 @@ def claim(runner_id: str, endpoint: Endpoint, db: DB, config: Config) -> dict:
 def acknowledge(
     task_id: str, attempt_id: str, data: LeaseInput, endpoint: Endpoint, db: DB, config: Config
 ) -> dict:
-    return renew_lease(db, endpoint, task_id, attempt_id, data.epoch, config, acknowledge=True)
+    lease = renew_lease(db, endpoint, task_id, attempt_id, data.epoch, config, acknowledge=True)
+    # A cursor belongs to one attempt, so acknowledgement always computes drift.
+    return lease_view(db, task_id, lease, None)
 
 
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/heartbeat")
 def renew(
-    task_id: str, attempt_id: str, data: LeaseInput, endpoint: Endpoint, db: DB, config: Config
+    task_id: str, attempt_id: str, data: LeaseRenewal, endpoint: Endpoint, db: DB, config: Config
 ) -> dict:
-    return renew_lease(db, endpoint, task_id, attempt_id, data.epoch, config)
+    lease = renew_lease(db, endpoint, task_id, attempt_id, data.epoch, config)
+    return lease_view(db, task_id, lease, data.drift_cursor)
+
+
+def lease_view(db: DB, task_id: str, lease: dict, cursor: int | None) -> dict:
+    """A renewed lease also reports drift, so a runner may stop early. It never must.
+
+    Runners receive a summary without titles or paths. With the previous cursor and no
+    relevant event since, `input_drift` is null: the last observation still holds.
+    """
+    task = db.get(Task, task_id)
+    assert task is not None
+    latest = event_cursor(db)
+    if cursor is not None and cursor <= latest and not changed_since(db, task.workspace_id, cursor):
+        return {**lease, "input_drift": None, "drift_cursor": latest}
+    drift = task_drift(db, task, fresh=True)
+    return {**lease, "input_drift": drift_summary(drift), "drift_cursor": latest}
 
 
 @router.get("/tasks/{task_id}/attempts/{attempt_id}/context")
@@ -184,7 +207,7 @@ def get_context(task_id: str, attempt_id: str, epoch: int, endpoint: Endpoint, d
 def complete(
     task_id: str, attempt_id: str, data: AttemptResult, endpoint: Endpoint, db: DB
 ) -> dict:
-    return task_view(
+    return runner_task_view(
         db,
         submit_result(
             db, endpoint, task_id, attempt_id, data.epoch, data.input_manifest_sha256, data.result
@@ -194,12 +217,15 @@ def complete(
 
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/failure")
 def failed(task_id: str, attempt_id: str, data: AttemptFailure, endpoint: Endpoint, db: DB) -> dict:
-    return task_view(db, fail_attempt(db, endpoint, task_id, attempt_id, data.epoch, data.error))
+    return runner_task_view(
+        db,
+        fail_attempt(db, endpoint, task_id, attempt_id, data.epoch, data.error, reason=data.reason),
+    )
 
 
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/cancelled")
 def cancelled(task_id: str, attempt_id: str, data: LeaseInput, endpoint: Endpoint, db: DB) -> dict:
-    return task_view(
+    return runner_task_view(
         db,
         fail_attempt(
             db,
@@ -276,4 +302,4 @@ def agent_message(
         notify=[(data.to.kind, data.to.id)],
         inbox_kind="human_request" if request else "mention",
     )
-    return {"message": record(message), "request": record(request) if request else None}
+    return {"message": message_view(db, message), "request": record(request) if request else None}

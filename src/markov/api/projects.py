@@ -37,7 +37,7 @@ from markov.schemas import (
     WorkspaceUpdate,
 )
 from markov.security import sha256
-from markov.views import agent_view, record, task_view
+from markov.views import agent_view, record, task_views
 
 router = APIRouter(prefix="/v1", tags=["projects"])
 
@@ -92,7 +92,7 @@ def project_detail(project_id: str, user: Human, db: DB, config: Config) -> dict
             )
     active_ids = {member["id"] for member in members}
     agents = [
-        agent_view(db, a, user.id, config)
+        agent_view(db, a, user.id, config, stats=False)
         for a in db.scalars(
             select(Agent).where(Agent.project_id == project.id).order_by(Agent.created_at)
         )
@@ -118,7 +118,7 @@ def project_detail(project_id: str, user: Human, db: DB, config: Config) -> dict
         "members": members,
         "agents": agents,
         "workspaces": [record(w) for w in workspaces],
-        "tasks": [task_view(db, task) for task in tasks],
+        "tasks": task_views(db, tasks),
     }
 
 

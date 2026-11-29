@@ -12,7 +12,38 @@
     <title>Markov — Move work, not messages.</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <noscript>
+        <p
+          style="
+            font:
+              16px/1.5 system-ui,
+              sans-serif;
+            padding: 2rem;
+            max-width: 40rem;
+          "
+        >
+          Markov needs JavaScript. Its workspaces, tasks, and approvals are interactive. No data
+          leaves this server without your browser.
+        </p>
+      </noscript>
+      <div
+        id="boot"
+        style="
+          font:
+            600 14px/1.5 system-ui,
+            sans-serif;
+          padding: 2rem;
+          color: #4a5c46;
+          min-height: 100dvh;
+          display: grid;
+          place-items: center;
+          background: #fafbf8;
+        "
+      >
+        Loading Markov…
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

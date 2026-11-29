@@ -60,15 +60,18 @@ def ask_agent(
     checkpoint_id: str,
     idempotency_key: str,
     peer_agent: str | None = None,
+    roundtable_agents: list[str] | None = None,
     acceptance_criteria: list[str] | None = None,
     research_publication_ids: list[str] | None = None,
     source_annotation_id: str | None = None,
 ) -> dict[str, Any]:
     """Create bounded shared-context analysis. Reuse the same idempotency key when retrying.
 
-    agent and peer_agent are stable IDs or @handles. This only reads published
-    inputs; named local experiments and human approvals use separate workflows.
-    Optional acceptance_criteria (up to 12) freeze what the human will assess.
+    agent and peer_agent are stable IDs or @handles. Pass roundtable_agents (up to
+    three @handles) for independent parallel answers that the lead agent synthesizes.
+    This only reads published inputs; named local experiments and human approvals use
+    separate workflows. Optional acceptance_criteria (up to 12) freeze what the human
+    will assess.
     """
     with MarkovClient(source="mcp") as client:
         return client.ask(
@@ -77,6 +80,7 @@ def ask_agent(
             question,
             checkpoint_id=checkpoint_id,
             peer=peer_agent,
+            roundtable=roundtable_agents,
             key=idempotency_key,
             acceptance_criteria=acceptance_criteria,
             research_publication_ids=research_publication_ids,
@@ -86,7 +90,8 @@ def ask_agent(
 
 @server.tool(annotations=READ)
 def get_task_status(task_id: str) -> dict[str, Any]:
-    """Inspect a task's actual state, sources, attempts, evidence, and limitations."""
+    """Inspect a task's actual state, readiness, sources, attempts, evidence, input drift
+    (what changed after its inputs were frozen) and limitations."""
     with MarkovClient(source="mcp") as client:
         return client.get(f"/tasks/{task_id}")
 

@@ -38,3 +38,7 @@ web/test-results/
 .DS_Store
 .idea/
 .vscode/
+
+# Playwright artifacts
+web/test-results/
+web/playwright-report/

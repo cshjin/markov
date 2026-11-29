@@ -26,6 +26,20 @@ DB = Annotated[Session, Depends(session, scope="function")]
 Config = Annotated[Settings, Depends(settings)]
 
 
+def brief_principal(request: Request) -> Principal:
+    """Authenticate without holding a database session for the request lifetime.
+
+    Used by long-poll endpoints: the poll loop opens its own short sessions per
+    iteration, so a 25-second wait must not pin a pooled connection or the
+    caller's session open the whole time.
+    """
+    with request.app.state.database.session() as db:
+        return authenticate(db, request_token(request))
+
+
+BriefAuth = Annotated[Principal, Depends(brief_principal)]
+
+
 def request_token(request: Request) -> str | None:
     authorization = request.headers.get("authorization", "")
     if authorization.lower().startswith("bearer "):

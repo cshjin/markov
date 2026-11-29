@@ -7,11 +7,15 @@ export default defineConfig({
     proxy: { '/v1': 'http://127.0.0.1:8000', '/healthz': 'http://127.0.0.1:8000' },
   },
   build: {
-    sourcemap: true,
+    // Sourcemaps are useful locally but published as full source; keep production lean.
+    sourcemap: process.env.MARKOV_SOURCEMAP === 'true',
+    chunkSizeWarningLimit: 1200,
     rollupOptions: {
       output: {
         manualChunks: {
           markdown: ['react-markdown', 'remark-gfm'],
+          react: ['react', 'react-dom', 'react-router-dom'],
+          query: ['@tanstack/react-query'],
         },
       },
     },

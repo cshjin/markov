@@ -1,10 +1,12 @@
 import time
+from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import inspect, select
+from sqlalchemy import case, func, inspect, select
 from sqlalchemy.orm import Session
 
 from markov.config import Settings
+from markov.drift import drift_summary, input_drift, task_drift
 from markov.fleets import effective_policy
 from markov.models import (
     Agent,
@@ -13,9 +15,12 @@ from markov.models import (
     Attempt,
     Base,
     Checkpoint,
+    Event,
     Evidence,
     Fleet,
     FleetMember,
+    Message,
+    MessageAttachment,
     Runner,
     Task,
     User,
@@ -31,6 +36,29 @@ def record(obj: Base, *, exclude: set[str] | None = None) -> dict[str, Any]:
         for column in inspect(type(obj)).columns
         if column.key not in (exclude or set())
     }
+
+
+def attachment_view(attachment: MessageAttachment) -> dict[str, Any]:
+    return {
+        "id": attachment.id,
+        "filename": attachment.filename,
+        "content_type": attachment.content_type,
+        "size": attachment.size,
+        "sha256": attachment.sha256,
+    }
+
+
+def message_view(db: Session, message: Message) -> dict[str, Any]:
+    attachments = []
+    if message.attachment_ids:
+        attachments = [
+            attachment_view(attachment)
+            for attachment in db.scalars(
+                select(MessageAttachment).where(MessageAttachment.id.in_(message.attachment_ids))
+            )
+        ]
+        attachments.sort(key=lambda item: message.attachment_ids.index(item["id"]))
+    return {**record(message), "attachments": attachments}
 
 
 def user_view(user: User) -> dict[str, Any]:
@@ -69,17 +97,38 @@ def runner_view(runner: Runner, settings: Settings) -> dict[str, Any]:
     }
 
 
-def agent_view(db: Session, agent: Agent, user_id: str, settings: Settings) -> dict[str, Any]:
+def agent_view(
+    db: Session,
+    agent: Agent,
+    user_id: str,
+    settings: Settings,
+    *,
+    stats: bool = True,
+) -> dict[str, Any]:
     runners = list(
         db.scalars(select(Runner).where(Runner.agent_id == agent.id).order_by(Runner.created_at))
     )
     public = record(agent, exclude=set() if agent.owner_id == user_id else {"instructions"})
-    return {
+    view = {
         **public,
         "runners": [runner_view(r, settings) for r in runners],
         "model": settings.model_name if agent.execution_mode == "hosted" else None,
         "model_provider": settings.model_provider if agent.execution_mode == "hosted" else None,
     }
+    if stats:
+        totals = db.execute(
+            select(
+                func.count(Task.id),
+                func.sum(case((Task.status == "succeeded", 1), else_=0)),
+                func.sum(case((Task.review_status == "accepted", 1), else_=0)),
+            ).where(Task.agent_id == agent.id)
+        ).one()
+        view["stats"] = {
+            "tasks": int(totals[0] or 0),
+            "succeeded": int(totals[1] or 0),
+            "accepted": int(totals[2] or 0),
+        }
+    return view
 
 
 def fleet_view(db: Session, fleet: Fleet, user_id: str, settings: Settings) -> dict[str, Any]:
@@ -103,14 +152,19 @@ def fleet_view(db: Session, fleet: Fleet, user_id: str, settings: Settings) -> d
     }
 
 
-def task_view(db: Session, task: Task, *, detail: bool = False) -> dict[str, Any]:
+def task_view(
+    db: Session, task: Task, *, detail: bool = False, drift: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Callers must already be authorized to read the task's exploration."""
     checkpoint = db.get(Checkpoint, task.checkpoint_id)
     workspace = db.get(Workspace, task.workspace_id)
     approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
     result = {
         **record(task, exclude=set() if detail else {"manifest"}),
         "checkpoint_sequence": checkpoint.sequence if checkpoint else None,
+        # Coarse legacy signal; `input_drift` says what actually changed.
         "stale": bool(workspace and workspace.current_checkpoint_id != task.checkpoint_id),
+        "input_drift": drift if drift is not None else task_drift(db, task),
         "approval": record(approval) if approval else None,
     }
     if detail:
@@ -150,6 +204,55 @@ def task_view(db: Session, task: Task, *, detail: bool = False) -> dict[str, Any
                         select(ArtifactVersion).where(ArtifactVersion.task_id == task.id)
                     )
                 ],
+                "failure_reason": failure_reason(db, task),
             }
         )
     return result
+
+
+def failure_reason(db: Session, task: Task) -> str | None:
+    """The structured reason a runner gave for a failure, such as `inputs_drifted`."""
+    if task.status != "failed":
+        return None
+    reason = db.scalar(
+        select(Event.refs["reason"].as_string())
+        .where(
+            Event.workspace_id == task.workspace_id,
+            Event.kind == "task.failed",
+            Event.refs["task_id"].as_string() == task.id,
+        )
+        .order_by(Event.seq.desc())
+        .limit(1)
+    )
+    return reason or None
+
+
+def task_views(db: Session, tasks: Iterable[Task], *, detail: bool = False) -> list[dict[str, Any]]:
+    """List views compute drift once per exploration instead of once per task."""
+    tasks = list(tasks)
+    drift = input_drift(db, tasks)
+    return [task_view(db, task, detail=detail, drift=drift[task.id]) for task in tasks]
+
+
+def runner_result(result: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Runner credentials see what drift was observed, not later titles or paths."""
+    if not result or "drift_at_publication" not in result:
+        return result
+    snapshot = result["drift_at_publication"]
+    return {
+        **result,
+        "drift_at_publication": {
+            **drift_summary(snapshot),
+            "observed_at": snapshot.get("observed_at"),
+        },
+    }
+
+
+def runner_task_view(
+    db: Session, task: Task, *, drift: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """A task view for runner credentials: drift as a summary, not the full observation."""
+    view = task_view(db, task, drift=drift)
+    view["input_drift"] = drift_summary(view["input_drift"])
+    view["result"] = runner_result(view["result"])
+    return view

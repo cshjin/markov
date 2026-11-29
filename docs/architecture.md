@@ -34,9 +34,13 @@ consistent collaboration state. Every tenant-owned resource carries `tenant_id`;
 project resources additionally carry `project_id`. Account credentials are global
 identity objects, and current memberships determine resource access.
 
-- SQLite uses explicit read transactions and `BEGIN IMMEDIATE` for mutations.
-  Rollback journaling avoids relying on WAL shared-memory semantics on the initial
-  parallel filesystem. Use one API process for the local profile.
+- SQLite runs with `journal_mode=WAL` and `synchronous=NORMAL`: readers do not
+  block the writer, so an open long-poll for workspace events cannot starve a
+  mutation or the worker. Mutations still use explicit read transactions and
+  `BEGIN IMMEDIATE`. WAL depends on shared memory on one filesystem, so the
+  database and its `-wal`/`-shm` files must stay together, and one API process
+  per database file is the supported local profile. PostgreSQL uses row locking;
+  see [ADR 0001](adr/0001-self-hosted-control-plane.md).
 - PostgreSQL uses row locking for task claims, approval consumption, and version
   updates. Read-only requests use repeatable-read snapshots. The integration
   contract is exercised by a dedicated CI job.
@@ -125,6 +129,22 @@ remain in the event trail. Accepting a task with criteria requires all to be ass
 as met. Review feedback and result evidence travel into subsequent task manifests
 without changing already published inputs.
 
+Collaborators keep publishing while agents work, so a task view also reports
+**input drift**: what changed in the exploration after the task's inputs were frozen.
+The manifest records the exploration's current checkpoint at freezing, so a request
+that deliberately uses an older checkpoint drifts only when something newer is
+published. Drift covers inputs changed in, deleted from or left out of the current
+checkpoint, superseded decisions, decisions and human answers recorded on the frozen
+checkpoint after freezing, and a different human review of a frozen prior or pool
+result (one hop). Each item is material or informational. Drift is computed from the
+task's own exploration under the reader's current access; runner credentials receive a
+summary without titles or paths. Lease renewal returns that summary, skipping the
+computation when nothing relevant happened since the previous renewal, so a runner may
+stop and report `inputs_drifted`; nothing is rerun. A result keeps the drift observed
+when it was published, and each review event keeps a summary of the drift in front of
+the reviewer. Drift never changes a manifest, result, trust label or validation
+outcome. Acting on it means a new request against the current checkpoint.
+
 ## Work and execution
 
 ```text
@@ -154,6 +174,14 @@ A hosted peer review is an explicitly requested, bounded three-call exchange:
 draft → peer review → synthesis. The intermediate messages retain each agent's
 attribution. The agents may use the same configured model; role separation is not
 independent experimental verification.
+
+A roundtable is the same idea with up to three peer seats: the lead drafts, the
+peers answer independently and blind to each other, and one synthesis call combines
+all answers while preserving disagreement. The frozen manifest records
+`collaboration_mode` and the peer set, so a roundtable is reproducible from the
+manifest alone. Agent cards (`tagline`, `capabilities`) are project-visible claims
+to help a requester choose a peer; they are not eligibility checks and are never
+treated as evidence about an agent's competence.
 
 If a hosted agent requests human clarification, the owner gets a first-class inbox
 item. Responding can initiate a **new** bounded analysis with the exact answer and
@@ -234,6 +262,17 @@ pairing, personal API tokens, and one instance-level hosted model configuration.
 SSO/OIDC, verified email, remote HTTP MCP authorization, A2A interoperability,
 OS-isolated execution, large binary/S3 storage, automatic GitHub writes, and arbitrary
 private-session resumption are extension points, not shipped claims.
+
+## Drafting work from a discussion
+
+Discussion-to-work is opt-in per click: `POST /v1/workspaces/{id}/request-draft` sends
+the visible transcript to the configured model and returns a suggestion for a title,
+body, acceptance criteria and target kind. It shares the agent path's visibility
+rules (only messages the caller can read) and stores nothing. The human edits the
+suggestion and submits it through the ordinary request endpoint, which is where
+idempotency, authorization and manifest freezing live. There is deliberately no
+background extractor and no auto-created task: a mention, a draft, and an actual
+handoff stay three distinct acts.
 
 ## MarkovStudio research extension
 

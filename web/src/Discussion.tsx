@@ -9,10 +9,13 @@ import {
   FileText,
   GitCommitHorizontal,
   MessageSquare,
+  Paperclip,
   Plus,
   Send,
   ShieldCheck,
+  Sparkles,
   Users,
+  X,
 } from 'lucide-react'
 import { idempotency, post, timeAgo } from './api'
 import { Avatar, Badge, Button, Empty, Markdown, Status } from './components'
@@ -37,6 +40,41 @@ export function Discussion({
   const [target, setTarget] = useState('')
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
+  const [staged, setStaged] = useState<{ id: string; filename: string; size: number }[]>([])
+  const [uploading, setUploading] = useState(false)
+  const [drafting, setDrafting] = useState(false)
+  const [draft, setDraft] = useState<{
+    title: string
+    body: string
+    kind: string
+    target_kind: 'agent' | 'human'
+    acceptance_criteria: string[]
+    rationale: string
+  } | null>(null)
+  const [draftError, setDraftError] = useState<string | null>(null)
+
+  const requestDraft = async () => {
+    setDrafting(true)
+    setDraftError(null)
+    setDraft(null)
+    try {
+      const response = await fetch(`/v1/workspaces/${state.workspace.id}/request-draft`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-Markov-Client': 'web', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ checkpoint_id: checkpoint?.id ?? null }),
+      })
+      const payload = await response.json().catch(() => null)
+      if (!response.ok) {
+        throw new Error(payload?.error?.message ?? `Draft failed (${response.status})`)
+      }
+      setDraft(payload)
+    } catch (error) {
+      setDraftError(error instanceof Error ? error.message : 'Could not draft a request.')
+    } finally {
+      setDrafting(false)
+    }
+  }
   const textarea = useRef<HTMLTextAreaElement>(null)
   const idempotencyKey = useRef(idempotency())
   const bottom = useRef<HTMLDivElement>(null)
@@ -48,12 +86,42 @@ export function Discussion({
       ? []
       : state.principals.filter((p) => p.handle.includes(mentionQuery.toLowerCase())).slice(0, 6)
   const effectiveTarget = targets.some((p) => p.id === target) ? target : (targets[0]?.id ?? '')
+  const attach = async (files: FileList | null) => {
+    if (!files?.length) return
+    setUploading(true)
+    try {
+      for (const file of Array.from(files).slice(0, 8 - staged.length)) {
+        const form = new FormData()
+        form.append('file', file)
+        const response = await fetch(`/v1/workspaces/${state.workspace.id}/attachments`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'X-Markov-Client': 'web' },
+          body: form,
+        })
+        if (!response.ok) {
+          const body = await response.json().catch(() => null)
+          throw new Error(body?.error?.message ?? `Upload failed (${response.status})`)
+        }
+        const attachment = (await response.json()) as { id: string; filename: string; size: number }
+        setStaged((current) => [...current, attachment])
+      }
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Upload failed')
+    } finally {
+      setUploading(false)
+    }
+  }
   const send = useAction(
     async () => {
       if (mode === 'message')
         return post(
           `/workspaces/${state.workspace.id}/messages`,
-          { body, checkpoint_id: checkpoint?.id ?? null },
+          {
+            body,
+            checkpoint_id: checkpoint?.id ?? null,
+            attachment_ids: staged.map((item) => item.id),
+          },
           idempotencyKey.current,
         )
       return post(
@@ -71,6 +139,7 @@ export function Discussion({
     },
     () => {
       setBody('')
+      setStaged([])
       setMentionQuery(null)
       idempotencyKey.current = idempotency()
       textarea.current?.focus()
@@ -174,7 +243,59 @@ export function Discussion({
             <Plus size={15} />
             More options
           </button>
+          <button
+            className="composer-advanced"
+            type="button"
+            onClick={() => void requestDraft()}
+            disabled={drafting}
+            title="Draft a handoff from the visible discussion"
+          >
+            <Sparkles size={15} />
+            {drafting ? 'Drafting…' : 'Draft handoff'}
+          </button>
         </div>
+        {draftError && (
+          <div className="inline-error" role="alert">
+            {draftError}
+          </div>
+        )}
+        {draft && (
+          <div className="draft-panel" role="status">
+            <div className="draft-panel-head">
+              <strong>Suggested handoff</strong>
+              <button type="button" onClick={() => setDraft(null)} aria-label="Dismiss suggestion">
+                <X size={14} />
+              </button>
+            </div>
+            <p className="draft-title">{draft.title}</p>
+            <p className="draft-body">{draft.body}</p>
+            {draft.acceptance_criteria.length > 0 && (
+              <ul className="draft-criteria">
+                {draft.acceptance_criteria.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            )}
+            {draft.rationale && <p className="draft-rationale">{draft.rationale}</p>}
+            <div className="draft-actions">
+              <span className="draft-kind">
+                {draft.target_kind === 'human' ? 'For a person' : 'For an agent'} · {draft.kind}
+              </span>
+              <button
+                type="button"
+                className="draft-use"
+                onClick={() => {
+                  setMode(draft.target_kind === 'human' ? 'human' : 'agent')
+                  setBody(`${draft.title}\n\n${draft.body}`)
+                  setDraft(null)
+                  textarea.current?.focus()
+                }}
+              >
+                Use this draft
+              </button>
+            </div>
+          </div>
+        )}
         {mode !== 'message' && (
           <div className="composer-routing">
             <span>To</span>
@@ -258,7 +379,15 @@ export function Discussion({
                   <Avatar name={principal.name} agent={principal.kind === 'agent'} size="small" />
                   <span>
                     <b>{principal.name}</b>
-                    <small>@{principal.handle}</small>
+                    <small>
+                      @{principal.handle}
+                      {principal.tagline ? ` · ${principal.tagline}` : ''}
+                    </small>
+                    {!!principal.capabilities?.length && (
+                      <small className="mention-capabilities">
+                        {principal.capabilities.slice(0, 4).join(' · ')}
+                      </small>
+                    )}
                   </span>
                   <Badge>{principal.kind}</Badge>
                 </button>
@@ -266,8 +395,42 @@ export function Discussion({
             </div>
           )}
         </div>
+        {staged.length > 0 && (
+          <ul className="staged-attachments" aria-label="Attached files">
+            {staged.map((item) => (
+              <li key={item.id}>
+                <FileText size={13} />
+                <span>{item.filename}</span>
+                <small>{Math.max(1, Math.round(item.size / 1024))} KB</small>
+                <button
+                  type="button"
+                  aria-label={`Remove ${item.filename}`}
+                  onClick={() =>
+                    setStaged((current) => current.filter((entry) => entry.id !== item.id))
+                  }
+                >
+                  <X size={13} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="composer-footer">
           <span>
+            <label className="attach-button" title="Attach up to 8 files (images, PDF, text)">
+              <Paperclip size={15} />
+              <input
+                type="file"
+                multiple
+                hidden
+                accept="image/png,image/jpeg,image/gif,image/webp,image/avif,application/pdf,.txt,.md,.csv,.json,.py,.ts,.zip"
+                onChange={(event) => {
+                  void attach(event.target.files)
+                  event.target.value = ''
+                }}
+                disabled={mode !== 'message' || uploading}
+              />
+            </label>
             <AtSign size={14} />
             Direct connections. Shared context.<kbd>⌘ ↵</kbd>
           </span>
@@ -301,6 +464,7 @@ export function MessageCard({
   const cp = state.checkpoints.find((c) => c.id === message.checkpoint_id)
   const task = state.tasks.find((t) => t.id === message.task_id)
   const isAgent = message.actor_kind === 'agent'
+  const attachments = message.attachments ?? []
   const recipients = message.recipients
     .map((r) => state.principals.find((p) => p.id === r.id))
     .filter(Boolean)
@@ -336,6 +500,7 @@ export function MessageCard({
             </button>
           )}
           {message.intent.startsWith('peer_') && <Badge tone="blue">peer review</Badge>}
+          {message.intent.startsWith('roundtable_') && <Badge tone="blue">roundtable</Badge>}
         </div>
         {recipients.length > 0 && (
           <div className="message-to">
@@ -344,6 +509,36 @@ export function MessageCard({
           </div>
         )}
         <Markdown compact={!isResult}>{message.body}</Markdown>
+        {attachments.length > 0 && (
+          <ul className="attachment-list">
+            {attachments.map((attachment) => (
+              <li key={attachment.id}>
+                {attachment.content_type.startsWith('image/') ? (
+                  <a
+                    href={`/v1/messages/${message.id}/attachments/${attachment.id}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="attachment-image"
+                  >
+                    <img
+                      src={`/v1/messages/${message.id}/attachments/${attachment.id}`}
+                      alt={attachment.filename}
+                    />
+                  </a>
+                ) : (
+                  <a
+                    href={`/v1/messages/${message.id}/attachments/${attachment.id}`}
+                    className="attachment-file"
+                  >
+                    <FileText size={14} />
+                    <span>{attachment.filename}</span>
+                    <small>{Math.max(1, Math.round(attachment.size / 1024))} KB</small>
+                  </a>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
         {isResult && (
           <div className="message-provenance">
             <div>

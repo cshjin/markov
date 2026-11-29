@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     max_queued_tasks: int = Field(default=30, ge=1, le=1000)
     max_file_bytes: int = Field(default=524288, ge=1024, le=4194304)
     max_checkpoint_bytes: int = Field(default=4194304, ge=1024, le=16777216)
+    max_attachment_bytes: int = Field(default=10 * 1024 * 1024, ge=1024, le=32 * 1024 * 1024)
+    max_attachments_per_message: int = Field(default=8, ge=1, le=16)
+    max_attachment_total_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=64 * 1024 * 1024)
+    wait_max_seconds: float = Field(default=25.0, ge=1.0, le=60.0)
+    # Fallback poll interval for deployments where the in-process broker may miss
+    # a commit (multi-process PostgreSQL). The broker wakes waiters immediately otherwise.
+    wait_poll_interval_seconds: float = Field(default=5.0, ge=0.1, le=30.0)
     max_fleets_per_user: int = Field(default=5, ge=1, le=20)
     max_fleet_members: int = Field(default=8, ge=1, le=20)
     max_fleet_tasks_per_checkpoint: int = Field(default=20, ge=1, le=200)

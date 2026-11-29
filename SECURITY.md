@@ -33,3 +33,10 @@ execution and production acceptance gates.
 Report a suspected vulnerability privately to the repository owner. Include a
 minimal reproduction, affected commit, and relevant request IDs; avoid publishing
 credentials or private project contents.
+- Message attachments are inline bytes in the database, not public URLs: access requires
+  the exploration's authorization, is scoped to the bound message, and is served with
+  `X-Content-Type-Options: nosniff` and `Content-Disposition: attachment`.
+- Attachments are accepted only for an explicit allowlist of image/document media
+  types, are capped per file and per message, and SVG/HTML/scripts are refused.
+- Attachments are stored for the humans in the conversation. They are not injected into
+  a model's frozen task context unless separately published as a checkpoint artifact.

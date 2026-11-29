@@ -95,6 +95,17 @@ class WorkspaceUpdate(Input):
     member_ids: list[str] | None = Field(default=None, max_length=100)
 
 
+Capability = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=2,
+        max_length=40,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9 _./+&-]*$",
+    ),
+]
+
+
 class AgentCreate(Input):
     project_id: str
     name: Name
@@ -103,6 +114,22 @@ class AgentCreate(Input):
     instructions: str = Field(default="", max_length=6000)
     execution_mode: Literal["hosted", "connector", "opencode"] = "hosted"
     policy: Literal["auto", "manual"] = "auto"
+    tagline: str = Field(default="", max_length=140)
+    capabilities: list[Capability] = Field(default_factory=list, max_length=8)
+
+    @field_validator("capabilities")
+    @classmethod
+    def normalize_capabilities(cls, value: list[str]) -> list[str]:
+        normalized = []
+        seen = set()
+        for item in value:
+            cleaned = " ".join(item.split()).strip()
+            key = cleaned.casefold()
+            if key in seen:
+                raise ValueError("Capabilities must be distinct")
+            seen.add(key)
+            normalized.append(cleaned)
+        return normalized
 
 
 class AgentUpdate(Input):
@@ -111,6 +138,24 @@ class AgentUpdate(Input):
     instructions: str | None = Field(default=None, max_length=6000)
     policy: Literal["auto", "manual"] | None = None
     paused: bool | None = None
+    tagline: str | None = Field(default=None, max_length=140)
+    capabilities: list[Capability] | None = Field(default=None, max_length=8)
+
+    @field_validator("capabilities")
+    @classmethod
+    def normalize_capabilities(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return value
+        normalized = []
+        seen = set()
+        for item in value:
+            cleaned = " ".join(item.split()).strip()
+            key = cleaned.casefold()
+            if key in seen:
+                raise ValueError("Capabilities must be distinct")
+            seen.add(key)
+            normalized.append(cleaned)
+        return normalized
 
 
 class FleetPoolPolicy(Input):
@@ -203,11 +248,28 @@ class Recipient(Input):
     id: str
 
 
+class RequestDraft(Input):
+    """Structured suggestion for a handoff; never persists anything by itself."""
+
+    title: str = Field(min_length=1, max_length=180)
+    body: str = Field(min_length=1, max_length=4000)
+    acceptance_criteria: list[str] = Field(default_factory=list, max_length=12)
+    target_kind: Literal["agent", "human"] = "agent"
+    kind: Literal["analysis", "experiment", "clarification", "review", "decision"] = "analysis"
+    rationale: str = Field(default="", max_length=500)
+
+
+class RequestDraftRequest(Input):
+    checkpoint_id: str | None = None
+    message_ids: list[str] = Field(default_factory=list, max_length=20)
+
+
 class MessageCreate(Input):
     body: Body
     recipients: list[Recipient] = Field(default_factory=list, max_length=20)
     checkpoint_id: str | None = None
     reply_to: str | None = None
+    attachment_ids: list[str] = Field(default_factory=list, max_length=8)
 
 
 class RequestCreate(AcceptanceCriteriaInput):
@@ -220,6 +282,7 @@ class RequestCreate(AcceptanceCriteriaInput):
     runner_id: str | None = None
     recipe_id: str | None = None
     peer_agent_id: str | None = None
+    roundtable_agent_ids: list[str] = Field(default_factory=list, max_length=3)
     source_task_id: str | None = None
     research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
     source_annotation_id: str | None = None
@@ -300,6 +363,12 @@ class LeaseInput(Input):
     epoch: int = Field(ge=1)
 
 
+class LeaseRenewal(LeaseInput):
+    # The `drift_cursor` from the previous renewal. When no event that can change
+    # drift was recorded since, the response omits a recomputed drift.
+    drift_cursor: int | None = Field(default=None, ge=0)
+
+
 class ResultPayload(Input):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
@@ -342,6 +411,8 @@ class AttemptResult(LeaseInput):
 
 class AttemptFailure(LeaseInput):
     error: str = Field(min_length=1, max_length=2000)
+    # Set when a runner stops because the task's inputs drifted after freezing.
+    reason: Literal["inputs_drifted"] | None = None
 
 
 class AttemptMessage(LeaseInput):

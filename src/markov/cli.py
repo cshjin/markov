@@ -49,6 +49,7 @@ from markov.client import (
 )
 from markov.config import Settings, get_settings
 from markov.db import Database
+from markov.drift import describe
 from markov.errors import Problem
 from markov.migration import upgrade_database
 from markov.runner import load_recipes, run_profile
@@ -745,6 +746,13 @@ def ask(
     workspace: Annotated[str, typer.Option("--workspace", "-w")],
     checkpoint: str | None = None,
     peer: str | None = None,
+    roundtable: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--roundtable",
+            help="Hosted agents asked for independent answers before synthesis; repeat up to 3 times.",
+        ),
+    ] = None,
     wait: bool = False,
     acceptance: Annotated[
         list[str] | None,
@@ -761,6 +769,7 @@ def ask(
             question,
             checkpoint_id=checkpoint,
             peer=peer,
+            roundtable=roundtable,
             acceptance_criteria=acceptance,
         )
         task = result["task"]
@@ -840,6 +849,7 @@ def wait_task(client: MarkovClient, task_id: str, timeout: int = 1800) -> None:
                     "status": task["status"],
                     "evidence": task.get("evidence"),
                     "error": task.get("error"),
+                    "input_drift": describe(task.get("input_drift")) or None,
                 }
             )
             if task.get("result"):
@@ -874,6 +884,7 @@ def task_approve(
                 "acceptance_criteria": task["manifest"].get("acceptance_criteria", []),
                 "limits": task["manifest"]["limits"],
                 "manifest_sha256": task["manifest_sha256"],
+                "input_drift": describe(task.get("input_drift")) or None,
             }
         )
         if not yes and not typer.confirm("Approve this exact action and input manifest?"):
@@ -1042,9 +1053,21 @@ def enroll_runner(
 
 
 @runner_app.command("start")
-def start_runner(profile: Path | None = None, once: bool = False) -> None:
+def start_runner(
+    profile: Path | None = None,
+    once: bool = False,
+    stop_on_drift: Annotated[
+        bool,
+        typer.Option(
+            help="Stop a task, as failed with reason inputs_drifted, when its inputs change "
+            "materially after freezing. Nothing is rerun."
+        ),
+    ] = False,
+) -> None:
     """Receive one task at a time. Runs only the enrolled adapter and recipes."""
     saved = read_private_json(profile or config_dir() / "runner.json")
+    if stop_on_drift and saved.get("adapter") in {"science", "slurm"}:
+        raise ClientError("Science and Slurm runner profiles do not accept --stop-on-drift.")
     if saved and not once:
         console.print(
             f"Runner {saved['runner_id'][:8]} ({saved.get('adapter', 'openai')}) is waiting for "
@@ -1060,7 +1083,7 @@ def start_runner(profile: Path | None = None, once: bool = False) -> None:
 
         facility_monitor(profile=profile, once=once, allow_submit=False, poll_seconds=30)
     else:
-        run_profile(profile, once=once)
+        run_profile(profile, once=once, stop_on_drift=stop_on_drift)
 
 
 @runner_app.command("revoke")

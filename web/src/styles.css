@@ -1,4 +1,10 @@
-@import '@fontsource-variable/geist';
+@font-face {
+  font-family: 'Geist Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2');
+}
 
 @import '@fontsource-variable/source-serif-4';
 
@@ -2690,6 +2696,65 @@ pre {
   padding: 16px;
   margin-bottom: 20px;
 }
+.drift-panel {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: #3f4a44;
+}
+.drift-panel.material {
+  border-color: #e6d3a3;
+  background: #fffaeb;
+}
+.task-detail > section.drift-panel > h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: #2f4a35;
+}
+.task-detail > section.drift-panel.material > h3 {
+  color: #6b4e12;
+}
+.drift-panel p {
+  font-size: 12px;
+  line-height: 1.6;
+  color: #46524b;
+}
+.drift-group {
+  margin-top: 12px;
+}
+.drift-group h4 {
+  font-size: 12px;
+  font-weight: 600;
+  color: #2f3a34;
+}
+.drift-panel.material .drift-group:first-of-type h4 {
+  color: #6b4e12;
+}
+.drift-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #3f4a44;
+}
+.drift-list code {
+  font-size: 11px;
+}
+#root .drift-list :is(a, .text-link) {
+  font-size: 12px;
+  color: #315c40;
+  text-decoration: underline;
+}
+.drift-published {
+  margin-top: 10px;
+}
+.drift-panel .button {
+  margin-top: 12px;
+}
 .fleet-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
@@ -3279,7 +3344,13 @@ pre {
   gap: 8px;
   flex-wrap: wrap;
 }
-#root .dialog .segmented > button,
+#root .dialog .segmented > button {
+  color: #50623d;
+}
+#root .dialog .segmented > button.active {
+  color: #ffffff;
+  background: #315f49;
+}
 #root .dialog .hash-box > span {
   color: #555d59;
 }
@@ -7038,6 +7109,212 @@ body {
   font-size: 18px;
   font-weight: 580;
   white-space: normal;
+}
+.attach-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: inherit;
+}
+.attach-button:hover {
+  background: rgba(0, 0, 0, 0.05);
+}
+.attach-button input[disabled] {
+  cursor: not-allowed;
+}
+.staged-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  padding: 0 12px 8px;
+  margin: 0;
+}
+.staged-attachments li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--green-soft);
+}
+.staged-attachments button {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+}
+.attachment-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.attachment-image img {
+  max-width: 280px;
+  max-height: 200px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #e5e1da);
+  display: block;
+}
+.attachment-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: inherit;
+  text-decoration: none;
+}
+.attachment-file small {
+  opacity: 0.6;
+}
+.mention-capabilities {
+  display: block;
+  font-size: 10px;
+  opacity: 0.65;
+}
+.agent-tagline {
+  margin: 10px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink, inherit);
+}
+.agent-capabilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.agent-capabilities span {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--green-soft, #edf4e9);
+  color: var(--green-dark, #244b3c);
+  letter-spacing: 0.02em;
+}
+.segmented.pattern-picker {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+}
+.segmented.pattern-picker button {
+  border: none;
+  background: transparent;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  font: inherit;
+  color: #2f3a33;
+}
+.segmented.pattern-picker button.active {
+  background: var(--green, #315f49);
+  color: #fff;
+}
+.roundtable-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.roundtable-choices label {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.roundtable-choices label.checked {
+  border-color: var(--green, #315f49);
+  background: var(--green-soft, #edf4e9);
+}
+.roundtable-choices small {
+  display: block;
+  color: var(--muted, #738078);
+  font-size: 12px;
+}
+.draft-panel {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--green-soft);
+  padding: 12px 14px;
+  margin: 10px 12px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.draft-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--green-dark);
+}
+.draft-panel-head button {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  padding: 2px;
+}
+.draft-title {
+  margin: 0;
+  font-weight: 600;
+}
+.draft-body {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 13px;
+}
+.draft-criteria {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+.draft-rationale {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted, #738078);
+  font-style: italic;
+}
+.draft-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.draft-kind {
+  font-size: 12px;
+  color: var(--muted, #738078);
+}
+.draft-use {
+  border: none;
+  background: var(--green, #315f49);
+  color: #fff;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
 }
 #root .exploration-row .home-row-main small {
   color: var(--ink-2);

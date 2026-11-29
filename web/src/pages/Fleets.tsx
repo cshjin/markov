@@ -28,6 +28,7 @@ import {
   Status,
 } from '../components'
 import { useApp } from '../context'
+import { useWait } from '../useWait'
 import { useAction } from '../hooks'
 import type {
   Agent,
@@ -49,17 +50,19 @@ export function FleetsPage() {
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const [editing, setEditing] = useState<Fleet | 'new' | null>(null)
+  // Fleet metadata and fleet lists refresh via the fleet-detail poll below; this
+  // component only waits on the workspace the operator is actually watching.
   const fleets = useQuery({
     queryKey: ['fleets', projectId],
     queryFn: () => api<Fleet[]>(`/fleets?project_id=${encodeURIComponent(projectId)}`),
     enabled: !!projectId,
-    refetchInterval: 4000,
+    refetchInterval: 30000,
   })
   const detail = useQuery({
     queryKey: ['fleet', fleetId],
     queryFn: () => api<Fleet>(`/fleets/${fleetId}`),
     enabled: !!fleetId,
-    refetchInterval: 4000,
+    refetchInterval: 30000,
   })
   useEffect(() => {
     if (detail.data && !detail.error && detail.data.project_id !== projectId)
@@ -604,13 +607,39 @@ function FleetWork({ fleet, owned }: { fleet: Fleet; owned: boolean }) {
   const [status, setStatus] = useState('')
   const [delegating, setDelegating] = useState(false)
   const workspaceId = params.get('workspace') ?? ''
+  useWait(
+    workspaceId ? `/workspaces/${workspaceId}/wait` : '',
+    [
+      ['fleet-tasks', fleet.id, workspaceId],
+      ['workspace', workspaceId],
+      ['fleet-pool', fleet.id, workspaceId],
+    ],
+    !!workspaceId,
+  )
   const workspace = project?.workspaces.find((item) => item.id === workspaceId)
   const state = useQuery({
     queryKey: ['workspace', workspaceId],
     queryFn: () => api<WorkspaceState>(`/workspaces/${workspaceId}`),
     enabled: !!workspace,
-    refetchInterval: 4000,
+    refetchInterval: 30000,
+    retry: false,
   })
+  // A previously selected exploration may have become restricted for this viewer; drop
+  // the stale id from the URL so the selector falls back to "choose an exploration".
+  const dropped = useRef(false)
+  useEffect(() => {
+    if (!workspaceId || !state.error || dropped.current) return
+    dropped.current = true
+    setParams(
+      (previous) => {
+        const next = new URLSearchParams(previous)
+        next.delete('workspace')
+        next.delete('checkpoint')
+        return next
+      },
+      { replace: true },
+    )
+  }, [workspaceId, state.error, setParams])
   const checkpoint = state.data?.checkpoints.find(
     (item) => item.id === (params.get('checkpoint') ?? state.data.workspace.current_checkpoint_id),
   )
@@ -621,7 +650,7 @@ function FleetWork({ fleet, owned }: { fleet: Fleet; owned: boolean }) {
         `/fleets/${fleet.id}/tasks?${new URLSearchParams({ workspace_id: workspaceId, ...(status ? { status } : {}), limit: '100' })}`,
       ),
     enabled: !!workspace && !!state.data && !state.error,
-    refetchInterval: 4000,
+    refetchInterval: 30000,
   })
   const pool = useQuery({
     queryKey: ['fleet-pool', fleet.id, workspaceId, checkpoint?.id],
@@ -630,7 +659,7 @@ function FleetWork({ fleet, owned }: { fleet: Fleet; owned: boolean }) {
         `/fleets/${fleet.id}/context-pool?${new URLSearchParams({ workspace_id: workspaceId, checkpoint_id: checkpoint!.id })}`,
       ),
     enabled: !!workspace && !!checkpoint && !state.error,
-    refetchInterval: 4000,
+    refetchInterval: 30000,
   })
   const chooseWorkspace = (id: string) => {
     setDelegating(false)

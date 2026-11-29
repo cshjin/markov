@@ -1,7 +1,7 @@
 import time
 
 import pytest
-from sqlalchemy import Select, event, insert, select
+from sqlalchemy import Select, event, func, insert, select
 from test_collaboration import create_request
 from test_execution import claim, enroll
 
@@ -17,12 +17,22 @@ def add_notices(database, workspace, recipient_id, specs):
         "project_id": workspace["project_id"],
         "workspace_id": workspace["id"],
     }
-    for kind, refs in specs:
+    with database.session(write=True) as session:
+        from markov.models import EventSeq
+
+        counter = session.get(EventSeq, 1)
+        top = (
+            counter.value
+            if counter
+            else (session.execute(select(func.max(Event.seq))).scalar() or 0)
+        )
+    for index, (kind, refs) in enumerate(specs, start=1):
         event_id, item_id = new_id(), new_id()
         events.append(
             {
                 **scope,
                 "id": event_id,
+                "seq": top + index,
                 "actor_kind": "human",
                 "actor_id": recipient_id,
                 "kind": "fixture.notice",
@@ -43,6 +53,14 @@ def add_notices(database, workspace, recipient_id, specs):
             }
         )
     with database.session(write=True) as db:
+        from markov.models import EventSeq
+
+        counter = db.get(EventSeq, 1)
+        if counter is None:
+            counter = EventSeq(id=1, value=top + len(events))
+            db.add(counter)
+        else:
+            counter.value = top + len(events)
         db.execute(insert(Event), events)
         db.execute(insert(InboxItem), items)
     return {item["id"] for item in items}

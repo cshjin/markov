@@ -54,6 +54,11 @@ export interface Runner extends RecordBase {
     max_walltime_seconds: number
   }[]
 }
+export interface AgentStats {
+  tasks: number
+  succeeded: number
+  accepted: number
+}
 export interface Agent extends RecordBase {
   project_id: string
   owner_id: string
@@ -61,12 +66,15 @@ export interface Agent extends RecordBase {
   handle: string
   description: string
   instructions?: string
+  tagline?: string
+  capabilities?: string[]
   execution_mode: 'hosted' | 'connector' | 'opencode'
   policy: 'auto' | 'manual'
   paused: boolean
   runners: Runner[]
   model?: string
   model_provider?: string
+  stats?: AgentStats
 }
 export type ArtifactKind = 'document' | 'code' | 'log' | 'data'
 export interface FleetPoolPolicy {
@@ -207,6 +215,8 @@ export interface Principal {
   handle: string
   owner_id?: string
   paused?: boolean
+  tagline?: string
+  capabilities?: string[]
 }
 export interface Provenance {
   trust?: string
@@ -231,6 +241,15 @@ export interface Message extends RecordBase {
   request_id: string | null
   reply_to: string | null
   provenance: Provenance
+  attachment_ids?: string[]
+  attachments?: MessageAttachment[]
+}
+export interface MessageAttachment {
+  id: string
+  filename: string
+  content_type: string
+  size: number
+  sha256: string
 }
 export interface WorkRequest extends RecordBase {
   workspace_id: string
@@ -265,6 +284,59 @@ export interface TaskResult {
   evidence_id: string
   attempt_id: string
   input_manifest_sha256: string
+  drift_at_publication?: InputDrift
+}
+export type InputDriftCode =
+  | 'checkpoint_advanced'
+  | 'input_changed'
+  | 'input_removed'
+  | 'input_not_selected'
+  | 'decision_superseded'
+  | 'decision_added'
+  | 'response_added'
+  | 'source_review_changed'
+export interface InputDriftItem {
+  code: InputDriftCode
+  material: boolean
+  path?: string
+  frozen_sha256?: string
+  current_sha256?: string
+  current_artifact_id?: string
+  deleted_in_sequence?: number | null
+  checkpoints?: number
+  file_inputs?: number
+  inputs_affected?: boolean
+  added_paths?: string[]
+  added_paths_omitted?: number
+  decision_id?: string
+  title?: string
+  superseded_by?: string
+  superseded_by_title?: string
+  in_effect_id?: string
+  in_effect_title?: string
+  accepts_checkpoint?: boolean
+  request_id?: string
+  task_id?: string
+  frozen_review_status?: string | null
+  current_review_status?: string
+}
+export interface InputDrift {
+  schema_version: string
+  basis: { checkpoint_id: string; sequence: number }
+  /** The exploration's current checkpoint when the task was frozen. */
+  frozen_current?: { checkpoint_id: string; sequence: number }
+  current: { checkpoint_id: string | null; sequence: number | null }
+  material: boolean
+  counts: Partial<Record<InputDriftCode, number>>
+  items: InputDriftItem[]
+  omitted_items: number
+  observed_at?: number
+}
+export interface InputDriftSummary {
+  material: boolean
+  counts: Partial<Record<InputDriftCode, number>>
+  basis_sequence: number
+  current_sequence: number | null
 }
 export interface AcceptanceCriterion {
   id: string
@@ -304,7 +376,11 @@ export interface Task extends RecordBase {
   finished_at: number | null
   approval: Approval | null
   checkpoint_sequence: number
+  /** Coarse legacy flag: the frozen checkpoint is not the current one. */
   stale: boolean
+  input_drift: InputDrift
+  /** A runner's structured reason for a failure, such as `inputs_drifted`. */
+  failure_reason?: string | null
   readiness?: TaskReadiness
   latest_review?: {
     id: string
@@ -314,11 +390,13 @@ export interface Task extends RecordBase {
     note?: string
     input_manifest_sha256?: string
     evidence_id?: string
+    drift_at_review?: InputDriftSummary
   } | null
   manifest?: {
     checkpoint: { id: string; sequence: number }
     acceptance_criteria?: AcceptanceCriterion[]
     parent_task_id?: string | null
+    source_task_id?: string | null
     fleet_policy?: FleetPolicy | null
     fleet_pool_refs?: PoolReference[]
     fleet_pool_omitted?: PoolOmission[]
@@ -333,6 +411,8 @@ export interface Task extends RecordBase {
       max_output_tokens: number | null
     }
     agent: { id: string; name: string }
+    roundtable?: { id: string; name?: string; handle?: string }[]
+    collaboration_mode?: 'solo' | 'peer_review' | 'roundtable'
   }
   attempts?: Attempt[]
   evidence?: Evidence[]
@@ -436,6 +516,7 @@ export interface RequestInput {
   target_id: string
   kind: string
   peer_agent_id?: string
+  roundtable_agent_ids?: string[]
   runner_id?: string
   recipe_id?: string
   source_task_id?: string

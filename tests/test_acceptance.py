@@ -28,7 +28,10 @@ def finish(client, team, **overrides):
         json=result_payload(work),
     )
     assert completed.status_code == 200, completed.text
-    return completed.json()
+    # Runner credentials see a drift summary; reviewers see the stored result.
+    current = client.get(f"/v1/tasks/{work['task']['id']}", headers=team["bob"]["headers"])
+    assert current.status_code == 200, current.text
+    return current.json()
 
 
 def assess(client, team, task, status="accepted", **overrides):
@@ -274,6 +277,7 @@ def test_legacy_task_and_idempotency_remain_compatible(client, team, database):
             "peer_agent_id": None,
             "source_task_id": None,
         }
+        legacy.pop("roundtable_agent_ids", None)
         request.payload_sha256 = canonical_hash({"workspace_id": team["workspace"]["id"], **legacy})
     assert client.post(route, headers=headers, json=body).json()["task"]["id"] == created["id"]
     runner = enroll(client, team)

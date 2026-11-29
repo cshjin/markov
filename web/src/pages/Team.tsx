@@ -153,9 +153,17 @@ export function TeamPage() {
                     />
                   )}
                 </div>
+                {agent.tagline && <p className="agent-tagline">{agent.tagline}</p>}
                 <p className="agent-description">
                   {agent.description || 'A personal agent with a shared collaboration identity.'}
                 </p>
+                {!!agent.capabilities?.length && (
+                  <div className="agent-capabilities">
+                    {agent.capabilities.map((capability) => (
+                      <span key={capability}>{capability}</span>
+                    ))}
+                  </div>
+                )}
                 <div className="agent-card-badges">
                   <span className={`agent-connection ${!agent.paused && online ? 'online' : ''}`}>
                     <span className="status-dot" />
@@ -189,6 +197,12 @@ export function TeamPage() {
                   </dd>
                   <dt>Open handoffs</dt>
                   <dd>{taskCount}</dd>
+                  <dt>History</dt>
+                  <dd>
+                    {agent.stats
+                      ? `${agent.stats.succeeded} completed · ${agent.stats.accepted} accepted`
+                      : 'Not yet available'}
+                  </dd>
                 </dl>
                 {agent.runners.length > 0 && (
                   <div className="agent-runners">
@@ -362,19 +376,35 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
   const [name, setName] = useState(existing?.name ?? `${me.user.name.split(' ')[0]}'s agent`)
   const [handle, setHandle] = useState(existing?.handle ?? `${me.user.handle.slice(0, 26)}-agent`)
   const [description, setDescription] = useState(existing?.description ?? '')
+  const [tagline, setTagline] = useState(existing?.tagline ?? '')
+  const [capabilityText, setCapabilityText] = useState((existing?.capabilities ?? []).join(', '))
   const [instructions, setInstructions] = useState(existing?.instructions ?? '')
   const [mode, setMode] = useState(existing?.execution_mode ?? (desktop ? 'opencode' : 'hosted'))
   const [policy, setPolicy] = useState(existing?.policy ?? 'auto')
+  const capabilities = capabilityText
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean)
+    .slice(0, 8)
   const action = useAction(
     () =>
       existing
-        ? patch(`/agents/${existing.id}`, { name, description, instructions, policy })
+        ? patch(`/agents/${existing.id}`, {
+            name,
+            description,
+            instructions,
+            policy,
+            tagline,
+            capabilities,
+          })
         : post('/agents', {
             project_id: projectId,
             name,
             handle,
             description,
             instructions,
+            tagline,
+            capabilities,
             execution_mode: mode,
             policy,
           }),
@@ -413,6 +443,34 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
             />
           </Field>
         </div>
+        <Field
+          label="One-line card"
+          hint="Shown next to @handle when teammates pick who to ask. Keep it under 140 characters."
+        >
+          <input
+            maxLength={140}
+            placeholder="Reviews recovery logic and cites the files it checked"
+            value={tagline}
+            onChange={(e) => setTagline(e.target.value)}
+          />
+        </Field>
+        <Field
+          label="Capabilities"
+          hint="Comma-separated, up to 8. Used to help teammates pick the right agent."
+        >
+          <input
+            placeholder="recovery, sql, incident review"
+            value={capabilityText}
+            onChange={(e) => setCapabilityText(e.target.value)}
+          />
+          {capabilities.length > 0 && (
+            <div className="agent-capabilities">
+              {capabilities.map((capability) => (
+                <span key={capability}>{capability}</span>
+              ))}
+            </div>
+          )}
+        </Field>
         <Field label="What can it help with?">
           <textarea
             rows={2}

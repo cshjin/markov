@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from markov.config import Settings
 from markov.db import persist
+from markov.drift import drift_snapshot, drift_summary, task_drift
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.fleets import effective_policy, pool_inputs, pool_ref, requires_approval
@@ -147,6 +148,29 @@ def make_task(
                 "Peer review needs an available hosted agent with shared-analysis delegation enabled.",
             )
         max_runtime = 3 * settings.model_timeout_seconds + 30
+    roundtable: list[Agent] = []
+    for peer_id in dict.fromkeys(data.roundtable_agent_ids):
+        member = agent_access(db, request.requester_id, peer_id)
+        workspace_access(db, member.owner_id, workspace.id)
+        if member.id == agent.id or member.project_id != workspace.project_id:
+            raise Problem(422, "INVALID_PEER", "Choose different agents in this project.")
+        if (
+            operation["kind"] != "analyze"
+            or agent.execution_mode != "hosted"
+            or member.execution_mode != "hosted"
+            or member.policy != "auto"
+            or member.paused
+        ):
+            raise Problem(
+                422,
+                "CAPABILITY_UNAVAILABLE",
+                "Roundtable peers need available hosted agents with shared-analysis delegation enabled.",
+            )
+        if peer and member.id == peer.id:
+            raise Problem(422, "INVALID_PEER", "A roundtable peer cannot also be the reviewer.")
+        roundtable.append(member)
+    if roundtable:
+        max_runtime = (len(roundtable) + 1) * settings.model_timeout_seconds + 30
     files = list(
         db.scalars(
             select(ArtifactVersion)
@@ -245,6 +269,12 @@ def make_task(
             "summary": checkpoint.summary,
             "sha256": checkpoint.manifest_sha256,
         },
+        # The exploration's current checkpoint when this task was frozen. A request may
+        # deliberately use an older one; only later publications are input drift.
+        "current_checkpoint": {
+            "id": workspace.current_checkpoint_id,
+            "sequence": workspace.checkpoint_seq,
+        },
         "goal": data.body,
         "acceptance_criteria": [
             {"id": f"ac-{index}", "description": description}
@@ -273,6 +303,16 @@ def make_task(
         }
         if peer
         else None,
+        "roundtable": [
+            {
+                "id": member.id,
+                "name": member.name,
+                "handle": member.handle,
+                "instructions": member.instructions,
+            }
+            for member in roundtable
+        ],
+        "collaboration_mode": ("roundtable" if roundtable else "peer_review" if peer else "solo"),
         "inputs": [
             {
                 "artifact_id": a.id,
@@ -315,7 +355,7 @@ def make_task(
         "output_contract": ["summary", "citations", "unknowns"],
         "limits": {
             "max_runtime_seconds": min(max_runtime, 1800),
-            "max_agent_rounds": 3 if peer else 1,
+            "max_agent_rounds": (len(roundtable) + 1) if roundtable else (3 if peer else 1),
             "max_output_tokens": None
             if operation.get("runtime") == "opencode"
             else settings.model_max_tokens,
@@ -867,6 +907,9 @@ def submit_result(
             "runner_id": runner.id,
             "attempt_id": attempt.id,
             "input_manifest_sha256": manifest_hash,
+            # What had changed since freezing when this result was published. The
+            # result stays bound to its frozen inputs; drift only informs review.
+            "drift_at_publication": drift_snapshot(db, task),
         }
     )
     task.result = payload
@@ -936,6 +979,7 @@ def submit_result(
             "evidence_id": evidence.id,
             "message_id": message.id,
             "artifact_id": artifact.id,
+            "drift_at_publication": drift_summary(payload["drift_at_publication"]),
         },
         notify=[("human", task.requester_id)],
         inbox_kind="result",
@@ -952,10 +996,22 @@ def fail_attempt(
     error: str,
     *,
     cancelled: bool = False,
+    reason: str | None = None,
 ) -> Task:
     task, attempt, workspace = check_lease(db, runner, task_id, attempt_id, epoch)
     if cancelled and task.status != "cancellation_requested":
         raise conflict("Cancellation has not been requested.")
+    refs: dict[str, Any] = {"task_id": task.id, "attempt_id": attempt.id}
+    summary = f"{'Cancelled' if cancelled else 'Execution failed'}: {task.title}"
+    if reason == "inputs_drifted" and not cancelled:
+        # A runner may stop instead of finishing on inputs that changed after freezing.
+        # This ends the task; nothing is repeated automatically.
+        refs.update(reason=reason, drift_at_stop=drift_summary(task_drift(db, task)))
+        summary = f"Stopped after its inputs changed: {task.title}"
+        error = (
+            "The runner stopped because this task's inputs changed after they were frozen. "
+            f"Nothing was rerun. {error}"
+        )
     task.status = "cancelled" if cancelled else "failed"
     task.error = redact_secrets(error)[:2000]
     task.finished_at = time.time()
@@ -970,15 +1026,30 @@ def fail_attempt(
         db,
         workspace,
         f"task.{task.status}",
-        f"{'Cancelled' if cancelled else 'Execution failed'}: {task.title}",
+        summary,
         task.agent_id,
         actor_kind="agent",
         on_behalf_of=runner.owner_id,
-        refs={"task_id": task.id, "attempt_id": attempt.id},
+        refs=refs,
         notify=[("human", task.requester_id)],
         inbox_kind="update",
     )
     return task
+
+
+def leases_due(db: Session, now: float | None = None) -> bool:
+    now = now if now is not None else time.time()
+    return bool(
+        db.scalar(
+            select(Task.id)
+            .join(Attempt, Attempt.id == Task.current_attempt_id)
+            .where(
+                Task.status.in_(["running", "cancellation_requested"]),
+                Attempt.expires_at <= now,
+            )
+            .limit(1)
+        )
+    )
 
 
 def expire_leases(db: Session) -> int:

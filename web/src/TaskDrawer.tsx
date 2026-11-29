@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
+import { useWait } from './useWait'
 import {
   ArrowRight,
   Check,
@@ -28,6 +29,7 @@ import {
 import { useAction } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
+import { DriftPanel } from './InputDrift'
 import type { CriterionAssessment, Task, WorkRequest, WorkspaceState } from './types'
 
 export function TaskDrawer({
@@ -35,20 +37,27 @@ export function TaskDrawer({
   onClose,
   onPublish,
   onFollowup,
+  onRerun,
   onArtifact,
 }: {
   taskId: string
   onClose: () => void
   onPublish: (task: Task) => void
   onFollowup: (task: Task) => void
+  onRerun: (task: Task) => void
   onArtifact: (id: string) => void
 }) {
   const { project, me } = useApp()
   const taskQuery = useQuery({
     queryKey: ['task', taskId],
     queryFn: () => api<Task>(`/tasks/${taskId}`),
-    refetchInterval: 2500,
+    refetchInterval: 30000,
   })
+  useWait(
+    taskQuery.data?.workspace_id ? `/workspaces/${taskQuery.data.workspace_id}/wait` : '',
+    [['task', taskId], ['workspace'], ['project'], ['projects']],
+    !!taskQuery.data?.workspace_id,
+  )
   const task = taskQuery.data
   const [note, setNote] = useState('')
   const [outcome, setOutcome] = useState('failed')
@@ -115,12 +124,15 @@ export function TaskDrawer({
                 <GitCommitHorizontal size={12} />c{task.checkpoint_sequence}
               </Badge>
             </div>
-            {task.stale && (
-              <div className="warning-callout">
-                This task is based on an earlier checkpoint. Its inputs remain fixed; review
-                relevance before building on the result.
-              </div>
-            )}
+            <DriftPanel
+              task={task}
+              onArtifact={onArtifact}
+              onRerun={
+                ['succeeded', 'failed', 'cancelled'].includes(task.status)
+                  ? () => onRerun(task)
+                  : undefined
+              }
+            />
             {task.readiness && !['running', 'finished'].includes(task.readiness.code) && (
               <section className="readiness-panel" aria-label="Task readiness">
                 <h3>{task.readiness.summary}</h3>
@@ -317,7 +329,11 @@ export function TaskDrawer({
             )}
             {task.error && task.status !== 'reconciling' && (
               <div className="inline-error">
-                <strong>Execution note</strong>
+                <strong>
+                  {task.failure_reason === 'inputs_drifted'
+                    ? 'Stopped because its inputs changed'
+                    : 'Execution note'}
+                </strong>
                 <p>{task.error}</p>
               </div>
             )}

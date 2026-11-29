@@ -87,6 +87,7 @@ nav:
       - MarkovStudio design: design/markovstudio.md
       - Glossary: glossary.md
       - API and task contracts: api.md
+      - Comparison with Pachat, SharedNet, Octo: comparison.md
       - Security boundaries: security.md
       - Research threat model: security/threat-model.md
       - Facility compatibility: facilities/compatibility-matrix.md
@@ -98,6 +99,8 @@ nav:
           - Research publications: adr/0004-versioned-research-publications.md
           - Event cursor recovery: adr/0005-reset-aware-event-cursors.md
           - OpenCode-native workbench: adr/0006-opencode-native-workbench.md
+          - Waits, cards, roundtables, attachments: adr/0007-wait-endpoint-and-message-attachments.md
+          - Discussion to draft request: adr/0008-discussion-to-request-draft.md
   - Development:
       - Contributing: contributing.md
       - Testing and verification: testing.md
@@ -105,6 +108,7 @@ nav:
       - Paired collaboration trial: paired-trial.md
       - Documentation site: documentation.md
   - Releases:
+      - Unreleased: releases/unreleased.md
       - MarkovStudio desktop alpha.5: releases/v0.2.0a5.md
       - MarkovStudio desktop alpha.4: releases/v0.2.0a4.md
       - MarkovStudio desktop alpha.3: releases/v0.2.0a3.md

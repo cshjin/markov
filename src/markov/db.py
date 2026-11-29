@@ -34,6 +34,10 @@ class Database:
     def _configure_sqlite(connection: object, _: object) -> None:
         cursor = connection.cursor()  # type: ignore[attr-defined]
         cursor.execute("PRAGMA foreign_keys=ON")
+        # Rollback journal blocks writers while any reader holds a shared lock.
+        # WAL lets readers proceed during a writer's commit and vice versa.
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA busy_timeout=30000")
         cursor.close()
 
