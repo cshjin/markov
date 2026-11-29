@@ -264,6 +264,18 @@ class RequestDraftRequest(Input):
     message_ids: list[str] = Field(default_factory=list, max_length=20)
 
 
+# "last_viewed" uses the reader's marker; a number is an event position from a brief.
+Since = Annotated[str, StringConstraints(pattern=r"^(last_viewed|[0-9]{1,15})$")]
+
+
+class BriefSummaryRequest(Input):
+    since: Since | None = None
+
+
+class ViewedUpdate(Input):
+    cursor: int = Field(ge=0, le=2**53)
+
+
 class MessageCreate(Input):
     body: Body
     recipients: list[Recipient] = Field(default_factory=list, max_length=20)

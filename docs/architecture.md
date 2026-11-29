@@ -302,6 +302,19 @@ idempotency, authorization and manifest freezing live. There is deliberately no
 background extractor and no auto-created task: a mention, a draft, and an actual
 handoff stay three distinct acts.
 
+## Exploration brief
+
+The brief is a read model: `GET /v1/workspaces/{id}/brief` recomputes it from the
+exploration's records in one read snapshot each time, for one reader, and stores nothing.
+It reuses the existing rules: `workspace_access` for the audience, task readiness phrased
+for the reader, and input drift reported as counts. The only new state is each
+person's last-viewed marker (`exploration_views`), an event position that moves forward
+only, so "since you last looked" is a range of commit-ordered events rather than a
+timestamp guess. The optional model summary follows the discussion-draft rules: one
+click, built only from what the reader can see, no database session held while the
+model answers, citations checked against the exploration after it answers, and nothing
+stored. See [ADR 0009](adr/0009-exploration-brief.md).
+
 ## MarkovStudio research extension
 
 The exploration is also the research-space boundary. Opaque working copies and

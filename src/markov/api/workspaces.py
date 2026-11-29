@@ -224,16 +224,20 @@ def post_request(
 async def request_draft(
     workspace_id: str,
     data: RequestDraftRequest,
-    user: Human,
+    auth: BriefAuth,
     request: Request,
     config: Config,
 ) -> dict:
-    """Suggest a handoff from the visible discussion. Creates nothing."""
+    """Suggest a handoff from the visible discussion. Creates nothing.
+
+    Authentication uses a short read session, so no write session (or SQLite's writer
+    lock) stays open while the model answers.
+    """
     database = request.app.state.database
 
     def load() -> tuple[list[dict[str, Any]], str, str, str | None]:
         with database.session() as session:
-            workspace = workspace_access(session, user.id, workspace_id)
+            workspace = workspace_access(session, auth.user.id, workspace_id)
             if workspace.status == "archived":
                 raise conflict("Reopen this exploration before drafting work from it.")
             checkpoint = session.get(Checkpoint, data.checkpoint_id) if data.checkpoint_id else None

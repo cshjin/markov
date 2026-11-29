@@ -1223,7 +1223,7 @@
           "shared work"
         ],
         "summary": "Request Draft",
-        "description": "Suggest a handoff from the visible discussion. Creates nothing.",
+        "description": "Suggest a handoff from the visible discussion. Creates nothing.\n\nAuthentication uses a short read session, so no write session (or SQLite's writer\nlock) stays open while the model answers.",
         "operationId": "request_draft_v1_workspaces__workspace_id__request_draft_post",
         "parameters": [
           {
@@ -2201,6 +2201,178 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Wait For Activity V1 Activity Wait Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/brief": {
+      "get": {
+        "tags": [
+          "shared work"
+        ],
+        "summary": "Get Brief",
+        "description": "A catch-up computed from the exploration's current records. Nothing is stored.",
+        "operationId": "get_brief_v1_workspaces__workspace_id__brief_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(last_viewed|[0-9]{1,15})$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Brief V1 Workspaces  Workspace Id  Brief Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/viewed": {
+      "post": {
+        "tags": [
+          "shared work"
+        ],
+        "summary": "Update Viewed",
+        "description": "Move the caller's own last-viewed marker forward to a brief's cursor.",
+        "operationId": "update_viewed_v1_workspaces__workspace_id__viewed_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewedUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Update Viewed V1 Workspaces  Workspace Id  Viewed Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/brief/summary": {
+      "post": {
+        "tags": [
+          "shared work"
+        ],
+        "summary": "Summarize",
+        "description": "A cited model summary of the caller's brief. Nothing is stored or emitted.\n\nNo database session stays open while the model answers.",
+        "operationId": "summarize_v1_workspaces__workspace_id__brief_summary_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BriefSummaryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Summarize V1 Workspaces  Workspace Id  Brief Summary Post"
                 }
               }
             }
@@ -7677,6 +7849,25 @@
         ],
         "title": "Body_upload_attachment_v1_workspaces__workspace_id__attachments_post"
       },
+      "BriefSummaryRequest": {
+        "properties": {
+          "since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(last_viewed|[0-9]{1,15})$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "BriefSummaryRequest"
+      },
       "CampaignApprove": {
         "properties": {
           "manifest_sha256": {
@@ -10966,6 +11157,22 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "ViewedUpdate": {
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "maximum": 9007199254740992.0,
+            "minimum": 0.0,
+            "title": "Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cursor"
+        ],
+        "title": "ViewedUpdate"
       },
       "WorkingCopyCreate": {
         "properties": {

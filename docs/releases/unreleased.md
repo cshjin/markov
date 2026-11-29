@@ -37,6 +37,16 @@ without changing the frozen-input, human-acceptance model.
   can be imported from a URL (fetched by the client, hash recorded) or saved from a
   review. `markov skill`, MCP `list_skills`/`read_skill`, a Skills page, skills on agent
   cards and a receipt in the task drawer. Skill text is never executed.
+- **Exploration brief** ([#62](https://github.com/cshjin/markov/issues/62)): a
+  catch-up computed from current records (current and accepted checkpoints and their
+  difference, decisions in effect and superseded, open requests by addressee with
+  readiness, results awaiting review, material input drift, recent activity), a
+  per-person "since you last looked" marker, and an optional model summary whose
+  citations are checked against the exploration and which is never stored. A **Brief**
+  tab on each exploration, `markov brief`, and MCP `read_exploration_brief`.
+  ([ADR 0009](../adr/0009-exploration-brief.md))
+- The discussion drafter no longer holds a write session while the model answers; on
+  SQLite that blocked every other write for the length of the model call.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -57,6 +67,7 @@ without changing the frozen-input, human-acceptance model.
 - Migration `0014` adds `skills`, `skill_versions` and `agent_skills`. Task manifests
   gain `skills` (empty for agents without skills); runners on an older release ignore
   the skill texts in the context package.
+- Migration `0015` adds `exploration_views`, each person's last-viewed marker.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Input drift needs no migration. New task manifests also record the exploration's

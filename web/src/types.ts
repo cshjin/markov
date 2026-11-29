@@ -530,6 +530,125 @@ export interface Event extends RecordBase {
   summary: string
   refs: Record<string, unknown>
 }
+export interface BriefCheckpoint {
+  id: string
+  sequence: number
+  title: string
+  summary: string
+  author_id: string
+  created_at: number
+  findings: string[]
+  risks: string[]
+  files: number
+}
+export interface BriefDecision {
+  id: string
+  title: string
+  rationale: string
+  checkpoint_id: string
+  checkpoint_sequence: number | null
+  author_id: string
+  accepts_checkpoint: boolean
+  supersedes_id: string | null
+  superseded_by?: string
+  created_at: number
+}
+export interface BriefRequest {
+  request_id: string
+  task_id: string | null
+  title: string
+  kind: string
+  status: string
+  requester_id: string
+  created_at: number
+  readiness: { code: string; summary: string; next_action: string }
+}
+export interface BriefMarker {
+  seq: number
+  viewed_at: number
+}
+/** A catch-up computed from current records for one reader. Nothing in it is stored. */
+export interface ExplorationBrief {
+  schema_version: string
+  generated_at: number
+  cursor: number
+  exploration: {
+    id: string
+    title: string
+    goal: string
+    status: string
+    visibility: 'project' | 'restricted'
+    owner_id: string
+    created_at: number
+    updated_at: number
+  }
+  checkpoints: {
+    count: number
+    current: BriefCheckpoint | null
+    accepted: BriefCheckpoint | null
+    difference: {
+      from: { checkpoint_id: string; sequence: number }
+      to: { checkpoint_id: string; sequence: number }
+      later_checkpoints: number
+      added: string[]
+      changed: string[]
+      not_in_current: string[]
+      counts: { added: number; changed: number; not_in_current: number; unchanged: number }
+    } | null
+  }
+  decisions: {
+    in_effect: BriefDecision[]
+    superseded: BriefDecision[]
+    counts: { in_effect: number; superseded: number }
+  }
+  open_requests: {
+    addressee: { kind: 'human' | 'agent'; id: string; name: string; handle: string }
+    requests: BriefRequest[]
+  }[]
+  awaiting_review: {
+    task_id: string
+    title: string
+    agent_id: string
+    requester_id: string
+    finished_at: number | null
+    checkpoint_sequence: number | null
+    reviewer_ids: string[]
+    material_drift: boolean
+  }[]
+  input_drift: {
+    task_id: string
+    title: string
+    status: string
+    review_status: string
+    summary: string
+    counts: Record<string, number>
+    basis_sequence: number
+    current_sequence: number
+  }[]
+  recent_activity: Event[]
+  last_viewed: BriefMarker | null
+  since: {
+    after: number
+    marker: BriefMarker | null
+    reset: boolean
+    total: number
+    counts: Record<string, number>
+    events: Event[]
+    truncated: boolean
+    changed_ids: string[]
+  } | null
+  principals: Principal[]
+}
+export type CitationKind = 'checkpoint' | 'decision' | 'request' | 'task' | 'message'
+export interface BriefSummary {
+  label: string
+  text: string
+  citations: { ref: string; kind: CitationKind; id: string; label: string }[]
+  rejected_citations: { ref: string; reason: string }[]
+  cursor: number
+  since: number | null
+  model: { provider: string; name: string }
+}
 export interface InboxItem extends RecordBase {
   project_id: string
   workspace_id: string | null

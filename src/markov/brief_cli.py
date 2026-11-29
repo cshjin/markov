@@ -1,0 +1,160 @@
+"""`markov brief`: catch up on an exploration from the terminal."""
+
+import json
+import time
+from typing import Annotated, Any
+
+import typer
+from rich.console import Console
+from rich.markup import escape
+
+from markov.brief import describe_counts
+from markov.client import MarkovClient
+
+console = Console(highlight=False)
+# A model summary can take as long as the server's model timeout allows.
+SUMMARY_TIMEOUT = 1900.0
+
+
+def brief(
+    workspace_id: Annotated[str, typer.Argument(help="The exploration to catch up on.")],
+    since_last: Annotated[
+        bool,
+        typer.Option("--since-last", help="Also list what others changed since you last looked."),
+    ] = False,
+    mark_seen: Annotated[
+        bool,
+        typer.Option("--mark-seen", help="Afterwards, record that you have seen this brief."),
+    ] = False,
+    summary: Annotated[
+        bool,
+        typer.Option("--summary", help="Add a cited model summary. It is not evidence."),
+    ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")] = False,
+) -> None:
+    """What is settled, what is open and who owes what, from current records."""
+    with MarkovClient() as client:
+        query = "?since=last_viewed" if since_last else ""
+        data = client.get(f"/workspaces/{workspace_id}/brief{query}")
+        model = None
+        if summary:
+            window = str(data["since"]["after"]) if data.get("since") else None
+            model = client.post(
+                f"/workspaces/{workspace_id}/brief/summary",
+                {"since": window},
+                timeout=SUMMARY_TIMEOUT,
+            )
+        if as_json:
+            console.print_json(json.dumps({**data, "model_summary": model}, ensure_ascii=False))
+        else:
+            render(data, model)
+        if mark_seen:
+            client.post(f"/workspaces/{workspace_id}/viewed", {"cursor": data["cursor"]})
+            console.print("[dim]Marked as seen.[/dim]")
+
+
+def when(timestamp: float | None) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(timestamp)) if timestamp else "never"
+
+
+def render(data: dict[str, Any], model: dict[str, Any] | None) -> None:
+    people = {person["id"]: person for person in data["principals"]}
+
+    def who(principal_id: str | None) -> str:
+        person = people.get(principal_id or "")
+        return escape(person["name"]) if person else "someone without access"
+
+    exploration = data["exploration"]
+    console.print(
+        f"[bold]{escape(exploration['title'])}[/bold] · {exploration['status']} · "
+        f"{'selected people' if exploration['visibility'] == 'restricted' else 'project members'}"
+    )
+    console.print(escape(exploration["goal"]))
+
+    console.print("\n[bold]Settled[/bold]")
+    checkpoints = data["checkpoints"]
+    current, accepted = checkpoints["current"], checkpoints["accepted"]
+    if current:
+        console.print(
+            f"  Current checkpoint: c{current['sequence']} · {escape(current['title'])} "
+            f"({who(current['author_id'])}, {when(current['created_at'])})"
+        )
+    else:
+        console.print("  No checkpoint has been published.")
+    if accepted:
+        line = f"  Accepted checkpoint: c{accepted['sequence']} · {escape(accepted['title'])}"
+        difference = checkpoints["difference"]
+        if difference:
+            counts = difference["counts"]
+            line += (
+                f". The current one is {difference['later_checkpoints']} later: "
+                f"{counts['added']} added, {counts['changed']} changed, "
+                f"{counts['not_in_current']} not in it"
+            )
+        console.print(line + ".")
+    else:
+        console.print("  No checkpoint has been accepted.")
+    decisions = data["decisions"]
+    console.print(f"  Decisions in effect: {decisions['counts']['in_effect']}")
+    for decision in decisions["in_effect"][:10]:
+        sequence = decision["checkpoint_sequence"]
+        console.print(
+            f"    - {escape(decision['title'])} "
+            f"[dim](c{sequence}, {who(decision['author_id'])}, {decision['id']})[/dim]"
+        )
+    if decisions["counts"]["superseded"]:
+        console.print(f"  Superseded decisions: {decisions['counts']['superseded']}")
+
+    console.print("\n[bold]Open[/bold]")
+    if not data["open_requests"]:
+        console.print("  No open requests.")
+    for group in data["open_requests"]:
+        addressee = group["addressee"]
+        console.print(f"  Waiting on {escape(addressee['name'])} (@{addressee['handle']}):")
+        for item in group["requests"]:
+            identifier = item["task_id"] or item["request_id"]
+            console.print(
+                f"    - {escape(item['title'])} [dim]({item['status']}, {identifier})[/dim]\n"
+                f"      {escape(item['readiness']['summary'])}"
+            )
+    if data["awaiting_review"]:
+        console.print(f"  Results awaiting review: {len(data['awaiting_review'])}")
+        for item in data["awaiting_review"]:
+            reviewers = ", ".join(who(reviewer) for reviewer in item["reviewer_ids"])
+            console.print(
+                f"    - {escape(item['title'])} [dim]({item['task_id']})[/dim]; "
+                f"can review: {reviewers}"
+            )
+    for item in data["input_drift"]:
+        console.print(
+            f"  [yellow]Input drift[/yellow] on {escape(item['title'])}: {escape(item['summary'])}"
+        )
+
+    since = data.get("since")
+    if since:
+        marker = since["marker"]
+        heading = (
+            f"Since you last looked ({when(marker['viewed_at'])})"
+            if marker and not since["reset"]
+            else "Everything so far (no earlier view recorded)"
+        )
+        console.print(f"\n[bold]{heading}[/bold]: {since['total']} change(s)")
+        if since["counts"]:
+            console.print(f"  {describe_counts(since['counts'])}")
+        events = since["events"]
+    else:
+        console.print("\n[bold]Recent activity[/bold]")
+        events = data["recent_activity"]
+    for event in events[:10]:
+        console.print(f"  - {when(event['created_at'])} {escape(event['summary'])}")
+
+    if model:
+        console.print(
+            f"\n[bold]{escape(model['label'])}[/bold] [dim]({model['model']['name']})[/dim]"
+        )
+        console.print(escape(model["text"]))
+        for citation in model["citations"]:
+            console.print(f"  [dim]{citation['ref']}: {escape(citation['label'])}[/dim]")
+        if model["rejected_citations"]:
+            refs = ", ".join(item["ref"] for item in model["rejected_citations"])
+            console.print(f"  [yellow]Removed citations outside this exploration: {refs}[/yellow]")

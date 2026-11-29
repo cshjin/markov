@@ -39,6 +39,14 @@ def read_exploration(workspace_id: str) -> dict[str, Any]:
 
 
 @server.tool(annotations=READ)
+def read_exploration_brief(workspace_id: str) -> dict[str, Any]:
+    """Catch up on an exploration: checkpoints, decisions, open requests by addressee, results
+    awaiting review, input drift and recent activity, computed from current records."""
+    with MarkovClient(source="mcp") as client:
+        return client.get(f"/workspaces/{workspace_id}/brief")
+
+
+@server.tool(annotations=READ)
 def read_artifact(artifact_id: str) -> dict[str, Any]:
     """Read a specific authorized immutable artifact and its SHA-256."""
     with MarkovClient(source="mcp") as client:

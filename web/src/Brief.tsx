@@ -1,0 +1,410 @@
+import { Fragment, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  CheckCircle2,
+  CircleDot,
+  GitCommitHorizontal,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  TriangleAlert,
+} from 'lucide-react'
+import { api, fullDate, personName, post, timeAgo } from './api'
+import { Badge, Button, Empty, ErrorState, Loading, SectionHeading, Status } from './components'
+import { useToast } from './hooks'
+import { EventList } from './pages/Dashboard'
+import type { BriefMarker, BriefSummary, CitationKind, ExplorationBrief } from './types'
+
+const CITATION =
+  /\[(checkpoint|decision|request|task|message):([^\]\s]{1,64})\]|\[citation removed\]/g
+
+export interface BriefTargets {
+  checkpoint: (id: string) => void
+  decision: (id: string) => void
+  request: (id: string) => void
+  task: (id: string) => void
+  message: (id: string) => void
+}
+
+/** A catch-up on one exploration, computed from current records. Nothing here is stored. */
+export function BriefView({ workspaceId, open }: { workspaceId: string; open: BriefTargets }) {
+  const queryClient = useQueryClient()
+  const [mode, setMode] = useState<'since' | 'all'>('since')
+  // The window stays fixed while the page is open, even after the marker moves on.
+  const [frozen, setFrozen] = useState<{
+    after: number
+    marker: BriefMarker | null
+    reset: boolean
+  }>()
+  const marked = useRef(false)
+  const since = mode === 'all' ? undefined : frozen ? String(frozen.after) : 'last_viewed'
+  const query = useQuery({
+    queryKey: ['brief', workspaceId, since ?? 'all'],
+    queryFn: () =>
+      api<ExplorationBrief>(`/workspaces/${workspaceId}/brief${since ? `?since=${since}` : ''}`),
+  })
+  const data = query.data
+  useEffect(() => {
+    if (!data || marked.current) return
+    marked.current = true
+    if (data.since) {
+      const window = { after: data.since.after, marker: data.since.marker, reset: data.since.reset }
+      queryClient.setQueryData(['brief', workspaceId, String(window.after)], data)
+      setFrozen(window)
+    }
+    // Opening the brief counts as looking; the next visit starts from here.
+    void post(`/workspaces/${workspaceId}/viewed`, { cursor: data.cursor }).catch(() => undefined)
+  }, [data, queryClient, workspaceId])
+  if (query.isPending) return <Loading text="Gathering the brief…" />
+  if (!data) return <ErrorState error={query.error} retry={() => void query.refetch()} />
+  const people = data.principals
+  const changed = new Set(data.since?.changed_ids ?? [])
+  const isNew = (id: string | null | undefined) =>
+    mode === 'since' && !!id && changed.has(id) ? <Badge tone="blue">New</Badge> : null
+  const { current, accepted, difference } = data.checkpoints
+  return (
+    <div className="brief">
+      <div className="brief-toolbar">
+        <div className="segmented" role="group" aria-label="Brief period">
+          <button
+            type="button"
+            className={mode === 'since' ? 'active' : ''}
+            aria-pressed={mode === 'since'}
+            onClick={() => setMode('since')}
+          >
+            Since you last looked
+          </button>
+          <button
+            type="button"
+            className={mode === 'all' ? 'active' : ''}
+            aria-pressed={mode === 'all'}
+            onClick={() => setMode('all')}
+          >
+            Everything
+          </button>
+        </div>
+        <small className="muted">
+          {frozen?.reset
+            ? 'The activity history restarted, so everything is shown. '
+            : frozen?.marker
+              ? `You last looked ${timeAgo(frozen.marker.viewed_at)}. `
+              : frozen
+                ? 'Your first look: everything is new to you. '
+                : ''}
+          Built from current records just now; nothing here is stored.
+        </small>
+      </div>
+      {mode === 'since' && data.since && (
+        <section className="panel brief-since" aria-label="Since you last looked">
+          <SectionHeading title="What others changed" count={data.since.total} />
+          {data.since.total ? (
+            <>
+              <div className="brief-counts">
+                {Object.entries(data.since.counts).map(([kind, count]) => (
+                  <Badge key={kind}>
+                    {count} {kind.replace('.', ' ').replaceAll('_', ' ')}
+                  </Badge>
+                ))}
+              </div>
+              <EventList events={data.since.events.slice(0, 12)} compact />
+              {data.since.total > 12 && (
+                <p className="muted text-small">
+                  Showing the latest 12. The History tab has every event.
+                </p>
+              )}
+            </>
+          ) : (
+            <p className="muted">Nothing new from anyone else.</p>
+          )}
+        </section>
+      )}
+      <div className="brief-grid">
+        <section className="panel brief-section" aria-labelledby="brief-settled">
+          <h3 id="brief-settled">
+            <CheckCircle2 size={18} />
+            Settled
+          </h3>
+          {current ? (
+            <button className="brief-row" onClick={() => open.checkpoint(current.id)}>
+              <GitCommitHorizontal size={15} />
+              <span>
+                <b>
+                  Current: c{current.sequence} · {current.title}
+                </b>
+                <small>
+                  {personName(current.author_id, people)} · {timeAgo(current.created_at)} ·{' '}
+                  {current.files} file{current.files === 1 ? '' : 's'}
+                </small>
+              </span>
+              {isNew(current.id)}
+            </button>
+          ) : (
+            <p className="muted">No checkpoint has been published.</p>
+          )}
+          {accepted ? (
+            <button className="brief-row" onClick={() => open.checkpoint(accepted.id)}>
+              <ShieldCheck size={15} />
+              <span>
+                <b>
+                  Accepted: c{accepted.sequence} · {accepted.title}
+                </b>
+                <small>
+                  {difference
+                    ? `The current checkpoint is ${difference.later_checkpoints} later: ${difference.counts.added} added, ${difference.counts.changed} changed, ${difference.counts.not_in_current} not in it.`
+                    : 'This is the current checkpoint.'}
+                </small>
+              </span>
+            </button>
+          ) : (
+            <p className="muted text-small">No checkpoint has been accepted.</p>
+          )}
+          {difference && !!(difference.added.length + difference.changed.length) && (
+            <details className="brief-paths">
+              <summary>Changed files</summary>
+              <ul>
+                {difference.changed.map((path) => (
+                  <li key={`c:${path}`}>
+                    <code>{path}</code> changed
+                  </li>
+                ))}
+                {difference.added.map((path) => (
+                  <li key={`a:${path}`}>
+                    <code>{path}</code> added
+                  </li>
+                ))}
+                {difference.not_in_current.map((path) => (
+                  <li key={`n:${path}`}>
+                    <code>{path}</code> not in the current checkpoint
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          <h4>Decisions in effect ({data.decisions.counts.in_effect})</h4>
+          {data.decisions.in_effect.length ? (
+            <ul className="brief-list">
+              {data.decisions.in_effect.map((decision) => (
+                <li key={decision.id}>
+                  <button className="brief-link" onClick={() => open.decision(decision.id)}>
+                    {decision.title}
+                  </button>{' '}
+                  <small>
+                    c{decision.checkpoint_sequence} · {personName(decision.author_id, people)}
+                    {decision.accepts_checkpoint ? ' · accepts the checkpoint' : ''}
+                  </small>{' '}
+                  {isNew(decision.id)}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted text-small">No decisions recorded.</p>
+          )}
+          {!!data.decisions.counts.superseded && (
+            <details className="brief-paths">
+              <summary>Superseded decisions ({data.decisions.counts.superseded})</summary>
+              <ul>
+                {data.decisions.superseded.map((decision) => (
+                  <li key={decision.id}>{decision.title}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </section>
+        <section className="panel brief-section" aria-labelledby="brief-open">
+          <h3 id="brief-open">
+            <CircleDot size={18} />
+            Open
+          </h3>
+          {!data.open_requests.length && !data.awaiting_review.length && (
+            <p className="muted">No open requests and no results waiting for review.</p>
+          )}
+          {data.open_requests.map((group) => (
+            <Fragment key={group.addressee.id}>
+              <h4>
+                Waiting on {group.addressee.name}{' '}
+                <small>
+                  @{group.addressee.handle} ·{' '}
+                  {group.addressee.kind === 'agent' ? 'agent' : 'person'}
+                </small>
+              </h4>
+              <ul className="brief-list">
+                {group.requests.map((item) => (
+                  <li key={item.request_id}>
+                    <button
+                      className="brief-link"
+                      onClick={() =>
+                        item.task_id ? open.task(item.task_id) : open.request(item.request_id)
+                      }
+                    >
+                      {item.title}
+                    </button>{' '}
+                    <Status value={item.status} /> {isNew(item.task_id ?? item.request_id)}
+                    <small className="brief-reason">{item.readiness.summary}</small>
+                  </li>
+                ))}
+              </ul>
+            </Fragment>
+          ))}
+          {!!data.awaiting_review.length && (
+            <>
+              <h4>Results awaiting review ({data.awaiting_review.length})</h4>
+              <ul className="brief-list">
+                {data.awaiting_review.map((item) => (
+                  <li key={item.task_id}>
+                    <button className="brief-link" onClick={() => open.task(item.task_id)}>
+                      {item.title}
+                    </button>{' '}
+                    {isNew(item.task_id)}
+                    <small className="brief-reason">
+                      Can review: {item.reviewer_ids.map((id) => personName(id, people)).join(', ')}
+                      {item.finished_at ? ` · finished ${fullDate(item.finished_at)}` : ''}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {!!data.input_drift.length && (
+            <>
+              <h4>Inputs that changed after freezing</h4>
+              <ul className="brief-list">
+                {data.input_drift.map((item) => (
+                  <li key={item.task_id}>
+                    <TriangleAlert size={13} aria-hidden="true" />{' '}
+                    <button className="brief-link" onClick={() => open.task(item.task_id)}>
+                      {item.title}
+                    </button>
+                    <small className="brief-reason">{item.summary}</small>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </section>
+      </div>
+      <ModelSummary
+        workspaceId={workspaceId}
+        since={mode === 'since' ? frozen?.after : undefined}
+        open={open}
+      />
+      {mode === 'all' && (
+        <section className="panel brief-section" aria-label="Recent activity">
+          <SectionHeading title="Recent activity" />
+          {data.recent_activity.length ? (
+            <EventList events={data.recent_activity} compact />
+          ) : (
+            <p className="muted">No activity yet.</p>
+          )}
+        </section>
+      )}
+    </div>
+  )
+}
+
+function ModelSummary({
+  workspaceId,
+  since,
+  open,
+}: {
+  workspaceId: string
+  since?: number
+  open: BriefTargets
+}) {
+  const toast = useToast()
+  const [summary, setSummary] = useState<BriefSummary>()
+  // Read-only: nothing to invalidate afterwards.
+  const action = useMutation({
+    mutationFn: () =>
+      post<BriefSummary>(`/workspaces/${workspaceId}/brief/summary`, {
+        since: since === undefined ? null : String(since),
+      }),
+    networkMode: 'always',
+    retry: false,
+    onSuccess: setSummary,
+    onError: (error) =>
+      toast(error instanceof Error ? error.message : 'Unable to summarize right now.', true),
+  })
+  return (
+    <section className="panel brief-section brief-summary" aria-labelledby="brief-summary">
+      <div className="brief-summary-heading">
+        <h3 id="brief-summary">
+          <Sparkles size={18} />
+          Model summary
+        </h3>
+        <Button
+          variant="secondary"
+          icon={Sparkles}
+          loading={action.isPending}
+          onClick={() => action.mutate()}
+        >
+          {summary ? 'Summarize again' : 'Summarize with the model'}
+        </Button>
+      </div>
+      {!summary ? (
+        <Empty icon={Sparkles} title="A summary is written only when you ask.">
+          The configured model reads this brief and the discussion you can see. Markov checks every
+          citation and saves nothing.
+        </Empty>
+      ) : (
+        <div className="brief-summary-body">
+          <p className="brief-summary-label">
+            <ShieldAlert size={14} />
+            <b>{summary.label}</b>
+            <small>· {summary.model.name}</small>
+          </p>
+          <p className="brief-summary-text">
+            <CitedText text={summary.text} summary={summary} open={open} />
+          </p>
+          {!!summary.rejected_citations.length && (
+            <p className="warning-callout">
+              Removed {summary.rejected_citations.length} citation
+              {summary.rejected_citations.length === 1 ? '' : 's'} that did not point to a record in
+              this exploration. Treat the sentences around them with extra care.
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function CitedText({
+  text,
+  summary,
+  open,
+}: {
+  text: string
+  summary: BriefSummary
+  open: BriefTargets
+}) {
+  const labels = new Map(summary.citations.map((citation) => [citation.ref, citation.label]))
+  const parts: ReactNode[] = []
+  let last = 0
+  for (const match of text.matchAll(CITATION)) {
+    parts.push(text.slice(last, match.index))
+    const [whole, kind, id] = match
+    if (kind && id && labels.has(`${kind}:${id}`)) {
+      const label = labels.get(`${kind}:${id}`)!
+      parts.push(
+        <button
+          key={`${match.index}`}
+          className="citation-chip"
+          title={`Open ${kind}: ${label}`}
+          onClick={() => open[kind as CitationKind](id)}
+        >
+          {label}
+        </button>,
+      )
+    } else {
+      parts.push(
+        <span key={`${match.index}`} className="citation-removed">
+          {whole === '[citation removed]' ? 'citation removed' : whole}
+        </span>,
+      )
+    }
+    last = (match.index ?? 0) + whole.length
+  }
+  parts.push(text.slice(last))
+  return <>{parts}</>
+}

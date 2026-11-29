@@ -1,0 +1,424 @@
+"""The exploration brief: deterministic catch-up, the last-viewed marker and cited summaries."""
+
+import json
+import uuid
+
+import pytest
+from conftest import register
+from sqlalchemy import func, select, update
+from test_collaboration import create_request
+from test_execution import claim, enroll, result_payload
+
+import markov.api.brief as brief_api
+from markov.models import Base, ExplorationView
+from markov.providers import ModelError
+
+
+def get_brief(client, headers, workspace_id, since=None):
+    query = f"?since={since}" if since is not None else ""
+    return client.get(f"/v1/workspaces/{workspace_id}/brief{query}", headers=headers)
+
+
+def brief(client, team, who="alice", since=None):
+    response = get_brief(client, team[who]["headers"], team["workspace"]["id"], since)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def publish(client, headers, workspace_id, title, files):
+    draft = client.post(
+        f"/v1/workspaces/{workspace_id}/checkpoint-drafts",
+        headers=headers,
+        json={"title": title, "summary": f"{title}. Nothing was run.", "files": files},
+    ).json()["draft"]
+    response = client.post(
+        f"/v1/checkpoint-drafts/{draft['id']}/publish",
+        headers=headers,
+        json={"manifest_sha256": draft["manifest_sha256"]},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def decide(client, team, title, checkpoint_id, who="alice", **extra):
+    response = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/decisions",
+        headers=team[who]["headers"],
+        json={
+            "title": title,
+            "rationale": f"Because {title.lower()}.",
+            "checkpoint_id": checkpoint_id,
+            **extra,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def say(client, team, body, who="bob"):
+    response = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/messages",
+        headers={**team[who]["headers"], "Idempotency-Key": str(uuid.uuid4())},
+        json={"body": body},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_brief_says_what_is_settled_what_is_open_and_who_owes_it(client, team):
+    alice_id, bob_id = team["alice"]["user"]["id"], team["bob"]["user"]["id"]
+    first = team["checkpoint"]
+    accepted = decide(
+        client, team, "Accept the initial proposal", first["id"], accepts_checkpoint=True
+    )
+    finished = create_request(client, team, title="Check the lease rules").json()["task"]
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    assert work["task"]["id"] == finished["id"]
+    done = client.post(
+        f"/v1/tasks/{finished['id']}/attempts/{work['attempt']['id']}/result",
+        headers=runner["headers"],
+        json=result_payload(work),
+    )
+    assert done.status_code == 200, done.text
+    queued = create_request(client, team, title="List untested failure cases").json()["task"]
+    question = create_request(
+        client,
+        team,
+        title="Pick the lease length",
+        target_kind="human",
+        target_id=alice_id,
+        kind="decision",
+    ).json()["request"]
+    second = publish(
+        client,
+        team["alice"]["headers"],
+        team["workspace"]["id"],
+        "Revised proposal",
+        [
+            {"path": "proposal.md", "content": "# Proposal\nLeases last 30 seconds."},
+            {"path": "plan.md", "content": "Test lease expiry first."},
+        ],
+    )
+    replaced = decide(client, team, "Use 60 second leases", second["id"], who="bob")
+    current = decide(
+        client, team, "Use 30 second leases", second["id"], who="bob", supersedes_id=replaced["id"]
+    )
+
+    data = brief(client, team)
+    assert data["schema_version"] == "1.0" and data["cursor"] > 0
+    assert data["exploration"]["title"] == "Scheduler redesign"
+    checkpoints = data["checkpoints"]
+    assert checkpoints["count"] == 2
+    assert checkpoints["current"]["id"] == second["id"]
+    assert checkpoints["accepted"]["id"] == first["id"]
+    assert checkpoints["difference"] == {
+        "from": {"checkpoint_id": first["id"], "sequence": 1},
+        "to": {"checkpoint_id": second["id"], "sequence": 2},
+        "later_checkpoints": 1,
+        "added": ["plan.md"],
+        "changed": ["proposal.md"],
+        "not_in_current": [],
+        "counts": {"added": 1, "changed": 1, "not_in_current": 0, "unchanged": 0},
+    }
+    decisions = data["decisions"]
+    assert [d["id"] for d in decisions["in_effect"]] == [current["id"], accepted["id"]]
+    assert [d["id"] for d in decisions["superseded"]] == [replaced["id"]]
+    assert decisions["superseded"][0]["superseded_by"] == current["id"]
+    assert decisions["in_effect"][0]["checkpoint_sequence"] == 2
+
+    groups = {group["addressee"]["id"]: group for group in data["open_requests"]}
+    assert set(groups) == {alice_id, team["agent"]["id"]}
+    human = groups[alice_id]
+    assert human["addressee"]["kind"] == "human"
+    assert [item["request_id"] for item in human["requests"]] == [question["id"]]
+    assert human["requests"][0]["readiness"]["code"] == "awaiting_answer"
+    agent = groups[team["agent"]["id"]]["requests"]
+    assert [item["task_id"] for item in agent] == [queued["id"]]
+    assert agent[0]["status"] == "queued" and agent[0]["readiness"]["code"]
+    assert agent[0]["requester_id"] == bob_id
+
+    [review] = data["awaiting_review"]
+    assert review["task_id"] == finished["id"]
+    assert review["reviewer_ids"] == sorted({alice_id, bob_id})
+    assert review["material_drift"] is True
+    drifted = {item["task_id"]: item for item in data["input_drift"]}
+    assert set(drifted) == {finished["id"], queued["id"]}
+    assert "proposal.md" not in drifted[queued["id"]]["summary"]  # counts, never paths
+    assert drifted[queued["id"]]["counts"]["input_changed"] == 1
+
+    kinds = [event["kind"] for event in data["recent_activity"]]
+    assert kinds[0] == "decision.recorded" and "checkpoint.published" in kinds
+    assert data["since"] is None and data["last_viewed"] is None
+    assert {p["id"] for p in data["principals"]} >= {alice_id, bob_id, team["agent"]["id"]}
+    # Every reader gets the same records; readiness is phrased for the reader's access.
+    assert brief(client, team, "bob")["decisions"] == decisions
+
+
+def test_the_last_viewed_marker_is_personal_and_only_moves_forward(client, team, database):
+    workspace = team["workspace"]["id"]
+    first = brief(client, team, since="last_viewed")
+    assert first["last_viewed"] is None
+    assert first["since"]["marker"] is None and first["since"]["after"] == 0
+    # Alice's own actions are not news to her.
+    assert all(
+        event["actor_id"] != team["alice"]["user"]["id"] for event in first["since"]["events"]
+    )
+    seen = client.post(
+        f"/v1/workspaces/{workspace}/viewed",
+        headers=team["alice"]["headers"],
+        json={"cursor": first["cursor"]},
+    )
+    assert seen.status_code == 200, seen.text
+    assert seen.json()["seq"] == first["cursor"]
+
+    say(client, team, "Alice wrote this herself.", who="alice")
+    message = say(client, team, "The 30 second lease looks too short.")
+    decision = decide(client, team, "Keep 30 second leases", team["checkpoint"]["id"], who="bob")
+    later = brief(client, team, since="last_viewed")
+    since = later["since"]
+    assert since["after"] == first["cursor"] and since["reset"] is False
+    assert since["marker"]["seq"] == first["cursor"]
+    assert since["counts"] == {"message.created": 1, "decision.recorded": 1}
+    assert since["total"] == 2 and since["truncated"] is False
+    assert [event["kind"] for event in since["events"]] == ["decision.recorded", "message.created"]
+    assert {message["id"], decision["id"]} <= set(since["changed_ids"])
+    assert later["last_viewed"]["seq"] == first["cursor"]
+    explicit = brief(client, team, since=str(first["cursor"]))["since"]
+    assert explicit["after"] == first["cursor"] and explicit["marker"] is None
+    assert explicit["events"] == since["events"]
+
+    backwards = client.post(
+        f"/v1/workspaces/{workspace}/viewed",
+        headers=team["alice"]["headers"],
+        json={"cursor": 0},
+    ).json()
+    assert backwards["seq"] == first["cursor"]
+    ahead = client.post(
+        f"/v1/workspaces/{workspace}/viewed",
+        headers=team["alice"]["headers"],
+        json={"cursor": 10**12},
+    ).json()
+    assert ahead["seq"] == ahead["cursor"] == later["cursor"]
+    # Bob's marker is his own.
+    assert brief(client, team, "bob")["last_viewed"] is None
+
+    # A restored database can restart the sequence below a stored marker.
+    with database.session(write=True) as db:
+        db.execute(update(ExplorationView).values(seq=10**12))
+    restarted = brief(client, team, since="last_viewed")["since"]
+    assert restarted["reset"] is True and restarted["after"] == 0
+    assert restarted["total"] >= 2
+    repaired = client.post(
+        f"/v1/workspaces/{workspace}/viewed",
+        headers=team["alice"]["headers"],
+        json={"cursor": 3},
+    ).json()
+    assert repaired["seq"] == 3
+    with database.session() as db:
+        assert db.scalar(select(func.count()).select_from(ExplorationView)) == 1
+
+
+def assert_hidden(client, headers, workspace_id):
+    assert get_brief(client, headers, workspace_id).status_code == 404
+    assert (
+        client.post(
+            f"/v1/workspaces/{workspace_id}/viewed", headers=headers, json={"cursor": 1}
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/v1/workspaces/{workspace_id}/brief/summary", headers=headers, json={}
+        ).status_code
+        == 404
+    )
+
+
+def test_brief_marker_and_summary_follow_current_access(client, team):
+    outsider = register(client, "brief-outsider")
+    workspace = team["workspace"]["id"]
+    assert_hidden(client, outsider["headers"], workspace)
+
+    restricted = client.post(
+        f"/v1/projects/{team['project']['id']}/workspaces",
+        headers=team["alice"]["headers"],
+        json={"title": "Private", "goal": "Only Alice reads this.", "visibility": "restricted"},
+    ).json()
+    assert get_brief(client, team["alice"]["headers"], restricted["id"]).status_code == 200
+    assert_hidden(client, team["bob"]["headers"], restricted["id"])
+
+    assert get_brief(client, team["bob"]["headers"], workspace).status_code == 200
+    state = client.get(f"/v1/workspaces/{workspace}", headers=team["alice"]["headers"]).json()
+    narrowed = client.patch(
+        f"/v1/workspaces/{workspace}",
+        headers={**team["alice"]["headers"], "If-Match": str(state["workspace"]["version"])},
+        json={"visibility": "restricted", "member_ids": []},
+    )
+    assert narrowed.status_code == 200, narrowed.text
+    assert_hidden(client, team["bob"]["headers"], workspace)
+
+    restored = client.patch(
+        f"/v1/workspaces/{workspace}",
+        headers={**team["alice"]["headers"], "If-Match": str(narrowed.json()["version"])},
+        json={"member_ids": [team["bob"]["user"]["id"]]},
+    )
+    assert restored.status_code == 200, restored.text
+    assert get_brief(client, team["bob"]["headers"], workspace).status_code == 200
+    removed = client.delete(
+        f"/v1/projects/{team['project']['id']}/members/{team['bob']['user']['id']}",
+        headers=team["alice"]["headers"],
+    )
+    assert removed.status_code == 200, removed.text
+    assert_hidden(client, team["bob"]["headers"], workspace)
+
+
+def table_counts(database):
+    with database.session() as db:
+        return {
+            table.name: db.scalar(select(func.count()).select_from(table))
+            for table in Base.metadata.sorted_tables
+        }
+
+
+def test_model_summary_keeps_only_citations_from_this_exploration(
+    client, team, database, monkeypatch
+):
+    decision = decide(client, team, "Use leases", team["checkpoint"]["id"])
+    message = say(client, team, "Please confirm the lease length.")
+    sibling = client.post(
+        f"/v1/projects/{team['project']['id']}/workspaces",
+        headers=team["alice"]["headers"],
+        json={"title": "Sibling", "goal": "Another exploration in the same project."},
+    ).json()
+    sibling_checkpoint = publish(
+        client,
+        team["alice"]["headers"],
+        sibling["id"],
+        "Sibling proposal",
+        [{"path": "sibling.md", "content": "sibling_secret_marker"}],
+    )
+    outsider = register(client, "summary-outsider")
+    project = client.post(
+        "/v1/projects",
+        headers=outsider["headers"],
+        json={"tenant_id": outsider["team"]["id"], "name": "Elsewhere"},
+    ).json()
+    elsewhere = client.post(
+        f"/v1/projects/{project['id']}/workspaces",
+        headers=outsider["headers"],
+        json={"title": "Elsewhere", "goal": "Another team's work."},
+    ).json()
+    foreign = publish(
+        client,
+        outsider["headers"],
+        elsewhere["id"],
+        "Foreign proposal",
+        [{"path": "foreign.md", "content": "foreign_secret_marker"}],
+    )
+    seen: list[dict] = []
+
+    async def fake_summary(settings, material):
+        seen.append(material)
+        return {
+            "summary": (
+                f"The team works from c1 [checkpoint:{team['checkpoint']['id']}] and decided to "
+                f"use leases [decision:{decision['id']}]. Bob asked a question "
+                f"[message:{message['id']}]. Elsewhere [checkpoint:{foreign['id']}], next door "
+                f"[checkpoint:{sibling_checkpoint['id']}] and nowhere [task:{'0' * 32}] "
+                f"[decision:not-an-id]."
+            )
+        }
+
+    monkeypatch.setattr(brief_api, "summarize_brief", fake_summary)
+    before = table_counts(database)
+    response = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/brief/summary",
+        headers=team["bob"]["headers"],
+        json={},
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert table_counts(database) == before
+    assert result["label"] == "Model summary — not evidence"
+    assert [c["ref"] for c in result["citations"]] == [
+        f"checkpoint:{team['checkpoint']['id']}",
+        f"decision:{decision['id']}",
+        f"message:{message['id']}",
+    ]
+    assert result["citations"][0]["label"] == "c1 · Initial proposal"
+    assert result["citations"][1]["label"] == "Use leases"
+    assert result["rejected_citations"] == [
+        {"ref": f"checkpoint:{foreign['id']}", "reason": "not_in_exploration"},
+        {"ref": f"checkpoint:{sibling_checkpoint['id']}", "reason": "not_in_exploration"},
+        {"ref": f"task:{'0' * 32}", "reason": "not_in_exploration"},
+        {"ref": "decision:not-an-id", "reason": "not_in_exploration"},
+    ]
+    assert result["text"].count("[citation removed]") == 4
+    assert foreign["id"] not in result["text"] and sibling_checkpoint["id"] not in result["text"]
+    assert result["since"] is None and result["cursor"] > 0
+    # The model saw only this exploration, as Bob can read it.
+    [material] = seen
+    sent = json.dumps(material)
+    assert "sibling_secret_marker" not in sent and "Sibling proposal" not in sent
+    assert "foreign_secret_marker" not in sent and "Foreign proposal" not in sent
+    assert [m["id"] for m in material["messages"]] == [message["id"]]
+    assert material["decisions_in_effect"][0]["id"] == decision["id"]
+
+
+def test_model_summary_uses_the_adapter_and_never_falls_back(client, team, monkeypatch):
+    decide(client, team, "Use leases", team["checkpoint"]["id"])
+    url = f"/v1/workspaces/{team['workspace']['id']}/brief/summary"
+    mocked = client.post(url, headers=team["alice"]["headers"], json={"since": "last_viewed"})
+    assert mocked.status_code == 200, mocked.text
+    result = mocked.json()
+    assert result["model"] == {"provider": "mock", "name": "deterministic-v1"}
+    assert result["rejected_citations"] == [] and len(result["citations"]) == 2
+    assert result["since"] == 0
+
+    async def unavailable(settings, material):
+        raise ModelError("Could not reach the configured model endpoint.")
+
+    monkeypatch.setattr(brief_api, "summarize_brief", unavailable)
+    response = client.post(url, headers=team["alice"]["headers"], json={})
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "SUMMARY_UNAVAILABLE"
+    assert "Could not reach" in response.json()["error"]["message"]
+
+    async def empty(settings, material):
+        return {"summary": "  "}
+
+    monkeypatch.setattr(brief_api, "summarize_brief", empty)
+    response = client.post(url, headers=team["alice"]["headers"], json={})
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "SUMMARY_INVALID"
+    assert (
+        client.post(url, headers=team["alice"]["headers"], json={"since": "yesterday"}).status_code
+        == 422
+    )
+
+
+@pytest.mark.parametrize("route", ["brief/summary", "request-draft"])
+def test_no_write_session_is_held_while_the_model_answers(
+    client, team, database, monkeypatch, route
+):
+    say(client, team, "Should the lease be 30 or 60 seconds?")
+    writes: list[bool] = []
+
+    async def answer(*args, **kwargs):
+        # With SQLite, this waits for any writer lock the request still holds.
+        with database.session(write=True):
+            writes.append(True)
+        return {"summary": "No citations.", "title": "Pick a lease", "body": "Decide."}
+
+    import markov.api.workspaces as workspaces_api
+
+    monkeypatch.setattr(brief_api, "summarize_brief", answer)
+    monkeypatch.setattr(workspaces_api, "suggest_request", answer)
+    response = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/{route}",
+        headers=team["alice"]["headers"],
+        json={},
+    )
+    assert response.status_code == 200, response.text
+    assert writes == [True]
