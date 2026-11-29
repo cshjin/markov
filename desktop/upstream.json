@@ -1,30 +1,30 @@
 {
   "repository": "https://github.com/anomalyco/opencode.git",
-  "tag": "v2.2.5",
-  "commit": "9bbb8ce18c80f099e0e448775f59d965ead40a21",
-  "sdk_version": "2.2.5",
+  "tag": "v2.4.2",
+  "commit": "fc31a485317970bcf6be7b431a9830aaef875731",
+  "sdk_version": "2.4.2",
   "bun_version": "1.4.4",
   "electron_version": "44.9.1",
   "gui_api": "gui-experimental",
   "license": "MIT",
   "linux_cli": {
-    "url": "https://github.com/anomalyco/opencode/releases/download/v2.2.5/opencode-linux-x64-baseline.tar.gz",
-    "sha256": "09f44302c10fd036912f59c81fd1aef5df45dd06f649197f9dfc9bbe2a79614e",
-    "binary_sha256": "8d060e1d2fbb9bb44cf09ae6ed1f3f6a7cff070b5227e2f90970132b23a92050",
+    "url": "https://github.com/anomalyco/opencode/releases/download/v2.4.2/opencode-linux-x64-baseline.tar.gz",
+    "sha256": "452912288f934d1771bd5bd0d8611ba3a6adc3db3ac3333c37facf373770ba66",
+    "binary_sha256": "523b1502d1d556998b0904235cef65eb1d8cf8362b4e2faa7ae7a170c9a44cd4",
     "package": "cli-linux-x64-baseline"
   },
   "windows_cli": {
-    "url": "https://github.com/anomalyco/opencode/releases/download/v2.2.5/opencode-windows-x64-baseline.zip",
-    "sha256": "3acca208ad79add59aed13d07b7e08ddf24e0adbbb7f44a9131408d7b3ca67cd",
-    "binary_sha256": "17531635c255d2dd70057b8d50564b829349eae8c2946590ce355f003cb251e6",
+    "url": "https://github.com/anomalyco/opencode/releases/download/v2.4.2/opencode-windows-x64-baseline.zip",
+    "sha256": "f91dad3466d573dca1c359f1a9ba65801c4c4412a8ad619f2dc730db9f31c2db",
+    "binary_sha256": "b4b4cbf6270d5bfaac54c08933a3a7c6068f9288bdc20cbe435f7621d7d0eda6",
     "package": "cli-windows-x64-baseline"
   },
   "verified_sources": [
-    "https://opencode.ai/v2/docs/cli",
-    "https://opencode.ai/v2/docs/cli/web",
-    "https://opencode.ai/v2/docs/build/client",
-    "https://opencode.ai/v2/docs/build/plugins/gui",
-    "https://opencode.ai/v2/docs/build/plugins/server",
-    "https://opencode.ai/v2/docs/build/plugins/rpc"
+    "https://opencode.ai/docs/cli",
+    "https://opencode.ai/docs/cli/web",
+    "https://opencode.ai/docs/build/client",
+    "https://opencode.ai/docs/build/plugins/gui",
+    "https://opencode.ai/docs/build/plugins/server",
+    "https://opencode.ai/docs/build/plugins/rpc"
   ]
 }

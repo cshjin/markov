@@ -1,5 +1,6 @@
-import { For } from "solid-js"
+import { type Accessor, For } from "solid-js"
 import { MARKOV_WORDMARK } from "@opencode/ui/markov-brand"
+import type { WordmarkEvent, WordmarkState } from "./wordmark-machine"
 import "./wordmark.css"
 
 /** The brick breaker's ball. MarkovStudio's static wordmark never starts the game, but the type stays shared. */
@@ -17,16 +18,14 @@ export type LodgerBall = {
 
 /**
  * Reserves the wordmark's space on the new session page and shows the static MarkovStudio wordmark. The
- * upstream pin board and its game stay closed: `onOpen`, `onClose`, `onFlat` and `onPlay` are never called.
+ * upstream pin board and its game stay closed: no wordmark event is ever sent, so `state` stays where it began.
  */
 export function NewSessionWordmark(props: {
   ref: (element: HTMLDivElement) => void
-  pins?: boolean
+  state?: Accessor<WordmarkState>
+  onEvent?: (event: WordmarkEvent) => void
+  play?: boolean
   sound?: () => boolean
-  onOpen?: () => void
-  onClose?: () => void
-  onFlat?: () => void
-  onPlay?: (ball: LodgerBall) => void
 }) {
   const { width, height } = MARKOV_WORDMARK
 

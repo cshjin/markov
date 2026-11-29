@@ -7,7 +7,7 @@ same Markov interface that a server shows in a browser.
 
 Implementation tracking: [#40](https://github.com/cshjin/markov/issues/40); Windows trial
 feedback: [#48](https://github.com/cshjin/markov/issues/48). Upstream: OpenCode
-**v2.2.5**, commit `9bbb8ce18c80f099e0e448775f59d965ead40a21`, with the matching
+**v2.4.2**, commit `fc31a485317970bcf6be7b431a9830aaef875731`, with the matching
 published plugin/client SDKs. The GUI extension API is explicitly experimental and
 version-pinned.
 
@@ -139,7 +139,7 @@ never claims or replaces an installed OpenCode's `opencode://` handler.
 
 ## Engine configuration
 
-The bundled OpenCode 2.2.5 engine reads its configuration from
+The bundled OpenCode 2.4.2 engine reads its configuration from
 `<home>/engine/config/opencode/opencode.json(c)`, so provider, model, MCP, skill, theme
 and keybind settings keep working. Their formats are documented in the
 [OpenCode V2 documentation](https://opencode.ai/v2/docs). Import an existing OpenCode
@@ -191,10 +191,10 @@ distribution. Install subsequent MarkovStudio builds explicitly.
 For an incremental source build, prepare with
 `uv run python scripts/prepare_opencode.py --source SOURCE`, run
 `bun install --frozen-lockfile` in that source, and build the pinned engine from source:
-`cd packages/cli && OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.2.5
+`cd packages/cli && OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.4.2
 OPENCODE_TARGET=linux-x64-baseline bun run script/build.ts --skip-web-ui` (use
 `windows-x64-baseline` on Windows). Then run
-`OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.2.5 bun run build` in `packages/desktop`; it
+`OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.4.2 bun run build` in `packages/desktop`; it
 copies the built engine and its version.
 Point `MARKOV_DESKTOP_BACKEND_COMMAND` at a JSON argv array such as
 `["/absolute/path/to/markov/.venv/bin/python", "-m", "markov.cli"]` when launching
@@ -243,7 +243,8 @@ prepares the new source and reviews every changed anchor, rebrand count and lock
 original before recording them again with `--lock`. `uv run python scripts/versions.py`
 names every reference that still disagrees with the pin: the SDK packages and Electron
 in `desktop/package.json`, Bun in the Windows workflow, the About page fallback, the
-desktop guides and `desktop/README.md`. Release notes and the Windows trial page keep
+native runner's `ENGINE_VERSION` (it refuses any other engine release), the desktop
+guides and `desktop/README.md`. Release notes and the Windows trial page keep
 the version their build shipped.
 
 ## A research handoff
@@ -267,7 +268,9 @@ the version their build shipped.
 8. Inspect the result, record a human decision, or choose **Use in my session** to put
    a versioned reference in your private draft. Nothing is sent or published by that.
 
-Agent analysis uses OpenCode 2.2.5's stateless generation endpoint. The only model input
+Agent analysis uses the engine's stateless generation endpoint,
+`POST /api/experimental/generate/text`. Its contract has not changed since the 2.2.5 engine,
+so Markov still names it `opencode-v2.2.5/stateless-generation`. The only model input
 is the bounded frozen shared prompt. It does not open a private session, invoke engine
 tools, read private history, or execute a scientific experiment. Runtime and
 published-output character limits are enforced. The pinned endpoint accepts `prompt`
@@ -353,6 +356,12 @@ window-scoped attachments. The transport scenario launches a real pinned OpenCod
 service with a controlled localhost model fixture. It checks two-person attribution,
 frozen-only prompts, unchanged private sessions, delivery loss before/after commit,
 cancellation, uncertain outcomes and memory-only restart recovery.
+
+`test:desktop` drives the interface on the unpackaged build. Packaged production builds
+turn off the Node inspector and remote debugging (Electron fuses, since OpenCode 2.4), so
+no test can drive their windows. With `MARKOV_DESKTOP_EXECUTABLE` set, it instead checks
+the package's resources and pinned engine, launches it with a fresh `MARKOV_HOME`, and
+waits for the bundled engine to start and keep its data under that home.
 
 `npm --prefix desktop test` also covers the Markov home and its migration, the host shell
 environment sanitizer, and the import scanner and writer: a custom `OPENCODE_DB`,

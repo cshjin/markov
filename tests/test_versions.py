@@ -26,6 +26,7 @@ RECORDS = (
     "desktop/upstream.json",
     versions.WORKFLOW,
     versions.ABOUT,
+    versions.ENGINE,
     *versions.GUIDES,
 )
 
@@ -100,9 +101,14 @@ def test_a_stale_opencode_reference_is_named(tree):
     manifest = json.loads((tree / "desktop/package.json").read_text())
     manifest["dependencies"]["@opencode/client"] = "2.0.0"
     (tree / "desktop/package.json").write_text(json.dumps(manifest))
+    engine = tree / versions.ENGINE
+    engine.write_text(
+        engine.read_text().replace(f'ENGINE_VERSION = "{sdk}"', 'ENGINE_VERSION = "2.0.0"')
+    )
     assert versions.pin_problems(tree) == [
         f"desktop/package.json @opencode/client: 2.0.0 (expected {sdk})",
         f"{versions.ABOUT} fallback: 2.0.0 (expected {sdk})",
+        f"{versions.ENGINE} ENGINE_VERSION: 2.0.0 (expected {sdk})",
         f"{versions.GUIDES[0]}: 2.0.0 (expected {sdk})",
     ]
 

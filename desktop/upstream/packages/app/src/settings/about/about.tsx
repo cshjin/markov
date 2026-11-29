@@ -50,7 +50,7 @@ export function SettingsAbout(props: { active: boolean }) {
   // Both are build-time constants of the desktop renderer; the web build has neither.
   const version = () => import.meta.env.MARKOV_STUDIO_VERSION ?? language.t("settings.about.devVersion")
   const versionLabel = () => `MarkovStudio ${version()}`
-  const engine = () => import.meta.env.OPENCODE_VERSION ?? platform.version ?? "2.2.5"
+  const engine = () => import.meta.env.OPENCODE_VERSION ?? platform.version ?? "2.4.2"
 
   createEffect(() => {
     if (!copy.copied) return

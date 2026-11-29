@@ -5,8 +5,8 @@ Agent 会话、模型和工具仍由内置的 OpenCode 引擎运行；界面上�
 MarkovStudio 的；协作直接使用服务器在浏览器中显示的同一套 Markov 界面。
 
 总追踪为 [#40](https://github.com/cshjin/markov/issues/40)，Windows 试用反馈见
-[#48](https://github.com/cshjin/markov/issues/48)。上游固定为 OpenCode **v2.2.5**
-（`9bbb8ce18c80f099e0e448775f59d965ead40a21`）及对应的插件 / 客户端 SDK。
+[#48](https://github.com/cshjin/markov/issues/48)。上游固定为 OpenCode **v2.4.2**
+（`fc31a485317970bcf6be7b431a9830aaef875731`）及对应的插件 / 客户端 SDK。
 
 [English guide](opencode-desktop.md) ·
 [Windows 客户端试用](windows-client.zh-CN.md) ·
@@ -123,7 +123,7 @@ OpenCode 设置不会决定 MarkovStudio 读取什么。
 MIT 署名和开源许可。MarkovStudio 注册自己的 `markovstudio://` 协议，不再占用或替换系统中
 已安装 OpenCode 的 `opencode://`。
 
-内置的 OpenCode 2.2.5 引擎从 `<home>/engine/config/opencode/opencode.json(c)` 读取配置，
+内置的 OpenCode 2.4.2 引擎从 `<home>/engine/config/opencode/opencode.json(c)` 读取配置，
 已有的模型提供商、模型、MCP、skill、主题和快捷键设置继续有效，格式见
 [OpenCode V2 文档](https://opencode.ai/v2/docs)。可以用首页的导入功能引入已有的 OpenCode
 配置，也可以直接把文件放在这里。引擎 CLI 以 `opencode-cli` 随应用提供，MarkovStudio 不会在
@@ -179,8 +179,9 @@ MarkovStudio 跟随 OpenCode V2 最新的稳定版；换到新的大版本另行
 8. 检查结果、记录人的决定，或点击 **Use in my session** 把带版本的引用放进私有草稿。
    这一步不会发送或发表任何内容。
 
-Agent 分析使用 OpenCode 2.2.5 的 stateless generation 接口，模型的唯一输入是有上限
-的冻结共享内容。它不打开私有会话、不调用引擎工具、不读取私有历史，也不执行科学实验。
+Agent 分析使用引擎的 stateless generation 接口（`POST /api/experimental/generate/text`）。
+该接口的约定自 2.2.5 版引擎以来没有变化，所以 Markov 仍称它为
+`opencode-v2.2.5/stateless-generation`。模型的唯一输入是有上限的冻结共享内容。它不打开私有会话、不调用引擎工具、不读取私有历史，也不执行科学实验。
 运行时间和发表内容的字符数有上限；token 限制沿用该引擎的模型配置，输入清单会明确
 标记。接口未返回 token 用量或成本时记为未知。结果标记为 `self_reported`，验证状态为
 `not_run`；人的接受是另一回事。
@@ -243,7 +244,10 @@ MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:d
 MarkovStudio 窗口标题、状态栏和关于页，私有会话，面板中的 Local 工作区，
 Link to my session，用 Use in my session 附加已发表的 checkpoint，能力目录，在本机接收
 请求的 Agent 及其结果，并确认私有会话内容没有进入共享提示。无显示器的 Linux 使用 Xvfb；
-报告和截图保存在 `.markov/verification/`。
+报告和截图保存在 `.markov/verification/`。以上界面检查在未打包的构建上运行：打包后的正式版
+通过 Electron fuses 关闭了 Node inspector 和远程调试（OpenCode 2.4 起），测试无法操作它的
+窗口。设置 `MARKOV_DESKTOP_EXECUTABLE` 时，`test:desktop` 改为检查安装包的资源和固定版本的
+引擎，启动安装包，并确认内置引擎在全新的 `MARKOV_HOME` 下启动、数据也保存在那里。
 
 人工验收请换成你自己的模型、两个人的账号、一台运行端为远程引擎的服务器，以及一台
 故意断开的服务器，检查所选摘录、结果归属、断线行为以及图表到研究证据的追溯。真实

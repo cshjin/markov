@@ -63,7 +63,9 @@ jobs:
           npm --prefix desktop test
       - name: Verify actual OpenCode transport on Windows
         run: npm --prefix desktop run test:native
-      - name: Verify packaged Electron workbench
+      - name: Drive the workbench interface unpackaged
+        run: npm --prefix desktop run test:desktop
+      - name: Verify the packaged app starts its engine
         run: |
           [void][Environment]::GetFolderPath('MyDocuments', [Environment+SpecialFolderOption]::Create)
           [void][Environment]::GetFolderPath('DesktopDirectory', [Environment+SpecialFolderOption]::Create)

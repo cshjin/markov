@@ -23,6 +23,7 @@ SERVING = re.compile(r"Markov (\S+) is serving")
 BUILT = re.compile(r"MarkovStudio-(\d[0-9A-Za-z.-]*?)-(linux|win)-x64")
 ABOUT = "desktop/upstream/packages/app/src/settings/about/about.tsx"
 WORKFLOW = ".github/workflows/desktop-windows.yml"
+ENGINE = "desktop/src/native/jobs.ts"
 # Guides for building from the pinned source. Release notes and trial pages describe a
 # published build and keep the OpenCode version that build shipped.
 GUIDES = ("docs/opencode-desktop.md", "docs/opencode-desktop.zh-CN.md", "desktop/README.md")
@@ -182,7 +183,7 @@ def pin_problems(root: Path) -> list[str]:
         manifest["devDependencies"].get("electron"),
         pin["electron_version"],
     )
-    missing = [path for path in (WORKFLOW, ABOUT, *GUIDES) if not (root / path).exists()]
+    missing = [path for path in (WORKFLOW, ABOUT, ENGINE, *GUIDES) if not (root / path).exists()]
     problems.extend(f"{path}: missing" for path in missing)
     if WORKFLOW not in missing:
         for bun in re.findall(r"bun-version: '([^']*)'", read(root, WORKFLOW)):
@@ -190,6 +191,10 @@ def pin_problems(root: Path) -> list[str]:
     if ABOUT not in missing:
         about = re.search(r'platform\.version \?\? "([^"]*)"', read(root, ABOUT))
         expect(f"{ABOUT} fallback", about.group(1) if about else None, sdk)
+    if ENGINE not in missing:
+        # The native runner refuses any other engine release.
+        engine = re.search(r'export const ENGINE_VERSION = "([^"]*)"', read(root, ENGINE))
+        expect(f"{ENGINE} ENGINE_VERSION", engine.group(1) if engine else None, sdk)
     for guide in GUIDES:
         if guide in missing:
             continue

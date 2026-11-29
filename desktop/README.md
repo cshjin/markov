@@ -96,6 +96,8 @@ cleanup and Windows path identity). The native transport scenario uses an isolat
 OpenCode server and localhost model fixture; the Electron smoke runs with a fresh production
 `MARKOV_HOME`, asserts the profile and engine data are under it, the protocol and engine
 environment are isolated, and drives the embedded Local workspace through the
-main-process bridge. Set `MARKOV_DESKTOP_EXECUTABLE` to an
-unpacked `markovstudio` or `MarkovStudio.exe` executable to run that smoke against the
-packaged sidecar instead of the development Python command.
+main-process bridge on the unpackaged build. Set `MARKOV_DESKTOP_EXECUTABLE` to an
+unpacked `markovstudio` or `MarkovStudio.exe` executable to check a package instead: its
+Electron fuses turn off the inspector and remote debugging, so the check verifies its
+resources and pinned engine, launches it, and waits for the bundled engine to start under
+the fresh `MARKOV_HOME`.
