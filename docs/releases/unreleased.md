@@ -46,7 +46,9 @@ without changing the frozen-input, human-acceptance model.
   tab on each exploration, `markov brief`, and MCP `read_exploration_brief`.
   ([ADR 0009](../adr/0009-exploration-brief.md))
 - The discussion drafter no longer holds a write session while the model answers; on
-  SQLite that blocked every other write for the length of the model call.
+  SQLite that blocked every other write for the length of the model call. It also
+  accepts a compliant draft from a real model: answers without a `summary` key were
+  rejected as unusable, so drafting only ever worked with the mock adapter.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)

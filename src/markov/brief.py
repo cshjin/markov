@@ -10,6 +10,7 @@ The last-viewed marker is one person's own event position for one exploration. I
 moves forward, except after the event sequence restarts (a restored database).
 """
 
+import json
 import re
 import time
 from collections import Counter, defaultdict
@@ -23,6 +24,7 @@ from markov.collaboration import principals
 from markov.config import Settings
 from markov.db import persist
 from markov.drift import describe, event_cursor, input_drift
+from markov.errors import Problem
 from markov.models import (
     Agent,
     ArtifactVersion,
@@ -54,7 +56,6 @@ MAX_REVIEWS = 50
 MAX_DECISIONS = 50
 MAX_SUPERSEDED = 20
 MAX_MESSAGES = 30
-CITATION = re.compile(r"\[(checkpoint|decision|request|task|message):([^\]\s]{1,64})\]")
 CITABLE: dict[str, Any] = {
     "checkpoint": Checkpoint,
     "decision": Decision,
@@ -84,10 +85,21 @@ def marker_view(marker: ExplorationView | None) -> dict[str, Any] | None:
     return {"seq": marker.seq, "viewed_at": marker.viewed_at} if marker else None
 
 
+def exploration_cursor(db: Session, workspace_id: str) -> int:
+    """The latest event position in this exploration; other teams' activity never moves it."""
+    latest = event_cursor(db)
+    return (
+        db.scalar(
+            select(func.max(Event.seq)).where(
+                Event.workspace_id == workspace_id, Event.seq <= latest
+            )
+        )
+        or 0
+    )
+
+
 def mark_viewed(db: Session, user_id: str, workspace: Workspace, cursor: int) -> dict[str, Any]:
     """Record that the reader has caught up to `cursor`, never past the latest event."""
-    current = event_cursor(db)
-    seq = min(cursor, current)
     now = time.time()
     marker = _marker(db, user_id, workspace.id, lock=True)
     if marker is None:
@@ -100,15 +112,18 @@ def mark_viewed(db: Session, user_id: str, workspace: Workspace, cursor: int) ->
                         project_id=workspace.project_id,
                         workspace_id=workspace.id,
                         user_id=user_id,
-                        seq=seq,
+                        seq=0,
                         viewed_at=now,
                     ),
                 )
-            return {**(marker_view(marker) or {}), "cursor": current}
         except IntegrityError:
             # Another request from the same person created it first.
             marker = _marker(db, user_id, workspace.id, lock=True)
             assert marker is not None
+    # Read the latest position only while holding the row. Under READ COMMITTED a
+    # position read earlier could predate a concurrent mark and look like a restart.
+    current = exploration_cursor(db, workspace.id)
+    seq = min(cursor, current)
     # Only forward, unless the sequence restarted below the stored position.
     if seq > marker.seq or marker.seq > current:
         marker.seq = seq
@@ -129,7 +144,7 @@ def exploration_brief(
     `since` is `"last_viewed"` (the reader's marker) or an event position, and adds what
     changed after it. Read sessions use one snapshot, so `cursor` matches the records.
     """
-    cursor = event_cursor(db)
+    cursor = exploration_cursor(db, workspace.id)
     marker = _marker(db, user_id, workspace.id)
     sequences = {
         row.id: row.sequence
@@ -172,6 +187,29 @@ def exploration_brief(
         )
     )
     drift = input_drift(db, [*open_tasks, *reviews])
+    totals = {
+        "open_requests": db.scalar(
+            select(func.count())
+            .select_from(WorkRequest)
+            .where(WorkRequest.workspace_id == workspace.id, WorkRequest.status.in_(OPEN_REQUESTS))
+        )
+        or 0,
+        "awaiting_review": db.scalar(
+            select(func.count())
+            .select_from(Task)
+            .where(
+                Task.workspace_id == workspace.id,
+                Task.status == "succeeded",
+                Task.review_status == "unreviewed",
+            )
+        )
+        or 0,
+    }
+    open_requests = _open_requests(
+        db, user_id, workspace, settings, {task.id: task for task in open_tasks}, names
+    )
+    since_block = _since(db, user_id, workspace.id, cursor, marker, since) if since else None
+    shown = _shown_ids(sequences, open_requests, reviews)
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": time.time(),
@@ -193,10 +231,14 @@ def exploration_brief(
             "difference": _difference(db, accepted, current),
         },
         "decisions": _decisions(db, workspace.id, sequences),
-        "open_requests": _open_requests(
-            db, user_id, workspace, settings, {task.id: task for task in open_tasks}, names
-        ),
+        "open_requests": open_requests,
         "awaiting_review": [_review(db, workspace, task, drift[task.id]) for task in reviews],
+        "totals": totals,
+        "truncated": {
+            "open_requests": totals["open_requests"]
+            > sum(len(group["requests"]) for group in open_requests),
+            "awaiting_review": totals["awaiting_review"] > len(reviews),
+        },
         "input_drift": [
             {
                 "task_id": task.id,
@@ -221,7 +263,7 @@ def exploration_brief(
             )
         ],
         "last_viewed": marker_view(marker),
-        "since": _since(db, user_id, workspace.id, cursor, marker, since) if since else None,
+        "since": _visible_since(since_block, shown, db),
         "principals": people,
     }
 
@@ -388,6 +430,8 @@ def _open_requests(
 def _review(db: Session, workspace: Workspace, task: Task, drift: dict[str, Any]) -> dict[str, Any]:
     agent = db.get(Agent, task.agent_id)
     reviewers = {task.requester_id, workspace.owner_id} | ({agent.owner_id} if agent else set())
+    # Only people who can still read the exploration can review the result.
+    reviewers = {person for person in reviewers if can_see_workspace(db, person, workspace.id)}
     return {
         "task_id": task.id,
         "title": task.title,
@@ -398,6 +442,32 @@ def _review(db: Session, workspace: Workspace, task: Task, drift: dict[str, Any]
         "reviewer_ids": sorted(reviewers),
         "material_drift": drift["material"],
     }
+
+
+def _shown_ids(
+    sequences: dict[str, int], open_requests: list[dict[str, Any]], reviews: list[Task]
+) -> set[str]:
+    """Records the brief itself lists, which are the only ones marked as changed."""
+    shown = set(sequences)
+    for group in open_requests:
+        for item in group["requests"]:
+            shown.update(filter(None, (item["request_id"], item["task_id"])))
+    shown.update(task.id for task in reviews)
+    return shown
+
+
+def _visible_since(
+    block: dict[str, Any] | None, shown: set[str], db: Session
+) -> dict[str, Any] | None:
+    if block is None:
+        return None
+    changed = set(block.pop("changed_ids"))
+    decisions = (
+        {row for row in db.scalars(select(Decision.id).where(Decision.id.in_(changed)))}
+        if changed
+        else set()
+    )
+    return {**block, "changed_ids": sorted(changed & (shown | decisions))}
 
 
 def _since(
@@ -448,8 +518,14 @@ def _since(
     }
 
 
-def summary_input(db: Session, workspace: Workspace, brief: dict[str, Any]) -> dict[str, Any]:
-    """The model's whole view: the reader's brief and the discussion they can read."""
+def summary_input(
+    db: Session, workspace: Workspace, brief: dict[str, Any], budget: int
+) -> dict[str, Any]:
+    """The model's whole view: the reader's brief and the discussion they can read.
+
+    It is trimmed to `budget` characters, least important first, and says what it left
+    out, so the model never reads a silently shortened brief.
+    """
     people = {p["id"]: p for p in brief["principals"]}
 
     def who(principal_id: str | None) -> str:
@@ -459,11 +535,16 @@ def summary_input(db: Session, workspace: Workspace, brief: dict[str, Any]) -> d
     since = brief.get("since")
     query = select(Message).where(Message.workspace_id == workspace.id)
     if since:
-        query = query.where(Message.id.in_(since["changed_ids"]))
+        window = {
+            str(event["refs"]["message_id"])
+            for event in since["events"]
+            if event["refs"].get("message_id")
+        }
+        query = query.where(Message.id.in_(window))
     messages = list(db.scalars(query.order_by(Message.created_at.desc()).limit(MAX_MESSAGES)))
     checkpoints = brief["checkpoints"]
     decisions = brief["decisions"]
-    return {
+    material: dict[str, Any] = {
         "exploration": {
             "title": workspace.title,
             "goal": _clip(workspace.goal, 2000),
@@ -531,16 +612,70 @@ def summary_input(db: Session, workspace: Workspace, brief: dict[str, Any]) -> d
             for message in reversed(messages)
         ],
     }
+    return _fit(material, budget)
+
+
+# Dropped first when the summary's input is too long, oldest items first.
+TRIM_ORDER = (
+    "messages",
+    "activity",
+    "superseded_decisions",
+    "results_awaiting_review",
+    "material_input_drift",
+    "open_requests",
+    "decisions_in_effect",
+)
+
+
+def _fit(material: dict[str, Any], budget: int) -> dict[str, Any]:
+    omitted: dict[str, int] = {}
+
+    def size() -> int:
+        return len(json.dumps({**material, "omitted": omitted}, ensure_ascii=False))
+
+    for key in TRIM_ORDER:
+        while material[key] and size() > budget:
+            # Messages are oldest first; everything else lists the newest first.
+            material[key].pop(0 if key == "messages" else -1)
+            omitted[key] = omitted.get(key, 0) + 1
+    if size() > budget:
+        raise Problem(
+            422,
+            "BRIEF_TOO_LARGE",
+            "Even the shortest brief is larger than the model's context budget.",
+        )
+    material["omitted"] = omitted
+    return material
+
+
+# Any bracket that holds at least one `kind:ID` is treated as a citation group.
+BRACKET = re.compile(r"\[([^\[\]]{1,400})\]")
+REFERENCE = re.compile(
+    r"\s*(checkpoint|decision|request|task|message)\s*:\s*([^\s,;\]]{1,64})\s*", re.IGNORECASE
+)
 
 
 def check_citations(db: Session, workspace: Workspace, text: str) -> dict[str, Any]:
     """Keep citations of records in this exploration; remove and report every other one.
 
-    A rejected citation never says whether the ID exists elsewhere.
+    Near-miss forms (other capitalisation, spaces, lists in one bracket) are checked too
+    and rewritten canonically. A rejected citation never says whether the ID exists
+    elsewhere.
     """
+    groups: list[tuple[re.Match[str], list[tuple[str, str]]]] = []
+    for match in BRACKET.finditer(text):
+        parts = re.split(r"[,;]", match.group(1))
+        refs = [
+            (found.group(1).lower(), found.group(2))
+            for part in parts
+            if (found := REFERENCE.fullmatch(part))
+        ]
+        if refs:
+            groups.append((match, refs))
     wanted: dict[str, set[str]] = defaultdict(set)
-    for kind, identifier in CITATION.findall(text):
-        wanted[kind].add(identifier)
+    for _, refs in groups:
+        for kind, identifier in refs:
+            wanted[kind].add(identifier)
     labels: dict[tuple[str, str], str] = {}
     for kind, identifiers in wanted.items():
         model = CITABLE[kind]
@@ -558,22 +693,31 @@ def check_citations(db: Session, workspace: Workspace, text: str) -> dict[str, A
             labels[(kind, row.id)] = _citation_label(kind, row)
     citations: dict[str, dict[str, Any]] = {}
     rejected: dict[str, dict[str, Any]] = {}
-
-    def replace(match: re.Match[str]) -> str:
-        kind, identifier = match.group(1), match.group(2)
-        ref = f"{kind}:{identifier}"
-        if (kind, identifier) in labels:
-            citations.setdefault(
-                ref,
-                {"ref": ref, "kind": kind, "id": identifier, "label": labels[(kind, identifier)]},
-            )
-            return match.group(0)
-        rejected.setdefault(ref, {"ref": ref, "reason": "not_in_exploration"})
-        return "[citation removed]"
-
-    checked = CITATION.sub(replace, text)
+    pieces: list[str] = []
+    last = 0
+    for match, refs in groups:
+        kept = []
+        for kind, identifier in refs:
+            ref = f"{kind}:{identifier}"
+            if (kind, identifier) in labels:
+                citations.setdefault(
+                    ref,
+                    {
+                        "ref": ref,
+                        "kind": kind,
+                        "id": identifier,
+                        "label": labels[(kind, identifier)],
+                    },
+                )
+                kept.append(f"[{ref}]")
+            else:
+                rejected.setdefault(ref, {"ref": ref, "reason": "not_in_exploration"})
+        pieces.append(text[last : match.start()])
+        pieces.append(" ".join(kept) if kept else "[citation removed]")
+        last = match.end()
+    pieces.append(text[last:])
     return {
-        "text": checked,
+        "text": "".join(pieces),
         "citations": list(citations.values()),
         "rejected_citations": list(rejected.values()),
     }
@@ -583,7 +727,8 @@ def _citation_label(kind: str, row: Any) -> str:
     if kind == "checkpoint":
         return f"c{row.sequence} · {row.title}"
     if kind == "message":
-        return _clip(row.body.splitlines()[0] if row.body else "", 80)
+        line = next((line.strip() for line in (row.body or "").splitlines() if line.strip()), "")
+        return _clip(line, 80) or "Message"
     return str(row.title)
 
 

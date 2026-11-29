@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import {
   CheckCircle2,
   CircleDot,
@@ -29,7 +29,6 @@ export interface BriefTargets {
 
 /** A catch-up on one exploration, computed from current records. Nothing here is stored. */
 export function BriefView({ workspaceId, open }: { workspaceId: string; open: BriefTargets }) {
-  const queryClient = useQueryClient()
   const [mode, setMode] = useState<'since' | 'all'>('since')
   // The window stays fixed while the page is open, even after the marker moves on.
   const [frozen, setFrozen] = useState<{
@@ -43,19 +42,27 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
     queryKey: ['brief', workspaceId, since ?? 'all'],
     queryFn: () =>
       api<ExplorationBrief>(`/workspaces/${workspaceId}/brief${since ? `?since=${since}` : ''}`),
+    // "Since you last looked" must come from the server on every visit, never a cache.
+    gcTime: since === 'last_viewed' ? 0 : undefined,
+    // Keep the page steady while the window freezes or the period changes.
+    placeholderData: (previous) => previous,
+    refetchInterval: 60000,
   })
   const data = query.data
+  const fresh = query.isFetchedAfterMount && !query.isPlaceholderData
   useEffect(() => {
-    if (!data || marked.current) return
-    marked.current = true
-    if (data.since) {
-      const window = { after: data.since.after, marker: data.since.marker, reset: data.since.reset }
-      queryClient.setQueryData(['brief', workspaceId, String(window.after)], data)
-      setFrozen(window)
-    }
-    // Opening the brief counts as looking; the next visit starts from here.
-    void post(`/workspaces/${workspaceId}/viewed`, { cursor: data.cursor }).catch(() => undefined)
-  }, [data, queryClient, workspaceId])
+    if (!data || !fresh || marked.current || !data.since || frozen) return
+    setFrozen({ after: data.since.after, marker: data.since.marker, reset: data.since.reset })
+  }, [data, fresh, frozen])
+  useEffect(() => {
+    if (!data || !fresh || marked.current) return
+    // Looking means staying a moment: arrowing past the tab does not use up the window.
+    const timer = window.setTimeout(() => {
+      marked.current = true
+      void post(`/workspaces/${workspaceId}/viewed`, { cursor: data.cursor }).catch(() => undefined)
+    }, 1500)
+    return () => window.clearTimeout(timer)
+  }, [data, fresh, workspaceId])
   if (query.isPending) return <Loading text="Gathering the brief…" />
   if (!data) return <ErrorState error={query.error} retry={() => void query.refetch()} />
   const people = data.principals
@@ -121,40 +128,23 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
       )}
       <div className="brief-grid">
         <section className="panel brief-section" aria-labelledby="brief-settled">
-          <h3 id="brief-settled">
+          <h2 id="brief-settled">
             <CheckCircle2 size={18} />
             Settled
-          </h3>
-          {current ? (
-            <button className="brief-row" onClick={() => open.checkpoint(current.id)}>
-              <GitCommitHorizontal size={15} />
-              <span>
-                <b>
-                  Current: c{current.sequence} · {current.title}
-                </b>
-                <small>
-                  {personName(current.author_id, people)} · {timeAgo(current.created_at)} ·{' '}
-                  {current.files} file{current.files === 1 ? '' : 's'}
-                </small>
-              </span>
-              {isNew(current.id)}
-            </button>
-          ) : (
-            <p className="muted">No checkpoint has been published.</p>
-          )}
+          </h2>
           {accepted ? (
             <button className="brief-row" onClick={() => open.checkpoint(accepted.id)}>
               <ShieldCheck size={15} />
               <span>
                 <b>
-                  Accepted: c{accepted.sequence} · {accepted.title}
+                  {current?.id === accepted.id ? 'Accepted and current' : 'Accepted'}: c
+                  {accepted.sequence} · {accepted.title}
                 </b>
                 <small>
-                  {difference
-                    ? `The current checkpoint is ${difference.later_checkpoints} later: ${difference.counts.added} added, ${difference.counts.changed} changed, ${difference.counts.not_in_current} not in it.`
-                    : 'This is the current checkpoint.'}
+                  {personName(accepted.author_id, people)} · {timeAgo(accepted.created_at)}
                 </small>
               </span>
+              {isNew(accepted.id)}
             </button>
           ) : (
             <p className="muted text-small">No checkpoint has been accepted.</p>
@@ -212,12 +202,36 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
           )}
         </section>
         <section className="panel brief-section" aria-labelledby="brief-open">
-          <h3 id="brief-open">
+          <h2 id="brief-open">
             <CircleDot size={18} />
             Open
-          </h3>
+          </h2>
+          {current && current.id !== accepted?.id && (
+            <button className="brief-row" onClick={() => open.checkpoint(current.id)}>
+              <GitCommitHorizontal size={15} />
+              <span>
+                <b>
+                  Current, not accepted: c{current.sequence} · {current.title}
+                </b>
+                <small>
+                  {personName(current.author_id, people)} · {timeAgo(current.created_at)} ·{' '}
+                  {current.files} file{current.files === 1 ? '' : 's'}
+                  {difference
+                    ? ` · ${difference.later_checkpoints} after the accepted one: ${difference.counts.added} added, ${difference.counts.changed} changed, ${difference.counts.not_in_current} not in it`
+                    : ''}
+                </small>
+              </span>
+              {isNew(current.id)}
+            </button>
+          )}
+          {!current && <p className="muted">No checkpoint has been published.</p>}
           {!data.open_requests.length && !data.awaiting_review.length && (
             <p className="muted">No open requests and no results waiting for review.</p>
+          )}
+          {data.truncated.open_requests && (
+            <p className="muted text-small">
+              Showing the oldest open requests; {data.totals.open_requests} are open in all.
+            </p>
           )}
           {data.open_requests.map((group) => (
             <Fragment key={group.addressee.id}>
@@ -248,7 +262,7 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
           ))}
           {!!data.awaiting_review.length && (
             <>
-              <h4>Results awaiting review ({data.awaiting_review.length})</h4>
+              <h4>Results awaiting review ({data.totals.awaiting_review})</h4>
               <ul className="brief-list">
                 {data.awaiting_review.map((item) => (
                   <li key={item.task_id}>
@@ -313,6 +327,8 @@ function ModelSummary({
 }) {
   const toast = useToast()
   const [summary, setSummary] = useState<BriefSummary>()
+  // A summary describes one window; a different window needs a new summary.
+  useEffect(() => setSummary(undefined), [since])
   // Read-only: nothing to invalidate afterwards.
   const action = useMutation({
     mutationFn: () =>
@@ -328,10 +344,10 @@ function ModelSummary({
   return (
     <section className="panel brief-section brief-summary" aria-labelledby="brief-summary">
       <div className="brief-summary-heading">
-        <h3 id="brief-summary">
+        <h2 id="brief-summary">
           <Sparkles size={18} />
           Model summary
-        </h3>
+        </h2>
         <Button
           variant="secondary"
           icon={Sparkles}
@@ -351,8 +367,22 @@ function ModelSummary({
           <p className="brief-summary-label">
             <ShieldAlert size={14} />
             <b>{summary.label}</b>
-            <small>· {summary.model.name}</small>
+            <small>
+              · {summary.model.name} ·{' '}
+              {summary.since === null
+                ? 'covers the whole brief'
+                : `covers what changed after event ${summary.since}`}
+            </small>
           </p>
+          {!!Object.keys(summary.omitted).length && (
+            <p className="muted text-small">
+              Left out to fit the model's context:{' '}
+              {Object.entries(summary.omitted)
+                .map(([part, count]) => `${count} ${part.replaceAll('_', ' ')}`)
+                .join(', ')}
+              .
+            </p>
+          )}
           <p className="brief-summary-text">
             <CitedText text={summary.text} summary={summary} open={open} />
           </p>

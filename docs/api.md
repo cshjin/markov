@@ -81,15 +81,18 @@ caller; nothing is stored. It contains `exploration`, `checkpoints` (`current`,
 at most 20 each, with full `counts`), `decisions` (`in_effect` and `superseded`, with
 `superseded_by`), `open_requests` grouped by `addressee`, each request with a
 `readiness` reason, `awaiting_review` (succeeded and unreviewed results, with the
-`reviewer_ids` who can review them), `input_drift` (open or unreviewed tasks whose
-inputs changed materially after freezing, with counts by kind of change but no paths), `recent_activity` (the
-latest 20 events), `principals`, and `cursor`, the event position the brief reflects.
+`reviewer_ids` who can still read the exploration and review them), `input_drift`
+(open or unreviewed tasks whose inputs changed materially after freezing, with counts
+by kind of change but no paths), `recent_activity` (the
+latest 20 events), `principals`, `totals` and `truncated` for open requests and
+results awaiting review, and `cursor`: the position of the exploration's latest event,
+which other explorations' activity never moves.
 Human requests are `awaiting_answer`, or `addressee_access_removed` when the addressed
 person has lost access; agent requests carry the task's readiness.
 
 Add `?since=last_viewed` to include `since`: what others changed after the caller's
-marker (`total`, `counts` by event kind, the latest 100 `events`, and `changed_ids` for
-the records they touched). `?since=<position>` uses an explicit position instead. The
+marker (`total`, `counts` by event kind, the latest 100 `events`, and `changed_ids`:
+the records listed in the brief that those events touched). `?since=<position>` uses an explicit position instead. The
 caller's own actions are left out. `last_viewed` is the caller's marker, `{seq,
 viewed_at}` or `null`. `POST /v1/workspaces/{id}/viewed` with `{"cursor": <brief
 cursor>}` moves it forward; it never moves back and never past the latest event. When a
@@ -98,14 +101,19 @@ and everything is shown.
 
 `POST /v1/workspaces/{id}/brief/summary` with `{"since": null | "last_viewed" |
 "<position>"}` asks the configured model for a short prose summary of the same brief and
-the discussion the caller can read. It returns `{label, text, citations,
-rejected_citations, cursor, since, model}`. Citations are written into `text` as
-`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]` or `[message:ID]`; each
-kept one names a record in this exploration and has a `label`. Any other citation is
+the discussion the caller can read, trimmed to the context budget (oldest messages and
+activity first). It returns `{label, text, citations, rejected_citations, cursor,
+since, omitted, model}`, where `omitted` counts what was left out of the model's
+input. Citations are written into `text` as
+`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]` or `[message:ID]`;
+near-miss forms (other capitalisation, spaces, several in one bracket) are checked too
+and rewritten canonically. Each kept one names a record in this exploration and has a
+`label`. Any other citation is
 replaced with `[citation removed]` and listed with the reason `not_in_exploration`,
 whether or not the ID exists elsewhere. The `label` is always "Model summary — not
-evidence". Nothing is stored or emitted. Without a working model the endpoint returns
-`503 SUMMARY_UNAVAILABLE`, and an empty answer returns `502 SUMMARY_INVALID`. See
+evidence", and control characters are removed from the model's text. Nothing is
+stored or emitted. Without a working model the endpoint returns `503
+SUMMARY_UNAVAILABLE`, and an empty answer returns `502 SUMMARY_INVALID`. See
 [ADR 0009](adr/0009-exploration-brief.md).
 
 ## Waiting for changes

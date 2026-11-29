@@ -626,6 +626,8 @@ export interface ExplorationBrief {
     current_sequence: number
   }[]
   recent_activity: Event[]
+  totals: { open_requests: number; awaiting_review: number }
+  truncated: { open_requests: boolean; awaiting_review: boolean }
   last_viewed: BriefMarker | null
   since: {
     after: number
@@ -647,6 +649,7 @@ export interface BriefSummary {
   rejected_citations: { ref: string; reason: string }[]
   cursor: number
   since: number | null
+  omitted: Record<string, number>
   model: { provider: string; name: string }
 }
 export interface InboxItem extends RecordBase {

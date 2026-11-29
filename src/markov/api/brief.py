@@ -1,3 +1,4 @@
+import re
 from typing import Annotated, Any
 
 import anyio
@@ -7,10 +8,11 @@ from markov.api.dependencies import DB, BriefAuth, Config, Human
 from markov.brief import LABEL, check_citations, exploration_brief, mark_viewed, summary_input
 from markov.errors import Problem
 from markov.policy import workspace_access
-from markov.providers import ModelError, summarize_brief
+from markov.providers import BRIEF_SYSTEM, ModelError, summarize_brief
 from markov.schemas import BriefSummaryRequest, Since, ViewedUpdate
 
 router = APIRouter(prefix="/v1", tags=["shared work"])
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 @router.get("/workspaces/{workspace_id}/brief")
@@ -53,14 +55,16 @@ async def summarize(
             workspace = workspace_access(session, user_id, workspace_id)
             brief = exploration_brief(session, user_id, workspace, config, since=data.since)
             since = brief["since"]["after"] if brief["since"] else None
-            return summary_input(session, workspace, brief), brief["cursor"], since
+            budget = config.context_max_chars - len(BRIEF_SYSTEM)
+            return summary_input(session, workspace, brief, budget), brief["cursor"], since
 
     material, cursor, after = await anyio.to_thread.run_sync(load)
     try:
         reply = await summarize_brief(config, material)
     except ModelError as error:
         raise Problem(503, "SUMMARY_UNAVAILABLE", str(error)) from error
-    text = str(reply.get("summary") or "").strip()[:6000]
+    # Model text reaches terminals and pages: keep newlines and tabs, drop control codes.
+    text = CONTROL.sub("", str(reply.get("summary") or "")).strip()[:6000]
     if not text:
         raise Problem(502, "SUMMARY_INVALID", "The model did not return a usable summary.")
 
@@ -76,6 +80,8 @@ async def summarize(
         **checked,
         "cursor": cursor,
         "since": after,
+        # What was left out of the model's input to fit the context budget.
+        "omitted": material["omitted"],
         "model": {
             "provider": config.model_provider,
             "name": "deterministic-v1" if config.model_provider == "mock" else config.model_name,

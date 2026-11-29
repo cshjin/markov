@@ -10,6 +10,7 @@ from test_collaboration import create_request
 from test_execution import claim, enroll, result_payload
 
 import markov.api.brief as brief_api
+import markov.brief as brief_module
 from markov.models import Base, ExplorationView
 from markov.providers import ModelError
 
@@ -182,7 +183,8 @@ def test_the_last_viewed_marker_is_personal_and_only_moves_forward(client, team,
     assert since["counts"] == {"message.created": 1, "decision.recorded": 1}
     assert since["total"] == 2 and since["truncated"] is False
     assert [event["kind"] for event in since["events"]] == ["decision.recorded", "message.created"]
-    assert {message["id"], decision["id"]} <= set(since["changed_ids"])
+    # Only records the brief lists are marked; the discussion itself is not listed.
+    assert decision["id"] in since["changed_ids"] and message["id"] not in since["changed_ids"]
     assert later["last_viewed"]["seq"] == first["cursor"]
     explicit = brief(client, team, since=str(first["cursor"]))["since"]
     assert explicit["after"] == first["cursor"] and explicit["marker"] is None
@@ -205,7 +207,7 @@ def test_the_last_viewed_marker_is_personal_and_only_moves_forward(client, team,
 
     # A restored database can restart the sequence below a stored marker.
     with database.session(write=True) as db:
-        db.execute(update(ExplorationView).values(seq=10**12))
+        db.execute(update(ExplorationView).values(seq=2**31 - 1))
     restarted = brief(client, team, since="last_viewed")["since"]
     assert restarted["reset"] is True and restarted["after"] == 0
     assert restarted["total"] >= 2
@@ -422,3 +424,174 @@ def test_no_write_session_is_held_while_the_model_answers(
     )
     assert response.status_code == 200, response.text
     assert writes == [True]
+
+
+def test_concurrent_marks_never_move_the_marker_back(client, team):
+    from concurrent.futures import ThreadPoolExecutor
+
+    for index in range(6):
+        say(client, team, f"Note {index}.")
+    cursor = brief(client, team)["cursor"]
+    route = f"/v1/workspaces/{team['workspace']['id']}/viewed"
+    positions = list(range(1, cursor + 1)) * 2
+
+    def mark(position):
+        return client.post(route, headers=team["alice"]["headers"], json={"cursor": position})
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(mark, positions))
+    assert all(result.status_code == 200 for result in results)
+    assert brief(client, team)["last_viewed"]["seq"] == cursor
+
+
+def test_the_cursor_belongs_to_the_exploration(client, team):
+    before = brief(client, team)["cursor"]
+    outsider = register(client, "cursor-outsider")
+    project = client.post(
+        "/v1/projects",
+        headers=outsider["headers"],
+        json={"tenant_id": outsider["team"]["id"], "name": "Elsewhere"},
+    ).json()
+    client.post(
+        f"/v1/projects/{project['id']}/workspaces",
+        headers=outsider["headers"],
+        json={"title": "Busy elsewhere", "goal": "Another team's activity."},
+    ).raise_for_status()
+    # Another team's activity does not move this exploration's position.
+    assert brief(client, team)["cursor"] == before
+    say(client, team, "Here, though, something happened.")
+    assert brief(client, team)["cursor"] > before
+
+
+def test_near_miss_citations_are_checked_and_rewritten(client, team, monkeypatch):
+    decision = decide(client, team, "Use leases", team["checkpoint"]["id"])
+    other = client.post(
+        f"/v1/projects/{team['project']['id']}/workspaces",
+        headers=team["alice"]["headers"],
+        json={"title": "Sibling", "goal": "Another exploration."},
+    ).json()
+    sibling = publish(client, team["alice"]["headers"], other["id"], "Elsewhere", [])
+    checkpoint = team["checkpoint"]["id"]
+
+    async def sloppy(settings, material):
+        return {
+            "summary": (
+                f"A [Checkpoint:{checkpoint}] B [decision: {decision['id']} ] "
+                f"C [checkpoint:{sibling['id']}, decision:{decision['id']}] "
+                f"D [CHECKPOINT:{sibling['id']}] E [1] F [see above]"
+            )
+        }
+
+    monkeypatch.setattr(brief_api, "summarize_brief", sloppy)
+    result = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/brief/summary",
+        headers=team["alice"]["headers"],
+        json={},
+    ).json()
+    assert result["text"] == (
+        f"A [checkpoint:{checkpoint}] B [decision:{decision['id']}] "
+        f"C [decision:{decision['id']}] D [citation removed] E [1] F [see above]"
+    )
+    assert [r["ref"] for r in result["rejected_citations"]] == [f"checkpoint:{sibling['id']}"]
+
+
+def test_brief_details_follow_access_and_report_totals(client, team, monkeypatch):
+    first = create_request(client, team, title="First").json()["task"]
+    create_request(client, team, title="Second").raise_for_status()
+    monkeypatch.setattr(brief_module, "MAX_REQUESTS", 1)
+    data = brief(client, team)
+    assert data["totals"]["open_requests"] == 2 and data["truncated"]["open_requests"] is True
+    assert [i["task_id"] for g in data["open_requests"] for i in g["requests"]] == [first["id"]]
+    runner = enroll(client, team)
+    monkeypatch.setattr(brief_module, "MAX_REQUESTS", 100)
+    work = claim(client, runner)
+    client.post(
+        f"/v1/tasks/{work['task']['id']}/attempts/{work['attempt']['id']}/result",
+        headers=runner["headers"],
+        json=result_payload(work),
+    ).raise_for_status()
+    # Bob requested the work but has lost access, so he cannot review it any more.
+    client.delete(
+        f"/v1/projects/{team['project']['id']}/members/{team['bob']['user']['id']}",
+        headers=team["alice"]["headers"],
+    ).raise_for_status()
+    [review] = brief(client, team)["awaiting_review"]
+    assert review["reviewer_ids"] == [team["alice"]["user"]["id"]]
+
+
+def test_the_summary_fits_the_context_budget_and_says_what_it_left_out(client, team):
+    for index in range(40):
+        say(client, team, f"Message {index}: " + "long discussion " * 120)
+    result = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/brief/summary",
+        headers=team["alice"]["headers"],
+        json={},
+    )
+    assert result.status_code == 200, result.text
+    assert result.json()["omitted"]["messages"] > 0
+
+
+def test_access_lost_while_the_model_answers_hides_the_summary(client, team, database, monkeypatch):
+    from markov.models import ProjectMember
+
+    async def slow(settings, material):
+        # Bob is removed from the project while the model is still answering.
+        with database.session(write=True) as db:
+            db.execute(
+                update(ProjectMember)
+                .where(ProjectMember.user_id == team["bob"]["user"]["id"])
+                .values(active=False)
+            )
+        return {"summary": "Too late."}
+
+    monkeypatch.setattr(brief_api, "summarize_brief", slow)
+    response = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/brief/summary",
+        headers=team["bob"]["headers"],
+        json={},
+    )
+    assert response.status_code == 404
+
+
+def test_model_answers_are_parsed_with_or_without_fences(monkeypatch):
+    import asyncio
+
+    from markov.config import Settings
+    from markov.providers import json_object, suggest_request, summarize_brief
+
+    assert json_object('Here you go:\n```json\n{"title": "T"}\n```') == {"title": "T"}
+    assert json_object('Sure. {"summary": "S"} Done.') == {"summary": "S"}
+    assert json_object("No JSON at all.") is None
+    settings = Settings(_env_file=None, model_provider="openai")
+
+    async def answer(*args, **kwargs):
+        return '```json\n{"title": "Check leases", "body": "Look again.", "kind": "analysis"}\n```'
+
+    monkeypatch.setattr("markov.providers._complete", answer)
+    draft = asyncio.run(suggest_request(settings, [], goal="g", checkpoint_label="c1"))
+    assert draft["title"] == "Check leases"  # a compliant draft has no summary key
+
+    async def summary(*args, **kwargs):
+        assert kwargs["max_tokens"] == settings.model_max_tokens
+        return 'Sure:\n{"summary": "Settled [decision:abc]."}'
+
+    monkeypatch.setattr("markov.providers._complete", summary)
+    assert asyncio.run(summarize_brief(settings, {}))["summary"] == "Settled [decision:abc]."
+
+
+def test_the_brief_command_prints_and_marks(client, team, http_server, tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from markov.cli import app
+
+    monkeypatch.setenv("MARKOV_URL", http_server)
+    monkeypatch.setenv("MARKOV_TOKEN", team["alice"]["token"])
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "cli"))
+    say(client, team, "Bob has a question about leases.")
+    runner = CliRunner()
+    text = runner.invoke(app, ["brief", team["workspace"]["id"], "--since-last", "--summary"])
+    assert text.exit_code == 0, text.output
+    assert "Settled" in text.output and "Model summary — not evidence" in text.output
+    marked = runner.invoke(app, ["brief", team["workspace"]["id"], "--mark-seen", "--json"])
+    assert marked.exit_code == 0, marked.output
+    assert brief(client, team)["last_viewed"]["seq"] > 0

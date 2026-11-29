@@ -74,24 +74,12 @@ def render(data: dict[str, Any], model: dict[str, Any] | None) -> None:
     console.print("\n[bold]Settled[/bold]")
     checkpoints = data["checkpoints"]
     current, accepted = checkpoints["current"], checkpoints["accepted"]
-    if current:
-        console.print(
-            f"  Current checkpoint: c{current['sequence']} · {escape(current['title'])} "
-            f"({who(current['author_id'])}, {when(current['created_at'])})"
-        )
-    else:
-        console.print("  No checkpoint has been published.")
     if accepted:
-        line = f"  Accepted checkpoint: c{accepted['sequence']} · {escape(accepted['title'])}"
-        difference = checkpoints["difference"]
-        if difference:
-            counts = difference["counts"]
-            line += (
-                f". The current one is {difference['later_checkpoints']} later: "
-                f"{counts['added']} added, {counts['changed']} changed, "
-                f"{counts['not_in_current']} not in it"
-            )
-        console.print(line + ".")
+        same = current and current["id"] == accepted["id"]
+        console.print(
+            f"  Accepted{' and current' if same else ''} checkpoint: "
+            f"c{accepted['sequence']} · {escape(accepted['title'])}."
+        )
     else:
         console.print("  No checkpoint has been accepted.")
     decisions = data["decisions"]
@@ -106,6 +94,23 @@ def render(data: dict[str, Any], model: dict[str, Any] | None) -> None:
         console.print(f"  Superseded decisions: {decisions['counts']['superseded']}")
 
     console.print("\n[bold]Open[/bold]")
+    if current and (not accepted or current["id"] != accepted["id"]):
+        line = (
+            f"  Current checkpoint, not accepted: c{current['sequence']} · "
+            f"{escape(current['title'])} ({who(current['author_id'])}, "
+            f"{when(current['created_at'])})"
+        )
+        difference = checkpoints["difference"]
+        if difference:
+            counts = difference["counts"]
+            line += (
+                f"; {difference['later_checkpoints']} after the accepted one: "
+                f"{counts['added']} added, {counts['changed']} changed, "
+                f"{counts['not_in_current']} not in it"
+            )
+        console.print(line + ".")
+    elif not current:
+        console.print("  No checkpoint has been published.")
     if not data["open_requests"]:
         console.print("  No open requests.")
     for group in data["open_requests"]:
@@ -134,8 +139,10 @@ def render(data: dict[str, Any], model: dict[str, Any] | None) -> None:
     if since:
         marker = since["marker"]
         heading = (
-            f"Since you last looked ({when(marker['viewed_at'])})"
-            if marker and not since["reset"]
+            "Everything so far (the activity history restarted)"
+            if since["reset"]
+            else f"Since you last looked ({when(marker['viewed_at'])})"
+            if marker
             else "Everything so far (no earlier view recorded)"
         )
         console.print(f"\n[bold]{heading}[/bold]: {since['total']} change(s)")
@@ -156,5 +163,5 @@ def render(data: dict[str, Any], model: dict[str, Any] | None) -> None:
         for citation in model["citations"]:
             console.print(f"  [dim]{citation['ref']}: {escape(citation['label'])}[/dim]")
         if model["rejected_citations"]:
-            refs = ", ".join(item["ref"] for item in model["rejected_citations"])
+            refs = ", ".join(escape(item["ref"]) for item in model["rejected_citations"])
             console.print(f"  [yellow]Removed citations outside this exploration: {refs}[/yellow]")

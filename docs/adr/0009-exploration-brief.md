@@ -56,8 +56,11 @@ to, and a summary costs a model call only when someone asks for one.
 ## Why the marker is an event position
 
 Event sequence numbers are already commit-ordered, so "after position N" is unambiguous
-and the brief's `cursor` can be read in the same snapshot as its records. Timestamps
-would mix clocks and could skip records committed out of order.
+and the brief's `cursor` can be read in the same snapshot as its records. The cursor is
+the exploration's own latest event, so other teams' activity never moves it, and
+marking reads it only while holding the reader's marker row, so concurrent marks cannot
+move a marker backwards. Timestamps would mix clocks and could skip records committed
+out of order.
 
 See also [the API contracts](../api.md#exploration-brief) and
 [issue #62](https://github.com/cshjin/markov/issues/62).

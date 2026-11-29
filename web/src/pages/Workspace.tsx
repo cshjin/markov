@@ -100,7 +100,7 @@ export function WorkspacePage() {
   })
   useWait(
     workspaceId ? `/workspaces/${workspaceId}/wait` : '',
-    [['workspace', workspaceId], ['projects'], ['project'], ['brief', workspaceId]],
+    [['workspace', workspaceId], ['projects'], ['project']],
     !!workspaceId,
   )
   const state = query.data
@@ -353,13 +353,19 @@ export function WorkspacePage() {
         {tab === 'brief' && (
           <Suspense fallback={<Loading />}>
             <BriefView
+              key={workspace.id}
               workspaceId={workspace.id}
               open={{
                 checkpoint: (id) => selectParams({ tab: 'checkpoints', checkpoint: id }),
                 decision: () => selectParams({ tab: 'decisions' }),
-                request: (id) => selectParams({ request: id }),
+                request: (id) => {
+                  // Agent work opens its task; only a question for a person has a dialog.
+                  const task = state.requests.find((request) => request.id === id)?.task_id
+                  if (task) openTask(task)
+                  else selectParams({ request: id })
+                },
                 task: openTask,
-                message: () => selectParams({ tab: 'discussion' }),
+                message: (id) => selectParams({ message: id }),
               }}
             />
           </Suspense>

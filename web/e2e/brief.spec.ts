@@ -24,11 +24,18 @@ test('the brief shows what is settled and open, what changed, and a cited summar
   page.on('pageerror', (error) => errors.push(error.message))
   await enterDemo(page)
   await page.getByRole('link', { name: /Rethinking the task scheduler/ }).click()
+  // Staying on the brief for a moment records that Jin has looked.
+  const marked = page.waitForResponse(
+    (response) => response.url().endsWith('/viewed') && response.ok(),
+  )
   await page.getByRole('tab', { name: 'Brief' }).click()
   const workspaceId = new URL(page.url()).pathname.split('/').pop()!
   await expect(page.getByRole('heading', { name: 'Settled', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Open', exact: true })).toBeVisible()
-  await expect(page.getByText(/^Current: c\d+ · /)).toBeVisible()
+  // Publication is not acceptance: an unaccepted current checkpoint is still open.
+  await expect(
+    page.getByText(/^(Current, not accepted|Accepted and current): c\d+ · /),
+  ).toBeVisible()
   await expect(page.getByRole('heading', { name: /Decisions in effect/ })).toBeVisible()
   await expect(page.getByRole('heading', { name: /^Waiting on / }).first()).toBeVisible()
   await expect(page.getByRole('button', { name: 'Since you last looked' })).toHaveAttribute(
@@ -45,9 +52,19 @@ test('the brief shows what is settled and open, what changed, and a cited summar
       .map((violation) => ({ rule: violation.id, targets: violation.nodes.map((n) => n.target) })),
   ).toEqual([])
 
+  await marked
   // A summary is written only on request, labelled, and its citations open records.
   await page.getByRole('button', { name: 'Summarize with the model' }).click()
   await expect(page.getByText('Model summary — not evidence')).toBeVisible()
+  const withSummary = await new AxeBuilder({ page })
+    .include('.brief')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze()
+  expect(
+    withSummary.violations.filter((violation) =>
+      ['critical', 'serious'].includes(violation.impact ?? ''),
+    ),
+  ).toEqual([])
   const chip = page.locator('.citation-chip').first()
   await expect(chip).toBeVisible()
   await chip.click()
@@ -66,8 +83,8 @@ test('the brief shows what is settled and open, what changed, and a cited summar
   })
   expect(posted.ok()).toBeTruthy()
   await context.close()
+  // Returning to the tab shows current records, not the earlier visit's.
   await page.getByRole('tab', { name: 'Brief' }).click()
-  await page.reload()
   const news = page.getByRole('region', { name: 'Since you last looked' })
   await expect(news).toContainText('What others changed')
   await expect(news).toContainText('1 message created')
