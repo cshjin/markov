@@ -27,12 +27,16 @@ ENGINE = "desktop/src/native/jobs.ts"
 # Guides for building from the pinned source. Release notes and trial pages describe a
 # published build and keep the OpenCode version that build shipped.
 GUIDES = ("docs/opencode-desktop.md", "docs/opencode-desktop.zh-CN.md", "desktop/README.md")
-# Other maintained text that names the engine release the desktop bundles.
+# Other maintained text that names the engine release the desktop bundles. Whitespace
+# may wrap, as it does in Markdown.
 ENGINE_MENTIONS = (
-    ("desktop/package.json", r"for the OpenCode v(\d+\.\d+\.\d+) engine"),
-    ("docs/testing.md", r"runs a real isolated OpenCode (\d+\.\d+\.\d+) service"),
-    ("docs/adapters/runtime-capabilities.md", r"Native OpenCode (\d+\.\d+\.\d+) desktop worker"),
+    ("docs/testing.md", r"runs\s+a\s+real\s+isolated\s+OpenCode\s+(\d+\.\d+\.\d+)\s+service"),
+    (
+        "docs/adapters/runtime-capabilities.md",
+        r"Native\s+OpenCode\s+(\d+\.\d+\.\d+)\s+desktop\s+worker",
+    ),
 )
+DESCRIPTION = r"for\s+the\s+OpenCode\s+v(\d+\.\d+\.\d+)\s+engine"
 
 
 def npm_version(version: str) -> str:
@@ -189,6 +193,8 @@ def pin_problems(root: Path) -> list[str]:
         manifest["devDependencies"].get("electron"),
         pin["electron_version"],
     )
+    described = re.search(DESCRIPTION, manifest.get("description", ""))
+    expect("desktop/package.json description", described.group(1) if described else None, sdk)
     mentions = tuple(path for path, _ in ENGINE_MENTIONS)
     missing = [
         path for path in (WORKFLOW, ABOUT, ENGINE, *GUIDES, *mentions) if not (root / path).exists()

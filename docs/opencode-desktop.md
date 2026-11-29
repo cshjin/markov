@@ -241,11 +241,13 @@ An upgrade is a pull request of its own. It changes `desktop/upstream.json` (tag
 commit, SDK, Bun and Electron versions, and the CLI archives with their SHA-256), then
 prepares the new source and reviews every changed anchor, rebrand count and locked
 original before recording them again with `--lock`. `uv run python scripts/versions.py`
-names every reference that still disagrees with the pin: the SDK packages and Electron
-in `desktop/package.json`, Bun in the Windows workflow, the About page fallback, the
-native runner's `ENGINE_VERSION` (it refuses any other engine release), the desktop
-guides and `desktop/README.md`. Release notes and the Windows trial page keep
-the version their build shipped.
+names every reference that still disagrees with the pin: the SDK packages, Electron and
+the description in `desktop/package.json`, Bun in the Windows workflow, the About page
+fallback, the native runner's `ENGINE_VERSION` (it refuses any other engine release),
+the desktop guides, `desktop/README.md`, `docs/testing.md` and the runtime matrix in
+`docs/adapters/runtime-capabilities.md`. Release notes and the Windows trial page keep
+the version their build shipped, and so does the rollback note above, which describes
+the 2.4.2 migration itself.
 
 ## A research handoff
 
