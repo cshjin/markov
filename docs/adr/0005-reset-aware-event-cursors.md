@@ -11,6 +11,6 @@ positions are not immutable event identity or an unlimited-scale transport promi
 
 Later, the wait endpoints ([ADR 0007](0007-wait-endpoint-and-message-attachments.md))
 added a global, commit-ordered `seq`. It uses the single counter row this record
-avoided, but locks it only as each writer's last statement before commit, so it never
+avoided, but locks it only as the last lock each writer takes before commit, so it never
 enters the task and fleet lock orders. This feed's cursors are unchanged and still
 detect late commits by position.

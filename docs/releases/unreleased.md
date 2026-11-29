@@ -41,7 +41,7 @@ without changing the frozen-input, human-acceptance model.
 
 ## Upgrade notes
 
-- Migration `0004` adds `events.seq` (backfilled by insertion order), an
+- Migration `0013` adds `events.seq` (backfilled by insertion order), an
   `event_seq` singleton counter, `agents.tagline`/`agents.capabilities`, and the
   `message_attachments` table. Back up before upgrading; `markov backup` covers it.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
@@ -52,6 +52,10 @@ without changing the frozen-input, human-acceptance model.
   being reviewed in the same exploration) could deadlock; the counter lock is now
   the last one a transaction takes. Waiters are woken after the commit, so they see
   new events at once instead of on the next fallback poll. No migration.
+- Wait endpoints check the credential and access on every pass: a caller who loses
+  access while waiting no longer receives the events that follow. Activity waits no
+  longer reveal, through their events or cursor, activity in restricted explorations
+  the caller cannot open, and no longer skip visible events behind many hidden ones.
 - Input drift needs no migration. New task manifests also record the exploration's
   `current_checkpoint` at freezing; older manifests fall back to publication and
   answer times. Task views add `input_drift` (and `failure_reason` in detail); `stale`

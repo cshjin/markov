@@ -19,8 +19,9 @@ and uses the wait call only for responsiveness.
 A waiter that has seen position N must never later find an event below N, so sequence
 order has to be commit order. The counter row provides that: a transaction locks it and
 holds the lock until it commits, so no other transaction can take the next number until
-the earlier one is visible. The lock is taken as the transaction's last statement,
-immediately before `COMMIT`, not when the event is emitted; until then an event carries
+the earlier one is visible. The lock is the last one the transaction takes: at
+commit, after everything else has been written, not when the event is emitted; until
+then an event carries
 a placeholder that no sequence query returns. Holding the lock from emission to commit,
 as the first version did, made it part of every lock order: on PostgreSQL, a writer that
 had emitted and then needed a row another writer held (for example the exploration row,
@@ -31,7 +32,9 @@ writers still commit one at a time, which is the price of commit-ordered positio
 A wait is not allowed to pin a pooled database connection for its lifetime: it
 authenticates through a short-lived read-only session and re-polls on a short
 interval, or wakes on an in-process signal sent after the commit, so a woken waiter
-finds the new rows. SQLite runs in WAL mode
+finds the new rows. Every pass checks the credential and access again, because they
+can change during a wait; activity waits leave out, cursor included, explorations the
+reader cannot open. SQLite runs in WAL mode
 so concurrent readers do not block the writer. A server restart or lost wake costs
 at most one poll interval of latency, never a missed event, because clients always
 compare `seq` cursors.

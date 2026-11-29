@@ -252,7 +252,8 @@ See [ADR 0002](adr/0002-explicit-execution-boundaries.md) for this boundary.
 
 ## Delivery profile and limits
 
-The browser refreshes shared state every 3–5 seconds. View payloads show recent
+The browser follows changes through long-poll waits, with a 30-second refetch as a
+floor ([ADR 0007](adr/0007-wait-endpoint-and-message-attachments.md)). View payloads show recent
 messages/tasks/events; message and activity APIs support pagination. Explicit
 exploration exports contain the complete stored observable history and artifact
 contents. Backups preserve the whole database.
