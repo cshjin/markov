@@ -46,6 +46,12 @@ without changing the frozen-input, human-acceptance model.
   `message_attachments` table. Back up before upgrading; `markov backup` covers it.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
+- Event sequence numbers are now assigned when a transaction commits, not when the
+  event is emitted. On PostgreSQL, writers that recorded an event and then needed a
+  row another writer held (for example, recording a decision while a result was
+  being reviewed in the same exploration) could deadlock; the counter lock is now
+  the last one a transaction takes. Waiters are woken after the commit, so they see
+  new events at once instead of on the next fallback poll. No migration.
 - Input drift needs no migration. New task manifests also record the exploration's
   `current_checkpoint` at freezing; older manifests fall back to publication and
   answer times. Task views add `input_drift` (and `failure_reason` in detail); `stale`
