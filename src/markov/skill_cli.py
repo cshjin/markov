@@ -19,6 +19,8 @@ app = typer.Typer(
     help="Publish, import and bind project skills: methods agents receive as text.",
 )
 console = Console()
+# Warnings go to stderr, so JSON output stays parseable in a pipe.
+notice = Console(stderr=True)
 GITHUB_BLOB = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$")
 COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 
@@ -53,8 +55,15 @@ def supporting(
 def fetch(url: str, commit: str | None) -> tuple[str, dict[str, Any]]:
     """Fetch skill text on this computer; the server only records where it came from."""
     parts = urlsplit(url)
-    if parts.scheme != "https":
+    if parts.scheme != "https" or not parts.hostname:
         raise ClientError("Import skills from an HTTPS address.")
+    if parts.username or parts.password:
+        raise ClientError("Remove the credentials from the address; it is shown to the project.")
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url):
+        raise ClientError("The address contains spaces or control characters.")
+    # A query string can hold an access token, and the source is shown to the project. Only
+    # this form appears in messages, too.
+    recorded = parts._replace(query="", fragment="").geturl()
     raw = url
     blob = GITHUB_BLOB.match(url)
     if blob:
@@ -62,24 +71,27 @@ def fetch(url: str, commit: str | None) -> tuple[str, dict[str, Any]]:
         raw = f"https://raw.githubusercontent.com/{owner}/{repository}/{ref}/{path}"
         if not commit and COMMIT.match(ref):
             commit = ref
+    too_large = ClientError(f"{recorded} is larger than a skill may be ({MAX_CONTENT} characters).")
     try:
         # No redirects: the address that is recorded is the address that was read.
         with httpx.stream("GET", raw, timeout=30, follow_redirects=False) as response:
-            response.raise_for_status()
+            if not response.is_success:
+                raise ClientError(f"Cannot import {recorded}: HTTP {response.status_code}.")
             body = bytearray()
             for chunk in response.iter_bytes():
                 body.extend(chunk)
                 if len(body) > MAX_CONTENT * 4:
-                    break
+                    raise too_large
         text = bytes(body).decode("utf-8")
-    except (httpx.HTTPError, UnicodeDecodeError) as error:
-        raise ClientError(f"Cannot import {url} as UTF-8 text: {error}") from error
+    except httpx.HTTPError as error:
+        # The error's own text can repeat the full address, query string included.
+        raise ClientError(f"Cannot reach {parts.hostname}: {type(error).__name__}.") from None
+    except UnicodeDecodeError:
+        raise ClientError(f"{recorded} is not UTF-8 text.") from None
     if len(text) > MAX_CONTENT:
-        raise ClientError(f"{url} is larger than a skill may be ({MAX_CONTENT} characters).")
-    # A query string can hold an access token, and the source is shown to the project.
-    recorded = parts._replace(query="", fragment="").geturl()
+        raise too_large
     if recorded != url:
-        console.print("[yellow]The query string and fragment were not recorded.[/yellow]")
+        notice.print("[yellow]The query string and fragment were not recorded.[/yellow]")
     provenance: dict[str, Any] = {
         "kind": "imported",
         "source_url": recorded,
@@ -88,7 +100,7 @@ def fetch(url: str, commit: str | None) -> tuple[str, dict[str, Any]]:
     if commit:
         provenance["commit"] = commit
     else:
-        console.print(
+        notice.print(
             "[yellow]No commit was recorded; the source can change. Use --commit or a URL "
             "that names one.[/yellow]"
         )
@@ -115,14 +127,22 @@ def list_skills(project: Annotated[str, typer.Option("--project")]) -> None:
 
 @app.command("show")
 def show(
-    skill: str,
+    skill: Annotated[str | None, typer.Argument(help="The skill's ID.")] = None,
     version: Annotated[
         str | None, typer.Option("--version", help="An exact version ID, as in a task manifest.")
     ] = None,
 ) -> None:
     """Show a skill, its latest SKILL.md text and its version history, or one exact version."""
+    if not (skill or version):
+        raise ClientError("Name a skill, or an exact version with --version.")
     with MarkovClient() as client:
-        output(client.get(f"/skill-versions/{version}" if version else f"/skills/{skill}"))
+        if not version:
+            output(client.get(f"/skills/{skill}"))
+            return
+        exact = client.get(f"/skill-versions/{version}")
+        if skill and exact["skill_id"] != skill:
+            raise ClientError(f"{version} is not a version of {skill}.")
+        output(exact)
 
 
 @app.command("create")
@@ -200,8 +220,14 @@ def import_skill(
     commit: Annotated[
         str | None, typer.Option(help="The source commit, when the URL does not name one.")
     ] = None,
+    drop_files: Annotated[
+        bool,
+        typer.Option("--drop-files", help="With --skill: do not keep the previous files."),
+    ] = False,
 ) -> None:
     """Import SKILL.md text from an HTTPS URL, recording its source, commit and hash."""
+    if not skill and not (project and handle and title):
+        raise ClientError("Give --project, --handle and --title, or --skill for a new version.")
     text, provenance = fetch(url, commit)
     with MarkovClient() as client:
         if skill:
@@ -209,13 +235,11 @@ def import_skill(
             data: dict[str, Any] = {
                 "supersedes_id": current["id"],
                 "content": text,
-                "files": supporting(None, current["files"]),
+                "files": supporting(None, None if drop_files else current["files"]),
                 "provenance": provenance,
             }
             output(client.post(f"/skills/{skill}/versions", data))
             return
-        if not (project and handle and title):
-            raise ClientError("Give --project, --handle and --title, or --skill for a new version.")
         data = {"handle": handle, "title": title, "content": text, "provenance": provenance}
         output(client.post(f"/projects/{project}/skills", data))
 

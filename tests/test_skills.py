@@ -381,8 +381,8 @@ def test_cli_publishes_imports_and_binds_skills(client, team, http_server, tmp_p
     fetched: list[str] = []
 
     class Response:
-        def raise_for_status(self) -> None:
-            return None
+        is_success = True
+        status_code = 200
 
         def iter_bytes(self):
             yield b"# Imported units\n"
@@ -649,3 +649,172 @@ def test_hosted_evidence_names_the_skill_versions_the_model_received(
     assert detail["evidence"][0]["details"]["skills_included"] == [
         {"handle": "units", "sequence": 1, "sha256": skill["latest"]["sha256"]}
     ]
+
+
+def test_skill_metadata_and_sources_are_plain_text(client, team):
+    assert create_skill(client, team, title="   ").status_code == 422
+    assert create_skill(client, team, title="Units\x00").status_code == 422
+    assert create_skill(client, team, description="Bad\x00").status_code == 422
+    trimmed = create_skill(client, team, title="  Units convention  ", description=" Why. ")
+    assert trimmed.status_code == 201, trimmed.text
+    assert (trimmed.json()["title"], trimmed.json()["description"]) == ("Units convention", "Why.")
+    source = {
+        "kind": "imported",
+        "source_url": "https://example.org/SKILL.md",
+        "sha256": sha256(SKILL),
+    }
+    for address in ("https://example.org/a b.md", "https://example.org/a\nb.md"):
+        bad = create_skill(
+            client, team, handle="spaced", provenance={**source, "source_url": address}
+        )
+        assert bad.status_code == 422, address
+
+
+def test_checkpoint_skills_need_an_intact_artifact_with_text(client, team, database):
+    artifact = team["checkpoint"]["artifacts"][0]
+
+    def from_artifact(handle):
+        return create_skill(
+            client,
+            team,
+            handle=handle,
+            title="From the proposal",
+            content=None,
+            provenance={"kind": "checkpoint", "artifact_id": artifact["id"]},
+        )
+
+    with database.session(write=True) as db:
+        db.execute(
+            text("UPDATE artifact_versions SET content = :c WHERE id = :id"),
+            {"c": "Tampered.", "id": artifact["id"]},
+        )
+    tampered = from_artifact("tampered")
+    assert tampered.status_code == 409
+    assert tampered.json()["error"]["code"] == "INPUT_INTEGRITY_ERROR"
+    with database.session(write=True) as db:
+        db.execute(
+            text("UPDATE artifact_versions SET content = '', sha256 = :h WHERE id = :id"),
+            {"h": sha256(""), "id": artifact["id"]},
+        )
+    assert from_artifact("empty").status_code == 422
+
+
+def test_a_malformed_supporting_file_is_an_integrity_error(client, team, database):
+    version = create_skill(client, team).json()["latest"]
+    with database.session(write=True) as db:
+        db.execute(
+            text("UPDATE skill_versions SET files = :f WHERE id = :id"),
+            {"f": '[{"path": "checklist.md"}]', "id": version["id"]},
+        )
+    response = client.get(f"/v1/skill-versions/{version['id']}", headers=team["bob"]["headers"])
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "INPUT_INTEGRITY_ERROR"
+
+
+def test_delivery_records_from_runners_keep_their_shape(client, team):
+    task = create_request(client, team).json()["task"]
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    route = f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}/result"
+    for bad in ({"omitted": "everything"}, {"skills_included": [1, 2]}):
+        payload = result_payload(work)
+        payload["result"]["evidence"] = {**payload["result"].get("evidence", {}), **bad}
+        assert client.post(route, headers=runner["headers"], json=payload).status_code == 422
+    payload = result_payload(work)
+    payload["result"]["evidence"] = {
+        **payload["result"].get("evidence", {}),
+        "omitted": [{"path": "skill:units@v1", "reason": "context_budget"}],
+        "skills_included": [],
+    }
+    assert client.post(route, headers=runner["headers"], json=payload).status_code == 200
+
+
+def test_skill_cli_checks_before_fetching_and_keeps_secrets_out_of_messages(
+    client, team, http_server, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("MARKOV_URL", http_server)
+    monkeypatch.setenv("MARKOV_TOKEN", team["alice"]["token"])
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "cli"))
+    runner = CliRunner()
+    fetched: list[str] = []
+
+    class Response:
+        def __init__(self, status: int, chunks: list[bytes]) -> None:
+            self.status_code, self.chunks = status, chunks
+            self.is_success = 200 <= status < 300
+
+        def iter_bytes(self):
+            yield from self.chunks
+
+        def __enter__(self) -> "Response":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    answers: list[Response] = []
+
+    def fake_stream(method: str, url: str, **options: object) -> Response:
+        fetched.append(url)
+        return answers.pop(0)
+
+    monkeypatch.setattr("markov.skill_cli.httpx.stream", fake_stream)
+
+    def said(result) -> str:
+        # `markov` prints a ClientError; the test runner keeps it as the exception.
+        return result.output + str(result.exception or "")
+
+    secret = "https://example.org/SKILL.md?token=s3cret"
+    # Missing flags are reported before anything is fetched.
+    missing = runner.invoke(app, ["skill", "import", secret])
+    assert missing.exit_code != 0 and fetched == []
+    with_credentials = runner.invoke(
+        app, ["skill", "import", "https://user:pw@example.org/SKILL.md", "--skill", "x" * 32]
+    )
+    assert with_credentials.exit_code != 0 and fetched == []
+    # A refused or oversized download names the address without its query string.
+    answers.append(Response(403, []))
+    refused = runner.invoke(app, ["skill", "import", secret, "--skill", "0" * 32])
+    assert refused.exit_code != 0 and "HTTP 403" in said(refused)
+    assert "s3cret" not in said(refused)
+    answers.append(Response(200, [b"\xc3" + b"a" * 300000]))
+    oversized = runner.invoke(app, ["skill", "import", secret, "--skill", "0" * 32])
+    assert oversized.exit_code != 0 and "larger than a skill" in said(oversized)
+    assert "s3cret" not in said(oversized)
+
+    skill = create_skill(client, team, files=[{"path": "checklist.md", "content": "- Clock."}])
+    skill = skill.json()
+    answers.append(Response(200, [b"# Imported again\n"]))
+    dropped = runner.invoke(
+        app,
+        ["skill", "import", secret, "--skill", skill["id"], "--drop-files", "--commit", "abc1234"],
+    )
+    assert dropped.exit_code == 0, dropped.output
+    latest = client.get(f"/v1/skills/{skill['id']}", headers=team["bob"]["headers"]).json()
+    assert latest["latest"]["files"] == [] and latest["latest"]["sequence"] == 2
+    # Warnings go to stderr; stdout is one JSON document.
+    import json
+
+    assert json.loads(dropped.stdout)["sequence"] == 2
+    assert "query string" in dropped.stderr
+
+    [first] = [v["id"] for v in latest["versions"] if v["sequence"] == 1]
+    shown = runner.invoke(app, ["skill", "show", "--version", first])
+    assert shown.exit_code == 0 and json.loads(shown.stdout)["sequence"] == 1
+    other = create_skill(client, team, handle="figures", title="Figures").json()
+    mismatch = runner.invoke(app, ["skill", "show", other["id"], "--version", first])
+    assert mismatch.exit_code != 0
+
+    asked = runner.invoke(
+        app,
+        [
+            "ask",
+            "@alice-agent",
+            "Check the units",
+            "--workspace",
+            team["workspace"]["id"],
+            "--skill",
+            "no-such-skill",
+        ],
+    )
+    assert asked.exit_code != 0 and "not a skill in this project" in said(asked)

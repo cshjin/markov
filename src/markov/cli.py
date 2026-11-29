@@ -765,7 +765,8 @@ def ask(
     skill: Annotated[
         list[str] | None,
         typer.Option(
-            "--skill", help="A project skill ID for this request only; repeat up to 10 times."
+            "--skill",
+            help="A project skill (ID or handle) for this request only; repeat up to 10 times.",
         ),
     ] = None,
 ) -> None:

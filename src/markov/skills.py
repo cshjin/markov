@@ -81,6 +81,8 @@ class Imported(Input):
     @field_validator("source_url")
     @classmethod
     def public_source(cls, value: str) -> str:
+        if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("Record the address without spaces or control characters.")
         parts = urlsplit(value)
         if (
             parts.scheme != "https"
@@ -146,6 +148,19 @@ class SkillCreate(SkillContent):
     handle: str = Field(pattern=r"^[a-z][a-z0-9-]{1,39}$")
     title: str = Field(min_length=1, max_length=180)
     description: str = Field(default="", max_length=2000)
+
+    @field_validator("title")
+    @classmethod
+    def plain_title(cls, value: str) -> str:
+        value = no_nul(value).strip()
+        if not value:
+            raise ValueError("Give the skill a title.")
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def plain_description(cls, value: str) -> str:
+        return no_nul(value).strip()
 
 
 class SkillVersionCreate(SkillContent):
@@ -215,19 +230,22 @@ def version_digest(
 
 
 def verified(version: SkillVersion) -> SkillVersion:
-    digest = version_digest(
-        version.skill_id,
-        version.sequence,
-        version.supersedes_id,
-        version.author_id,
-        version.content,
-        version.files,
-        version.provenance,
-    )
-    files_intact = all(
-        f.get("sha256") == sha256(f["content"]) and f.get("size") == len(f["content"])
-        for f in version.files
-    )
+    try:
+        digest = version_digest(
+            version.skill_id,
+            version.sequence,
+            version.supersedes_id,
+            version.author_id,
+            version.content,
+            version.files,
+            version.provenance,
+        )
+        files_intact = all(
+            f.get("sha256") == sha256(f["content"]) and f.get("size") == len(f["content"])
+            for f in version.files
+        )
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        digest, files_intact = None, False
     if digest != version.sha256 or not files_intact:
         raise Problem(409, "INPUT_INTEGRITY_ERROR", "The skill version failed its integrity check.")
     return version
@@ -296,6 +314,12 @@ def resolve_content(
         if not artifact or artifact.project_id != project.id or not artifact.checkpoint_id:
             raise not_found()
         workspace_access(db, user_id, artifact.workspace_id)
+        if sha256(artifact.content) != artifact.sha256:
+            raise Problem(
+                409, "INPUT_INTEGRITY_ERROR", "The artifact failed its content integrity check."
+            )
+        if not artifact.content.strip():
+            raise Problem(422, "INVALID_SKILL", "This artifact is empty.")
         if len(artifact.content) > MAX_CONTENT:
             raise Problem(422, "INVALID_SKILL", "This artifact is too large for a skill.")
         provenance.update(
@@ -339,8 +363,10 @@ def add_version(
     skill: Skill,
     data: SkillContent,
     previous: SkillVersion | None,
+    content: str,
+    provenance: dict[str, Any],
 ) -> SkillVersion:
-    content, provenance = resolve_content(db, user_id, project, data)
+    """A new version from content and provenance already resolved by `resolve_content`."""
     files = files_view(data.files)
     size = len(content) + sum(f["size"] for f in files)
     if size > MAX_TOTAL:
@@ -394,6 +420,7 @@ def create_skill(db: Session, user_id: str, project_id: str, data: SkillCreate) 
             if same_body(first, content, data, provenance):
                 return existing
         raise conflict("A skill with this handle already exists in the project.")
+    content, provenance = resolve_content(db, user_id, project, data)
     skill = persist(
         db,
         Skill(
@@ -405,7 +432,7 @@ def create_skill(db: Session, user_id: str, project_id: str, data: SkillCreate) 
             description=data.description,
         ),
     )
-    version = add_version(db, user_id, project, skill, data, None)
+    version = add_version(db, user_id, project, skill, data, None, content, provenance)
     emit(
         db,
         project,
@@ -439,7 +466,7 @@ def publish_version(
     if same_body(previous, content, data, provenance):
         # Nothing changed: the latest version already says this.
         return previous
-    version = add_version(db, user_id, project, skill, data, previous)
+    version = add_version(db, user_id, project, skill, data, previous, content, provenance)
     emit(
         db,
         project,
@@ -636,10 +663,12 @@ def exported_versions(
     return [
         version_view(v)
         for v in db.scalars(
-            select(SkillVersion).where(
+            select(SkillVersion)
+            .where(
                 SkillVersion.id.in_(ids),
                 SkillVersion.project_id == project_id,
                 SkillVersion.tenant_id == tenant_id,
             )
+            .order_by(SkillVersion.skill_id, SkillVersion.sequence)
         )
     ]

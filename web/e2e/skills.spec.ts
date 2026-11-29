@@ -52,6 +52,12 @@ test('skills are versioned, bound by an agent owner, and frozen into a task', as
   expect(await seriousViolations(page)).toEqual([])
   await dialog.getByRole('button', { name: 'Publish a new version' }).click()
   const editor = page.getByRole('dialog').filter({ hasText: `New version of ${handle}` })
+  // Cancel discards the edit; it never publishes it.
+  await editor.getByRole('textbox', { name: 'SKILL.md' }).fill('A draft to discard.')
+  await editor.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(editor).toHaveCount(0)
+  await expect(page.getByRole('list', { name: 'Versions' }).getByRole('listitem')).toHaveCount(1)
+  await dialog.getByRole('button', { name: 'Publish a new version' }).click()
   await editor
     .getByRole('textbox', { name: 'SKILL.md' })
     .fill('Report times in seconds and name the clock.')

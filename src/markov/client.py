@@ -173,7 +173,15 @@ class MarkovClient:
                         f"/projects/{workspace['workspace']['project_id']}/skills"
                     )
                 }
-            data["skill_ids"] = [handles.get(item.lstrip("@"), item) for item in skill_ids]
+            resolved = []
+            for item in skill_ids:
+                if re.fullmatch(r"[a-f0-9]{32}", item):
+                    resolved.append(item)
+                elif item.lstrip("@") in handles:
+                    resolved.append(handles[item.lstrip("@")])
+                else:
+                    raise ClientError(f"{item} is not a skill in this project.")
+            data["skill_ids"] = resolved
 
         def resolve_agent(name: str) -> dict[str, Any]:
             match = next(

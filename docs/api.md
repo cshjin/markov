@@ -154,7 +154,8 @@ are relative and unique and follow the checkpoint path rules (no `..`, drive let
   fetches the URL itself, and refuses a URL with a query string or fragment, which
   could carry an access token. Imported versions report `trust: "untrusted_text"`.
 - `{"kind": "checkpoint", "artifact_id": "…"}`: the text is that shared checkpoint
-  artifact's content; omit `content`.
+  artifact's content; omit `content`. The artifact must pass its integrity check
+  (`409 INPUT_INTEGRITY_ERROR`) and hold text.
 - `{"kind": "review", "task_id": "…"}`: saved by the person who recorded the task's
   latest review, under their name. The server adds the `review_id`, `review_status`,
   `task_version` and `note_sha256` of that review.
@@ -176,8 +177,10 @@ that does not fit stops the task visibly, on every runner: an OpenCode runner's 
 fails the task with the reason instead of returning it. Evidence from hosted and
 connector analysis lists `skills_included` (handle, sequence and hash of each version
 that reached the model) and any `omitted` skill as `skill:<handle>@v<n>`; for OpenCode,
-the server records both in the claim's `native_runtime`. Peer reviewers and roundtable
-members receive the lead agent's skills.
+the server sends both in the claim's `native_runtime`, and MarkovStudio returns them in
+the result's evidence next to the `prompt_sha256` they describe. When a runner sends
+either key it must be an array of objects (`422` otherwise). Peer reviewers and
+roundtable members receive the lead agent's skills.
 
 ## Native OpenCode analysis
 

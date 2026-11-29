@@ -405,6 +405,13 @@ class ResultPayload(Input):
             or not all(isinstance(arg, str) for arg in value["argv"])
         ):
             raise ValueError("argv must be an array of strings")
+        for key in ("omitted", "skills_included"):
+            # What reached the model is shown to reviewers; it must keep its shape.
+            if key in value and (
+                not isinstance(value[key], list)
+                or not all(isinstance(item, dict) for item in value[key])
+            ):
+                raise ValueError(f"{key} must be an array of objects")
         return value
 
 

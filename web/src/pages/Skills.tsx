@@ -131,7 +131,7 @@ function SkillDetail({ skillId, onClose }: { skillId: string; onClose: () => voi
           {data.description && <p>{data.description}</p>}
           <ul className="skill-versions" aria-label="Versions">
             {data.versions?.map((v) => {
-              const selected = (current?.id ?? data.latest?.id) === v.id
+              const selected = (version ?? data.latest?.id) === v.id
               return (
                 <li key={v.id}>
                   <button
@@ -148,6 +148,8 @@ function SkillDetail({ skillId, onClose }: { skillId: string; onClose: () => voi
               )
             })}
           </ul>
+          {version && shown.isPending && <Loading />}
+          {version && shown.error && <ErrorState error={shown.error} />}
           {current && (
             <section aria-label={`Version ${current.sequence}`}>
               <p className="skill-provenance">
@@ -300,7 +302,7 @@ export function SkillEditor({
           </p>
         )}
         <div className="dialog-actions">
-          <Button variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button type="submit" loading={action.isPending}>
@@ -317,6 +319,10 @@ export function AgentSkillsDialog({ agent, onClose }: { agent: Agent; onClose: (
   const { projectId } = useApp()
   const skills = useProjectSkills(projectId)
   const [bindings, setBindings] = useState<SkillBinding[]>(agent.skills ?? [])
+  // Versions pinned when the dialog opened stay selectable after switching away from them.
+  const pinned = new Map(
+    (agent.skills ?? []).filter((b) => b.version_id).map((b) => [b.skill_id, b] as const),
+  )
   const action = useAction(
     () =>
       put(`/agents/${agent.id}/skills`, {
@@ -397,9 +403,15 @@ export function AgentSkillsDialog({ agent, onClose }: { agent: Agent; onClose: (
                           {skill.latest && (
                             <option value={skill.latest.id}>Pin v{skill.latest.sequence}</option>
                           )}
-                          {binding.version_id && binding.version_id !== skill.latest?.id && (
-                            <option value={binding.version_id}>Pinned v{binding.sequence}</option>
-                          )}
+                          {(() => {
+                            const before = pinned.get(skill.id)
+                            return (
+                              before?.version_id &&
+                              before.version_id !== skill.latest?.id && (
+                                <option value={before.version_id}>Pinned v{before.sequence}</option>
+                              )
+                            )
+                          })()}
                         </select>
                       </Field>
                       <label className="checkbox-line">
@@ -417,7 +429,7 @@ export function AgentSkillsDialog({ agent, onClose }: { agent: Agent; onClose: (
             })}
           </div>
           <div className="dialog-actions">
-            <Button variant="ghost" onClick={onClose}>
+            <Button type="button" variant="ghost" onClick={onClose}>
               Cancel
             </Button>
             <Button type="submit" loading={action.isPending}>
@@ -447,8 +459,12 @@ export function SkillChips({ skills }: { skills?: SkillBinding[] }) {
 /** What a skill version's delivery record says for this task. */
 function delivery(task: Task, skill: FrozenSkill): string {
   const details = task.evidence?.[0]?.details
-  const omitted = (details?.omitted as { path?: string }[] | undefined) ?? []
-  const included = (details?.skills_included as { sha256?: string }[] | undefined) ?? []
+  const listed = (value: unknown) =>
+    (Array.isArray(value) ? value : []).filter(
+      (item): item is Record<string, unknown> => !!item && typeof item === 'object',
+    )
+  const omitted = listed(details?.omitted)
+  const included = listed(details?.skills_included)
   if (task.manifest?.operation.kind === 'recipe') return 'not used by a recipe run'
   if (omitted.some((item) => item.path === `skill:${skill.handle}@v${skill.sequence}`))
     return 'omitted: it did not fit the context budget'
@@ -536,7 +552,7 @@ export function SaveReviewAsSkill({
           </select>
         </Field>
         <div className="dialog-actions">
-          <Button variant="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button type="submit">Continue</Button>
@@ -564,7 +580,12 @@ function SkillEditorForExisting({
     queryFn: () => api<Skill>(`/skills/${skillId}`),
     enabled: !!skillId,
   })
-  if (skillId && skill.isPending) return null
+  if (skillId && (skill.isPending || skill.error))
+    return (
+      <Dialog title="Save as a skill version" onClose={onClose}>
+        {skill.isPending ? <Loading /> : <ErrorState error={skill.error} />}
+      </Dialog>
+    )
   const existing = skill.data
   const initial = existing?.latest?.content
     ? `${existing.latest.content.trimEnd()}\n\n${note}`.trim()
