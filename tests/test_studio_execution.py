@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -228,3 +229,52 @@ def test_the_numerical_plugin_refuses_configurations_it_does_not_implement(clien
     with pytest.raises(Problem) as error:
         plugin_for(unknown)
     assert error.value.code == "CAPABILITY_UNAVAILABLE"
+    implemented = copy.deepcopy(package)
+    implemented["metrics"][0]["content"]["implementation"] = "another-error-v1"
+    with pytest.raises(Problem) as error:
+        plugin.execute(implemented)
+    assert error.value.code == "INVALID_SCIENTIFIC_CONFIGURATION"
+    # A spec frozen for another environment is refused before computing anything.
+    elsewhere = {**package["spec"]["content"]["environment"], "sha256": "f" * 64}
+    refused({"spec": {"environment": elsewhere}}, code="ENVIRONMENT_MISMATCH")
+
+    # The installed validator rejects output that does not match the analytic checks.
+    output = plugin.execute(package)
+    assert plugin.validate_result(package, output)[0] == "valid"
+    raw = json.loads(output.raw_output)
+    tampered = output.model_copy(update={"raw_output": json.dumps({**raw, "value": 0.5})})
+    assert plugin.validate_result(package, tampered)[0] == "invalid"
+    unreadable = output.model_copy(update={"raw_output": "not json"})
+    status, notes = plugin.validate_result(package, unreadable)
+    assert status == "invalid" and "could not interpret" in notes[0]
+
+
+def test_the_server_refuses_to_start_an_unimplemented_configuration(client, team, monkeypatch):
+    import test_studio_campaigns
+    from test_studio_catalog import catalog, publication
+
+    def with_another_method(client, team):
+        items = catalog(client, team)
+        candidate = publication(
+            client,
+            team,
+            "rk4-10",
+            {**items["candidate"]["content"], "method": "runge-kutta-4"},
+        )
+        spec = publication(
+            client,
+            team,
+            "rk4-spec",
+            {**items["spec"]["content"], "candidate_id": candidate["id"]},
+        )
+        return {**items, "candidate": candidate, "spec": spec}
+
+    monkeypatch.setattr(test_studio_campaigns, "catalog", with_another_method)
+    _, runner, _, plan = campaign(client, team, adapter="science", count=1)
+    claimed = client.post("/v1/runner/research/claim", headers=runner["headers"])
+    assert claimed.status_code == 422, claimed.text
+    assert claimed.json()["error"]["code"] == "INVALID_SCIENTIFIC_CONFIGURATION"
+    run = client.get(
+        f"/v1/research/runs/{plan['runs'][0]['id']}", headers=team["alice"]["headers"]
+    ).json()
+    assert run["status"] == "ready" and run["attempts"] == []

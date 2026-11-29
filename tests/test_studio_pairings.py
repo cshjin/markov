@@ -127,21 +127,32 @@ def test_pairings_never_grant_space_access_or_publish_paths(client, team):
 def test_a_working_copy_cannot_be_paired_with_another_projects_space(client, team):
     runner = enroll(client, team)
     headers = team["alice"]["headers"]
-    copy = client.post(
-        "/v1/working-copies",
-        headers=headers,
-        json={"runner_id": runner["runner"]["id"], "opaque_ref": "local-copy-01", "label": "A"},
-    ).json()
-    other = client.post(
-        "/v1/projects",
-        headers=headers,
-        json={"tenant_id": team["alice"]["team"]["id"], "name": "Elsewhere"},
-    ).json()
-    space = client.post(
-        f"/v1/projects/{other['id']}/workspaces",
-        headers=headers,
-        json={"title": "Elsewhere", "goal": "Another project's research."},
-    ).json()
+
+    def created_ok(response):
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    copy = created_ok(
+        client.post(
+            "/v1/working-copies",
+            headers=headers,
+            json={"runner_id": runner["runner"]["id"], "opaque_ref": "local-copy-01", "label": "A"},
+        )
+    )
+    other = created_ok(
+        client.post(
+            "/v1/projects",
+            headers=headers,
+            json={"tenant_id": team["alice"]["team"]["id"], "name": "Elsewhere"},
+        )
+    )
+    space = created_ok(
+        client.post(
+            f"/v1/projects/{other['id']}/workspaces",
+            headers=headers,
+            json={"title": "Elsewhere", "goal": "Another project's research."},
+        )
+    )
     data = {
         "workspace_id": space["id"],
         "working_copy_id": copy["id"],
@@ -150,9 +161,12 @@ def test_a_working_copy_cannot_be_paired_with_another_projects_space(client, tea
     }
     preview = client.post("/v1/pairings/preview", headers=headers, json=data)
     assert preview.status_code == 404, preview.text
+    assert preview.json()["error"]["code"] == "NOT_FOUND"
     created = client.post(
         "/v1/pairings", headers=headers, json={**data, "manifest_sha256": "0" * 64}
     )
+    # Without the project check this would be 409, for the placeholder manifest hash.
     assert created.status_code == 404, created.text
+    assert created.json()["error"]["code"] == "NOT_FOUND"
     listed = client.get(f"/v1/workspaces/{space['id']}/pairings", headers=headers)
     assert listed.status_code == 200 and listed.json() == []

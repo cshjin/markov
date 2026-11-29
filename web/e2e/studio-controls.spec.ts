@@ -1,10 +1,21 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 
 const headers = { 'X-Markov-Client': 'web' }
 
+async function seriousViolations(page: Page, include: string) {
+  const results = await new AxeBuilder({ page })
+    .include(include)
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze()
+  return results.violations
+    .filter((violation) => ['critical', 'serious'].includes(violation.impact ?? ''))
+    .map((violation) => ({ rule: violation.id, targets: violation.nodes.map((n) => n.target) }))
+}
+
 test('the plan owner approves, pauses, resumes and stops a campaign, then pauses and revokes its pairing', async ({
   page,
+  browser,
 }) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
@@ -14,14 +25,24 @@ test('the plan owner approves, pauses, resumes and stops a campaign, then pauses
     page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }),
   ).toBeVisible()
   const project = (await (await page.request.get('/v1/projects')).json())[0]
-  const detail = await (await page.request.get(`/v1/projects/${project.id}`)).json()
-  const agent = detail.agents.find((item: { handle: string }) => item.handle === 'hongwei-agent')
   const suffix = Date.now().toString(36)
 
   async function ok(response: Awaited<ReturnType<typeof page.request.post>>) {
     expect(response.ok(), await response.text()).toBeTruthy()
     return response.json()
   }
+  // A compute agent of its own, so the shared demo agents keep their runners.
+  const agent = await ok(
+    await page.request.post('/v1/agents', {
+      headers,
+      data: {
+        project_id: project.id,
+        name: 'Controls compute',
+        handle: `controls-compute-${suffix}`,
+        execution_mode: 'connector',
+      },
+    }),
+  )
   const workspace = await ok(
     await page.request.post(`/v1/projects/${project.id}/workspaces`, {
       headers,
@@ -147,17 +168,35 @@ test('the plan owner approves, pauses, resumes and stops a campaign, then pauses
   await plan.getByRole('button', { name: 'Review & approve plan' }).click()
   const approval = page.getByRole('dialog', { name: 'Approve this exact finite plan' })
   await expect(approval).toContainText(spec.id)
-  const accessibility = await new AxeBuilder({ page })
-    .include('dialog[open]')
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
-    .analyze()
-  expect(
-    accessibility.violations
-      .filter((violation) => ['critical', 'serious'].includes(violation.impact ?? ''))
-      .map((violation) => ({ rule: violation.id, targets: violation.nodes.map((n) => n.target) })),
-  ).toEqual([])
+  expect(await seriousViolations(page, 'dialog[open]')).toEqual([])
   await approval.getByRole('button', { name: 'Approve exact plan' }).click()
   await expect(status).toHaveText('active')
+  // The expanded manifest scrolls; it must be reachable by keyboard.
+  await plan.getByText('Frozen action manifest').click()
+  expect(await seriousViolations(page, '.research-campaign')).toEqual([])
+
+  // A teammate sees the plan and the pairing, but none of their controls.
+  const colleague = await browser.newContext()
+  const maya = await colleague.newPage()
+  await maya.goto('/')
+  await maya.getByRole('button', { name: /Or join as Maya/ }).click()
+  await expect(
+    maya.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }),
+  ).toBeVisible()
+  await maya.goto(`/explorations/${workspace.id}?tab=research&studio=runs`)
+  const theirPlan = maya.locator('.research-campaign', { hasText: 'Finite comparison' })
+  await expect(theirPlan.locator('.research-card-heading .badge')).toHaveText('active')
+  await expect(
+    theirPlan.getByRole('button', {
+      name: /^(Review & approve plan|Pause new runs|Resume plan|Stop new runs|Stop plan)$/,
+    }),
+  ).toHaveCount(0)
+  await maya.getByRole('tab', { name: /Compute & facilities/ }).click()
+  const theirPairing = maya.locator('.research-pairing', { hasText: 'Research copy' })
+  await expect(theirPairing).toContainText('active')
+  await expect(theirPairing.getByRole('button', { name: /pairing/ })).toHaveCount(0)
+  await colleague.close()
+
   await plan.getByRole('button', { name: 'Pause new runs' }).click()
   await expect(status).toHaveText('paused')
   await plan.getByRole('button', { name: 'Resume plan' }).click()
@@ -173,6 +212,9 @@ test('the plan owner approves, pauses, resumes and stops a campaign, then pauses
   await pairing.getByRole('button', { name: 'Pause pairing' }).click()
   await expect(pairing).toContainText('Stop requested; endpoint acknowledgement pending.')
   await expect(pairing).toContainText('paused')
+  await pairing.getByRole('button', { name: 'Resume pairing' }).click()
+  await expect(pairing).toContainText('active')
+  await expect(pairing).not.toContainText('Stop requested')
   await pairing.getByRole('button', { name: 'Revoke pairing' }).click()
   await expect(pairing).toContainText('revoked')
   await expect(pairing.getByRole('button', { name: /pairing/ })).toHaveCount(0)
