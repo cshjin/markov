@@ -133,6 +133,7 @@ export interface FrozenSkill {
   version_id: string
   sequence: number
   sha256: string
+  size?: number
   provenance: SkillProvenance
   binding: 'agent' | 'request'
   pinned: boolean

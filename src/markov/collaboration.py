@@ -217,6 +217,7 @@ def submit_request(
     if data.target_kind == "human" and (
         data.kind in {"analysis", "experiment"}
         or data.peer_agent_id
+        or data.skill_ids
         or roundtable
         or data.recipe_id
         or data.runner_id
@@ -407,6 +408,12 @@ def resolve_request(
                     acceptance_criteria=[
                         criterion["description"]
                         for criterion in prior.manifest.get("acceptance_criteria", [])
+                    ],
+                    # Skills the requester added; the agent's own bindings apply anyway.
+                    skill_ids=[
+                        skill["skill_id"]
+                        for skill in prior.manifest.get("skills", [])
+                        if skill.get("binding") == "request"
                     ],
                 ),
                 f"human-reply:{request.id}",

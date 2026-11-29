@@ -152,7 +152,8 @@ checklist or a figure style. Its text lives only in immutable **skill versions**
 `SKILL.md` text, optional text supporting files with their hashes, and provenance
 (written in Markov, imported from a URL at a commit, published from a checkpoint
 artifact, or saved from a person's review). A version cannot be edited; an ORM guard
-refuses updates and every read re-checks the hash. Publishing names the version it
+refuses updates, and every read of skill text re-checks a hash that covers the text,
+the files, the provenance, the author and the version's place in the history. Publishing names the version it
 supersedes, so a stale editor is refused.
 
 An agent's owner binds skills to that agent, pinned to a version or tracking the latest
@@ -160,9 +161,13 @@ one, and marks each binding required or optional. A request can add skills for i
 When a task is created, Markov resolves those to exact versions once and freezes them
 into the manifest (`skills`: version ID, sequence, hash, provenance, binding), so a
 later version never changes earlier work. Context assembly treats required skills as
-mandatory context: if one does not fit the budget, execution stops visibly. Optional
-skills fit whole or are declared omitted (`skill:<handle>@v<n>`); a partial method
-would mislead. Delivering a skill is not evidence that the model followed it, and
+mandatory context: if one does not fit the budget, execution stops visibly, and a
+request whose required skills alone exceed the budget is refused. Optional skills fit
+whole or are declared omitted (`skill:<handle>@v<n>`), since a partial method would
+mislead, and together they use at most half of the budget left after the mandatory
+context, so checkpoint sources keep the rest. Evidence names the versions that reached
+the model, which is what the task's receipt shows. A recipe run freezes no skills, and
+peer reviewers and roundtable members receive the lead agent's skills. Delivering a skill is not evidence that the model followed it, and
 Markov never executes skill text: recipes still run only enrolled argv. Project
 members read skills; the skill's owner or the project owner publishes versions; only
 an agent's owner binds its skills. An exploration's export includes the versions its

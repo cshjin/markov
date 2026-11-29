@@ -260,7 +260,28 @@ def make_task(
     )
     from markov.skills import freeze_skills
 
-    skills = freeze_skills(db, request.requester_id, agent, data.skill_ids)
+    if data.skill_ids and operation["kind"] != "analyze":
+        raise Problem(
+            422,
+            "INVALID_REQUEST",
+            "Skills guide a model's analysis; a recipe runs an enrolled command.",
+        )
+    # No model reads skills during a recipe run, so none are frozen for one.
+    skills = (
+        freeze_skills(db, request.requester_id, agent, data.skill_ids)
+        if operation["kind"] == "analyze"
+        else []
+    )
+    required = [skill for skill in skills if skill["required"]]
+    if sum(skill["size"] for skill in required) > settings.context_max_chars:
+        names = ", ".join(f"{skill['handle']}@v{skill['sequence']}" for skill in required)
+        raise Problem(
+            422,
+            "SKILL_TOO_LARGE",
+            f"The required skills ({names}) are larger than this server's context budget of "
+            f"{settings.context_max_chars} characters. Ask the agent's owner to make one "
+            "optional or pin a smaller version, or raise MARKOV_CONTEXT_MAX_CHARS.",
+        )
     manifest = {
         "schema_version": "1.0",
         "task_id": task_id,

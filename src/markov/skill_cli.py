@@ -37,19 +37,23 @@ def read_text(path: Path) -> str:
     return text
 
 
-def supporting(attach: list[Path] | None) -> list[dict[str, str]]:
-    files = []
+def supporting(
+    attach: list[Path] | None, carried: list[dict[str, Any]] | None = None
+) -> list[dict[str, str]]:
+    """The previous version's files, with attached files added or replaced by path."""
+    files = {f["path"]: {"path": f["path"], "content": f["content"]} for f in carried or []}
     for path in attach or []:
         name = PurePosixPath(path.as_posix())
-        if name.is_absolute() or ".." in name.parts:
+        if path.is_absolute() or name.is_absolute() or ".." in name.parts or ":" in str(name):
             raise ClientError(f"Attach supporting files by relative path: {path}")
-        files.append({"path": str(name), "content": read_text(path)})
-    return files
+        files[str(name)] = {"path": str(name), "content": read_text(path)}
+    return list(files.values())
 
 
 def fetch(url: str, commit: str | None) -> tuple[str, dict[str, Any]]:
     """Fetch skill text on this computer; the server only records where it came from."""
-    if urlsplit(url).scheme != "https":
+    parts = urlsplit(url)
+    if parts.scheme != "https":
         raise ClientError("Import skills from an HTTPS address.")
     raw = url
     blob = GITHUB_BLOB.match(url)
@@ -59,24 +63,47 @@ def fetch(url: str, commit: str | None) -> tuple[str, dict[str, Any]]:
         if not commit and COMMIT.match(ref):
             commit = ref
     try:
-        response = httpx.get(raw, timeout=30, follow_redirects=True)
-        response.raise_for_status()
-        text = response.content.decode("utf-8")
+        # No redirects: the address that is recorded is the address that was read.
+        with httpx.stream("GET", raw, timeout=30, follow_redirects=False) as response:
+            response.raise_for_status()
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                body.extend(chunk)
+                if len(body) > MAX_CONTENT * 4:
+                    break
+        text = bytes(body).decode("utf-8")
     except (httpx.HTTPError, UnicodeDecodeError) as error:
         raise ClientError(f"Cannot import {url} as UTF-8 text: {error}") from error
     if len(text) > MAX_CONTENT:
         raise ClientError(f"{url} is larger than a skill may be ({MAX_CONTENT} characters).")
-    provenance: dict[str, Any] = {"kind": "imported", "source_url": url, "sha256": sha256(text)}
+    # A query string can hold an access token, and the source is shown to the project.
+    recorded = parts._replace(query="", fragment="").geturl()
+    if recorded != url:
+        console.print("[yellow]The query string and fragment were not recorded.[/yellow]")
+    provenance: dict[str, Any] = {
+        "kind": "imported",
+        "source_url": recorded,
+        "sha256": sha256(text),
+    }
     if commit:
         provenance["commit"] = commit
+    else:
+        console.print(
+            "[yellow]No commit was recorded; the source can change. Use --commit or a URL "
+            "that names one.[/yellow]"
+        )
     return text, provenance
 
 
-def latest(client: MarkovClient, skill: str) -> str:
+def latest(client: MarkovClient, skill: str) -> dict[str, Any]:
     current = client.get(f"/skills/{skill}")["latest"]
     if not current:
         raise ClientError("This skill has no published version.")
-    return str(current["id"])
+    return dict(current)
+
+
+def review_source(task: str | None) -> dict[str, Any]:
+    return {"provenance": {"kind": "review", "task_id": task}} if task else {}
 
 
 @app.command("list")
@@ -87,10 +114,15 @@ def list_skills(project: Annotated[str, typer.Option("--project")]) -> None:
 
 
 @app.command("show")
-def show(skill: str) -> None:
-    """Show a skill, its latest SKILL.md text and its version history."""
+def show(
+    skill: str,
+    version: Annotated[
+        str | None, typer.Option("--version", help="An exact version ID, as in a task manifest.")
+    ] = None,
+) -> None:
+    """Show a skill, its latest SKILL.md text and its version history, or one exact version."""
     with MarkovClient() as client:
-        output(client.get(f"/skills/{skill}"))
+        output(client.get(f"/skill-versions/{version}" if version else f"/skills/{skill}"))
 
 
 @app.command("create")
@@ -103,6 +135,12 @@ def create(
     attach: Annotated[
         list[Path] | None, typer.Option("--attach", help="A supporting text file; repeatable.")
     ] = None,
+    from_review: Annotated[
+        str | None,
+        typer.Option(
+            "--from-review", help="Record that this text comes from your review of a task."
+        ),
+    ] = None,
 ) -> None:
     """Create a skill in a project, with its first version. You become its owner."""
     data = {
@@ -111,6 +149,7 @@ def create(
         "description": description,
         "content": read_text(file),
         "files": supporting(attach),
+        **review_source(from_review),
     }
     with MarkovClient() as client:
         output(client.post(f"/projects/{project}/skills", data))
@@ -121,15 +160,30 @@ def publish(
     skill: str,
     file: Annotated[Path, typer.Option("--file", help="The new SKILL.md text.")],
     attach: Annotated[
-        list[Path] | None, typer.Option("--attach", help="A supporting text file; repeatable.")
+        list[Path] | None,
+        typer.Option(
+            "--attach",
+            help="A supporting text file; repeatable. The previous version's files are kept.",
+        ),
+    ] = None,
+    drop_files: Annotated[
+        bool, typer.Option("--drop-files", help="Do not keep the previous version's files.")
+    ] = False,
+    from_review: Annotated[
+        str | None,
+        typer.Option(
+            "--from-review", help="Record that this text comes from your review of a task."
+        ),
     ] = None,
 ) -> None:
     """Publish a new version from the latest one. Earlier versions never change."""
     with MarkovClient() as client:
+        current = latest(client, skill)
         data = {
-            "supersedes_id": latest(client, skill),
+            "supersedes_id": current["id"],
             "content": read_text(file),
-            "files": supporting(attach),
+            "files": supporting(attach, None if drop_files else current["files"]),
+            **review_source(from_review),
         }
         output(client.post(f"/skills/{skill}/versions", data))
 
@@ -151,9 +205,11 @@ def import_skill(
     text, provenance = fetch(url, commit)
     with MarkovClient() as client:
         if skill:
+            current = latest(client, skill)
             data: dict[str, Any] = {
-                "supersedes_id": latest(client, skill),
+                "supersedes_id": current["id"],
                 "content": text,
+                "files": supporting(None, current["files"]),
                 "provenance": provenance,
             }
             output(client.post(f"/skills/{skill}/versions", data))

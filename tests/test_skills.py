@@ -47,7 +47,11 @@ def test_skill_versions_are_immutable_versioned_and_bounded(client, team, databa
     first = skill["latest"]
     assert first["sequence"] == 1 and first["content"] == SKILL
     assert first["provenance"] == {"kind": "authored"} and first["trust"] == "authored"
-    assert create_skill(client, team).status_code == 409
+    # An exact retry of the creation returns the skill; anything else is a conflict.
+    retry = create_skill(client, team)
+    assert retry.status_code == 201 and retry.json()["id"] == skill["id"]
+    assert create_skill(client, team, title="Another title").status_code == 409
+    assert create_skill(client, team, person="bob").status_code == 409
 
     second = publish(client, team, skill, first["id"])
     assert second.status_code == 201, second.text
@@ -56,6 +60,9 @@ def test_skill_versions_are_immutable_versioned_and_bounded(client, team, databa
     assert publish(client, team, skill, first["id"]).json()["id"] == second.json()["id"]
     stale = publish(client, team, skill, first["id"], content="Something else.")
     assert stale.status_code == 409
+    # Publishing what the latest version already says creates nothing new.
+    same = publish(client, team, skill, second.json()["id"])
+    assert same.json()["id"] == second.json()["id"]
     versions = client.get(f"/v1/skills/{skill['id']}", headers=team["bob"]["headers"]).json()
     assert [v["sequence"] for v in versions["versions"]] == [2, 1]
     assert (
@@ -93,6 +100,10 @@ def test_skill_versions_are_immutable_versioned_and_bounded(client, team, databa
             "files": [{"path": f"{i}.md", "content": "x" * 60000} for i in range(4)],
         },
         {"handle": "Bad Handle"},
+        {"handle": "nul", "content": "a\x00b"},
+        {"handle": "dotenv", "files": [{"path": ".env", "content": "a"}]},
+        {"handle": "drive", "files": [{"path": "C:/tmp/a.md", "content": "a"}]},
+        {"handle": "git", "files": [{"path": "notes/.git/config", "content": "a"}]},
     ):
         response = create_skill(client, team, **invalid)
         assert response.status_code == 422, invalid["handle"]
@@ -115,6 +126,7 @@ def test_bindings_freeze_exact_versions_into_manifests(client, team):
             "version_id": first["id"],
             "sequence": 1,
             "sha256": first["sha256"],
+            "size": len(SKILL),
             "provenance": {"kind": "authored"},
             "binding": "agent",
             "pinned": False,
@@ -369,16 +381,24 @@ def test_cli_publishes_imports_and_binds_skills(client, team, http_server, tmp_p
     fetched: list[str] = []
 
     class Response:
-        content = b"# Imported units\n"
-
         def raise_for_status(self) -> None:
             return None
 
-    def fake_get(url: str, **_: object) -> Response:
+        def iter_bytes(self):
+            yield b"# Imported units\n"
+
+        def __enter__(self) -> "Response":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    def fake_stream(method: str, url: str, **options: object) -> Response:
+        assert method == "GET" and options["follow_redirects"] is False
         fetched.append(url)
         return Response()
 
-    monkeypatch.setattr("markov.skill_cli.httpx.get", fake_get)
+    monkeypatch.setattr("markov.skill_cli.httpx.stream", fake_stream)
     blob = (
         "https://github.com/example/skills/blob/0123456789abcdef0123456789abcdef01234567/SKILL.md"
     )
@@ -392,6 +412,8 @@ def test_cli_publishes_imports_and_binds_skills(client, team, http_server, tmp_p
     ]
     assert latest["sequence"] == 2 and latest["trust"] == "untrusted_text"
     assert latest["provenance"]["commit"] == "0123456789abcdef0123456789abcdef01234567"
+    # Supporting files carry over to the new version.
+    assert [f["path"] for f in latest["files"]] == ["checklist.md"]
 
     monkeypatch.setenv("MARKOV_TOKEN", team["bob"]["token"])
     extra = create_skill(client, team, handle="figures", title="Figure style").json()
@@ -414,4 +436,216 @@ def test_cli_publishes_imports_and_binds_skills(client, team, http_server, tmp_p
     assert [(s["handle"], s["sequence"], s["required"]) for s in detail["manifest"]["skills"]] == [
         ("units", 2, True),
         ("figures", 1, False),
+    ]
+
+
+def test_integrity_covers_provenance_and_supporting_files(client, team, database):
+    skill = create_skill(client, team, files=[{"path": "checklist.md", "content": "- Clock."}])
+    version = skill.json()["latest"]
+    route = f"/v1/skill-versions/{version['id']}"
+    assert client.get(route, headers=team["bob"]["headers"]).status_code == 200
+    imported = {
+        "kind": "imported",
+        "source_url": "https://example.org/SKILL.md",
+        "sha256": sha256(SKILL),
+    }
+    with database.session(write=True) as db:
+        db.execute(
+            text("UPDATE skill_versions SET provenance = :p WHERE id = :id"),
+            {"p": __import__("json").dumps(imported), "id": version["id"]},
+        )
+    assert client.get(route, headers=team["bob"]["headers"]).status_code == 409
+    with database.session(write=True) as db:
+        db.execute(
+            text("UPDATE skill_versions SET provenance = :p WHERE id = :id"),
+            {"p": '{"kind": "authored"}', "id": version["id"]},
+        )
+    assert client.get(route, headers=team["bob"]["headers"]).status_code == 200
+    forged = [{"path": "checklist.md", "content": "- Clock.", "sha256": "0" * 64, "size": 8}]
+    with database.session(write=True) as db:
+        db.execute(
+            text("UPDATE skill_versions SET files = :f WHERE id = :id"),
+            {"f": __import__("json").dumps(forged), "id": version["id"]},
+        )
+    assert client.get(route, headers=team["bob"]["headers"]).status_code == 409
+
+
+def test_import_sources_never_record_query_strings(client, team):
+    source = {
+        "kind": "imported",
+        "source_url": "https://raw.githubusercontent.com/o/r/abc1234/SKILL.md?token=secret",
+        "commit": "abc1234",
+        "sha256": sha256(SKILL),
+    }
+    assert create_skill(client, team, provenance=source).status_code == 422
+    fragment = {**source, "source_url": "https://example.org/SKILL.md#part"}
+    assert create_skill(client, team, provenance=fragment).status_code == 422
+
+
+def test_requests_and_bindings_validate_skill_ids(client, team):
+    skill = create_skill(client, team).json()
+    person = create_request(
+        client,
+        team,
+        target_kind="human",
+        target_id=team["alice"]["user"]["id"],
+        kind="review",
+        skill_ids=[skill["id"]],
+    )
+    assert person.status_code == 422
+    assert create_request(client, team, skill_ids=["units"]).status_code == 422
+    twice = [{"skill_id": skill["id"]}, {"skill_id": skill["id"], "required": True}]
+    assert bind(client, team, team["agent"]["id"], twice).status_code == 422
+    outsider = register(client, "skills-outsider")
+    route = f"/v1/agents/{team['agent']['id']}/skills"
+    assert client.get(route, headers=outsider["headers"]).status_code == 404
+    assert client.put(route, headers=outsider["headers"], json={"bindings": []}).status_code == 404
+
+
+def test_review_provenance_records_the_review_and_needs_the_reviewer(client, team):
+    task = create_request(client, team).json()["task"]
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    client.post(
+        f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}/result",
+        headers=runner["headers"],
+        json=result_payload(work),
+    ).raise_for_status()
+    version = client.get(f"/v1/tasks/{task['id']}", headers=team["bob"]["headers"]).json()
+    client.post(
+        f"/v1/tasks/{task['id']}/review",
+        headers={**team["bob"]["headers"], "If-Match": str(version["version"])},
+        json={"status": "changes_requested", "note": "Name the clock you used."},
+    ).raise_for_status()
+    review = {"kind": "review", "task_id": task["id"]}
+    # Alice can read the task but did not write this review.
+    assert create_skill(client, team, provenance=review).status_code == 403
+    first = create_skill(
+        client, team, person="bob", handle="lessons", title="Lessons", provenance=review
+    )
+    assert first.status_code == 201, first.text
+    recorded = first.json()["latest"]["provenance"]
+    detail = client.get(f"/v1/tasks/{task['id']}", headers=team["bob"]["headers"]).json()
+    assert recorded["review_id"] == detail["latest_review"]["id"]
+    assert recorded["note_sha256"] == sha256("Name the clock you used.")
+    assert recorded["reviewed_by"] == team["bob"]["user"]["id"]
+    later = publish(
+        client,
+        team,
+        first.json(),
+        first.json()["latest"]["id"],
+        person="bob",
+        provenance=review,
+    )
+    assert later.status_code == 201, later.text
+    assert later.json()["provenance"]["review_id"] == recorded["review_id"]
+
+
+def test_follow_ups_from_a_reply_keep_the_request_skills(
+    client, team, config, database, monkeypatch
+):
+    import asyncio
+
+    from sqlalchemy import select
+
+    from markov.models import Agent, WorkRequest
+    from markov.providers import ModelReply
+    from markov.schemas import ResultPayload
+    from markov.worker import HostedWorker
+
+    with database.session(write=True) as db:
+        db.get(Agent, team["agent"]["id"]).execution_mode = "hosted"
+
+    async def needs_judgment(*args, **kwargs):
+        return ModelReply(
+            ResultPayload(summary="Which clock?", citations=["proposal.md"]),
+            {"provider": "mock", "model": "fixture"},
+            "Which clock should the report use?",
+        )
+
+    monkeypatch.setattr("markov.worker.analyze", needs_judgment)
+    skill = create_skill(client, team).json()
+    first = create_request(client, team, skill_ids=[skill["id"]]).json()["task"]
+    worker = HostedWorker(database, config)
+    asyncio.run(worker.run_claimed(*worker.tick()[0]))
+    with database.session() as db:
+        question = db.scalar(
+            select(WorkRequest).where(
+                WorkRequest.task_id == first["id"], WorkRequest.actor_kind == "agent"
+            )
+        )
+        question_id = question.id
+    client.post(
+        f"/v1/requests/{question_id}/resolve",
+        headers=team["alice"]["headers"],
+        json={"response": "Use UTC.", "continue_agent": True},
+    ).raise_for_status()
+    workspace = client.get(
+        f"/v1/workspaces/{team['workspace']['id']}", headers=team["alice"]["headers"]
+    ).json()
+    follow_up = next(task for task in workspace["tasks"] if task["id"] != first["id"])
+    detail = client.get(f"/v1/tasks/{follow_up['id']}", headers=team["alice"]["headers"]).json()
+    assert [(s["handle"], s["binding"]) for s in detail["manifest"]["skills"]] == [
+        ("units", "request")
+    ]
+
+
+def test_a_required_skill_that_cannot_fit_fails_visibly_on_every_path(client, team, database):
+    from markov.models import Agent
+
+    big = create_skill(client, team, handle="big", title="Big", content="x" * 60000).json()
+    assert (
+        bind(
+            client, team, team["agent"]["id"], [{"skill_id": big["id"], "required": True}]
+        ).status_code
+        == 200
+    )
+    refused = create_request(client, team)
+    assert refused.status_code == 422
+    assert refused.json()["error"]["code"] == "SKILL_TOO_LARGE"
+    assert "big@v1" in refused.json()["error"]["message"]
+
+    # Smaller than the budget, but not with everything else the task needs.
+    tight = create_skill(client, team, handle="tight", title="Tight", content="y" * 47900).json()
+    assert (
+        bind(
+            client, team, team["agent"]["id"], [{"skill_id": tight["id"], "required": True}]
+        ).status_code
+        == 200
+    )
+    with database.session(write=True) as db:
+        db.get(Agent, team["agent"]["id"]).execution_mode = "opencode"
+    stuck = create_request(client, team).json()["task"]
+    native = enroll(client, team, adapter="opencode")
+    assert claim(client, native) == {"task": None}
+    failed = client.get(f"/v1/tasks/{stuck['id']}", headers=team["alice"]["headers"]).json()
+    assert failed["status"] == "failed"
+    assert "skill:tight@v1" in failed["error"]
+    # The queue moves on instead of returning to the same task.
+    assert bind(client, team, team["agent"]["id"], []).status_code == 200
+    fresh = create_request(client, team).json()["task"]
+    work = claim(client, native)
+    assert work["task"]["id"] == fresh["id"]
+    assert work["native_runtime"]["skills_included"] == []
+    assert isinstance(work["native_runtime"]["omitted"], list)
+
+
+def test_hosted_evidence_names_the_skill_versions_the_model_received(
+    client, team, config, database
+):
+    import asyncio
+
+    from markov.models import Agent
+    from markov.worker import HostedWorker
+
+    with database.session(write=True) as db:
+        db.get(Agent, team["agent"]["id"]).execution_mode = "hosted"
+    skill = create_skill(client, team).json()
+    task = create_request(client, team, skill_ids=[skill["id"]]).json()["task"]
+    worker = HostedWorker(database, config)
+    asyncio.run(worker.run_claimed(*worker.tick()[0]))
+    detail = client.get(f"/v1/tasks/{task['id']}", headers=team["alice"]["headers"]).json()
+    assert detail["status"] == "succeeded", detail["error"]
+    assert detail["evidence"][0]["details"]["skills_included"] == [
+        {"handle": "units", "sequence": 1, "sha256": skill["latest"]["sha256"]}
     ]

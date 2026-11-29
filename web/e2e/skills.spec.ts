@@ -41,7 +41,7 @@ test('skills are versioned, bound by an agent owner, and frozen into a task', as
   let dialog = page.getByRole('dialog')
   await dialog.getByLabel('Name', { exact: true }).fill('Units convention')
   await dialog.getByLabel('Skill handle', { exact: true }).fill(handle)
-  await dialog.getByLabel('SKILL.md', { exact: true }).fill('Report times in seconds.')
+  await dialog.getByRole('textbox', { name: 'SKILL.md' }).fill('Report times in seconds.')
   await dialog.getByRole('button', { name: 'Publish skill', exact: true }).click()
   const card = page.locator('.skill-card', { hasText: handle })
   await expect(card).toContainText('v1')
@@ -52,7 +52,9 @@ test('skills are versioned, bound by an agent owner, and frozen into a task', as
   expect(await seriousViolations(page)).toEqual([])
   await dialog.getByRole('button', { name: 'Publish a new version' }).click()
   const editor = page.getByRole('dialog').filter({ hasText: `New version of ${handle}` })
-  await editor.getByLabel('SKILL.md').fill('Report times in seconds and name the clock.')
+  await editor
+    .getByRole('textbox', { name: 'SKILL.md' })
+    .fill('Report times in seconds and name the clock.')
   await editor.getByRole('button', { name: 'Publish version', exact: true }).click()
   await expect(page.getByRole('list', { name: 'Versions' }).getByRole('listitem')).toHaveCount(2)
   await page.keyboard.press('Escape')
@@ -85,10 +87,45 @@ test('skills are versioned, bound by an agent owner, and frozen into a task', as
   })
   expect(created.ok()).toBeTruthy()
   const { task } = await created.json()
+  await expect
+    .poll(async () => (await (await page.request.get(`/v1/tasks/${task.id}`)).json()).status, {
+      timeout: 30000,
+    })
+    .toBe('succeeded')
   await page.goto(`/explorations/${workspace.id}?task=${task.id}`)
-  const receipt = page.getByRole('dialog').getByRole('region', { name: 'Skills in effect' })
+  const receipt = page
+    .getByRole('dialog')
+    .getByRole('region', { name: 'Skills frozen into this task' })
   await expect(receipt).toContainText(`${handle} v2`)
-  await expect(receipt).toContainText('Delivery is not evidence')
+  await expect(receipt).toContainText("in the model's context")
+  await expect(receipt).toContainText('not evidence that the agent followed it')
+
+  // The person who reviewed the result can turn the review into the skill's next version.
+  const current = await (await page.request.get(`/v1/tasks/${task.id}`)).json()
+  const reviewed = await page.request.post(`/v1/tasks/${task.id}/review`, {
+    headers: { ...headers, 'If-Match': String(current.version) },
+    data: { status: 'changes_requested', note: 'Also give the timezone.', criteria: [] },
+  })
+  expect(reviewed.ok()).toBeTruthy()
+  await page.reload()
+  await page.getByRole('button', { name: 'Save your review as a skill' }).click()
+  const choose = page.getByRole('dialog').filter({ hasText: 'Save this review as a skill' })
+  await choose
+    .getByLabel('Save as')
+    .selectOption({ label: `A new version of Units convention (${handle})` })
+  await choose.getByRole('button', { name: 'Continue' }).click()
+  const fromReview = page.getByRole('dialog').filter({ hasText: `New version of ${handle}` })
+  await expect(fromReview.getByRole('textbox', { name: 'SKILL.md' })).toHaveValue(
+    /Also give the timezone\./,
+  )
+  expect(await seriousViolations(page)).toEqual([])
+  await fromReview.getByRole('button', { name: 'Publish version', exact: true }).click()
+  await expect(fromReview).toHaveCount(0)
+  const skills = await (await page.request.get(`/v1/projects/${projects[0].id}/skills`)).json()
+  const saved = skills.find((item: { handle: string }) => item.handle === handle)
+  expect(saved.latest.sequence).toBe(3)
+  expect(saved.latest.provenance.kind).toBe('review')
+  expect(saved.latest.provenance.task_id).toBe(task.id)
 
   // A colleague reads the skill but cannot publish a version of it.
   const context = await browser.newContext()

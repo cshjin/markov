@@ -9821,7 +9821,8 @@
           },
           "skill_ids": {
             "items": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             },
             "type": "array",
             "maxItems": 10,

@@ -3,7 +3,7 @@
 import json
 from typing import Any
 
-from markov.providers import SYSTEM, prompt_context
+from markov.providers import SYSTEM, included_skills, prompt_context
 from markov.security import sha256
 
 
@@ -28,4 +28,6 @@ def native_prompt(package: dict[str, Any]) -> dict[str, Any]:
         "model_usage": "unknown_until_reported",
         "citation_paths": sorted(citations),
         "omitted_sources": len(context["omitted"]),
+        "omitted": context["omitted"],
+        "skills_included": included_skills(context, package),
     }

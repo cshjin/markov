@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import tempfile
 import uuid
 from pathlib import Path
@@ -163,7 +164,16 @@ class MarkovClient:
         if source_annotation_id:
             data["source_annotation_id"] = source_annotation_id
         if skill_ids:
-            data["skill_ids"] = skill_ids
+            # Accept a skill's handle as well as its ID.
+            handles: dict[str, str] = {}
+            if any(not re.fullmatch(r"[a-f0-9]{32}", item) for item in skill_ids):
+                handles = {
+                    skill["handle"]: skill["id"]
+                    for skill in self.get(
+                        f"/projects/{workspace['workspace']['project_id']}/skills"
+                    )
+                }
+            data["skill_ids"] = [handles.get(item.lstrip("@"), item) for item in skill_ids]
 
         def resolve_agent(name: str) -> dict[str, Any]:
             match = next(

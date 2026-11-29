@@ -46,6 +46,8 @@ without changing the frozen-input, human-acceptance model.
 - Preference/learning profiles derived from review history (needs a privacy review
   and a retention policy first).
 - Streaming token output to the browser (task results remain all-at-once and hashed).
+- Default skills for a whole fleet ([#58](https://github.com/cshjin/markov/issues/58)
+  proposes them); bind skills to each agent for now.
 
 ## Upgrade notes
 

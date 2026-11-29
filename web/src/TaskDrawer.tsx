@@ -31,7 +31,7 @@ import { useAction } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
 import { DriftPanel } from './InputDrift'
-import { SkillEditor, SkillReceipt } from './pages/Skills'
+import { SaveReviewAsSkill, SkillReceipt } from './pages/Skills'
 import type { CriterionAssessment, Task, WorkRequest, WorkspaceState } from './types'
 
 export function TaskDrawer({
@@ -393,9 +393,12 @@ export function TaskDrawer({
                   </Button>
                 )}
                 {savingSkill && task.latest_review && (
-                  <SkillEditor
-                    fromReview={task}
-                    initial={task.latest_review.note ?? ''}
+                  <SaveReviewAsSkill
+                    task={task}
+                    restricted={
+                      project?.workspaces.find((w) => w.id === task.workspace_id)?.visibility ===
+                      'restricted'
+                    }
                     onClose={() => setSavingSkill(false)}
                   />
                 )}
@@ -432,7 +435,7 @@ export function TaskDrawer({
                 />
               </section>
             )}
-            <SkillReceipt skills={task.manifest?.skills} />
+            <SkillReceipt task={task} />
             <section className="task-inputs">
               <h3>Frozen inputs</h3>
               {task.manifest?.inputs.map((input) => (

@@ -20,14 +20,23 @@ from markov.models import (
     Task,
 )
 from markov.policy import agent_access, project_access, skill_access, workspace_access
+from markov.reviews import latest_review
 from markov.schemas import Input
 from markov.security import canonical_hash, sha256
+from markov.snapshots import safe_path
 from markov.views import record
 
 MAX_CONTENT = 65536
 MAX_FILES = 20
 MAX_TOTAL = 262144
 MAX_BINDINGS = 20
+
+
+def no_nul(value: str) -> str:
+    # PostgreSQL text cannot hold NUL, and no method needs it.
+    if "\x00" in value:
+        raise ValueError("Skill text cannot contain NUL characters.")
+    return value
 
 
 class SkillFile(Input):
@@ -37,10 +46,24 @@ class SkillFile(Input):
     @field_validator("path")
     @classmethod
     def relative_path(cls, value: str) -> str:
-        parts = value.split("/")
-        if value.startswith("/") or "\\" in value or any(p in {"", ".", ".."} for p in parts):
-            raise ValueError("Use a relative path without '.', '..' or empty segments.")
+        if "\\" in value or safe_path_or_none(value) != value:
+            raise ValueError(
+                "Use a safe relative path: no '.', '..', drive letters, hidden credential "
+                "folders or .env files."
+            )
         return value
+
+    @field_validator("content")
+    @classmethod
+    def text_only(cls, value: str) -> str:
+        return no_nul(value)
+
+
+def safe_path_or_none(path: str) -> str | None:
+    try:
+        return safe_path(path)
+    except Problem:
+        return None
 
 
 class Authored(Input):
@@ -59,8 +82,18 @@ class Imported(Input):
     @classmethod
     def public_source(cls, value: str) -> str:
         parts = urlsplit(value)
-        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
-            raise ValueError("Import from an HTTPS address without credentials.")
+        if (
+            parts.scheme != "https"
+            or not parts.hostname
+            or parts.username
+            or parts.password
+            or parts.query
+            or parts.fragment
+        ):
+            # Query strings often carry access tokens; the URL is shown to the whole project.
+            raise ValueError(
+                "Record an HTTPS address without credentials, a query string or a fragment."
+            )
         return value
 
 
@@ -87,6 +120,11 @@ class SkillContent(Input):
     content: str | None = Field(default=None, min_length=1, max_length=MAX_CONTENT)
     files: list[SkillFile] = Field(default_factory=list, max_length=MAX_FILES)
     provenance: Provenance = Field(default_factory=Authored)
+
+    @field_validator("content")
+    @classmethod
+    def text_only(cls, value: str | None) -> str | None:
+        return no_nul(value) if value is not None else None
 
     @model_validator(mode="after")
     def bounded(self) -> "SkillContent":
@@ -123,6 +161,13 @@ class SkillBinding(Input):
 class AgentSkillsUpdate(Input):
     bindings: list[SkillBinding] = Field(default_factory=list, max_length=MAX_BINDINGS)
 
+    @model_validator(mode="after")
+    def distinct(self) -> "AgentSkillsUpdate":
+        ids = [binding.skill_id for binding in self.bindings]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Bind each skill at most once.")
+        return self
+
 
 def files_view(files: list[SkillFile] | list[dict[str, Any]]) -> list[dict[str, Any]]:
     entries = [file.model_dump() if isinstance(file, SkillFile) else file for file in files]
@@ -137,28 +182,70 @@ def files_view(files: list[SkillFile] | list[dict[str, Any]]) -> list[dict[str, 
     ]
 
 
-def version_digest(content: str, files: list[dict[str, Any]]) -> str:
+def body_digest(content: str, files: list[dict[str, Any]], provenance: dict[str, Any]) -> str:
+    """What a version says and where it came from, without its place in the history."""
     return canonical_hash(
         {
             "content": content,
             "files": [{"path": f["path"], "sha256": sha256(f["content"])} for f in files],
+            "provenance": provenance,
+        }
+    )
+
+
+def version_digest(
+    skill_id: str,
+    sequence: int,
+    supersedes_id: str | None,
+    author_id: str,
+    content: str,
+    files: list[dict[str, Any]],
+    provenance: dict[str, Any],
+) -> str:
+    """The whole publication: text, files, provenance, author and place in the history."""
+    return canonical_hash(
+        {
+            "skill_id": skill_id,
+            "sequence": sequence,
+            "supersedes_id": supersedes_id,
+            "author_id": author_id,
+            "body": body_digest(content, files, provenance),
         }
     )
 
 
 def verified(version: SkillVersion) -> SkillVersion:
-    if version_digest(version.content, version.files) != version.sha256:
+    digest = version_digest(
+        version.skill_id,
+        version.sequence,
+        version.supersedes_id,
+        version.author_id,
+        version.content,
+        version.files,
+        version.provenance,
+    )
+    files_intact = all(
+        f.get("sha256") == sha256(f["content"]) and f.get("size") == len(f["content"])
+        for f in version.files
+    )
+    if digest != version.sha256 or not files_intact:
         raise Problem(409, "INPUT_INTEGRITY_ERROR", "The skill version failed its integrity check.")
     return version
 
 
+def trust(provenance: dict[str, Any]) -> str:
+    # Imported text is somebody else's words; delivery is not evidence that it is followed.
+    return "untrusted_text" if provenance["kind"] == "imported" else "authored"
+
+
 def version_view(version: SkillVersion, *, content: bool = True) -> dict[str, Any]:
-    verified(version)
+    """Text is verified whenever it is returned; history rows carry metadata only."""
+    if content:
+        verified(version)
     view = record(version, exclude=set() if content else {"content", "files"})
     if not content:
         view["files"] = [{"path": f["path"], "sha256": f["sha256"]} for f in version.files]
-    # Imported text is somebody else's words; delivery is not evidence that it is followed.
-    view["trust"] = "untrusted_text" if version.provenance["kind"] == "imported" else "authored"
+    view["trust"] = trust(version.provenance)
     return view
 
 
@@ -226,11 +313,20 @@ def resolve_content(
         if not task or task.project_id != project.id:
             raise not_found()
         workspace_access(db, user_id, task.workspace_id)
-        if task.review_status == "unreviewed":
+        review = latest_review(db, task)
+        if not review:
             raise Problem(422, "INVALID_SKILL", "Save a skill from a task after it is reviewed.")
+        if review["reviewed_by"] != user_id:
+            raise Problem(
+                403, "FORBIDDEN", "Only the person who recorded the review can save it as a skill."
+            )
+        # The exact review this method came from, not the task's later state.
         provenance.update(
-            review_status=task.review_status,
-            reviewed_by=task.reviewed_by,
+            review_id=review["id"],
+            review_status=review.get("review_status", task.review_status),
+            reviewed_by=user_id,
+            task_version=review.get("task_version"),
+            note_sha256=sha256(review.get("note") or ""),
             workspace_id=task.workspace_id,
         )
     return data.content, provenance
@@ -246,21 +342,36 @@ def add_version(
 ) -> SkillVersion:
     content, provenance = resolve_content(db, user_id, project, data)
     files = files_view(data.files)
+    size = len(content) + sum(f["size"] for f in files)
+    if size > MAX_TOTAL:
+        raise Problem(
+            422, "INVALID_SKILL", f"A skill version holds at most {MAX_TOTAL} characters."
+        )
+    sequence = previous.sequence + 1 if previous else 1
+    supersedes_id = previous.id if previous else None
     return persist(
         db,
         SkillVersion(
             tenant_id=project.tenant_id,
             project_id=project.id,
             skill_id=skill.id,
-            sequence=previous.sequence + 1 if previous else 1,
+            sequence=sequence,
             author_id=user_id,
-            supersedes_id=previous.id if previous else None,
+            supersedes_id=supersedes_id,
             content=content,
             files=files,
             provenance=provenance,
-            sha256=version_digest(content, files),
-            size=len(content) + sum(f["size"] for f in files),
+            sha256=version_digest(
+                skill.id, sequence, supersedes_id, user_id, content, files, provenance
+            ),
+            size=size,
         ),
+    )
+
+
+def same_body(version: SkillVersion, content: str, data: SkillContent, provenance: dict) -> bool:
+    return body_digest(version.content, version.files, version.provenance) == body_digest(
+        content, files_view(data.files), provenance
     )
 
 
@@ -271,6 +382,17 @@ def create_skill(db: Session, user_id: str, project_id: str, data: SkillCreate) 
         select(Skill).where(Skill.project_id == project.id, Skill.handle == data.handle)
     )
     if existing:
+        # An exact retry of the creation returns the skill it created.
+        first = latest_version(db, existing.id)
+        if (
+            first
+            and first.sequence == 1
+            and existing.owner_id == user_id
+            and (existing.title, existing.description) == (data.title, data.description)
+        ):
+            content, provenance = resolve_content(db, user_id, project, data)
+            if same_body(first, content, data, provenance):
+                return existing
         raise conflict("A skill with this handle already exists in the project.")
     skill = persist(
         db,
@@ -304,16 +426,19 @@ def publish_version(
     assert project is not None
     previous = latest_version(db, skill.id)
     assert previous is not None
+    content, provenance = resolve_content(db, user_id, project, data)
     if previous.id != data.supersedes_id:
         # A retry of the publication that produced the latest version returns it unchanged.
-        content, _ = resolve_content(db, user_id, project, data)
         if (
             previous.supersedes_id == data.supersedes_id
             and previous.author_id == user_id
-            and previous.sha256 == version_digest(content, files_view(data.files))
+            and same_body(previous, content, data, provenance)
         ):
             return previous
         raise conflict("Publish from the latest skill version.")
+    if same_body(previous, content, data, provenance):
+        # Nothing changed: the latest version already says this.
+        return previous
     version = add_version(db, user_id, project, skill, data, previous)
     emit(
         db,
@@ -416,6 +541,7 @@ def frozen_entry(
         "version_id": version.id,
         "sequence": version.sequence,
         "sha256": version.sha256,
+        "size": version.size,
         "provenance": version.provenance,
         "binding": binding,
         "pinned": pinned,
@@ -492,6 +618,7 @@ def skill_package(db: Session, task: Task) -> list[dict[str, Any]]:
                 "sequence": entry["sequence"],
                 "sha256": entry["sha256"],
                 "required": entry["required"],
+                "trust": trust(version.provenance),
                 "content": version.content,
                 "files": [{"path": f["path"], "content": f["content"]} for f in version.files],
             }
@@ -499,11 +626,20 @@ def skill_package(db: Session, task: Task) -> list[dict[str, Any]]:
     return package
 
 
-def exported_versions(db: Session, manifests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def exported_versions(
+    db: Session, manifests: list[dict[str, Any]], project_id: str, tenant_id: str
+) -> list[dict[str, Any]]:
     """The skill versions an exploration's tasks froze, and nothing else in the project."""
     ids = sorted({s["version_id"] for m in manifests for s in m.get("skills", [])})
     if not ids:
         return []
     return [
-        version_view(v) for v in db.scalars(select(SkillVersion).where(SkillVersion.id.in_(ids)))
+        version_view(v)
+        for v in db.scalars(
+            select(SkillVersion).where(
+                SkillVersion.id.in_(ids),
+                SkillVersion.project_id == project_id,
+                SkillVersion.tenant_id == tenant_id,
+            )
+        )
     ]

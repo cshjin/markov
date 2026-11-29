@@ -129,21 +129,25 @@ function SkillDetail({ skillId, onClose }: { skillId: string; onClose: () => voi
       ) : (
         <div className="skill-detail">
           {data.description && <p>{data.description}</p>}
-          <div className="skill-versions" role="list" aria-label="Versions">
-            {data.versions?.map((v) => (
-              <button
-                key={v.id}
-                role="listitem"
-                className={(current?.id ?? data.latest?.id) === v.id ? 'active' : ''}
-                onClick={() => setVersion(v.id === data.latest?.id ? undefined : v.id)}
-              >
-                v{v.sequence}
-                <small>
-                  {personName(v.author_id, project?.members ?? [])} · {fullDate(v.created_at)}
-                </small>
-              </button>
-            ))}
-          </div>
+          <ul className="skill-versions" aria-label="Versions">
+            {data.versions?.map((v) => {
+              const selected = (current?.id ?? data.latest?.id) === v.id
+              return (
+                <li key={v.id}>
+                  <button
+                    className={selected ? 'active' : ''}
+                    aria-pressed={selected}
+                    onClick={() => setVersion(v.id === data.latest?.id ? undefined : v.id)}
+                  >
+                    v{v.sequence}
+                    <small>
+                      {personName(v.author_id, project?.members ?? [])} · {fullDate(v.created_at)}
+                    </small>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
           {current && (
             <section aria-label={`Version ${current.sequence}`}>
               <p className="skill-provenance">
@@ -156,11 +160,20 @@ function SkillDetail({ skillId, onClose }: { skillId: string; onClose: () => voi
                   guidance only.
                 </p>
               )}
-              <pre className="skill-text">{current.content}</pre>
+              <pre
+                className="skill-text"
+                role="region"
+                aria-label={`Text of version ${current.sequence}`}
+                tabIndex={0}
+              >
+                {current.content}
+              </pre>
               {current.files.map((file) => (
                 <details key={file.path}>
                   <summary>{file.path}</summary>
-                  <pre className="skill-text">{file.content}</pre>
+                  <pre className="skill-text" role="region" aria-label={file.path} tabIndex={0}>
+                    {file.content}
+                  </pre>
                 </details>
               ))}
             </section>
@@ -179,16 +192,19 @@ function SkillDetail({ skillId, onClose }: { skillId: string; onClose: () => voi
   )
 }
 
-/** A new skill, or a new version of `existing`. Saving from a review records the task. */
+/** A new skill, or a new version of `existing`. Saving from a review records the review. */
 export function SkillEditor({
   existing,
   fromReview,
   initial,
+  restricted,
   onClose,
 }: {
   existing?: Skill
   fromReview?: Task
   initial?: string
+  /** The source exploration has a narrower audience than the project. */
+  restricted?: boolean
   onClose: () => void
 }) {
   const { projectId } = useApp()
@@ -265,7 +281,7 @@ export function SkillEditor({
           label="SKILL.md"
           hint={
             fromReview
-              ? 'Saved under your name from your review of this result.'
+              ? 'Saved under your name, with a link to the review it came from.'
               : 'Plain text the agents receive with each task.'
           }
         >
@@ -277,6 +293,12 @@ export function SkillEditor({
             onChange={(e) => setContent(e.target.value)}
           />
         </Field>
+        {restricted && (
+          <p className="warning-callout">
+            This exploration is open to selected people only. The skill text will be readable by
+            everyone in the project.
+          </p>
+        )}
         <div className="dialog-actions">
           <Button variant="ghost" onClick={onClose}>
             Cancel
@@ -350,6 +372,7 @@ export function AgentSkillsDialog({ agent, onClose }: { agent: Agent; onClose: (
               const binding = bindings.find((b) => b.skill_id === skill.id)
               return (
                 <fieldset key={skill.id} className="skill-binding">
+                  <legend className="visually-hidden">{skill.title}</legend>
                   <label className="checkbox-line">
                     <input
                       type="checkbox"
@@ -385,7 +408,7 @@ export function AgentSkillsDialog({ agent, onClose }: { agent: Agent; onClose: (
                           checked={binding.required}
                           onChange={(e) => update(skill.id, { required: e.target.checked })}
                         />
-                        Required: fail the task if it does not fit
+                        Required: fail the task if {skill.handle} does not fit
                       </label>
                     </div>
                   )}
@@ -410,7 +433,7 @@ export function AgentSkillsDialog({ agent, onClose }: { agent: Agent; onClose: (
 export function SkillChips({ skills }: { skills?: SkillBinding[] }) {
   if (!skills?.length) return null
   return (
-    <div className="agent-capabilities agent-skills" aria-label="Skills">
+    <div className="agent-capabilities agent-skills" role="group" aria-label="Skills">
       {skills.map((skill) => (
         <span key={skill.skill_id} title={skill.title}>
           {skill.handle} {skill.tracks_latest ? '· latest' : `· v${skill.sequence}`}
@@ -421,12 +444,27 @@ export function SkillChips({ skills }: { skills?: SkillBinding[] }) {
   )
 }
 
-/** What the model was given. Inclusion is not evidence that it followed a skill. */
-export function SkillReceipt({ skills }: { skills?: FrozenSkill[] }) {
+/** What a skill version's delivery record says for this task. */
+function delivery(task: Task, skill: FrozenSkill): string {
+  const details = task.evidence?.[0]?.details
+  const omitted = (details?.omitted as { path?: string }[] | undefined) ?? []
+  const included = (details?.skills_included as { sha256?: string }[] | undefined) ?? []
+  if (task.manifest?.operation.kind === 'recipe') return 'not used by a recipe run'
+  if (omitted.some((item) => item.path === `skill:${skill.handle}@v${skill.sequence}`))
+    return 'omitted: it did not fit the context budget'
+  if (included.some((item) => item.sha256 === skill.sha256)) return "in the model's context"
+  if (['succeeded', 'failed', 'cancelled'].includes(task.status))
+    return 'delivery not confirmed by the runner'
+  return 'not delivered yet'
+}
+
+/** Skills frozen into a task, and what its evidence says reached the model. */
+export function SkillReceipt({ task }: { task: Task }) {
+  const skills = task.manifest?.skills
   if (!skills?.length) return null
   return (
-    <section className="skill-receipt" aria-label="Skills in effect">
-      <h4>Skills in effect</h4>
+    <section className="skill-receipt" aria-labelledby={`skills-${task.id}`}>
+      <h3 id={`skills-${task.id}`}>Skills frozen into this task</h3>
       <ul>
         {skills.map((skill) => (
           <li key={skill.version_id}>
@@ -435,14 +473,109 @@ export function SkillReceipt({ skills }: { skills?: FrozenSkill[] }) {
               {' '}
               · {skill.binding === 'agent' ? "agent's skill" : 'added to this request'}
               {skill.pinned ? ' · pinned' : ''}
-              {skill.required ? ' · required' : ''} · sha256 {skill.sha256.slice(0, 12)}
+              {skill.required ? ' · required' : ''} · {delivery(task, skill)} · sha256{' '}
+              {skill.sha256.slice(0, 12)}
             </small>
           </li>
         ))}
       </ul>
-      <small>
-        Delivered with this task. Delivery is not evidence that the agent followed them.
-      </small>
+      <small>Even text that reached the model is not evidence that the agent followed it.</small>
     </section>
+  )
+}
+
+/** Save a review as a new skill, or as a new version of a skill you may publish to. */
+export function SaveReviewAsSkill({
+  task,
+  restricted,
+  onClose,
+}: {
+  task: Task
+  restricted: boolean
+  onClose: () => void
+}) {
+  const { project, projectId, me } = useApp()
+  const skills = useProjectSkills(projectId)
+  const [target, setTarget] = useState<string>()
+  const [chosen, setChosen] = useState(false)
+  const projectOwner = !!project?.members.some((m) => m.id === me.user.id && m.role === 'owner')
+  const mine = (skills.data ?? []).filter((skill) => skill.owner_id === me.user.id || projectOwner)
+  const note = task.latest_review?.note ?? ''
+  if (chosen) {
+    const existing = mine.find((skill) => skill.id === target)
+    return (
+      <SkillEditorForExisting
+        skillId={existing?.id}
+        task={task}
+        note={note}
+        restricted={restricted}
+        onClose={onClose}
+      />
+    )
+  }
+  return (
+    <Dialog
+      title="Save this review as a skill"
+      description="The text is saved under your name with a link to this review."
+      onClose={onClose}
+    >
+      <Form
+        onSubmit={(event) => {
+          event.preventDefault()
+          setChosen(true)
+        }}
+      >
+        <Field label="Save as">
+          <select value={target ?? ''} onChange={(e) => setTarget(e.target.value || undefined)}>
+            <option value="">A new skill</option>
+            {mine.map((skill) => (
+              <option key={skill.id} value={skill.id}>
+                A new version of {skill.title} ({skill.handle})
+              </option>
+            ))}
+          </select>
+        </Field>
+        <div className="dialog-actions">
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit">Continue</Button>
+        </div>
+      </Form>
+    </Dialog>
+  )
+}
+
+function SkillEditorForExisting({
+  skillId,
+  task,
+  note,
+  restricted,
+  onClose,
+}: {
+  skillId?: string
+  task: Task
+  note: string
+  restricted: boolean
+  onClose: () => void
+}) {
+  const skill = useQuery({
+    queryKey: ['skill', skillId],
+    queryFn: () => api<Skill>(`/skills/${skillId}`),
+    enabled: !!skillId,
+  })
+  if (skillId && skill.isPending) return null
+  const existing = skill.data
+  const initial = existing?.latest?.content
+    ? `${existing.latest.content.trimEnd()}\n\n${note}`.trim()
+    : note
+  return (
+    <SkillEditor
+      existing={existing}
+      fromReview={task}
+      initial={initial}
+      restricted={restricted}
+      onClose={onClose}
+    />
   )
 }

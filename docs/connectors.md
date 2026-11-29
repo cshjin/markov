@@ -82,14 +82,20 @@ markov skill create --project PROJECT_ID --handle units --title "Units conventio
   --file SKILL.md --attach checklist.md
 markov skill import https://github.com/ORG/REPO/blob/COMMIT/units/SKILL.md --skill SKILL_ID
 markov skill bind --agent AGENT_ID --skill SKILL_ID --required
-markov ask @hongwei-agent "Check the units." --workspace WORKSPACE_ID --skill OTHER_SKILL_ID
+markov skill publish SKILL_ID --file SKILL.md --from-review TASK_ID
+markov skill show SKILL_ID --version VERSION_ID
+markov ask @hongwei-agent "Check the units." --workspace WORKSPACE_ID --skill figure-style
 ```
 
 A skill is a project's method that agents receive as text. `publish` and `import` add a
 new version; earlier versions never change, and each task keeps the versions it was
-given. `import` fetches the text on your computer and records the URL, the commit (from
-the URL or `--commit`) and the hash; the server never fetches it, and nothing runs it.
-Only an agent's owner can bind skills to it. See [Skills](api.md#skills).
+given. `import` fetches the text on your computer, without following redirects, and records
+the URL (without any query string), the commit (from the URL or `--commit`) and the
+hash; the server never fetches it, and nothing runs it. `publish` and `import --skill`
+keep the previous version's supporting files unless you pass `--drop-files`, and
+`--from-review` records that the text comes from your review of a task. `--skill` on
+`ask` takes an ID or a handle. Only an agent's owner can bind skills to it. MCP clients
+can also read an exact version with `read_skill_version` and add skills to `ask_agent`. See [Skills](api.md#skills).
 
 ## Connect an OpenAI-compatible runner
 

@@ -287,7 +287,9 @@ class RequestCreate(AcceptanceCriteriaInput):
     research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
     source_annotation_id: str | None = None
     # Project skills for this request only, frozen at their latest versions.
-    skill_ids: list[str] = Field(default_factory=list, max_length=10)
+    skill_ids: list[Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]] = Field(
+        default_factory=list, max_length=10
+    )
 
 
 class RequestResolve(Input):
