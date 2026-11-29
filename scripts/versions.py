@@ -27,6 +27,12 @@ ENGINE = "desktop/src/native/jobs.ts"
 # Guides for building from the pinned source. Release notes and trial pages describe a
 # published build and keep the OpenCode version that build shipped.
 GUIDES = ("docs/opencode-desktop.md", "docs/opencode-desktop.zh-CN.md", "desktop/README.md")
+# Other maintained text that names the engine release the desktop bundles.
+ENGINE_MENTIONS = (
+    ("desktop/package.json", r"for the OpenCode v(\d+\.\d+\.\d+) engine"),
+    ("docs/testing.md", r"runs a real isolated OpenCode (\d+\.\d+\.\d+) service"),
+    ("docs/adapters/runtime-capabilities.md", r"Native OpenCode (\d+\.\d+\.\d+) desktop worker"),
+)
 
 
 def npm_version(version: str) -> str:
@@ -183,7 +189,10 @@ def pin_problems(root: Path) -> list[str]:
         manifest["devDependencies"].get("electron"),
         pin["electron_version"],
     )
-    missing = [path for path in (WORKFLOW, ABOUT, ENGINE, *GUIDES) if not (root / path).exists()]
+    mentions = tuple(path for path, _ in ENGINE_MENTIONS)
+    missing = [
+        path for path in (WORKFLOW, ABOUT, ENGINE, *GUIDES, *mentions) if not (root / path).exists()
+    ]
     problems.extend(f"{path}: missing" for path in missing)
     if WORKFLOW not in missing:
         for bun in re.findall(r"bun-version: '([^']*)'", read(root, WORKFLOW)):
@@ -208,6 +217,10 @@ def pin_problems(root: Path) -> list[str]:
         ):
             for value in re.findall(pattern, text):
                 expect(guide, value, expected)
+    for path, pattern in ENGINE_MENTIONS:
+        if path not in missing:
+            for value in re.findall(pattern, read(root, path)) or [None]:
+                expect(path, value, sdk)
     return problems
 
 

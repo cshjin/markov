@@ -4,6 +4,11 @@ Windows 便携版面向 Intel / AMD 的 Windows x64 电脑，包含 MarkovStudio
 内置的 OpenCode 2.2.5 引擎、个人研究服务和 Markov 工作区页面。解压后运行
 `MarkovStudio.exe`，无需另装 Python、Node 或 Bun。
 
+> `main` 已改用 OpenCode 2.4.2（[#65](https://github.com/cshjin/markov/pull/65)）。下面的
+> alpha.5 下载仍内置 2.2.5；2.4.2 的 Windows 构建尚待在 Windows 上验证
+> （[#48](https://github.com/cshjin/markov/issues/48)）。试用 2.4.2 构建前请先备份
+> `%USERPROFILE%\.markov`：它会把引擎数据库迁移到 2.4.2，alpha.5 之后可能无法再打开。
+
 ## 下载并打开
 
 当前试用版：

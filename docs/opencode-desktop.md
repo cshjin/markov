@@ -434,9 +434,12 @@ Each boundary receives a focused commit and concrete checks. Generated upstream
 checkouts, private app profiles and packaged binaries are build/runtime artifacts.
 Actual OS packaging and scientific/facility acceptance are recorded separately.
 
-The previous native candidate is the `v0.2.0a4-windows-preview.1` release (`67f582b`);
-the earlier browser/CLI preview remains at `3f68425` on `studio/v0.2`. Switching back is
-a code rollback. Keep the newer desktop profile and published server database intact;
-restoring an older database is a separate recovery decision. Saved session links and
+The previous native candidate is the `v0.2.0a5-windows-preview.1` release (`383375c`),
+which bundles the 2.2.5 engine; the earlier browser/CLI preview remains at `3f68425`
+on `studio/v0.2`. Switching back is a code rollback. Keep the newer desktop profile and
+published server database intact; restoring an older database is a separate recovery
+decision. The first launch of a 2.4.2 build moves the engine database in the Markov home
+forward, and the 2.2.5 engine may not open it afterwards, so back up `~/.markov`
+(`%USERPROFILE%\.markov` on Windows) before trying a newer build. Saved session links and
 server entries from the earlier preview are reused; its per-window selection becomes the
 global location, starting with Local.

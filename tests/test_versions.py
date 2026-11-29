@@ -28,6 +28,7 @@ RECORDS = (
     versions.ABOUT,
     versions.ENGINE,
     *versions.GUIDES,
+    *(path for path, _ in versions.ENGINE_MENTIONS),
 )
 
 
@@ -100,7 +101,10 @@ def test_a_stale_opencode_reference_is_named(tree):
     guide.write_text(guide.read_text() + "\nThe bundled OpenCode 2.0.0 engine.\n")
     manifest = json.loads((tree / "desktop/package.json").read_text())
     manifest["dependencies"]["@opencode/client"] = "2.0.0"
+    manifest["description"] = manifest["description"].replace(f"v{sdk}", "v2.0.0")
     (tree / "desktop/package.json").write_text(json.dumps(manifest))
+    testing = tree / "docs/testing.md"
+    testing.write_text(testing.read_text().replace(f"OpenCode {sdk} service", "OpenCode service"))
     engine = tree / versions.ENGINE
     engine.write_text(
         engine.read_text().replace(f'ENGINE_VERSION = "{sdk}"', 'ENGINE_VERSION = "2.0.0"')
@@ -110,6 +114,8 @@ def test_a_stale_opencode_reference_is_named(tree):
         f"{versions.ABOUT} fallback: 2.0.0 (expected {sdk})",
         f"{versions.ENGINE} ENGINE_VERSION: 2.0.0 (expected {sdk})",
         f"{versions.GUIDES[0]}: 2.0.0 (expected {sdk})",
+        f"desktop/package.json: 2.0.0 (expected {sdk})",
+        f"docs/testing.md: missing (expected {sdk})",
     ]
 
 
