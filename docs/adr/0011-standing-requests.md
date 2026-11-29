@@ -35,11 +35,13 @@ which this version does not offer.
 resumed.
 
 - **Editing** keeps the firings used and the expiry, so it cannot reset a limit. It may
-  change the template and the agents, rechecked as above, but not raise a limit past
-  its ceiling.
-- **Resuming** checks the rule again: not expired, the exploration not archived, its
-  agents still the creator's, and a named task or request not yet ended. Otherwise it
-  stays paused (`409`) with the reason.
+  change the template and the agents, rechecked as above, but not the trigger (a new
+  trigger is a new rule), and a limit may not go past its ceiling or below the firings
+  already used (`422`).
+- **Resuming** reads the latest position first, then checks the rule again: not
+  expired, the exploration not archived, its agents still the creator's, and its named
+  task or request still open (for a barrier, the task or any child). Otherwise it stays
+  paused (`409`) with the reason. Resuming resets the count of consecutive failures.
 
 **Who can do what.** Every check lives in `policy.py`, and every action on a rule
 first requires current read access to its exploration (`404` otherwise):
@@ -63,7 +65,9 @@ person's permissions.
 
 Markov events only, at first. The evaluator reads the current records before firing.
 A named task or request must belong to the rule's exploration (`404` otherwise) and
-must not have ended when the rule is created or edited (`422`).
+must still be open when the rule is created or resumed (`422`); for a barrier, the task
+or any of its children must be. Rules cannot be created in an archived exploration
+(`409`), as requests cannot.
 
 - **A checkpoint is published in this exploration** (`checkpoint.published`).
 - **A named task ends.** The rule chooses `succeeded`, or `ended` for any terminal
@@ -83,8 +87,10 @@ must not have ended when the rule is created or edited (`422`).
   fire: the rule pauses and says why. When the answer already continues the agent's
   task, the rule still files its own request, which the template should account for.
 
-One-shot triggers (a named task, a barrier, a named request) fire at most once,
-whatever the rule's firing limit. Facility jobs and research runs, times, deadlines and
+One-shot triggers (a named task, a barrier, a named request) take a firing limit of
+exactly 1 and become `exhausted` when they fire. If their only firing is refused or
+skipped, no later event can match, so the rule pauses at once with the reason instead
+of waiting until it expires. Facility jobs and research runs, times, deadlines and
 webhooks come later; webhooks are out of scope.
 
 ### A firing files an ordinary request
@@ -101,18 +107,26 @@ It goes through the same path as a request made by hand, in the creator's name:
 
   Each is validated again at every firing. Research publications, annotations and
   attachments are not template fields in this version.
-- **Checkpoint.** For `checkpoint.published`, the one the event names, so two quick
-  publications each get their own firing, within the limits. For an answered request,
-  the request's own checkpoint, so the answer is among the frozen human responses, as
-  when an answer continues an agent's task. For a task trigger, the exploration's
-  current checkpoint; with none, the firing is skipped.
+- **Checkpoint.**
+  - For `checkpoint.published`, the one the event names, so two quick publications
+    each get their own firing, within the limits.
+  - For an answered request, the request's own checkpoint, so the answer is among the
+    frozen human responses, as when an answer continues an agent's task.
+  - For a barrier filed in the fleet, the parent's checkpoint, which its children
+    share, so their results are in the pool. A newer checkpoint shows up as input drift.
+  - For other task triggers, the exploration's current checkpoint.
 - **Source task.** When a named task succeeded, it becomes the request's
   `source_task_id`, so the new task sees its result. A task that ended otherwise is
   named in the body.
 - **Barrier.** The request is filed in the parent's fleet when the target is one of its
   members, so the fleet's context pool freezes the children's results, within the
-  pool's limits. Otherwise the body lists the children and their outcomes, and their
-  results are not inputs.
+  pool's limits. That filing follows the fleet's own rules ([ADR 0003](0003-personal-agent-fleet.md)):
+  - the fleet must be active and within its tasks per checkpoint;
+  - its approval policy applies.
+
+  A paused or full fleet refuses the firing; it never falls back to filing outside the
+  fleet. When the target is not a member, the body lists the children and their
+  outcomes, at most 20 with a count of the rest, and their results are not inputs.
 - **Unchanged.** Approvals stay bound to the exact manifest (recipes always need one),
   the agent's acceptance policy is unchanged, and the task counts against the agent's
   queue limits like any other.
@@ -149,7 +163,8 @@ a `standing:` prefix that HTTP clients cannot use.
    processes;
 2. the rule (`FOR UPDATE SKIP LOCKED` on PostgreSQL; SQLite's writer lock), before
    checking its limits and filing;
-3. the locks that filing a request takes (agent, exploration);
+3. the locks that filing a request takes: the fleet first when filing in one, then the
+   agent and the exploration;
 4. the event counter, last, at commit.
 
 Creating or resuming a rule takes the project's rule-count row and then the rule; the
@@ -157,15 +172,22 @@ evaluator never takes that row. Membership, audience and archive changes do not 
 rules at all, so they share no locks with the evaluator.
 
 **Failures.** The request is filed in a savepoint.
-- **A refusal** (an agent is paused or no longer the creator's, a queue limit is
-  reached, the template no longer validates) rolls back only the request. It then
-  commits the cursor, a skip event naming the reason and a failed firing.
-- **A skip that is not a failure** (the hourly limit, no checkpoint, an archived
-  exploration) advances the cursor and uses no firing.
+- **A refusal** (an agent is paused or no longer the creator's, a queue or fleet limit
+  is reached, the template no longer validates) rolls back only the request. It then
+  commits the cursor, a skip event naming the reason and one more consecutive failure.
+  A refusal never uses up a firing.
+- **A skip that is not a failure** (the hourly limit, no checkpoint) advances the cursor
+  and uses no firing.
+- **An archived exploration** pauses the rule with that reason, and the creator's inbox
+  says so, since they can still read the exploration.
 - **A database error** rolls everything back and is retried, without counting.
 - **A successful firing** resets the count of consecutive failures.
 
-Expiry is checked before firing, including when catching up after downtime.
+Expiry is checked before firing, including when catching up after downtime. The
+evaluator also sweeps rules every few minutes. It marks active and paused rules past
+their expiry `expired`, with an event and, while the creator can read the exploration,
+an inbox entry. It also pauses active rules of archived explorations. Caps and the brief
+count only active rules that have not expired.
 
 The firing's request, its event and the creator's inbox entry commit together. Rule
 events (firings, skips, pauses) are recorded as `system` actions on behalf of the
@@ -203,11 +225,11 @@ reviewed it or answered it).
 
 ### Access and visibility
 
-Losing access needs no special step. Membership, audience and archive changes do not
-touch rules. The next time a rule would fire, the evaluator finds that its creator can
-no longer read the exploration, or that the exploration is archived. It skips the
-firing with a generic reason and pauses the rule, and records both on the exploration
-only.
+Losing access needs no special step. Membership and audience changes do not touch
+rules. The next time a rule would fire, the evaluator finds that its creator can no
+longer read the exploration. It skips the firing with a generic reason and pauses the
+rule, and records both on the exploration only. (An archived exploration is different:
+its rules pause with a stated reason, as described above.)
 
 Nothing reaches the creator's inbox about an exploration they can no longer open:
 Markov's inbox only shows items from explorations their reader can read. If they
