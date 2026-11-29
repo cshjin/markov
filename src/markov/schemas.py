@@ -286,6 +286,8 @@ class RequestCreate(AcceptanceCriteriaInput):
     source_task_id: str | None = None
     research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
     source_annotation_id: str | None = None
+    # Project skills for this request only, frozen at their latest versions.
+    skill_ids: list[str] = Field(default_factory=list, max_length=10)
 
 
 class RequestResolve(Input):

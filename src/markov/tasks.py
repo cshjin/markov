@@ -258,6 +258,9 @@ def make_task(
         data.research_publication_ids,
         data.source_annotation_id,
     )
+    from markov.skills import freeze_skills
+
+    skills = freeze_skills(db, request.requester_id, agent, data.skill_ids)
     manifest = {
         "schema_version": "1.0",
         "task_id": task_id,
@@ -313,6 +316,8 @@ def make_task(
             for member in roundtable
         ],
         "collaboration_mode": ("roundtable" if roundtable else "peer_review" if peer else "solo"),
+        # Exact skill versions, resolved once: publishing a new version never changes this task.
+        "skills": skills,
         "inputs": [
             {
                 "artifact_id": a.id,
@@ -586,11 +591,14 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
                     "sha256": source["sha256"],
                 }
             )
+    from markov.skills import skill_package
+
     return {
         "manifest": task.manifest,
         "manifest_sha256": task.manifest_sha256,
         "sources": sources,
         "omitted": omitted,
+        "skills": skill_package(db, task),
     }
 
 

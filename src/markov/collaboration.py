@@ -185,6 +185,8 @@ def submit_request(
         payload.pop("research_publication_ids")
     if not data.source_annotation_id:
         payload.pop("source_annotation_id")
+    if not data.skill_ids:
+        payload.pop("skill_ids")
     digest = canonical_hash({"workspace_id": workspace_id, **payload})
     previous = db.scalar(
         select(WorkRequest).where(

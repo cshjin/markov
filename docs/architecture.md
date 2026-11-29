@@ -145,6 +145,29 @@ when it was published, and each review event keeps a summary of the drift in fro
 the reviewer. Drift never changes a manifest, result, trust label or validation
 outcome. Acting on it means a new request against the current checkpoint.
 
+## Project skills
+
+A **skill** is a project's reusable method, such as a units convention, an analysis
+checklist or a figure style. Its text lives only in immutable **skill versions**: the
+`SKILL.md` text, optional text supporting files with their hashes, and provenance
+(written in Markov, imported from a URL at a commit, published from a checkpoint
+artifact, or saved from a person's review). A version cannot be edited; an ORM guard
+refuses updates and every read re-checks the hash. Publishing names the version it
+supersedes, so a stale editor is refused.
+
+An agent's owner binds skills to that agent, pinned to a version or tracking the latest
+one, and marks each binding required or optional. A request can add skills for itself.
+When a task is created, Markov resolves those to exact versions once and freezes them
+into the manifest (`skills`: version ID, sequence, hash, provenance, binding), so a
+later version never changes earlier work. Context assembly treats required skills as
+mandatory context: if one does not fit the budget, execution stops visibly. Optional
+skills fit whole or are declared omitted (`skill:<handle>@v<n>`); a partial method
+would mislead. Delivering a skill is not evidence that the model followed it, and
+Markov never executes skill text: recipes still run only enrolled argv. Project
+members read skills; the skill's owner or the project owner publishes versions; only
+an agent's owner binds its skills. An exploration's export includes the versions its
+tasks froze and no other project skills.
+
 ## Work and execution
 
 ```text

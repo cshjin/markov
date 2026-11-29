@@ -132,6 +132,7 @@ class MarkovClient:
         acceptance_criteria: list[str] | None = None,
         research_publication_ids: list[str] | None = None,
         source_annotation_id: str | None = None,
+        skill_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         workspace = self.get(f"/workspaces/{workspace_id}")
         target = next(
@@ -161,6 +162,8 @@ class MarkovClient:
             data["research_publication_ids"] = research_publication_ids
         if source_annotation_id:
             data["source_annotation_id"] = source_annotation_id
+        if skill_ids:
+            data["skill_ids"] = skill_ids
 
         def resolve_agent(name: str) -> dict[str, Any]:
             match = next(

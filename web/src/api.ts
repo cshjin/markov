@@ -54,6 +54,10 @@ export function patch<T>(path: string, body: unknown, version?: number): Promise
   })
 }
 
+export function put<T>(path: string, body: unknown): Promise<T> {
+  return api<T>(path, { method: 'PUT', body: JSON.stringify(body) })
+}
+
 export const idempotency = () => ({ 'Idempotency-Key': crypto.randomUUID() })
 
 export function timeAgo(timestamp: number): string {

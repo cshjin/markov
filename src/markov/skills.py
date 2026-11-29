@@ -1,0 +1,509 @@
+"""Project skills: reusable methods that agents receive as text, never as code or authority."""
+
+from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
+
+from pydantic import Field, field_validator, model_validator
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from markov.db import persist
+from markov.errors import Problem, conflict, not_found
+from markov.events import emit
+from markov.models import (
+    Agent,
+    AgentSkill,
+    ArtifactVersion,
+    Project,
+    Skill,
+    SkillVersion,
+    Task,
+)
+from markov.policy import agent_access, project_access, skill_access, workspace_access
+from markov.schemas import Input
+from markov.security import canonical_hash, sha256
+from markov.views import record
+
+MAX_CONTENT = 65536
+MAX_FILES = 20
+MAX_TOTAL = 262144
+MAX_BINDINGS = 20
+
+
+class SkillFile(Input):
+    path: str = Field(min_length=1, max_length=200)
+    content: str = Field(max_length=MAX_CONTENT)
+
+    @field_validator("path")
+    @classmethod
+    def relative_path(cls, value: str) -> str:
+        parts = value.split("/")
+        if value.startswith("/") or "\\" in value or any(p in {"", ".", ".."} for p in parts):
+            raise ValueError("Use a relative path without '.', '..' or empty segments.")
+        return value
+
+
+class Authored(Input):
+    kind: Literal["authored"] = "authored"
+
+
+class Imported(Input):
+    """Fetched by the client. The server records the source and checks the hash; it never fetches."""
+
+    kind: Literal["imported"]
+    source_url: str = Field(max_length=2000)
+    commit: str | None = Field(default=None, pattern=r"^[0-9a-f]{7,40}$")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @field_validator("source_url")
+    @classmethod
+    def public_source(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+            raise ValueError("Import from an HTTPS address without credentials.")
+        return value
+
+
+class FromCheckpoint(Input):
+    """Published from a shared checkpoint artifact, whose content becomes SKILL.md."""
+
+    kind: Literal["checkpoint"]
+    artifact_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class FromReview(Input):
+    """Saved from a person's review of a task's result, under that person's name."""
+
+    kind: Literal["review"]
+    task_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+Provenance = Annotated[
+    Authored | Imported | FromCheckpoint | FromReview, Field(discriminator="kind")
+]
+
+
+class SkillContent(Input):
+    content: str | None = Field(default=None, min_length=1, max_length=MAX_CONTENT)
+    files: list[SkillFile] = Field(default_factory=list, max_length=MAX_FILES)
+    provenance: Provenance = Field(default_factory=Authored)
+
+    @model_validator(mode="after")
+    def bounded(self) -> "SkillContent":
+        paths = [file.path for file in self.files]
+        if len(set(paths)) != len(paths) or "SKILL.md" in paths:
+            raise ValueError("Supporting file paths must be unique and cannot be SKILL.md.")
+        if self.provenance.kind == "checkpoint":
+            if self.content is not None:
+                raise ValueError("A checkpoint skill takes its text from the artifact.")
+        elif self.content is None:
+            raise ValueError("Provide the SKILL.md text.")
+        size = len(self.content or "") + sum(len(file.content) for file in self.files)
+        if size > MAX_TOTAL:
+            raise ValueError(f"A skill version holds at most {MAX_TOTAL} characters.")
+        return self
+
+
+class SkillCreate(SkillContent):
+    handle: str = Field(pattern=r"^[a-z][a-z0-9-]{1,39}$")
+    title: str = Field(min_length=1, max_length=180)
+    description: str = Field(default="", max_length=2000)
+
+
+class SkillVersionCreate(SkillContent):
+    supersedes_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class SkillBinding(Input):
+    skill_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    version_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    required: bool = False
+
+
+class AgentSkillsUpdate(Input):
+    bindings: list[SkillBinding] = Field(default_factory=list, max_length=MAX_BINDINGS)
+
+
+def files_view(files: list[SkillFile] | list[dict[str, Any]]) -> list[dict[str, Any]]:
+    entries = [file.model_dump() if isinstance(file, SkillFile) else file for file in files]
+    return [
+        {
+            "path": f["path"],
+            "content": f["content"],
+            "sha256": sha256(f["content"]),
+            "size": len(f["content"]),
+        }
+        for f in sorted(entries, key=lambda f: f["path"])
+    ]
+
+
+def version_digest(content: str, files: list[dict[str, Any]]) -> str:
+    return canonical_hash(
+        {
+            "content": content,
+            "files": [{"path": f["path"], "sha256": sha256(f["content"])} for f in files],
+        }
+    )
+
+
+def verified(version: SkillVersion) -> SkillVersion:
+    if version_digest(version.content, version.files) != version.sha256:
+        raise Problem(409, "INPUT_INTEGRITY_ERROR", "The skill version failed its integrity check.")
+    return version
+
+
+def version_view(version: SkillVersion, *, content: bool = True) -> dict[str, Any]:
+    verified(version)
+    view = record(version, exclude=set() if content else {"content", "files"})
+    if not content:
+        view["files"] = [{"path": f["path"], "sha256": f["sha256"]} for f in version.files]
+    # Imported text is somebody else's words; delivery is not evidence that it is followed.
+    view["trust"] = "untrusted_text" if version.provenance["kind"] == "imported" else "authored"
+    return view
+
+
+def latest_version(db: Session, skill_id: str) -> SkillVersion | None:
+    return db.scalar(
+        select(SkillVersion)
+        .where(SkillVersion.skill_id == skill_id)
+        .order_by(SkillVersion.sequence.desc())
+        .limit(1)
+    )
+
+
+def skill_view(db: Session, skill: Skill, *, versions: bool = False) -> dict[str, Any]:
+    latest = latest_version(db, skill.id)
+    view = {
+        **record(skill),
+        "latest": version_view(latest, content=versions) if latest else None,
+    }
+    if versions:
+        view["versions"] = [
+            version_view(v, content=False)
+            for v in db.scalars(
+                select(SkillVersion)
+                .where(SkillVersion.skill_id == skill.id)
+                .order_by(SkillVersion.sequence.desc())
+            )
+        ]
+    return view
+
+
+def project_skills(db: Session, user_id: str, project_id: str) -> list[dict[str, Any]]:
+    project = project_access(db, user_id, project_id)
+    skills = db.scalars(
+        select(Skill)
+        .where(Skill.project_id == project.id, Skill.tenant_id == project.tenant_id)
+        .order_by(Skill.handle)
+        .limit(500)
+    )
+    return [skill_view(db, skill) for skill in skills]
+
+
+def resolve_content(
+    db: Session, user_id: str, project: Project, data: SkillContent
+) -> tuple[str, dict[str, Any]]:
+    provenance = data.provenance.model_dump()
+    if isinstance(data.provenance, FromCheckpoint):
+        artifact = db.get(ArtifactVersion, data.provenance.artifact_id)
+        if not artifact or artifact.project_id != project.id or not artifact.checkpoint_id:
+            raise not_found()
+        workspace_access(db, user_id, artifact.workspace_id)
+        if len(artifact.content) > MAX_CONTENT:
+            raise Problem(422, "INVALID_SKILL", "This artifact is too large for a skill.")
+        provenance.update(
+            path=artifact.path,
+            sha256=artifact.sha256,
+            checkpoint_id=artifact.checkpoint_id,
+            workspace_id=artifact.workspace_id,
+        )
+        return artifact.content, provenance
+    assert data.content is not None
+    if isinstance(data.provenance, Imported) and sha256(data.content) != data.provenance.sha256:
+        raise Problem(422, "INVALID_SKILL", "The imported text does not match its recorded hash.")
+    if isinstance(data.provenance, FromReview):
+        task = db.get(Task, data.provenance.task_id)
+        if not task or task.project_id != project.id:
+            raise not_found()
+        workspace_access(db, user_id, task.workspace_id)
+        if task.review_status == "unreviewed":
+            raise Problem(422, "INVALID_SKILL", "Save a skill from a task after it is reviewed.")
+        provenance.update(
+            review_status=task.review_status,
+            reviewed_by=task.reviewed_by,
+            workspace_id=task.workspace_id,
+        )
+    return data.content, provenance
+
+
+def add_version(
+    db: Session,
+    user_id: str,
+    project: Project,
+    skill: Skill,
+    data: SkillContent,
+    previous: SkillVersion | None,
+) -> SkillVersion:
+    content, provenance = resolve_content(db, user_id, project, data)
+    files = files_view(data.files)
+    return persist(
+        db,
+        SkillVersion(
+            tenant_id=project.tenant_id,
+            project_id=project.id,
+            skill_id=skill.id,
+            sequence=previous.sequence + 1 if previous else 1,
+            author_id=user_id,
+            supersedes_id=previous.id if previous else None,
+            content=content,
+            files=files,
+            provenance=provenance,
+            sha256=version_digest(content, files),
+            size=len(content) + sum(f["size"] for f in files),
+        ),
+    )
+
+
+def create_skill(db: Session, user_id: str, project_id: str, data: SkillCreate) -> Skill:
+    project = project_access(db, user_id, project_id)
+    db.refresh(project, with_for_update=True)
+    existing = db.scalar(
+        select(Skill).where(Skill.project_id == project.id, Skill.handle == data.handle)
+    )
+    if existing:
+        raise conflict("A skill with this handle already exists in the project.")
+    skill = persist(
+        db,
+        Skill(
+            tenant_id=project.tenant_id,
+            project_id=project.id,
+            owner_id=user_id,
+            handle=data.handle,
+            title=data.title,
+            description=data.description,
+        ),
+    )
+    version = add_version(db, user_id, project, skill, data, None)
+    emit(
+        db,
+        project,
+        "skill.published",
+        f"Published skill {skill.handle} v1",
+        user_id,
+        refs={"skill_id": skill.id, "version_id": version.id, "sequence": 1},
+    )
+    return skill
+
+
+def publish_version(
+    db: Session, user_id: str, skill_id: str, data: SkillVersionCreate
+) -> SkillVersion:
+    skill = skill_access(db, user_id, skill_id, publish=True)
+    db.refresh(skill, with_for_update=True)
+    project = db.get(Project, skill.project_id)
+    assert project is not None
+    previous = latest_version(db, skill.id)
+    assert previous is not None
+    if previous.id != data.supersedes_id:
+        # A retry of the publication that produced the latest version returns it unchanged.
+        content, _ = resolve_content(db, user_id, project, data)
+        if (
+            previous.supersedes_id == data.supersedes_id
+            and previous.author_id == user_id
+            and previous.sha256 == version_digest(content, files_view(data.files))
+        ):
+            return previous
+        raise conflict("Publish from the latest skill version.")
+    version = add_version(db, user_id, project, skill, data, previous)
+    emit(
+        db,
+        project,
+        "skill.published",
+        f"Published skill {skill.handle} v{version.sequence}",
+        user_id,
+        refs={"skill_id": skill.id, "version_id": version.id, "sequence": version.sequence},
+    )
+    return version
+
+
+def binding_view(db: Session, binding: AgentSkill) -> dict[str, Any]:
+    skill = db.get(Skill, binding.skill_id)
+    assert skill is not None
+    pinned = db.get(SkillVersion, binding.version_id) if binding.version_id else None
+    return {
+        "skill_id": skill.id,
+        "handle": skill.handle,
+        "title": skill.title,
+        "version_id": binding.version_id,
+        "sequence": pinned.sequence if pinned else None,
+        "tracks_latest": pinned is None,
+        "required": binding.required,
+    }
+
+
+def agent_skills(db: Session, agent: Agent) -> list[dict[str, Any]]:
+    return [
+        binding_view(db, binding)
+        for binding in db.scalars(
+            select(AgentSkill)
+            .where(AgentSkill.agent_id == agent.id)
+            .order_by(AgentSkill.created_at, AgentSkill.id)
+        )
+    ]
+
+
+def set_agent_skills(
+    db: Session, user_id: str, agent_id: str, data: AgentSkillsUpdate
+) -> list[dict[str, Any]]:
+    agent = agent_access(db, user_id, agent_id, owner=True)
+    db.refresh(agent, with_for_update=True)
+    wanted: dict[str, SkillBinding] = {}
+    for binding in data.bindings:
+        skill = skill_access(db, user_id, binding.skill_id)
+        if skill.project_id != agent.project_id:
+            raise not_found()
+        if binding.version_id:
+            version = db.get(SkillVersion, binding.version_id)
+            if not version or version.skill_id != skill.id:
+                raise not_found()
+        wanted[skill.id] = binding
+    current = {
+        b.skill_id: b for b in db.scalars(select(AgentSkill).where(AgentSkill.agent_id == agent.id))
+    }
+    for skill_id, stale in current.items():
+        if skill_id not in wanted:
+            db.delete(stale)
+    for skill_id, wish in wanted.items():
+        row = current.get(skill_id)
+        if row:
+            row.version_id = wish.version_id
+            row.required = wish.required
+            row.bound_by = user_id
+        else:
+            persist(
+                db,
+                AgentSkill(
+                    tenant_id=agent.tenant_id,
+                    project_id=agent.project_id,
+                    agent_id=agent.id,
+                    skill_id=skill_id,
+                    version_id=wish.version_id,
+                    required=wish.required,
+                    bound_by=user_id,
+                ),
+            )
+    db.flush()
+    project = db.get(Project, agent.project_id)
+    assert project is not None
+    emit(
+        db,
+        project,
+        "agent.skills_bound",
+        f"Updated the skills bound to @{agent.handle}",
+        user_id,
+        refs={"agent_id": agent.id, "skill_ids": sorted(wanted)},
+    )
+    return agent_skills(db, agent)
+
+
+def frozen_entry(
+    skill: Skill, version: SkillVersion, binding: str, *, pinned: bool, required: bool
+) -> dict[str, Any]:
+    return {
+        "skill_id": skill.id,
+        "handle": skill.handle,
+        "title": skill.title,
+        "version_id": version.id,
+        "sequence": version.sequence,
+        "sha256": version.sha256,
+        "provenance": version.provenance,
+        "binding": binding,
+        "pinned": pinned,
+        "required": required,
+    }
+
+
+def freeze_skills(
+    db: Session, requester_id: str, agent: Agent, skill_ids: list[str]
+) -> list[dict[str, Any]]:
+    """Resolve the agent's bindings and the request's skills to exact versions, once."""
+    frozen: dict[str, dict[str, Any]] = {}
+    for binding in db.scalars(
+        select(AgentSkill)
+        .where(AgentSkill.agent_id == agent.id)
+        .order_by(AgentSkill.created_at, AgentSkill.id)
+    ):
+        skill = db.get(Skill, binding.skill_id)
+        version = (
+            db.get(SkillVersion, binding.version_id)
+            if binding.version_id
+            else latest_version(db, binding.skill_id)
+        )
+        if not skill or not version or skill.project_id != agent.project_id:
+            raise Problem(409, "INPUT_INTEGRITY_ERROR", "A bound skill version is missing.")
+        frozen[skill.id] = frozen_entry(
+            verified_skill(skill, version),
+            version,
+            "agent",
+            pinned=binding.version_id is not None,
+            required=binding.required,
+        )
+    for skill_id in dict.fromkeys(skill_ids):
+        skill = skill_access(db, requester_id, skill_id)
+        if skill.project_id != agent.project_id:
+            raise not_found()
+        if skill.id in frozen:
+            continue
+        version = latest_version(db, skill.id)
+        assert version is not None
+        frozen[skill.id] = frozen_entry(
+            verified_skill(skill, version), version, "request", pinned=False, required=False
+        )
+    return list(frozen.values())
+
+
+def verified_skill(skill: Skill, version: SkillVersion) -> Skill:
+    verified(version)
+    if version.skill_id != skill.id:
+        raise Problem(409, "INPUT_INTEGRITY_ERROR", "A skill version belongs to another skill.")
+    return skill
+
+
+def skill_package(db: Session, task: Task) -> list[dict[str, Any]]:
+    """The frozen skill texts for a task's context, checked against the manifest."""
+    package = []
+    for entry in task.manifest.get("skills", []):
+        version = db.get(SkillVersion, entry["version_id"])
+        if (
+            not version
+            or version.skill_id != entry["skill_id"]
+            or version.project_id != task.project_id
+            or version.tenant_id != task.tenant_id
+            or version.sha256 != entry["sha256"]
+        ):
+            raise Problem(
+                409, "INPUT_INTEGRITY_ERROR", "A frozen skill version is missing or changed."
+            )
+        verified(version)
+        package.append(
+            {
+                "handle": entry["handle"],
+                "title": entry["title"],
+                "sequence": entry["sequence"],
+                "sha256": entry["sha256"],
+                "required": entry["required"],
+                "content": version.content,
+                "files": [{"path": f["path"], "content": f["content"]} for f in version.files],
+            }
+        )
+    return package
+
+
+def exported_versions(db: Session, manifests: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The skill versions an exploration's tasks froze, and nothing else in the project."""
+    ids = sorted({s["version_id"] for m in manifests for s in m.get("skills", [])})
+    if not ids:
+        return []
+    return [
+        version_view(v) for v in db.scalars(select(SkillVersion).where(SkillVersion.id.in_(ids)))
+    ]

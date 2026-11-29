@@ -122,6 +122,48 @@ the existing version. Stable HTTPS addresses cannot include credentials, query
 parameters or fragments. Registration does not fetch or execute the application.
 Built-in availability additionally reports configured and observed-online runners.
 
+## Skills
+
+Project members list a project's skills with `GET /v1/projects/{id}/skills` and read
+one with `GET /v1/skills/{id}` (latest version text plus history) or an exact version
+with `GET /v1/skill-versions/{id}`. Any member creates a skill and becomes its owner:
+
+```json
+{
+  "handle": "units",
+  "title": "Units convention",
+  "description": "How we report times.",
+  "content": "# Units\nReport times in seconds and name the clock used.",
+  "files": [{ "path": "checklist.md", "content": "- Name the clock." }]
+}
+```
+
+`POST /v1/skills/{id}/versions` publishes the next version and must name the current
+one in `supersedes_id`; only the skill's owner or the project owner can. A stale base
+is refused, and an exact retry returns the version it created. `SKILL.md` text and
+each file hold at most 65,536 characters, at most 20 files, and 262,144 characters in
+total; file paths are relative and unique.
+
+`provenance` defaults to `{"kind": "authored"}`. The other kinds are:
+
+- `{"kind": "imported", "source_url": "https://…", "commit": "abc1234", "sha256": "…"}`:
+  the client fetched the text, and the server checks that the hash matches. It never
+  fetches the URL itself. Imported versions report `trust: "untrusted_text"`.
+- `{"kind": "checkpoint", "artifact_id": "…"}`: the text is that shared checkpoint
+  artifact's content; omit `content`.
+- `{"kind": "review", "task_id": "…"}`: saved under your name from a task you can read
+  after it has been reviewed.
+
+`PUT /v1/agents/{id}/skills` replaces an agent's bindings, and only its owner can:
+`{"bindings": [{"skill_id": "…", "version_id": null, "required": true}]}`. A `null`
+`version_id` takes the latest version each time a task is created. Members read the
+bindings with `GET /v1/agents/{id}/skills`, and agent views include them as `skills`.
+A request may add `skill_ids` (latest versions, optional). The task manifest freezes
+every skill as `{skill_id, handle, title, version_id, sequence, sha256, provenance,
+binding, pinned, required}`, and the runner's context package carries the texts. An
+optional skill that does not fit the context budget is reported in the evidence's
+`omitted` list as `skill:<handle>@v<n>`; a required one stops the task.
+
 ## Native OpenCode analysis
 
 Agents created with `execution_mode: opencode` freeze analysis operations with

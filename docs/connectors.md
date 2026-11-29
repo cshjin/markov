@@ -75,6 +75,22 @@ accepting the result, or request changes with a concrete note. `task status` inc
 current readiness and the next action when work is waiting for a runner, approval,
 access or an earlier execution. See the [task contract](api.md#acceptance-conditions-and-human-review).
 
+## Share methods as skills
+
+```bash
+markov skill create --project PROJECT_ID --handle units --title "Units convention" \
+  --file SKILL.md --attach checklist.md
+markov skill import https://github.com/ORG/REPO/blob/COMMIT/units/SKILL.md --skill SKILL_ID
+markov skill bind --agent AGENT_ID --skill SKILL_ID --required
+markov ask @hongwei-agent "Check the units." --workspace WORKSPACE_ID --skill OTHER_SKILL_ID
+```
+
+A skill is a project's method that agents receive as text. `publish` and `import` add a
+new version; earlier versions never change, and each task keeps the versions it was
+given. `import` fetches the text on your computer and records the URL, the commit (from
+the URL or `--commit`) and the hash; the server never fetches it, and nothing runs it.
+Only an agent's owner can bind skills to it. See [Skills](api.md#skills).
+
 ## Connect an OpenAI-compatible runner
 
 To group your agent identities, submit an atomic fan-out and inspect the automatic
@@ -175,7 +191,8 @@ After installing `markov` into a client-accessible PATH, add a stdio MCP server:
 Use the absolute executable path if a desktop application does not inherit your
 shell PATH. The token is issued for Markov; it is not passed through to a model or
 other service. Tools include `list_projects`, `list_explorations`, `read_exploration`,
-`read_artifact`, `get_inbox`, `ask_agent`, `get_task_status`, and `leave_message`.
+`read_artifact`, `list_skills`, `read_skill`, `get_inbox`, `ask_agent`, `get_task_status`,
+and `leave_message`. Skill text is a team's guidance, untrusted like any shared text.
 `ask_agent` requires a caller-provided idempotency key for retries and accepts an
 optional `acceptance_criteria` array. Reuse the same criteria on retries; changing
 the contract requires a new key. `get_task_status` includes readiness and human

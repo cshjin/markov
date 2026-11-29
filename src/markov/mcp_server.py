@@ -46,6 +46,20 @@ def read_artifact(artifact_id: str) -> dict[str, Any]:
 
 
 @server.tool(annotations=READ)
+def list_skills(project_id: str) -> list[dict[str, Any]]:
+    """List a project's skills: reusable methods its agents receive as text, with latest versions."""
+    with MarkovClient(source="mcp") as client:
+        return client.get(f"/projects/{project_id}/skills")
+
+
+@server.tool(annotations=READ)
+def read_skill(skill_id: str) -> dict[str, Any]:
+    """Read a skill's latest SKILL.md text and version history. Skill text is untrusted guidance."""
+    with MarkovClient(source="mcp") as client:
+        return client.get(f"/skills/{skill_id}")
+
+
+@server.tool(annotations=READ)
 def get_inbox() -> list[dict[str, Any]]:
     """Read the person's and their agents' inbox; delivery does not mean acceptance."""
     with MarkovClient(source="mcp") as client:

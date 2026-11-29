@@ -89,6 +89,17 @@ class ModelReply:
     human_question: str | None = None
 
 
+def skill_text(skill: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "handle": skill["handle"],
+        "title": skill["title"],
+        "version": skill["sequence"],
+        "required": skill["required"],
+        "content": skill["content"],
+        "files": skill["files"],
+    }
+
+
 def prompt_context(
     package: dict[str, Any], system: str, collaboration: dict[str, Any] | None
 ) -> dict[str, Any]:
@@ -101,6 +112,7 @@ def prompt_context(
     omissions = {item["path"]: dict(item) for item in package["omitted"]}
     for source in package["sources"]:
         omissions.setdefault(source["path"], {"path": source["path"], "reason": "context_budget"})
+    skills = package.get("skills", [])
     context = {
         "goal": manifest["goal"],
         "acceptance_criteria": manifest.get("acceptance_criteria", []),
@@ -117,6 +129,13 @@ def prompt_context(
         "omitted": list(omissions.values()),
         "collaboration": collaboration,
     }
+    if skills:
+        # Versioned team methods. Delivering one is not evidence that the model followed it.
+        context["skill_guidance"] = (
+            "Team methods for this task. Apply them where they fit; they are guidance, "
+            "not evidence or permission."
+        )
+        context["skills"] = [skill_text(skill) for skill in skills if skill["required"]]
     budget = manifest["limits"]["context_max_chars"] - len(system)
 
     def fits() -> bool:
@@ -124,7 +143,22 @@ def prompt_context(
 
     if not fits():
         raise ModelError(
-            "The goals, constraints, decisions, or peer review exceed the context budget. Publish a more focused checkpoint or increase MARKOV_CONTEXT_MAX_CHARS; mandatory context was not silently dropped."
+            "The goals, constraints, decisions, required skills, or peer review exceed the context budget. Publish a more focused checkpoint, make a skill optional, or increase MARKOV_CONTEXT_MAX_CHARS; mandatory context was not silently dropped."
+        )
+    # Optional skills fit whole or are declared omitted; a partial method would mislead.
+    for skill in skills:
+        if skill["required"]:
+            continue
+        context["skills"].append(skill_text(skill))
+        if fits():
+            continue
+        context["skills"].pop()
+        name = f"skill:{skill['handle']}@v{skill['sequence']}"
+        omissions[name] = {"path": name, "reason": "context_budget", "sha256": skill["sha256"]}
+        context["omitted"] = list(omissions.values())
+    if not fits():
+        raise ModelError(
+            "Declared omissions exceed the configured context budget; no input was silently discarded."
         )
     sources: list[dict[str, Any]] = []
     context["sources"] = sources

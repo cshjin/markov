@@ -33,6 +33,7 @@ from markov.api import (
     research_execution,
     research_links,
     research_runs,
+    skills,
     work,
     workspaces,
 )
@@ -239,6 +240,7 @@ def create_app(
         facility_jobs.router,
         event_feed.router,
         capabilities.router,
+        skills.router,
     ]:
         app.include_router(router)
 
