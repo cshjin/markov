@@ -701,7 +701,7 @@ export function NewRequestModal({
                   ? 'This task waits for its agent owner to approve the frozen action manifest.'
                   : `The agent receives the selected checkpoint and relevant decisions. ${
                       mode === 'peer'
-                        ? `Draft → ${activeGapFinder ? 'challenger and gap-finder' : 'challenger'} objections → a synthesis that answers each one.`
+                        ? `Draft → ${[peer && 'challenger', activeGapFinder && 'gap-finder'].filter(Boolean).join(' and ') || 'challenger'} objections → a synthesis that answers each one.`
                         : mode === 'roundtable'
                           ? `Lead draft plus ${roundtable.length || 'up to 3'} independent answer(s), then synthesis${activeGapFinder ? ', a gap-finder’s objections and a revision that answers each one' : ''}.`
                           : 'One model call, with sources and unknowns attached.'

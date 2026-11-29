@@ -150,7 +150,7 @@ function DisputeForm({ task, objectionId }: { task: Task; objectionId: string })
           <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
             Cancel
           </Button>
-          <Button type="submit" loading={action.isPending}>
+          <Button type="submit" loading={action.isPending} disabled={!note.trim()}>
             Record disagreement
           </Button>
         </div>

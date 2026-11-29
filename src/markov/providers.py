@@ -367,6 +367,9 @@ async def analyze(
     except (KeyError, IndexError, ValueError, TypeError) as error:
         raise ModelError("The endpoint returned an invalid OpenAI-compatible response.") from error
     parsed = _parse_content(content)
+    # Objections and dispositions are kept even from an answer without a summary: a
+    # repair call answers only the missing dispositions.
+    structured = json_object(content) or {}
     citations = parsed.get("citations", [])
     citations = [p for p in citations if isinstance(p, str)] if isinstance(citations, list) else []
     unknowns = parsed.get("unknowns", [])
@@ -416,7 +419,7 @@ async def analyze(
         result,
         metadata,
         question[:4000] if isinstance(question, str) and question.strip() else None,
-        {key: parsed[key] for key in ("objections", "dispositions") if key in parsed},
+        {key: structured[key] for key in ("objections", "dispositions") if key in structured},
     )
 
 

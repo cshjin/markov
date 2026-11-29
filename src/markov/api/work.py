@@ -9,7 +9,7 @@ from markov.drift import changed_since, drift_summary, event_cursor, task_drift
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.models import Agent, Message, Task, WorkRequest
-from markov.objections import disputes
+from markov.objections import dispute_view
 from markov.policy import (
     can_see_workspace,
     recipient_access,
@@ -191,7 +191,7 @@ def dispute_disposition(
         ],
         inbox_kind="reply",
     )
-    return next(item for item in disputes(db, task) if item["id"] == event.id)
+    return dispute_view(event)
 
 
 def same_runner(endpoint: Endpoint, runner_id: str) -> None:

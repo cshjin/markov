@@ -225,7 +225,14 @@ def collaboration_view(manifest: dict[str, Any]) -> dict[str, Any]:
         *["independent"] * len(manifest.get("roundtable") or []),
         *(["challenger"] if manifest.get("peer") else []),
     ]
-    return {"mode": manifest.get("collaboration_mode") or "solo", "roles": roles}
+    mode = manifest.get("collaboration_mode") or (
+        "roundtable"
+        if manifest.get("roundtable")
+        else "peer_review"
+        if manifest.get("peer") or manifest.get("gap_finder")
+        else "solo"
+    )
+    return {"mode": mode, "roles": roles}
 
 
 def failure_reason(db: Session, task: Task) -> str | None:

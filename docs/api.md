@@ -601,6 +601,8 @@ requester, the exploration owner and the agent owner can do this; it never chang
 result. Task detail lists them as `objection_disputes`. A request with
 `source_task_id` freezes that result's open or disputed objections into its manifest
 as `open_objections` (at most 20, each with its latest three dispute notes clipped to
-1,000 characters and a `dispute_count`), including any its source inherited, and the
-agent receives them with its context. Task views include `collaboration`
+1,000 characters and a `dispute_count`), and the agent receives them with its context.
+A source without critique seats also passes on what it inherited. A source with its own
+critique round does not: its seats received the inherited objections and raised again
+whatever its draft still left unanswered. Task views include `collaboration`
 (`{mode, roles}`), so lists show the pattern without the manifest.

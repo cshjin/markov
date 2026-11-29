@@ -231,7 +231,9 @@ blockers called out. Disagreeing with a disposition appends an `objection.disput
 event; it never edits the result. A follow-up created from the result freezes the
 objections still open, or disputed, into its own manifest (`open_objections`), and the
 exploration brief lists them until the result is accepted. A follow-up without critique
-seats passes them on, so a plain step in a chain does not lose them. What a follow-up
+seats passes them on, so a plain step in a chain does not lose them. A follow-up with
+its own critique round does not pass on what it inherited: its seats see those
+objections and raise again whatever the new draft still leaves unanswered. What a follow-up
 carries is bounded: at most 20 objections, each with its latest three dispute notes
 clipped to 1,000 characters and a count of all of them. Ledger text is redacted like
 the result's summary.

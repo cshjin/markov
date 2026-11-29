@@ -44,6 +44,12 @@ OBJECTION_CONTRACT = (
     "paths, 'checkpoint' or decision:ID>]}. Raise only objections that matter; an empty "
     "list is a valid answer."
 )
+REPAIR_CONTRACT = (
+    'Return a JSON object with one key, "dispositions": one per objection listed, each '
+    '{"objection_id": "<id>", "status": "addressed" | "rejected" | "open", "passage": '
+    '"<the exact words in the final summary that address it>" (required when addressed), '
+    '"rationale": "<why>" (required when rejected)}. Do not repeat the summary.'
+)
 DISPOSITION_CONTRACT = (
     'Besides "summary", "citations" and "unknowns", return "dispositions": exactly one per '
     'objection, each {"objection_id": "<id>", "status": "addressed" | "rejected" | '
@@ -135,18 +141,17 @@ def normalize_objections(
             given = item.get("citations")
             if isinstance(given, str):
                 given = [given]
-            citations = [c for c in given if isinstance(c, str)] if isinstance(given, list) else []
-            if (given is not None and not isinstance(given, list)) or set(citations) - allowed:
-                counts["citations"] += 1
+            listed = given if isinstance(given, list) else []
+            named = list(dict.fromkeys(c.strip() for c in listed if isinstance(c, str)))
             objection = Objection(
                 id=f"obj-{first + len(accepted)}",
                 seat=seat["role"],
                 agent_id=seat["agent"]["id"],
-                kind=item.get("kind"),
-                severity=item.get("severity"),
-                target=item.get("target"),
+                kind=_token(item.get("kind")),
+                severity=_token(item.get("severity")),
+                target=_target(item.get("target")),
                 rationale=str(item.get("rationale") or "").strip()[:2000],
-                citations=list(dict.fromkeys(c for c in citations if c in allowed))[:20],
+                citations=[c for c in named if c in allowed][:20],
             )
         except (AttributeError, TypeError, ValueError, ValidationError):
             counts["malformed"] += 1
@@ -157,6 +162,13 @@ def normalize_objections(
         ):
             counts["target"] += 1
             continue
+        # Counted only for kept objections: a dropped one is reported as dropped.
+        if (
+            (given is not None and not isinstance(given, list))
+            or any(not isinstance(c, str) for c in listed)
+            or len(objection.citations) < len(named)
+        ):
+            counts["citations"] += 1
         accepted.append(objection.model_dump())
     notes = []
     if counts["malformed"]:
@@ -178,6 +190,33 @@ def normalize_objections(
     outcome["raised"] = len(accepted)
     outcome["dropped"] = counts["malformed"] + counts["target"] + counts["over"]
     return accepted, notes, outcome
+
+
+def _token(value: Any) -> Any:
+    """ "Unsupported claim", "unsupported-claim" and "Unsupported_Claim" are one kind."""
+    if not isinstance(value, str):
+        return value
+    return re.sub(r"[\s-]+", "_", value.strip().lower())
+
+
+TARGET_FIELDS = {"claim": "quote", "input": "path", "criterion": "criterion_id"}
+
+
+def _target(value: Any) -> Any:
+    """The target's kind and the one field that kind uses, trimmed; other keys are ignored."""
+    if not isinstance(value, dict):
+        return value
+    kind = _token(value.get("kind"))
+    field = TARGET_FIELDS.get(kind) if isinstance(kind, str) else None
+    found = value.get(field) if field else None
+    if not isinstance(found, str):
+        return {"kind": kind}  # Fails validation: the kind's field is missing.
+    found = found.strip()
+    if field == "quote":
+        found = found[:1000]
+    elif field == "criterion_id":
+        found = found.lower()
+    return {"kind": kind, field: found}
 
 
 def normalize_dispositions(
@@ -272,6 +311,9 @@ def validate_ledger(
     identifiers = [objection.id for objection in ledger.objections]
     if len(set(identifiers)) != len(identifiers):
         raise Problem(422, "INVALID_LEDGER", "Objection IDs must be unique.")
+    roles = [outcome.role for outcome in ledger.seats]
+    if len(set(roles)) != len(roles):
+        raise Problem(422, "INVALID_LEDGER", "Each seat outcome appears at most once.")
     for outcome in ledger.seats:
         if agents.get(outcome.role) != outcome.agent_id:
             raise Problem(
@@ -379,6 +421,17 @@ def disputes(db: Session, task: Task) -> list[dict[str, Any]]:
     return disputes_for(db, task.workspace_id, [task.id]).get(task.id, [])
 
 
+def dispute_view(event: Event) -> dict[str, Any]:
+    return {
+        "id": event.id,
+        "objection_id": event.refs.get("objection_id"),
+        "status": event.refs.get("status"),
+        "note": event.refs.get("note"),
+        "author_id": event.actor_id,
+        "created_at": event.created_at,
+    }
+
+
 def disputes_for(
     db: Session, workspace_id: str, task_ids: list[str]
 ) -> dict[str, list[dict[str, Any]]]:
@@ -393,18 +446,9 @@ def disputes_for(
             Event.kind == "objection.disputed",
             Event.refs["task_id"].as_string().in_(task_ids),
         )
-        .order_by(Event.seq)
+        .order_by(Event.created_at, Event.id)
     ):
-        found.setdefault(str(event.refs.get("task_id")), []).append(
-            {
-                "id": event.id,
-                "objection_id": event.refs.get("objection_id"),
-                "status": event.refs.get("status"),
-                "note": event.refs.get("note"),
-                "author_id": event.actor_id,
-                "created_at": event.created_at,
-            }
-        )
+        found.setdefault(str(event.refs.get("task_id")), []).append(dispute_view(event))
     return found
 
 
@@ -446,10 +490,14 @@ def unresolved(
                     "dispute_count": len(latest),
                 }
             )
-    seen = {(item["source_task_id"], item["id"]) for item in carried}
-    for inherited in (task.manifest or {}).get("open_objections", []):
-        key = (inherited.get("source_task_id"), inherited.get("id"))
-        if key not in seen:
-            seen.add(key)
-            carried.append(inherited)
+    if not ledger:
+        # No critique round looked at what this source inherited, so it is passed on. A
+        # source with its own round does not: its seats received the inherited objections
+        # with their context and raised again whatever its draft still left unanswered.
+        seen = {(item["source_task_id"], item["id"]) for item in carried}
+        for inherited in (task.manifest or {}).get("open_objections", []):
+            key = (inherited.get("source_task_id"), inherited.get("id"))
+            if key not in seen:
+                seen.add(key)
+                carried.append(inherited)
     return carried[:MAX_CARRIED]

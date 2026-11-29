@@ -15,6 +15,7 @@ from markov.models import Agent, Message, Runner, Task, WorkRequest
 from markov.objections import (
     DISPOSITION_CONTRACT,
     OBJECTION_CONTRACT,
+    REPAIR_CONTRACT,
     ROLE_INSTRUCTIONS,
     SEAT_LABELS,
     normalize_dispositions,
@@ -25,6 +26,7 @@ from markov.policy import agent_access, lock_claim_identity, recipient_access, w
 from markov.providers import ModelError, ModelReply, analyze
 from markov.schemas import ObjectionLedger
 from markov.security import canonical_hash
+from markov.snapshots import redact_secrets
 from markov.tasks import (
     check_lease,
     claim_task,
@@ -196,7 +198,7 @@ class HostedWorker:
                     actor_kind="agent",
                     actor_id=actor["id"],
                     on_behalf_of=owner_id,
-                    body=body,
+                    body=redact_secrets(body),
                     intent=intent,
                     recipients=[{"kind": "agent", "id": recipient["id"]}],
                     checkpoint_id=task.checkpoint_id,
@@ -403,7 +405,10 @@ class HostedWorker:
                         "mode": "review",
                         "role": seat["role"],
                         "instruction": ROLE_INSTRUCTIONS[seat["role"]]
-                        + " Use only the shared sources. You cannot see the other seat's review.",
+                        + " Use only the shared sources. You cannot see the other seat's review."
+                        + " If the context carries open objections from earlier results, raise"
+                        + " again each one this draft still does not answer; they are not"
+                        + " carried further otherwise.",
                         "draft": shown,
                         "objection_contract": OBJECTION_CONTRACT,
                     },
@@ -489,15 +494,16 @@ class HostedWorker:
                     "summary": final.result.summary,
                     "objections": [item for item in objections if item["id"] in missing],
                     "problems": problems,
-                    "disposition_contract": DISPOSITION_CONTRACT,
+                    "disposition_contract": REPAIR_CONTRACT,
                 },
             )
             calls.append(repair.metadata)
             repaired, problems, answered = normalize_dispositions(
-                repair.extra.get("dispositions"), missing
+                repair.extra.get("dispositions"), identifiers
             )
             notes.extend(answered)
-            dispositions.extend(repaired)
+            # A repair often repeats every answer; only the missing ones are taken from it.
+            dispositions.extend(item for item in repaired if item["objection_id"] in missing)
             missing = [i for i in missing if i not in {d["objection_id"] for d in repaired}]
         if missing:
             raise Problem(

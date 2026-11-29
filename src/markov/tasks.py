@@ -154,7 +154,6 @@ def make_task(
                 "CAPABILITY_UNAVAILABLE",
                 "Peer review needs an available hosted agent with shared-analysis delegation enabled.",
             )
-        max_runtime = 3 * settings.model_timeout_seconds + 30
     gap_finder = None
     if data.gap_finder_agent_id:
         gap_finder = agent_access(db, request.requester_id, data.gap_finder_agent_id)

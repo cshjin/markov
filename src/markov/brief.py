@@ -227,7 +227,9 @@ def exploration_brief(
     )
     decisions = _decisions(db, workspace.id, sequences)
     since_block = _since(db, user_id, workspace.id, cursor, marker, since) if since else None
+    open_objections = _open_objections(db, workspace.id)
     shown = _shown_ids(current, accepted, decisions, open_requests, reviews)
+    shown.update(item["task_id"] for item in open_objections)
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": time.time(),
@@ -271,7 +273,7 @@ def exploration_brief(
             for task in [*open_tasks, *reviews]
             if drift[task.id]["material"]
         ],
-        "open_objections": _open_objections(db, workspace.id),
+        "open_objections": open_objections,
         "recent_activity": [
             record(event)
             for event in db.scalars(
@@ -647,11 +649,8 @@ def summary_input(
             for item in brief["awaiting_review"]
         ],
         "open_objections": [
-            {
-                key: item[key]
-                for key in ("task_id", "objection_id", "severity", "kind", "target", "status")
-            }
-            | {"disputed": item["disputed"]}
+            {key: item[key] for key in ("task_id", "objection_id", "severity", "kind", "status")}
+            | {"target": _clip(item["target"], 200), "disputed": item["disputed"]}
             for item in brief["open_objections"]
         ],
         "material_input_drift": [
@@ -687,6 +686,7 @@ TRIM_ORDER = (
     "superseded_decisions",
     "results_awaiting_review",
     "material_input_drift",
+    "open_objections",
     "open_requests",
     "decisions_in_effect",
 )

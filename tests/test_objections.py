@@ -2,6 +2,7 @@
 
 import asyncio
 
+import httpx
 import pytest
 from conftest import register
 from test_collaboration import create_request
@@ -570,11 +571,18 @@ def test_ledger_text_is_redacted_like_the_summary(client, team, database, config
     def leak(reply, collaboration):
         if not collaboration:
             reply.result.summary = f"Use key {secret} for the scheduler.\n\nMore text."
+        if collaboration.get("role") == "challenger":
+            reply.result.summary += f" The draft exposes {secret}."
+            reply.extra["objections"][0]["rationale"] = f"Key {secret} is in the draft."
 
     patch_analyze(monkeypatch, leak)
     detail, _, _ = reviewed_task(client, team, database, config)
     assert detail["status"] == "succeeded", detail["error"]
     assert secret not in str(detail["result"])
+    # The seats' exchange is posted to the discussion, which is redacted too.
+    with database.session() as db:
+        bodies = [m.body for m in db.query(Message).filter(Message.task_id == detail["id"])]
+    assert len(bodies) >= 3 and secret not in " ".join(bodies)
 
 
 def test_results_without_a_ledger_keep_their_wire_shape_and_hash():
@@ -623,3 +631,216 @@ def test_gap_finder_seats_are_validated_and_work_with_roundtables(client, team, 
     assert solo["seats"] == [
         {"role": "lead", "agent_id": team["agent"]["id"], "handle": "alice-agent"}
     ]
+
+
+def test_a_repair_that_repeats_every_answer_adds_no_false_notes(
+    client, team, database, config, monkeypatch
+):
+    def repeats(reply, collaboration):
+        if collaboration.get("mode") == "synthesize":
+            reply.extra["dispositions"].pop(2)  # obj-3 needs the repair call
+        if collaboration.get("mode") == "dispositions":
+            # A real model often answers every objection again, not only the missing one.
+            reply.extra["dispositions"] = [
+                {"objection_id": "obj-1", "status": "open", "rationale": "Changed its mind."},
+                {"objection_id": "obj-2", "status": "rejected", "rationale": "Out of scope."},
+                {"objection_id": "obj-3", "status": "open", "rationale": "Needs a person."},
+            ]
+
+    patch_analyze(monkeypatch, repeats)
+    detail, _, _ = reviewed_task(client, team, database, config)
+    assert detail["status"] == "succeeded", detail["error"]
+    statuses = {d["objection_id"]: d["status"] for d in detail["result"]["ledger"]["dispositions"]}
+    # Only the missing answer is taken from the repair; the synthesis keeps its own.
+    assert statuses == {"obj-1": "addressed", "obj-2": "rejected", "obj-3": "open"}
+    unknowns = " ".join(detail["result"]["unknowns"])
+    assert "no seat raised" not in unknowns and "duplicate" not in unknowns
+
+
+def model_answers(monkeypatch, *contents):
+    from test_provider_errors import intercept_provider
+
+    queue = list(contents)
+
+    def handler(request):
+        content = queue.pop(0)
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+        )
+
+    intercept_provider(monkeypatch, handler)
+
+
+def model_package():
+    return {
+        "manifest": {
+            "goal": "Review the shared proposal",
+            "workspace": {"id": "w1", "title": "Test", "goal": "Review"},
+            "checkpoint": {
+                "id": "c1",
+                "sequence": 1,
+                "title": "C1",
+                "summary": "Proposal",
+                "sha256": "hash",
+            },
+            "decisions": [],
+            "constraints": ["shared_only"],
+            "output_contract": [],
+            "agent": {"id": "a1", "name": "Agent", "handle": "agent", "instructions": ""},
+            "limits": {"context_max_chars": 10000, "max_output_tokens": 1000},
+        },
+        "sources": [],
+        "omitted": [],
+    }
+
+
+def test_real_model_answers_keep_their_objections_and_dispositions(monkeypatch):
+    from markov.config import Settings
+    from markov.providers import analyze
+
+    settings = Settings(
+        _env_file=None,
+        model_provider="openai",
+        model_api_key="",
+        model_base_url="http://upstream.invalid/v1",
+        model_name="fixture-model",
+    )
+    model_answers(
+        monkeypatch,
+        # A repair answer has no summary: it answers only the missing dispositions.
+        '{"dispositions": [{"objection_id": "obj-3", "status": "open", "rationale": "Why."}]}',
+        # A critique in a fence after a preamble.
+        'Here is my review.\n```json\n{"summary": "Weak.", "objections": [{"kind": "gap"}]}\n```',
+        "Plain prose with an unclosed { brace.",
+    )
+    repair = asyncio.run(analyze(settings, model_package(), collaboration={"mode": "dispositions"}))
+    assert repair.extra["dispositions"][0]["objection_id"] == "obj-3"
+    critique = asyncio.run(analyze(settings, model_package(), collaboration={"role": "challenger"}))
+    assert critique.result.summary == "Weak." and critique.extra["objections"] == [{"kind": "gap"}]
+    prose = asyncio.run(analyze(settings, model_package(), collaboration={"role": "challenger"}))
+    assert prose.extra == {} and prose.result.summary.startswith("Plain prose")
+
+
+def test_a_follow_up_with_its_own_round_passes_on_only_its_own_objections(
+    client, team, database, config
+):
+    detail, challenger, gap_finder = reviewed_task(client, team, database, config)
+    follow_up = create_request(
+        client,
+        team,
+        title="Address obj-3",
+        source_task_id=detail["id"],
+        acceptance_criteria=CRITERIA,
+        peer_agent_id=challenger["id"],
+        gap_finder_agent_id=gap_finder["id"],
+    ).json()["task"]
+    assert [o["source_task_id"] for o in follow_up["manifest"]["open_objections"]] == [detail["id"]]
+    run(database, config, follow_up["id"])
+    second = create_request(client, team, title="Next", source_task_id=follow_up["id"]).json()
+    carried = second["task"]["manifest"]["open_objections"]
+    # The follow-up's seats saw the inherited objection; only its own ledger counts now.
+    assert carried and {o["source_task_id"] for o in carried} == {follow_up["id"]}
+
+
+def test_people_outside_the_exploration_cannot_dispute(client, team, database, config):
+    detail, _, _ = reviewed_task(client, team, database, config)
+    dave = register(client, "dave")
+    response = client.post(
+        f"/v1/tasks/{detail['id']}/objections/obj-3/disputes",
+        headers=dave["headers"],
+        json={"note": "From outside."},
+    )
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] != "OBJECTION_NOT_FOUND"
+
+
+def test_open_objections_are_bounded_in_the_summary_input(
+    client, team, database, config, monkeypatch
+):
+    import markov.api.brief as brief_api
+
+    detail, _, _ = reviewed_task(client, team, database, config)
+    many = [
+        {
+            "task_id": detail["id"],
+            "objection_id": f"obj-{index}",
+            "severity": "blocker",
+            "kind": "unsupported_claim",
+            "target": "q" * 1000,
+            "status": "open",
+            "disputed": False,
+        }
+        for index in range(50)
+    ]
+    original = brief_module._open_objections
+    monkeypatch.setattr(
+        brief_module, "_open_objections", lambda db, workspace_id: original(db, workspace_id) + many
+    )
+    seen = []
+
+    async def record(settings, material):
+        seen.append(material)
+        return {"summary": "Fine."}
+
+    monkeypatch.setattr(brief_api, "summarize_brief", record)
+    monkeypatch.setattr(config, "context_max_chars", 12000)
+    response = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/brief/summary",
+        headers=team["bob"]["headers"],
+        json={},
+    )
+    assert response.status_code == 200, response.text
+    [material] = seen
+    assert material["omitted"].get("open_objections", 0) > 0
+    assert all(len(item["target"]) <= 200 for item in material["open_objections"])
+
+
+def test_seat_outcomes_are_unique_and_model_labels_are_normalized():
+    seat = {"role": "challenger", "agent": {"id": "a1", "handle": "critic"}}
+    raw = [
+        {
+            "kind": "Unsupported claim",
+            "severity": " Blocker",
+            "target": {"kind": "Claim", "quote": "  " + "z" * 1500, "note": "extra key"},
+            "rationale": "Too strong.",
+            "citations": ["proposal.md", "elsewhere.md"],
+        },
+        {
+            "kind": "missing-coverage",
+            "severity": "major",
+            "target": {"kind": "criterion", "criterion_id": "AC-1"},
+            "rationale": "Untested.",
+        },
+    ]
+    accepted, notes, outcome = normalize_objections(raw, seat, manifest(), 1)
+    assert [(o["kind"], o["severity"]) for o in accepted] == [
+        ("unsupported_claim", "blocker"),
+        ("missing_coverage", "major"),
+    ]
+    assert len(accepted[0]["target"]["quote"]) == 1000
+    assert accepted[1]["target"]["criterion_id"] == "ac-1"
+    assert outcome["dropped"] == 0
+    assert len(notes) == 1 and "removed from 1 objection(s)" in notes[0]
+    # A ledger names each seat once.
+    outcome = {"role": "challenger", "agent_id": "challenger-agent", "structured": True}
+    twice = ObjectionLedger.model_validate(
+        {
+            **ledger().model_dump(),
+            "seats": [
+                {**outcome, "raised": 1, "dropped": 0},
+                {**outcome, "raised": 0, "dropped": 0},
+            ],
+        }
+    )
+    rejected("INVALID_LEDGER", manifest(), twice, "Section two")
+
+
+def test_manifests_frozen_before_the_collaboration_mode_keep_their_pattern():
+    from markov.views import collaboration_view
+
+    assert collaboration_view({"peer": {"id": "p"}}) == {
+        "mode": "peer_review",
+        "roles": ["lead", "challenger"],
+    }
+    assert collaboration_view({"roundtable": [{"id": "r"}]})["mode"] == "roundtable"
+    assert collaboration_view({}) == {"mode": "solo", "roles": ["lead"]}
