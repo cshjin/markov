@@ -16,6 +16,7 @@ from markov.objections import (
     DISPOSITION_CONTRACT,
     OBJECTION_CONTRACT,
     ROLE_INSTRUCTIONS,
+    SEAT_LABELS,
     normalize_dispositions,
     normalize_objections,
     seats,
@@ -43,9 +44,6 @@ def package_peer_ids(task: Task) -> list[str]:
     peers = [m.get("id") for m in manifest.get("roundtable") or [] if isinstance(m, dict)]
     peers.append((manifest.get("gap_finder") or {}).get("id"))
     return [p for p in peers if isinstance(p, str)]
-
-
-SEAT_LABELS = {"challenger": "challenger", "gap_finder": "gap-finder"}
 
 
 def objection_lines(objections: list[dict[str, Any]]) -> str:
@@ -415,14 +413,16 @@ class HostedWorker:
         )
         objections: list[dict[str, Any]] = []
         notes: list[str] = []
+        outcomes: list[dict[str, Any]] = []
         critiques = []
         for seat, review in zip(critics, reviews, strict=True):
             calls.append(review.metadata)
-            raised, dropped = normalize_objections(
+            raised, dropped, outcome = normalize_objections(
                 review.extra.get("objections"), seat, manifest, len(objections) + 1
             )
             objections.extend(raised)
             notes.extend(dropped)
+            outcomes.append(outcome)
             await asyncio.to_thread(
                 self._collaboration_message,
                 runner_id,
@@ -431,9 +431,18 @@ class HostedWorker:
                 epoch,
                 seat["agent"],
                 lead,
-                review.result.summary + objection_lines(raised),
+                review.result.summary
+                + (
+                    objection_lines(raised)
+                    if outcome["structured"]
+                    else "\n\nNo structured objections were returned."
+                ),
                 "peer_review_submitted",
-                {"role": seat["role"], "objection_ids": [item["id"] for item in raised]},
+                {
+                    "role": seat["role"],
+                    "objection_ids": [item["id"] for item in raised],
+                    "structured": outcome["structured"],
+                },
             )
             critiques.append(
                 {
@@ -460,14 +469,49 @@ class HostedWorker:
             },
         )
         calls.append(final.metadata)
-        if notes:
-            final.result.unknowns = [*final.result.unknowns, *dict.fromkeys(notes)][:40]
-        # Completeness is checked when the result is published; a gap fails the task.
+        identifiers = [item["id"] for item in objections]
+        dispositions, problems, answered = normalize_dispositions(
+            final.extra.get("dispositions"), identifiers
+        )
+        notes.extend(answered)
+        missing = [i for i in identifiers if i not in {d["objection_id"] for d in dispositions}]
+        if missing:
+            # One bounded repair within the same round: answers only, the text stays final.
+            repair = await analyze(
+                self.settings,
+                package,
+                collaboration={
+                    "mode": "dispositions",
+                    "instruction": (
+                        "Your revised summary is final. Answer only these objections, by id, "
+                        "against it. Do not rewrite the summary."
+                    ),
+                    "summary": final.result.summary,
+                    "objections": [item for item in objections if item["id"] in missing],
+                    "problems": problems,
+                    "disposition_contract": DISPOSITION_CONTRACT,
+                },
+            )
+            calls.append(repair.metadata)
+            repaired, problems, answered = normalize_dispositions(
+                repair.extra.get("dispositions"), missing
+            )
+            notes.extend(answered)
+            dispositions.extend(repaired)
+            missing = [i for i in missing if i not in {d["objection_id"] for d in repaired}]
+        if missing:
+            raise Problem(
+                422,
+                "INCOMPLETE_LEDGER",
+                "The synthesis gave no usable disposition for "
+                + ", ".join(missing)
+                + (f" ({'; '.join(problems)})" if problems else "")
+                + "; an objection is never dropped silently. The result was not published.",
+            )
+        # What was dropped or recorded comes first, so the 40-item limit never hides it.
+        final.result.unknowns = [*dict.fromkeys(notes), *final.result.unknowns][:40]
         final.result.ledger = ObjectionLedger.model_validate(
-            {
-                "objections": objections,
-                "dispositions": normalize_dispositions(final.extra.get("dispositions")),
-            }
+            {"seats": outcomes, "objections": objections, "dispositions": dispositions}
         )
         return final
 

@@ -313,7 +313,11 @@ export function NewRequestModal({
   )
   const rerunRoundtable = rerunOf?.manifest?.roundtable?.map((member) => member.id) ?? []
   const [mode, setMode] = useState<'solo' | 'peer' | 'roundtable'>(
-    rerunOf?.peer_agent_id ? 'peer' : rerunRoundtable.length ? 'roundtable' : 'solo',
+    rerunRoundtable.length
+      ? 'roundtable'
+      : rerunOf?.peer_agent_id || rerunOf?.manifest?.gap_finder
+        ? 'peer'
+        : 'solo',
   )
   const [peer, setPeer] = useState(rerunOf?.peer_agent_id ?? '')
   const [gapFinder, setGapFinder] = useState(rerunOf?.manifest?.gap_finder?.id ?? '')
@@ -348,7 +352,7 @@ export function NewRequestModal({
   const patternIncomplete =
     kind === 'analysis' &&
     agent?.execution_mode === 'hosted' &&
-    ((mode === 'peer' && !peer) || (mode === 'roundtable' && !roundtable.length))
+    ((mode === 'peer' && !peer && !gapFinder) || (mode === 'roundtable' && !roundtable.length))
   const recipes =
     agent?.runners
       .filter((r) => r.status === 'active')

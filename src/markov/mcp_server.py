@@ -90,6 +90,7 @@ def ask_agent(
     checkpoint_id: str,
     idempotency_key: str,
     peer_agent: str | None = None,
+    gap_finder_agent: str | None = None,
     roundtable_agents: list[str] | None = None,
     acceptance_criteria: list[str] | None = None,
     research_publication_ids: list[str] | None = None,
@@ -98,7 +99,8 @@ def ask_agent(
 ) -> dict[str, Any]:
     """Create bounded shared-context analysis. Reuse the same idempotency key when retrying.
 
-    agent and peer_agent are stable IDs or @handles. Pass roundtable_agents (up to
+    agent, peer_agent (a challenger) and gap_finder_agent are stable IDs or @handles;
+    critique seats return structured objections that the synthesis must answer. Pass roundtable_agents (up to
     three @handles) for independent parallel answers that the lead agent synthesizes.
     This only reads published inputs; named local experiments and human approvals use
     separate workflows. Optional acceptance_criteria (up to 12) freeze what the human
@@ -111,6 +113,7 @@ def ask_agent(
             question,
             checkpoint_id=checkpoint_id,
             peer=peer_agent,
+            gap_finder=gap_finder_agent,
             roundtable=roundtable_agents,
             key=idempotency_key,
             acceptance_criteria=acceptance_criteria,

@@ -1,6 +1,7 @@
 """All entry points, including downloads and connector calls, use these checks."""
 
 import json
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -264,6 +265,12 @@ def workspace_access(
     if owner and workspace.owner_id != user_id:
         raise Problem(403, "FORBIDDEN", "Only the exploration owner can make this change.")
     return workspace
+
+
+def result_reviewers(db: Session, task: Any, workspace: Workspace) -> set[str]:
+    """Who may review a task's result or dispute how its objections were handled."""
+    agent = db.get(Agent, task.agent_id)
+    return {task.requester_id, workspace.owner_id} | ({agent.owner_id} if agent else set())
 
 
 def can_see_workspace(db: Session, user_id: str, workspace_id: str) -> bool:

@@ -10,7 +10,12 @@ from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.models import Agent, Message, Task, WorkRequest
 from markov.objections import disputes
-from markov.policy import can_see_workspace, recipient_access, workspace_access
+from markov.policy import (
+    can_see_workspace,
+    recipient_access,
+    result_reviewers,
+    workspace_access,
+)
 from markov.providers import ModelError
 from markov.readiness import task_readiness
 from markov.schemas import (
@@ -150,8 +155,7 @@ def dispute_disposition(
     if not task:
         raise not_found()
     workspace = workspace_access(db, user.id, task.workspace_id)
-    agent = db.get(Agent, task.agent_id)
-    reviewers = {task.requester_id, workspace.owner_id} | ({agent.owner_id} if agent else set())
+    reviewers = result_reviewers(db, task, workspace)
     if user.id not in reviewers:
         raise Problem(
             403, "FORBIDDEN", "The requester or an owner can dispute how an objection was handled."
@@ -160,11 +164,12 @@ def dispute_disposition(
     objection = next(
         (item for item in ledger.get("objections", []) if item["id"] == objection_id), None
     )
-    if not objection:
-        raise not_found()
     disposition = next(
-        item for item in ledger["dispositions"] if item["objection_id"] == objection_id
+        (item for item in ledger.get("dispositions", []) if item["objection_id"] == objection_id),
+        None,
     )
+    if not objection or not disposition:
+        raise not_found()
     event = emit(
         db,
         workspace,

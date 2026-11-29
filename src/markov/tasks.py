@@ -29,7 +29,13 @@ from markov.models import (
     Workspace,
     new_id,
 )
-from markov.objections import allowed_sources, critique_agent_ids, unresolved, validate_ledger
+from markov.objections import (
+    allowed_sources,
+    critique_agent_ids,
+    redacted,
+    unresolved,
+    validate_ledger,
+)
 from markov.policy import (
     active_runner,
     agent_access,
@@ -194,13 +200,15 @@ def make_task(
         if peer and member.id == peer.id:
             raise Problem(422, "INVALID_PEER", "A roundtable peer cannot also be the reviewer.")
         roundtable.append(member)
-    rounds = (len(roundtable) + 1) if roundtable else (3 if peer else 1)
-    if gap_finder:
-        # One more critique, and the synthesis that answers every objection.
-        rounds += 1 if peer else 2
-    if roundtable or gap_finder:
-        max_runtime = rounds * settings.model_timeout_seconds + 30
     critics = [("challenger", peer), ("gap_finder", gap_finder)]
+    seated = sum(1 for _, critic in critics if critic)
+    # Model calls: the lead's draft; each independent seat and their synthesis; each
+    # critique seat, the revision and at most one repair of missing dispositions.
+    # Runtime follows the sequential stages, since seats within a stage run together.
+    rounds = 1 + (len(roundtable) + 1 if roundtable else 0) + (seated + 2 if seated else 0)
+    stages = 1 + (2 if roundtable else 0) + (3 if seated else 0)
+    if roundtable or seated:
+        max_runtime = stages * settings.model_timeout_seconds + 30
     files = list(
         db.scalars(
             select(ArtifactVersion)
@@ -936,7 +944,11 @@ def submit_result(
         raise Problem(422, "INVALID_CITATION", "Citations must refer to this task's frozen inputs.")
     payload = result.published()
     payload["summary"] = redact_secrets(result.summary)
-    ledger_state = validate_ledger(task.manifest, result.ledger, payload["summary"])
+    if payload.get("ledger"):
+        payload["ledger"] = redacted(payload["ledger"])
+    ledger_state = validate_ledger(
+        task.manifest, result.ledger, payload["summary"], payload.get("ledger")
+    )
     if ledger_state is not None:
         payload["ledger_state"] = ledger_state
     evidence_details = payload.pop("evidence")

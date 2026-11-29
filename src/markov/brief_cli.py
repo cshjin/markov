@@ -146,6 +146,12 @@ def render(data: dict[str, Any], model: dict[str, Any] | None) -> None:
                 f"    - {escape(item['title'])} [dim]({item['task_id']})[/dim]; "
                 f"can review: {reviewers}"
             )
+    for item in data.get("open_objections", []):
+        console.print(
+            f"  [yellow]Objection {item['objection_id']}[/yellow] on {escape(item['task_title'])}: "
+            f"{item['severity']} {item['kind'].replace('_', ' ')}, {item['status'] or 'unanswered'}"
+            + (", disputed" if item["disputed"] else "")
+        )
     for item in data["input_drift"]:
         console.print(
             f"  [yellow]Input drift[/yellow] on {escape(item['title'])}: {escape(item['summary'])}"

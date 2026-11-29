@@ -14,11 +14,19 @@ const STATUS = {
 } as const
 const SEVERITY_TONE = { blocker: 'red', major: 'amber', minor: 'neutral' } as const
 
-function target(objection: Objection) {
+function target(objection: Objection, task: Task) {
   const { kind, quote, path, criterion_id: criterion } = objection.target
   if (kind === 'claim') return <q>{quote}</q>
   if (kind === 'input') return <code>{path}</code>
-  return <span>acceptance condition {criterion}</span>
+  const description = task.manifest?.acceptance_criteria?.find(
+    (item) => item.id === criterion,
+  )?.description
+  return (
+    <span>
+      acceptance condition {criterion}
+      {description ? <>: “{description}”</> : null}
+    </span>
+  )
 }
 
 /** The critique seats' objections and how the synthesis disposed of each. */
@@ -31,6 +39,7 @@ export function ObjectionLedger({ task, canDispute }: { task: Task; canDispute: 
   const dispositions = new Map(ledger.dispositions.map((item) => [item.objection_id, item]))
   const disputes = task.objection_disputes ?? []
   const blockers = [...(state?.open_blockers ?? []), ...(state?.rejected_blockers ?? [])]
+  const unstructured = (ledger.seats ?? []).filter((seat) => !seat.structured)
   return (
     <section className="objection-ledger" aria-labelledby={`ledger-${task.id}`}>
       <h4 id={`ledger-${task.id}`}>Objections and how the synthesis answered them</h4>
@@ -44,7 +53,15 @@ export function ObjectionLedger({ task, canDispute }: { task: Task; canDispute: 
           {blockers.join(', ')}. Check {blockers.length === 1 ? 'it' : 'them'} before accepting.
         </p>
       )}
-      {!ledger.objections.length && <p className="muted">The critique seats raised nothing.</p>}
+      {unstructured.map((seat) => (
+        <p className="warning-callout" key={seat.role}>
+          The {SEATS[seat.role].toLowerCase()} ({personName(seat.agent_id, people)}) returned no
+          structured objections. Its review is in the discussion but not in this ledger.
+        </p>
+      ))}
+      {!ledger.objections.length && !unstructured.length && (
+        <p className="muted">The critique seats raised no objections.</p>
+      )}
       <ol className="objection-list">
         {ledger.objections.map((objection) => {
           const disposition = dispositions.get(objection.id)
@@ -60,7 +77,7 @@ export function ObjectionLedger({ task, canDispute }: { task: Task; canDispute: 
                   {SEATS[objection.seat]} · {personName(objection.agent_id, people)}
                 </small>
               </div>
-              <p className="objection-target">On {target(objection)}</p>
+              <p className="objection-target">On {target(objection, task)}</p>
               <p>{objection.rationale}</p>
               {!!objection.citations.length && (
                 <small className="muted">Cites {objection.citations.join(', ')}</small>
@@ -122,6 +139,7 @@ function DisputeForm({ task, objectionId }: { task: Task; objectionId: string })
         <Field label={`Why you disagree with how ${objectionId} was handled`}>
           <textarea
             required
+            autoFocus
             rows={3}
             maxLength={16000}
             value={note}
@@ -129,7 +147,7 @@ function DisputeForm({ task, objectionId }: { task: Task; objectionId: string })
           />
         </Field>
         <div className="dialog-actions">
-          <Button variant="ghost" onClick={() => setOpen(false)}>
+          <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
             Cancel
           </Button>
           <Button type="submit" loading={action.isPending}>

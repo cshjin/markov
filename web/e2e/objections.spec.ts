@@ -37,7 +37,7 @@ test('critique seats raise objections, the synthesis answers each, and people ca
   const created = await page.request.post(`/v1/workspaces/${workspace.id}/requests`, {
     headers: { ...headers, 'Idempotency-Key': `objections-${suffix}` },
     data: {
-      title: 'Challenge the recovery proposal',
+      title: `Challenge the recovery proposal ${suffix}`,
       body: 'Assess the recovery proposal and name what remains untested.',
       checkpoint_id: workspace.current_checkpoint_id,
       target_kind: 'agent',
@@ -67,6 +67,10 @@ test('critique seats raise objections, the synthesis answers each, and people ca
   await expect(ledger).toContainText('Rejected')
   await expect(ledger).toContainText('Open')
   await expect(ledger).toContainText('Gap-finder')
+  // The gap-finder's blocker is still open, so it is called out before acceptance.
+  await expect(ledger.locator('.warning-callout')).toContainText(
+    '1 blocker is open or rejected: obj-3',
+  )
 
   await ledger.getByRole('button', { name: 'Disagree with obj-2' }).click()
   await ledger
@@ -90,6 +94,6 @@ test('critique seats raise objections, the synthesis answers each, and people ca
   await expect(
     page.getByRole('heading', { name: /Objections still open or disputed/ }),
   ).toBeVisible()
-  await expect(page.getByText('obj-2 on Challenge the recovery proposal')).toBeVisible()
+  await expect(page.getByText(`obj-2 on Challenge the recovery proposal ${suffix}`)).toBeVisible()
   expect(errors).toEqual([])
 })

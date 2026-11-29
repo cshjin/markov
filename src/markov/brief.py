@@ -38,8 +38,8 @@ from markov.models import (
     WorkRequest,
     Workspace,
 )
-from markov.objections import unresolved
-from markov.policy import can_see_workspace
+from markov.objections import disputes_for, unresolved
+from markov.policy import can_see_workspace, result_reviewers
 from markov.readiness import task_readiness
 from markov.tasks import ACTIVE
 from markov.views import record
@@ -57,6 +57,8 @@ MAX_REVIEWS = 50
 MAX_DECISIONS = 50
 MAX_SUPERSEDED = 20
 MAX_MESSAGES = 30
+# Results scanned for objection ledgers; plain results in between do not hide them.
+MAX_LEDGER_SCAN = 500
 CITABLE: dict[str, Any] = {
     "checkpoint": Checkpoint,
     "decision": Decision,
@@ -441,10 +443,11 @@ def _open_requests(
 
 
 def _review(db: Session, workspace: Workspace, task: Task, drift: dict[str, Any]) -> dict[str, Any]:
-    agent = db.get(Agent, task.agent_id)
-    reviewers = {task.requester_id, workspace.owner_id} | ({agent.owner_id} if agent else set())
-    # Only people who can still read the exploration can review the result.
-    reviewers = {person for person in reviewers if can_see_workspace(db, person, workspace.id)}
+    reviewers = {
+        person
+        for person in result_reviewers(db, task, workspace)
+        if can_see_workspace(db, person, workspace.id)
+    }
     return {
         "task_id": task.id,
         "title": task.title,
@@ -483,18 +486,26 @@ def _visible_since(block: dict[str, Any] | None, shown: set[str]) -> dict[str, A
 
 def _open_objections(db: Session, workspace_id: str) -> list[dict[str, Any]]:
     """Objections left open, or disputed by a person, on results not yet accepted."""
-    output = []
-    for task in db.scalars(
-        select(Task)
-        .where(
-            Task.workspace_id == workspace_id,
-            Task.status == "succeeded",
-            Task.review_status != "accepted",
+    tasks = [
+        task
+        for task in db.scalars(
+            select(Task)
+            .where(
+                Task.workspace_id == workspace_id,
+                Task.status == "succeeded",
+                Task.review_status != "accepted",
+            )
+            .order_by(Task.finished_at.desc())
+            .limit(MAX_LEDGER_SCAN)
         )
-        .order_by(Task.finished_at.desc())
-        .limit(MAX_REVIEWS)
-    ):
-        for objection in unresolved(db, task):
+        if (task.result or {}).get("ledger")
+    ][:MAX_REVIEWS]
+    found = disputes_for(db, workspace_id, [task.id for task in tasks])
+    output = []
+    for task in tasks:
+        for objection in unresolved(db, task, found.get(task.id, [])):
+            if objection["source_task_id"] != task.id:
+                continue  # Inherited objections are listed with the result that raised them.
             target = objection["target"]
             output.append(
                 {

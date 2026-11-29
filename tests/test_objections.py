@@ -8,11 +8,12 @@ from test_collaboration import create_request
 from test_execution import claim, enroll, result_payload
 from test_phase1 import _make_agent
 
+import markov.brief as brief_module
 import markov.worker as worker_module
 from markov.errors import Problem
-from markov.models import Agent, Message
-from markov.objections import validate_ledger
-from markov.schemas import Disposition, ObjectionLedger, ObjectionTarget
+from markov.models import Agent, Message, Task
+from markov.objections import normalize_dispositions, normalize_objections, validate_ledger
+from markov.schemas import Disposition, ObjectionLedger, ObjectionTarget, ResultPayload
 from markov.security import canonical_hash
 from markov.worker import HostedWorker
 
@@ -146,6 +147,7 @@ def test_publication_checks_citations_targets_and_completeness():
         "open_blockers": [],
         "rejected_blockers": ["obj-1"],
         "unlocated_passages": [],
+        "seats": [],
     }
     assert validate_ledger(manifest(), ledger(), "Nothing quoted.")["unlocated_passages"] == [
         "obj-2"
@@ -213,7 +215,8 @@ def test_challenger_and_gap_finder_object_and_the_synthesis_answers_each(
         ("challenger", challenger["id"]),
         ("gap_finder", gap_finder["id"]),
     ]
-    assert frozen["limits"]["max_agent_rounds"] == 4
+    # Draft, two critiques, the revision and at most one repair of dispositions.
+    assert frozen["limits"]["max_agent_rounds"] == 5
     assert detail["status"] == "succeeded", detail["error"]
     result = detail["result"]
     assert result["trust"] == "synthetic"  # A ledger never raises trust.
@@ -221,7 +224,7 @@ def test_challenger_and_gap_finder_object_and_the_synthesis_answers_each(
     assert [(o["id"], o["seat"], o["agent_id"], o["kind"], o["severity"]) for o in objections] == [
         ("obj-1", "challenger", challenger["id"], "unsupported_claim", "blocker"),
         ("obj-2", "challenger", challenger["id"], "overreach", "major"),
-        ("obj-3", "gap_finder", gap_finder["id"], "missing_coverage", "minor"),
+        ("obj-3", "gap_finder", gap_finder["id"], "missing_coverage", "blocker"),
     ]
     assert objections[1]["target"] == {
         "kind": "criterion",
@@ -235,8 +238,13 @@ def test_challenger_and_gap_finder_object_and_the_synthesis_answers_each(
         ("obj-2", "rejected"),
         ("obj-3", "open"),
     ]
-    assert result["ledger_state"]["unlocated_passages"] == []
-    assert result["ledger_state"]["dispositions"] == {"addressed": 1, "rejected": 1, "open": 1}
+    state = result["ledger_state"]
+    assert state["unlocated_passages"] == [] and state["open_blockers"] == ["obj-3"]
+    assert state["dispositions"] == {"addressed": 1, "rejected": 1, "open": 1}
+    assert [(o["role"], o["structured"], o["raised"]) for o in state["seats"]] == [
+        ("challenger", True, 2),
+        ("gap_finder", True, 1),
+    ]
     calls = detail["evidence"][0]["details"]["calls"]
     assert len(calls) == 4
     # Each seat's messages are attributed to that seat.
@@ -262,7 +270,7 @@ def test_challenger_and_gap_finder_object_and_the_synthesis_answers_each(
     }
     assert submitted[challenger["id"]][:2] == ("challenger", ["obj-1", "obj-2"])
     assert submitted[gap_finder["id"]][:2] == ("gap_finder", ["obj-3"])
-    assert "obj-3 (minor, missing coverage) on proposal.md" in submitted[gap_finder["id"]][2]
+    assert "obj-3 (blocker, missing coverage) on proposal.md" in submitted[gap_finder["id"]][2]
 
 
 def test_disputes_are_append_only_and_follow_ups_carry_unresolved_objections(
@@ -335,19 +343,245 @@ def test_disputes_are_append_only_and_follow_ups_carry_unresolved_objections(
     assert carried[1]["source_task_id"] == task_id
 
 
-def test_a_missing_disposition_fails_the_task_visibly(client, team, database, config, monkeypatch):
+def patch_analyze(monkeypatch, change):
     real = worker_module.analyze
 
-    async def forgetful(settings, package, **kwargs):
+    async def patched(settings, package, **kwargs):
         reply = await real(settings, package, **kwargs)
-        if (kwargs.get("collaboration") or {}).get("disposition_contract"):
-            reply.extra["dispositions"] = reply.extra["dispositions"][:1]
+        change(reply, kwargs.get("collaboration") or {})
         return reply
 
-    monkeypatch.setattr(worker_module, "analyze", forgetful)
+    monkeypatch.setattr(worker_module, "analyze", patched)
+
+
+def test_a_missing_disposition_fails_the_task_visibly(client, team, database, config, monkeypatch):
+    def forgetful(reply, collaboration):
+        if collaboration.get("disposition_contract"):
+            reply.extra["dispositions"] = []
+
+    patch_analyze(monkeypatch, forgetful)
     detail, _, _ = reviewed_task(client, team, database, config)
     assert detail["status"] == "failed" and detail["result"] is None
-    assert "obj-2, obj-3" in detail["error"] and "never dropped silently" in detail["error"]
+    assert "obj-1, obj-2, obj-3" in detail["error"]
+    assert "never dropped silently" in detail["error"]
+
+
+def test_one_repair_call_recovers_missing_or_malformed_dispositions(
+    client, team, database, config, monkeypatch
+):
+    def sloppy(reply, collaboration):
+        if collaboration.get("mode") == "synthesize":
+            answers = reply.extra["dispositions"]
+            answers[0].pop("passage")  # addressed, but without the revised passage
+            answers[1]["status"] = " Rejected"  # case and spacing are forgiven
+            answers.pop(2)  # obj-3 is not answered at all
+            answers.append(dict(answers[1]))  # an exact duplicate is merged
+            answers.append({"objection_id": "obj-9", "status": "open"})  # nobody raised it
+
+    patch_analyze(monkeypatch, sloppy)
+    detail, _, _ = reviewed_task(client, team, database, config)
+    assert detail["status"] == "succeeded", detail["error"]
+    ledger = detail["result"]["ledger"]
+    assert sorted(d["objection_id"] for d in ledger["dispositions"]) == ["obj-1", "obj-2", "obj-3"]
+    assert {d["objection_id"]: d["status"] for d in ledger["dispositions"]}["obj-2"] == "rejected"
+    assert len(detail["evidence"][0]["details"]["calls"]) == 5  # one repair call
+    unknowns = " ".join(detail["result"]["unknowns"])
+    assert "obj-9, which no seat raised" in unknowns and "duplicate answer to obj-2" in unknowns
+
+
+def test_a_seat_without_structured_objections_is_recorded_as_such(
+    client, team, database, config, monkeypatch
+):
+    def prose_only(reply, collaboration):
+        if collaboration.get("role") == "challenger":
+            reply.extra.pop("objections", None)
+            reply.result.summary = "BLOCKER: the conclusion overreaches the data."
+
+    patch_analyze(monkeypatch, prose_only)
+    detail, challenger, _ = reviewed_task(client, team, database, config)
+    assert detail["status"] == "succeeded", detail["error"]
+    seats = {o["role"]: o for o in detail["result"]["ledger_state"]["seats"]}
+    assert seats["challenger"]["structured"] is False and seats["gap_finder"]["structured"]
+    assert any(
+        "challenger (@challenger) returned no structured objections" in item
+        for item in detail["result"]["unknowns"]
+    )
+    with database.session() as db:
+        body = next(
+            m.body
+            for m in db.query(Message).filter(
+                Message.task_id == detail["id"], Message.actor_id == challenger["id"]
+            )
+        )
+    assert body.endswith("No structured objections were returned.")
+
+
+def test_objections_from_a_model_are_cleaned_and_counted():
+    seat = {"role": "challenger", "agent": {"id": "a1", "handle": "critic"}}
+    frozen = manifest()
+    good = {
+        "kind": "overreach",
+        "severity": "major",
+        "target": {"kind": "input", "path": "proposal.md"},
+        "rationale": "Too strong.",
+    }
+    raw = [
+        {**good, "citations": 5},  # not a list: no citations, noted
+        {**good, "citations": "proposal.md"},  # a single string is one citation
+        {**good, "citations": ["proposal.md", "secret.txt"]},
+        {**good, "kind": "vibes"},
+        {**good, "target": {"kind": "criterion", "criterion_id": "ac-9"}},
+        {**good, "target": "proposal.md"},
+        "not an object",
+        *[good] * 10,
+    ]
+    raised, notes, outcome = normalize_objections(raw, seat, frozen, 1)
+    assert [o["id"] for o in raised] == [f"obj-{i}" for i in range(1, 9)]
+    assert raised[0]["citations"] == [] and raised[1]["citations"] == ["proposal.md"]
+    assert raised[2]["citations"] == ["proposal.md"]
+    assert outcome == {
+        "role": "challenger",
+        "agent_id": "a1",
+        "structured": True,
+        "raised": 8,
+        "dropped": 3 + 1 + 5,
+    }
+    assert any("3 malformed objection(s)" in note for note in notes)
+    assert any("1 objection(s) aimed outside" in note for note in notes)
+    assert any("5 objection(s) beyond 8" in note for note in notes)
+    assert any("removed from 2 objection(s)" in note for note in notes)
+    missing, notes, outcome = normalize_objections(None, seat, frozen, 1)
+    assert missing == [] and outcome["structured"] is False and "no structured" in notes[0]
+    answers, problems, notes = normalize_dispositions(
+        [
+            {"objection_id": "OBJ-1 ", "status": "Open"},
+            {"objection_id": "obj-2", "status": "addressed"},
+            {"objection_id": "obj-3", "status": "open"},
+            {"objection_id": "obj-3", "status": "rejected", "rationale": "No."},
+        ],
+        ["obj-1", "obj-2", "obj-3"],
+    )
+    assert answers == [
+        {"objection_id": "obj-1", "status": "open", "passage": None, "rationale": None}
+    ]
+    assert problems == [
+        "obj-2: addressed without the revised passage",
+        "obj-3: two different answers",
+    ]
+
+
+def test_old_manifests_keep_the_prose_review(client, team, database, config):
+    hosted(database, team)
+    [challenger] = critics(client, team, "legacy-peer")
+    task_id = create_request(client, team, peer_agent_id=challenger["id"]).json()["task"]["id"]
+    with database.session(write=True) as db:
+        task = db.get(Task, task_id)
+        frozen = dict(task.manifest)
+        for key in ("gap_finder", "seats", "objection_protocol", "open_objections"):
+            frozen.pop(key)
+        task.manifest = frozen
+        task.manifest_sha256 = canonical_hash(frozen)
+    run(database, config, task_id)
+    detail = client.get(f"/v1/tasks/{task_id}", headers=team["bob"]["headers"]).json()
+    assert detail["status"] == "succeeded", detail["error"]
+    assert "ledger" not in detail["result"] and "ledger_state" not in detail["result"]
+    assert detail["evidence"][0]["details"]["rounds"] == 3
+
+
+def test_an_unavailable_gap_finder_blocks_claims_and_explains_why(client, team, database, config):
+    hosted(database, team)
+    [gap_finder] = critics(client, team, "pausable-gaps")
+    task = create_request(client, team, gap_finder_agent_id=gap_finder["id"]).json()["task"]
+    with database.session(write=True) as db:
+        db.get(Agent, gap_finder["id"]).paused = True
+    worker = HostedWorker(database, config)
+    assert [item for item in worker.tick() if item[1] == task["id"]] == []
+    detail = client.get(f"/v1/tasks/{task['id']}", headers=team["bob"]["headers"]).json()
+    assert detail["readiness"]["code"] == "peer_unavailable"
+    with database.session(write=True) as db:
+        db.get(Agent, gap_finder["id"]).paused = False
+    # Critique seats run only on the hosted worker, never on a connector.
+    connector = enroll(client, team)
+    assert claim(client, connector)["task"] is None
+
+
+def test_a_roundtable_with_a_gap_finder_runs_every_stage(client, team, database, config):
+    hosted(database, team)
+    gap_finder, member = critics(client, team, "table-gaps", "table-member")
+    created = create_request(
+        client, team, roundtable_agent_ids=[member["id"]], gap_finder_agent_id=gap_finder["id"]
+    )
+    task = created.json()["task"]
+    limits = task["manifest"]["limits"]
+    assert limits["max_agent_rounds"] == 6
+    assert limits["max_runtime_seconds"] == min(6 * config.model_timeout_seconds + 30, 1800)
+    run(database, config, task["id"])
+    detail = client.get(f"/v1/tasks/{task['id']}", headers=team["bob"]["headers"]).json()
+    assert detail["status"] == "succeeded", detail["error"]
+    assert detail["evidence"][0]["details"]["rounds"] == 5
+    assert [o["seat"] for o in detail["result"]["ledger"]["objections"]] == ["gap_finder"]
+    listed = client.get(
+        f"/v1/workspaces/{team['workspace']['id']}", headers=team["bob"]["headers"]
+    ).json()["tasks"]
+    assert next(t for t in listed if t["id"] == task["id"])["collaboration"] == {
+        "mode": "roundtable",
+        "roles": ["lead", "independent", "gap_finder"],
+    }
+
+
+def test_follow_ups_carry_bounded_objections_through_plain_follow_ups(
+    client, team, database, config
+):
+    detail, _, _ = reviewed_task(client, team, database, config)
+    route = f"/v1/tasks/{detail['id']}/objections/obj-3/disputes"
+    for index in range(5):
+        client.post(
+            route, headers=team["bob"]["headers"], json={"note": f"{index}" + "x" * 5000}
+        ).raise_for_status()
+    first = create_request(client, team, title="Plain follow-up", source_task_id=detail["id"])
+    carried = first.json()["task"]["manifest"]["open_objections"]
+    assert [o["id"] for o in carried] == ["obj-3"]
+    assert carried[0]["dispute_count"] == 5 and len(carried[0]["disputes"]) == 3
+    assert all(len(note) <= 1000 for note in carried[0]["disputes"])
+    assert carried[0]["disputes"][0].startswith("2")  # the latest three
+    run(database, config, first.json()["task"]["id"])
+    second = create_request(
+        client, team, title="Second hop", source_task_id=first.json()["task"]["id"]
+    )
+    assert [o["id"] for o in second.json()["task"]["manifest"]["open_objections"]] == ["obj-3"]
+
+
+def test_newer_plain_results_do_not_hide_open_objections_in_the_brief(
+    client, team, database, config, monkeypatch
+):
+    reviewed_task(client, team, database, config)
+    plain = create_request(client, team, title="Plain").json()["task"]
+    run(database, config, plain["id"])
+    monkeypatch.setattr(brief_module, "MAX_REVIEWS", 1)
+    brief = client.get(
+        f"/v1/workspaces/{team['workspace']['id']}/brief", headers=team["bob"]["headers"]
+    ).json()
+    assert [o["objection_id"] for o in brief["open_objections"]] == ["obj-3"]
+
+
+def test_ledger_text_is_redacted_like_the_summary(client, team, database, config, monkeypatch):
+    secret = "sk-" + "A" * 40
+
+    def leak(reply, collaboration):
+        if not collaboration:
+            reply.result.summary = f"Use key {secret} for the scheduler.\n\nMore text."
+
+    patch_analyze(monkeypatch, leak)
+    detail, _, _ = reviewed_task(client, team, database, config)
+    assert detail["status"] == "succeeded", detail["error"]
+    assert secret not in str(detail["result"])
+
+
+def test_results_without_a_ledger_keep_their_wire_shape_and_hash():
+    result = ResultPayload(summary="s", citations=["a"], unknowns=[], evidence={"x": 1})
+    legacy = {"summary": "s", "citations": ["a"], "unknowns": [], "evidence": {"x": 1}}
+    assert result.published() == legacy
+    assert canonical_hash(result.published()) == canonical_hash(legacy)
 
 
 def test_gap_finder_seats_are_validated_and_work_with_roundtables(client, team, database):
@@ -383,7 +617,7 @@ def test_gap_finder_seats_are_validated_and_work_with_roundtables(client, team, 
     assert frozen["collaboration_mode"] == "roundtable"
     assert [seat["role"] for seat in frozen["seats"]] == ["lead", "independent", "gap_finder"]
     assert frozen["objection_protocol"] == "1.0" and frozen["peer"] is None
-    assert frozen["limits"]["max_agent_rounds"] == 4
+    assert frozen["limits"]["max_agent_rounds"] == 6
     solo = create_request(client, team).json()["task"]["manifest"]
     assert solo["objection_protocol"] is None and solo["open_objections"] == []
     assert solo["seats"] == [

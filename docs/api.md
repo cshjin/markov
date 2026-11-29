@@ -553,7 +553,8 @@ per-mode call count is frozen into the manifest.
 
 `peer_agent_id` names the **challenger**, and `gap_finder_agent_id` an optional
 **gap-finder**; both must be available hosted agents with shared-analysis delegation,
-distinct from the lead and each other. A gap-finder can also join a roundtable. With
+distinct from the lead and each other. A gap-finder can also join a roundtable; a
+challenger cannot. With
 either seat, the manifest records `seats` (`lead`, `independent`, `challenger`,
 `gap_finder`) and `objection_protocol: "1.0"`, and the result carries a `ledger`:
 
@@ -584,15 +585,22 @@ either seat, the manifest records `seats` (`lead`, `independent`, `challenger`,
 "criterion_id"}`. Publication rejects a ledger on a task without critique seats
 (`INVALID_LEDGER`), a missing one (`LEDGER_REQUIRED`), citations outside the frozen
 inputs (`INVALID_CITATION`), unknown paths (`INVALID_TARGET`) or criterion IDs
-(`UNKNOWN_CRITERION`), and a ledger that leaves any objection without exactly one
-disposition (`INCOMPLETE_LEDGER`). `addressed` needs a `passage` and `rejected` a
-`rationale`. The stored result adds `ledger_state`: counts by status, `open_blockers`,
-`rejected_blockers`, and `unlocated_passages` (addressed objections whose quoted
-passage is not in the published summary).
+(`UNKNOWN_CRITERION`), dispositions for objections nobody raised or given twice
+(`INVALID_LEDGER`), and a ledger that leaves any objection without a disposition
+(`INCOMPLETE_LEDGER`). `addressed` needs a `passage` and `rejected` a `rationale`. The
+optional `seats` list records each critique seat's outcome (`structured`, `raised`,
+`dropped`). The stored result adds `ledger_state`: counts by status, `open_blockers`,
+`rejected_blockers`, `unlocated_passages` (addressed objections whose quoted passage is
+not in the published summary) and `seats`. Ledger text is redacted like the summary.
+The manifest's `max_agent_rounds` counts every model call the pattern can make,
+including one repair call that asks the lead only for missing dispositions.
 
 `POST /v1/tasks/{id}/objections/{objection_id}/disputes` with `{"note": "…"}` records
 a person's disagreement with a disposition as an `objection.disputed` event. The
 requester, the exploration owner and the agent owner can do this; it never changes the
 result. Task detail lists them as `objection_disputes`. A request with
 `source_task_id` freezes that result's open or disputed objections into its manifest
-as `open_objections`, and the agent receives them with its context.
+as `open_objections` (at most 20, each with its latest three dispute notes clipped to
+1,000 characters and a `dispute_count`), including any its source inherited, and the
+agent receives them with its context. Task views include `collaboration`
+(`{mode, roles}`), so lists show the pattern without the manifest.

@@ -364,6 +364,14 @@ export interface Disposition {
   passage: string | null
   rationale: string | null
 }
+/** Whether a critique seat answered in the structured form, and what it raised. */
+export interface SeatOutcome {
+  role: CritiqueSeat
+  agent_id: string
+  structured: boolean
+  raised: number
+  dropped: number
+}
 /** A person's recorded disagreement with a disposition; it never changes the result. */
 export interface ObjectionDispute {
   id: string
@@ -383,13 +391,19 @@ export interface TaskResult {
   attempt_id: string
   input_manifest_sha256: string
   drift_at_publication?: InputDrift
-  ledger?: { schema_version: string; objections: Objection[]; dispositions: Disposition[] }
+  ledger?: {
+    schema_version: string
+    seats?: SeatOutcome[]
+    objections: Objection[]
+    dispositions: Disposition[]
+  }
   ledger_state?: {
     objections: number
     dispositions: Record<Disposition['status'], number>
     open_blockers: string[]
     rejected_blockers: string[]
     unlocated_passages: string[]
+    seats?: SeatOutcome[]
   }
 }
 export type InputDriftCode =
@@ -486,6 +500,8 @@ export interface Task extends RecordBase {
   stale: boolean
   input_drift: InputDrift
   objection_disputes?: ObjectionDispute[]
+  /** The collaboration pattern, present in list views that omit the manifest. */
+  collaboration?: { mode: 'solo' | 'peer_review' | 'roundtable'; roles: string[] }
   /** A runner's structured reason for a failure, such as `inputs_drifted`. */
   failure_reason?: string | null
   readiness?: TaskReadiness

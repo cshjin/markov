@@ -158,8 +158,8 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
         ):
             return observation(
                 "peer_unavailable",
-                "The requested peer review is unavailable under current delegation.",
-                "Ask the peer's owner to review access and shared-analysis policy, or create a request with a different peer.",
+                "A requested review seat (challenger or gap-finder) is unavailable under current delegation.",
+                "Ask that agent's owner to review access and shared-analysis policy, or create a request with a different agent.",
             )
     runners = list(db.scalars(select(Runner).where(Runner.agent_id == agent.id)))
     if task.operation == "recipe":

@@ -443,10 +443,21 @@ class Disposition(Input):
         return self
 
 
+class SeatOutcome(Input):
+    """Whether a critique seat answered in the structured form, and what it raised."""
+
+    role: Literal["challenger", "gap_finder"]
+    agent_id: str = Field(min_length=1, max_length=32)
+    structured: bool
+    raised: int = Field(ge=0, le=30)
+    dropped: int = Field(ge=0, le=1000)
+
+
 class ObjectionLedger(Input):
     """Critique seats' objections and the synthesis's disposition of each."""
 
     schema_version: Literal["1.0"] = "1.0"
+    seats: list[SeatOutcome] = Field(default_factory=list, max_length=2)
     objections: list[Objection] = Field(default_factory=list, max_length=30)
     dispositions: list[Disposition] = Field(default_factory=list, max_length=30)
 

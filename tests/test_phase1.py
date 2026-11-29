@@ -162,7 +162,8 @@ def test_roundtable_freezes_mode_and_peers(client, team, database):
     manifest = response.json()["task"]["manifest"]
     assert manifest["collaboration_mode"] == "roundtable"
     assert [m["id"] for m in manifest["roundtable"]] == [peer["id"] for peer in peers]
-    assert manifest["limits"]["max_agent_rounds"] == 4
+    # The lead's draft, three independent answers and their synthesis.
+    assert manifest["limits"]["max_agent_rounds"] == 5
 
     too_many = create_request(
         client,

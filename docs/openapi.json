@@ -9546,6 +9546,14 @@
             "title": "Schema Version",
             "default": "1.0"
           },
+          "seats": {
+            "items": {
+              "$ref": "#/components/schemas/SeatOutcome"
+            },
+            "type": "array",
+            "maxItems": 2,
+            "title": "Seats"
+          },
           "objections": {
             "items": {
               "$ref": "#/components/schemas/Objection"
@@ -10957,6 +10965,51 @@
           "platform"
         ],
         "title": "RunnerEnroll"
+      },
+      "SeatOutcome": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "challenger",
+              "gap_finder"
+            ],
+            "title": "Role"
+          },
+          "agent_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Agent Id"
+          },
+          "structured": {
+            "type": "boolean",
+            "title": "Structured"
+          },
+          "raised": {
+            "type": "integer",
+            "maximum": 30.0,
+            "minimum": 0.0,
+            "title": "Raised"
+          },
+          "dropped": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Dropped"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "role",
+          "agent_id",
+          "structured",
+          "raised",
+          "dropped"
+        ],
+        "title": "SeatOutcome",
+        "description": "Whether a critique seat answered in the structured form, and what it raised."
       },
       "SkillBinding": {
         "properties": {

@@ -170,7 +170,7 @@ def prompt_context(
         raise ModelError(
             "The goals, constraints, decisions, required skills"
             + (f" ({required})" if required else "")
-            + ", or peer review exceed the context budget. Publish a more focused checkpoint, make a skill optional, or increase MARKOV_CONTEXT_MAX_CHARS; mandatory context was not silently dropped."
+            + ", carried objections, or peer review exceed the context budget. Publish a more focused checkpoint, make a skill optional, or increase MARKOV_CONTEXT_MAX_CHARS; mandatory context was not silently dropped."
         )
     # Optional skills fit whole or are declared omitted; a partial method would mislead.
     # Together they may use at most half of what is left, so sources keep the rest.
@@ -466,7 +466,7 @@ def _mock_collaboration(
             "objections": [
                 {
                     "kind": "missing_coverage",
-                    "severity": "minor",
+                    "severity": "blocker",
                     "target": {"kind": "input", "path": paths[0]} if paths else claim,
                     "rationale": "Deterministic fixture: the draft does not discuss this input.",
                     "citations": paths[:1],

@@ -137,6 +137,7 @@ class MarkovClient:
         checkpoint_id: str | None = None,
         title: str | None = None,
         peer: str | None = None,
+        gap_finder: str | None = None,
         roundtable: list[str] | None = None,
         key: str | None = None,
         acceptance_criteria: list[str] | None = None,
@@ -207,6 +208,8 @@ class MarkovClient:
 
         if peer:
             data["peer_agent_id"] = resolve_agent(peer)["id"]
+        if gap_finder:
+            data["gap_finder_agent_id"] = resolve_agent(gap_finder)["id"]
         if roundtable:
             data["roundtable_agent_ids"] = [resolve_agent(name)["id"] for name in roundtable]
         return self.post(f"/workspaces/{workspace_id}/requests", data, key=key or str(uuid.uuid4()))

@@ -88,32 +88,56 @@ def allowed_sources(manifest: dict[str, Any]) -> set[str]:
     return allowed
 
 
+SEAT_LABELS = {"challenger": "challenger", "gap_finder": "gap-finder"}
+
+
+def seat_label(seat: dict[str, Any]) -> str:
+    return f"The {SEAT_LABELS[seat['role']]} (@{seat['agent'].get('handle', 'agent')})"
+
+
 def normalize_objections(
     raw: Any, seat: dict[str, Any], manifest: dict[str, Any], first: int
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """Valid objections from one seat's model output, numbered from `first`.
 
+    Returns the objections, notes for the result's unknowns, and the seat's outcome.
     Malformed items and citations outside the frozen inputs are dropped and reported,
-    never repaired into something the seat did not say.
+    never repaired into something the seat did not say. A seat that returned no
+    structured objections is recorded as such, never as having raised none.
     """
-    notes: list[str] = []
+    label = seat_label(seat)
+    outcome = {
+        "role": seat["role"],
+        "agent_id": seat["agent"]["id"],
+        "structured": isinstance(raw, list),
+        "raised": 0,
+        "dropped": 0,
+    }
     if not isinstance(raw, list):
-        return [], ([] if raw is None else ["The seat's objections were not a list."])
+        return (
+            [],
+            [
+                f"{label} returned no structured objections; its review is in the "
+                "discussion but not in the ledger."
+            ],
+            outcome,
+        )
     allowed = allowed_sources(manifest)
     paths = {item["path"] for item in manifest["inputs"]}
     criteria = {item["id"] for item in manifest.get("acceptance_criteria", [])}
     accepted: list[dict[str, Any]] = []
-    for item in raw[: MAX_PER_SEAT * 2]:
+    counts = {"malformed": 0, "target": 0, "citations": 0, "over": 0}
+    for item in raw:
         if len(accepted) >= MAX_PER_SEAT:
-            notes.append(f"Objections beyond {MAX_PER_SEAT} per seat were not recorded.")
-            break
-        if not isinstance(item, dict):
-            notes.append("An objection that was not an object was dropped.")
+            counts["over"] += 1
             continue
-        citations = [c for c in item.get("citations") or [] if isinstance(c, str)]
-        if set(citations) - allowed:
-            notes.append("Citations outside the frozen inputs were removed from an objection.")
         try:
+            given = item.get("citations")
+            if isinstance(given, str):
+                given = [given]
+            citations = [c for c in given if isinstance(c, str)] if isinstance(given, list) else []
+            if (given is not None and not isinstance(given, list)) or set(citations) - allowed:
+                counts["citations"] += 1
             objection = Objection(
                 id=f"obj-{first + len(accepted)}",
                 seat=seat["role"],
@@ -124,41 +148,90 @@ def normalize_objections(
                 rationale=str(item.get("rationale") or "").strip()[:2000],
                 citations=list(dict.fromkeys(c for c in citations if c in allowed))[:20],
             )
-        except ValidationError:
-            notes.append("A malformed objection was dropped.")
+        except (AttributeError, TypeError, ValueError, ValidationError):
+            counts["malformed"] += 1
             continue
         target = objection.target
         if (target.kind == "input" and target.path not in paths) or (
             target.kind == "criterion" and target.criterion_id not in criteria
         ):
-            notes.append(
-                "An objection whose target is not in this task's frozen inputs was dropped."
-            )
+            counts["target"] += 1
             continue
         accepted.append(objection.model_dump())
-    return accepted, list(dict.fromkeys(notes))
+    notes = []
+    if counts["malformed"]:
+        notes.append(f"{label}: {counts['malformed']} malformed objection(s) were dropped.")
+    if counts["target"]:
+        notes.append(
+            f"{label}: {counts['target']} objection(s) aimed outside this task's frozen "
+            "inputs or acceptance conditions were dropped."
+        )
+    if counts["citations"]:
+        notes.append(
+            f"{label}: citations outside the frozen inputs were removed from "
+            f"{counts['citations']} objection(s)."
+        )
+    if counts["over"]:
+        notes.append(
+            f"{label}: {counts['over']} objection(s) beyond {MAX_PER_SEAT} were not recorded."
+        )
+    outcome["raised"] = len(accepted)
+    outcome["dropped"] = counts["malformed"] + counts["target"] + counts["over"]
+    return accepted, notes, outcome
 
 
-def normalize_dispositions(raw: Any) -> list[dict[str, Any]]:
-    """Dispositions as returned; completeness is checked when the result is published."""
-    if not isinstance(raw, list):
-        return []
-    output: list[dict[str, Any]] = []
-    for item in raw:
+def normalize_dispositions(
+    raw: Any, objection_ids: list[str]
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """Usable dispositions, problems that leave an objection unanswered, and notes.
+
+    Answers to objections nobody raised and exact duplicates are dropped with a note;
+    conflicting or malformed answers are problems, and completeness is checked when the
+    result is published.
+    """
+    known = set(objection_ids)
+    chosen: dict[str, dict[str, Any]] = {}
+    problems: list[str] = []
+    notes: list[str] = []
+    for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
+            problems.append("an answer that was not an object")
+            continue
+        identifier = str(item.get("objection_id") or "").strip().lower()
+        status = str(item.get("status") or "").strip().lower()
+        if identifier not in known:
+            notes.append(
+                f"The synthesis answered {identifier or 'an unnamed objection'}, "
+                "which no seat raised; that answer was dropped."
+            )
             continue
         try:
-            output.append(
-                Disposition(
-                    objection_id=str(item.get("objection_id") or ""),
-                    status=item.get("status"),
-                    passage=_text(item.get("passage")),
-                    rationale=_text(item.get("rationale")),
-                ).model_dump()
-            )
+            disposition = Disposition(
+                objection_id=identifier,
+                status=status,
+                passage=_text(item.get("passage")),
+                rationale=_text(item.get("rationale")),
+            ).model_dump()
         except ValidationError:
+            reason = (
+                "addressed without the revised passage"
+                if status == "addressed"
+                else "rejected without a rationale"
+                if status == "rejected"
+                else f"an unknown status {status!r}"
+            )
+            problems.append(f"{identifier}: {reason}")
             continue
-    return output
+        previous = chosen.get(identifier)
+        if previous and previous != disposition:
+            problems.append(f"{identifier}: two different answers")
+            chosen[identifier] = {"conflict": True}
+            continue
+        if previous:
+            notes.append(f"A duplicate answer to {identifier} was merged.")
+        chosen[identifier] = disposition
+    usable = [d for d in chosen.values() if not d.get("conflict")]
+    return usable, list(dict.fromkeys(problems)), list(dict.fromkeys(notes))
 
 
 def _text(value: Any) -> str | None:
@@ -172,9 +245,15 @@ def _normalized(text: str) -> str:
 
 
 def validate_ledger(
-    manifest: dict[str, Any], ledger: ObjectionLedger | None, summary: str
+    manifest: dict[str, Any],
+    ledger: ObjectionLedger | None,
+    summary: str,
+    published: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Structural checks at publication, for every runner. Returns the ledger's state."""
+    """Structural checks at publication, for every runner. Returns the ledger's state.
+
+    `published` is the stored (redacted) form of the ledger, which the state describes.
+    """
     expected = seats(manifest)
     if not expected:
         if ledger is not None:
@@ -193,6 +272,11 @@ def validate_ledger(
     identifiers = [objection.id for objection in ledger.objections]
     if len(set(identifiers)) != len(identifiers):
         raise Problem(422, "INVALID_LEDGER", "Objection IDs must be unique.")
+    for outcome in ledger.seats:
+        if agents.get(outcome.role) != outcome.agent_id:
+            raise Problem(
+                422, "INVALID_LEDGER", "A seat outcome names a seat this task does not have."
+            )
     for objection in ledger.objections:
         if agents.get(objection.seat) != objection.agent_id:
             raise Problem(
@@ -231,7 +315,35 @@ def validate_ledger(
             + ", ".join(missing)
             + "; an objection is never dropped silently. The result was not published.",
         )
-    return ledger_state(ledger.model_dump(), summary)
+    return ledger_state(published or ledger.model_dump(), summary)
+
+
+def redacted(ledger: dict[str, Any]) -> dict[str, Any]:
+    """The stored ledger, with the same credential redaction as the result's summary."""
+    from markov.snapshots import redact_secrets
+
+    def clean(value: str | None) -> str | None:
+        return redact_secrets(value) if value else value
+
+    return {
+        **ledger,
+        "objections": [
+            {
+                **item,
+                "rationale": clean(item["rationale"]),
+                "target": {**item["target"], "quote": clean(item["target"].get("quote"))},
+            }
+            for item in ledger["objections"]
+        ],
+        "dispositions": [
+            {
+                **item,
+                "passage": clean(item.get("passage")),
+                "rationale": clean(item.get("rationale")),
+            }
+            for item in ledger["dispositions"]
+        ],
+    }
 
 
 def ledger_state(ledger: dict[str, Any], summary: str) -> dict[str, Any]:
@@ -257,52 +369,87 @@ def ledger_state(ledger: dict[str, Any], summary: str) -> dict[str, Any]:
             for i, d in statuses.items()
             if d["status"] == "addressed" and _normalized(d.get("passage") or "") not in text
         ],
+        # Each seat's outcome, so "raised nothing" and "returned nothing usable" differ.
+        "seats": ledger.get("seats", []),
     }
 
 
 def disputes(db: Session, task: Task) -> list[dict[str, Any]]:
     """People's recorded disagreements with dispositions: append-only review events."""
-    return [
-        {
-            "id": event.id,
-            "objection_id": event.refs.get("objection_id"),
-            "status": event.refs.get("status"),
-            "note": event.refs.get("note"),
-            "author_id": event.actor_id,
-            "created_at": event.created_at,
-        }
-        for event in db.scalars(
-            select(Event)
-            .where(
-                Event.workspace_id == task.workspace_id,
-                Event.kind == "objection.disputed",
-                Event.refs["task_id"].as_string() == task.id,
-            )
-            .order_by(Event.seq)
+    return disputes_for(db, task.workspace_id, [task.id]).get(task.id, [])
+
+
+def disputes_for(
+    db: Session, workspace_id: str, task_ids: list[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """Disagreements for several tasks of one exploration, in one query."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    if not task_ids:
+        return found
+    for event in db.scalars(
+        select(Event)
+        .where(
+            Event.workspace_id == workspace_id,
+            Event.kind == "objection.disputed",
+            Event.refs["task_id"].as_string().in_(task_ids),
         )
-    ]
-
-
-def unresolved(db: Session, task: Task) -> list[dict[str, Any]]:
-    """Objections a follow-up must carry: still open, or disputed by a person."""
-    ledger = (task.result or {}).get("ledger")
-    if not ledger:
-        return []
-    statuses = {item["objection_id"]: item for item in ledger["dispositions"]}
-    disputed: dict[str, list[str]] = {}
-    for dispute in disputes(db, task):
-        disputed.setdefault(dispute["objection_id"], []).append(dispute["note"])
-    carried = []
-    for objection in ledger["objections"]:
-        disposition = statuses.get(objection["id"], {})
-        if disposition.get("status") != "open" and objection["id"] not in disputed:
-            continue
-        carried.append(
+        .order_by(Event.seq)
+    ):
+        found.setdefault(str(event.refs.get("task_id")), []).append(
             {
-                **objection,
-                "source_task_id": task.id,
-                "disposition": disposition,
-                "disputes": disputed.get(objection["id"], []),
+                "id": event.id,
+                "objection_id": event.refs.get("objection_id"),
+                "status": event.refs.get("status"),
+                "note": event.refs.get("note"),
+                "author_id": event.actor_id,
+                "created_at": event.created_at,
             }
         )
-    return carried
+    return found
+
+
+# What a follow-up carries is bounded: it is mandatory context for the next agent.
+MAX_CARRIED = 20
+NOTES_PER_OBJECTION = 3
+NOTE_CHARS = 1000
+
+
+def unresolved(
+    db: Session, task: Task, found: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """Objections a follow-up must carry: still open, or disputed by a person.
+
+    A source without a ledger passes on what it inherited, so a plain follow-up in the
+    middle of a chain does not lose them. Notes are clipped and counted.
+    """
+    carried: list[dict[str, Any]] = []
+    ledger = (task.result or {}).get("ledger")
+    if ledger:
+        statuses = {item["objection_id"]: item for item in ledger["dispositions"]}
+        notes: dict[str, list[str]] = {}
+        for dispute in disputes(db, task) if found is None else found:
+            notes.setdefault(dispute["objection_id"], []).append(dispute["note"] or "")
+        for objection in ledger["objections"]:
+            disposition = statuses.get(objection["id"], {})
+            if disposition.get("status") != "open" and objection["id"] not in notes:
+                continue
+            latest = notes.get(objection["id"], [])
+            carried.append(
+                {
+                    **objection,
+                    "source_task_id": task.id,
+                    "disposition": disposition,
+                    "disputes": [
+                        note if len(note) <= NOTE_CHARS else note[: NOTE_CHARS - 1] + "…"
+                        for note in latest[-NOTES_PER_OBJECTION:]
+                    ],
+                    "dispute_count": len(latest),
+                }
+            )
+    seen = {(item["source_task_id"], item["id"]) for item in carried}
+    for inherited in (task.manifest or {}).get("open_objections", []):
+        key = (inherited.get("source_task_id"), inherited.get("id"))
+        if key not in seen:
+            seen.add(key)
+            carried.append(inherited)
+    return carried[:MAX_CARRIED]
