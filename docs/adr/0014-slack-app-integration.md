@@ -93,10 +93,12 @@ which resolves the clicking Slack user's linked Markov account and calls `approv
   `url_verification` challenge is accepted only after signature verification.
 - **Off-loop database execution and `<3s` acknowledgement.** Inbound webhook routes read the raw
   request body asynchronously and run all synchronous SQLAlchemy/SQLite transactions on worker
-  threads via `anyio.to_thread.run_sync`. `POST /v1/slack/events` acknowledges `event_callback`
-  payloads immediately and processes them via `BackgroundTasks`, while `/v1/slack/commands` and
-  `/v1/slack/interactions` offload outbound `chat.postMessage` delivery to `BackgroundTasks` so
-  Slack HTTP latency never stalls the webhook response.
+  threads via `anyio.to_thread.run_sync`. `POST /v1/slack/events` and `POST /v1/slack/interactions`
+  acknowledge immediately (`200 {"ok": true}`) and process off-loop via `BackgroundTasks` (posting
+  ephemeral refusals back to the clicking user on authorization or hash mismatch). `POST /v1/slack/commands`
+  also acknowledges `ask`/`run` immediately when Slack supplies an official `https://hooks.slack.com/`
+  `response_url`, never includes interactive buttons in ephemeral command acks, and never queues
+  raw `/markov link` codes.
 - **Durable retry and dual-event deduplication.** Every command (`cmd:<trigger_id>`), event
   (`event:<team_id>:<event_id>` plus message-level `msg:<team_id>:<channel_id>:<ts>` so paired
   `app_mention` + `message` events record at most one Markov discussion message), and interactive
@@ -105,18 +107,18 @@ which resolves the clicking Slack user's linked Markov account and calls `approv
   Rejected attempts roll back cleanly without poisoning future valid requests.
 - **Outbound Socket Mode for HPC and firewalled hosts.** `markov slack socket` requires both
   `MARKOV_SLACK_APP_TOKEN` (`xapp-…`) and `MARKOV_SLACK_BOT_TOKEN` (`xoxb-…`), opens a TLS
-  WebSocket via `apps.connections.open`, acknowledges envelopes immediately (`{"envelope_id": …}`),
-  and dispatches `slash_commands`, `events_api`, and `interactive` concurrently onto a bounded
-  background task pool through the exact same handlers as signed HTTP webhooks.
+  WebSocket via `apps.connections.open`, acquires a bounded concurrency permit (`Semaphore(8)`)
+  before acknowledging `envelope_id`, and dispatches `slash_commands`, `events_api`, and
+  `interactive` concurrently through the exact same handlers as signed HTTP webhooks.
 - **Multi-process safe threaded outbound updates.** `SlackThreadLink` (project-scoped with
   `tenant_id` and `project_id`) starts with `last_notified_status = null` until the initial root
-  `chat.postMessage` succeeds and records `slack_thread_ts`. `SlackNotifier` runs in `markov serve`
-  (when embedded worker is enabled), `markov worker`, and `markov slack socket`; it filters
-  eligible unnotified/changed rows in SQL (joined with `Task` and `SlackChannelBinding` before
-  `.limit()`), acquires transactional leases (`claim_token` + `claim_expires_at`, using
-  `FOR UPDATE SKIP LOCKED` on PostgreSQL) before performing Slack HTTP I/O, and releases claims on
-  failure so approval buttons and threaded completions are never lost or double-posted across
-  processes.
+  `chat.postMessage` succeeds with a non-empty `ts` and records `slack_thread_ts`. `SlackNotifier`
+  runs in `markov serve` (when embedded worker is enabled), `markov worker`, and
+  `markov slack socket`; it filters eligible unnotified/changed rows in SQL (joined with `Task`
+  and `SlackChannelBinding` before `.limit(1)`), acquires one transactional lease per HTTP call
+  (`claim_token` + `claim_expires_at`, using `FOR UPDATE OF slack_thread_links SKIP LOCKED` on
+  PostgreSQL), backs off failed links for 30 s so failing links never starve healthy ones, and
+  delivers declined (`cancelled`) thread updates through the same retryable claim loop.
 
 ### Strict credential isolation
 

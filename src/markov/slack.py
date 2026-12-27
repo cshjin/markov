@@ -143,6 +143,7 @@ class SlackInteractionOutcome:
     task_id: str | None = None
     status: str | None = None
     approval_id: str | None = None
+    thread_link_id: str | None = None
     channel_id: str = ""
     user_id: str = ""
     thread_ts: str = ""
@@ -221,6 +222,22 @@ def verify_slack_signature(
     )
     if not hmac.compare_digest(expected, signature):
         raise Problem(401, "SLACK_SIGNATURE_INVALID", "Slack request signature check failed.")
+
+
+def is_valid_slack_response_url(url: str | None) -> bool:
+    """Only allow official Slack HTTPS response_url hooks (prevents SSRF)."""
+    if not url:
+        return False
+    parsed = urlsplit(url.strip())
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname == "hooks.slack.com"
+        and parsed.port in {None, 443}
+        and parsed.username is None
+        and parsed.password is None
+        and parsed.path.startswith("/")
+        and len(parsed.path) > 1
+    )
 
 
 def format_webhook_urls(app_url: str) -> dict[str, str]:
@@ -1557,14 +1574,21 @@ def handle_slack_interaction(
     )
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": summary}}]
 
+    first_link_id: str | None = None
     for link in db.scalars(
         select(SlackThreadLink).where(
             (SlackThreadLink.approval_id == approval_id) | (SlackThreadLink.task_id == task.id)
         )
     ):
+        if first_link_id is None:
+            first_link_id = link.id
         if not link.slack_thread_ts and thread_ts:
             link.slack_thread_ts = thread_ts
-        if link.last_notified_status is not None or link.slack_thread_ts:
+        # For approved -> queued (non-notifiable), mark queued so SlackNotifier doesn't
+        # re-post approval_required while waiting for completion. For declined -> cancelled,
+        # NEVER pre-mark `cancelled` before chat.postMessage succeeds; let SlackNotifier
+        # deliver and advance `last_notified_status` with retry backoff on failure.
+        if approved and (link.last_notified_status is not None or link.slack_thread_ts):
             link.last_notified_status = task.status
             link.claim_token = None
             link.claim_expires_at = None
@@ -1579,6 +1603,7 @@ def handle_slack_interaction(
         task_id=task.id,
         status=task.status,
         approval_id=approval_id,
+        thread_link_id=first_link_id,
         channel_id=channel_id,
         user_id=slack_user_id,
         thread_ts=thread_ts,
@@ -1643,6 +1668,24 @@ class SlackApiClient:
             body["thread_ts"] = thread_ts
         return await self._post("chat.postEphemeral", self.settings.slack_bot_token, body)
 
+    async def post_response_url(
+        self,
+        response_url: str,
+        text: str,
+        *,
+        response_type: Literal["ephemeral", "in_channel"] = "ephemeral",
+    ) -> dict[str, Any]:
+        if not is_valid_slack_response_url(response_url):
+            raise Problem(400, "INVALID_RESPONSE_URL", "Invalid Slack response_url.")
+        payload = {"response_type": response_type, "text": text}
+        if self._http is not None:
+            response = await self._http.post(response_url, json=payload)
+        else:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.post(response_url, json=payload)
+        response.raise_for_status()
+        return {"ok": True}
+
     async def open_socket_connection(self) -> str:
         data = await self._post("apps.connections.open", self.settings.slack_app_token, {})
         url = str(data.get("url") or "")
@@ -1652,18 +1695,71 @@ class SlackApiClient:
 
 
 CLAIM_LEASE_SECONDS = 60.0
+RETRY_BACKOFF_SECONDS = 30.0
+
+
+def pending_thread_links_query(
+    now: float, *, link_id: str | None = None, batch_limit: int = 1
+) -> Any:
+    """Build the PostgreSQL-safe `FOR UPDATE OF slack_thread_links SKIP LOCKED` claim query.
+
+    Explicitly scoping `FOR UPDATE` to `SlackThreadLink` avoids PostgreSQL's
+    `FeatureNotSupported: FOR UPDATE cannot be applied to the nullable side of an outer join`.
+    """
+    eligible_task = and_(
+        SlackThreadLink.task_id.is_not(None),
+        or_(
+            SlackThreadLink.last_notified_status.is_(None),
+            and_(
+                Task.status.in_(NOTIFIABLE_TASK_STATUSES),
+                SlackThreadLink.last_notified_status != Task.status,
+            ),
+        ),
+    )
+    eligible_human_request = and_(
+        SlackThreadLink.task_id.is_(None),
+        SlackThreadLink.request_id.is_not(None),
+        SlackThreadLink.last_notified_status.is_(None),
+    )
+    unclaimed = or_(
+        SlackThreadLink.claim_expires_at.is_(None),
+        SlackThreadLink.claim_expires_at <= now,
+    )
+    query = (
+        select(SlackThreadLink)
+        .join(
+            SlackChannelBinding,
+            and_(
+                SlackChannelBinding.slack_team_id == SlackThreadLink.slack_team_id,
+                SlackChannelBinding.slack_channel_id == SlackThreadLink.slack_channel_id,
+                SlackChannelBinding.workspace_id == SlackThreadLink.workspace_id,
+            ),
+        )
+        .outerjoin(Task, Task.id == SlackThreadLink.task_id)
+        .where(
+            or_(eligible_task, eligible_human_request),
+            unclaimed,
+        )
+        .order_by(SlackThreadLink.created_at.asc(), SlackThreadLink.id.asc())
+        .with_for_update(of=SlackThreadLink, skip_locked=True)
+        .limit(batch_limit)
+    )
+    if link_id is not None:
+        query = query.where(SlackThreadLink.id == link_id)
+    return query
 
 
 class SlackNotifier:
     """Posts concise threaded task updates back to linked Slack threads off the event loop.
 
-    Uses transactional row claims (`claim_token` + `claim_expires_at`, `FOR UPDATE SKIP LOCKED`
-    on PostgreSQL) and SQL-level status filtering before `.limit()` so:
+    Claims ONE eligible row immediately before its own HTTP call (`FOR UPDATE OF
+    slack_thread_links SKIP LOCKED` on PostgreSQL) and backs off failed rows so:
     - Large histories of notified tasks never starve newer tasks.
+    - A link's 60-second lease never expires while waiting behind earlier HTTP calls.
+    - Repeatedly failing links enter a 30s cooldown and never starve healthy links.
     - Running multiple notifier processes (`markov serve`, `markov worker`, `markov slack socket`)
       never double-posts the same status update.
-    - Transient Slack HTTP failures release claims and leave `last_notified_status` untouched so
-      root posts (with approval buttons) and threaded completion updates are retried safely.
+    - Root posts require a non-empty Slack `ts` before advancing `last_notified_status`.
     """
 
     def __init__(
@@ -1673,11 +1769,13 @@ class SlackNotifier:
         *,
         poll_seconds: float = 2.0,
         claim_lease_seconds: float = CLAIM_LEASE_SECONDS,
+        retry_backoff_seconds: float = RETRY_BACKOFF_SECONDS,
     ) -> None:
         self.database = database
         self.settings = settings
         self.poll_seconds = poll_seconds
         self.claim_lease_seconds = claim_lease_seconds
+        self.retry_backoff_seconds = retry_backoff_seconds
         self._stop = threading.Event()
         self._idle = threading.Event()
         self._idle.set()
@@ -1689,69 +1787,41 @@ class SlackNotifier:
     def wait_idle(self, timeout: float = 5.0) -> bool:
         return self._idle.wait(timeout=timeout)
 
-    def _claim_pending(
-        self, *, link_id: str | None = None, batch_limit: int = 50
-    ) -> list[dict[str, Any]]:
+    def _claim_one(self, *, link_id: str | None = None) -> dict[str, Any] | None:
         self._idle.clear()
         try:
-            now = time.time()
             with self.database.session(write=True) as db:
-                eligible_task = and_(
-                    SlackThreadLink.task_id.is_not(None),
-                    or_(
-                        SlackThreadLink.last_notified_status.is_(None),
-                        and_(
-                            Task.status.in_(NOTIFIABLE_TASK_STATUSES),
-                            SlackThreadLink.last_notified_status != Task.status,
-                        ),
-                    ),
-                )
-                eligible_human_request = and_(
-                    SlackThreadLink.task_id.is_(None),
-                    SlackThreadLink.request_id.is_not(None),
-                    SlackThreadLink.last_notified_status.is_(None),
-                )
-                unclaimed = or_(
-                    SlackThreadLink.claim_expires_at.is_(None),
-                    SlackThreadLink.claim_expires_at <= now,
-                )
-                query = (
-                    select(SlackThreadLink)
-                    .join(
-                        SlackChannelBinding,
-                        and_(
-                            SlackChannelBinding.slack_team_id == SlackThreadLink.slack_team_id,
-                            SlackChannelBinding.slack_channel_id
-                            == SlackThreadLink.slack_channel_id,
-                            SlackChannelBinding.workspace_id == SlackThreadLink.workspace_id,
-                        ),
+                for _ in range(25):
+                    now = time.time()
+                    link = db.scalar(
+                        pending_thread_links_query(now, link_id=link_id, batch_limit=1)
                     )
-                    .outerjoin(Task, Task.id == SlackThreadLink.task_id)
-                    .where(
-                        or_(eligible_task, eligible_human_request),
-                        unclaimed,
-                    )
-                    .order_by(SlackThreadLink.created_at.asc(), SlackThreadLink.id.asc())
-                    .with_for_update(skip_locked=True)
-                    .limit(batch_limit)
-                )
-                if link_id is not None:
-                    query = query.where(SlackThreadLink.id == link_id)
-
-                links = list(db.scalars(query))
-                claimed: list[dict[str, Any]] = []
-                for link in links:
+                    if link is None:
+                        return None
                     workspace = db.get(Workspace, link.workspace_id)
                     if not workspace:
+                        link.claim_token = None
+                        link.claim_expires_at = now + 300.0
+                        db.flush()
+                        if link_id is not None:
+                            return None
                         continue
                     if link.task_id is not None:
                         task = db.get(Task, link.task_id)
                         if not task:
+                            link.claim_token = None
+                            link.claim_expires_at = now + 300.0
+                            db.flush()
+                            if link_id is not None:
+                                return None
                             continue
                         if not can_see_workspace(db, task.requester_id, workspace.id):
                             # Back off briefly so revoked-requester rows cannot starve active work.
                             link.claim_token = None
                             link.claim_expires_at = now + 300.0
+                            db.flush()
+                            if link_id is not None:
+                                return None
                             continue
                         agent = db.get(Agent, task.agent_id)
                         checkpoint = db.get(Checkpoint, task.checkpoint_id)
@@ -1773,10 +1843,18 @@ class SlackNotifier:
                         assert link.request_id is not None
                         work_request = db.get(WorkRequest, link.request_id)
                         if not work_request:
+                            link.claim_token = None
+                            link.claim_expires_at = now + 300.0
+                            db.flush()
+                            if link_id is not None:
+                                return None
                             continue
                         if not can_see_workspace(db, work_request.requester_id, workspace.id):
                             link.claim_token = None
                             link.claim_expires_at = now + 300.0
+                            db.flush()
+                            if link_id is not None:
+                                return None
                             continue
                         target_user = db.get(User, work_request.target_id)
                         checkpoint = db.get(Checkpoint, work_request.checkpoint_id)
@@ -1792,18 +1870,16 @@ class SlackNotifier:
                     token = new_id()
                     link.claim_token = token
                     link.claim_expires_at = now + self.claim_lease_seconds
-                    claimed.append(
-                        {
-                            "link_id": link.id,
-                            "claim_token": token,
-                            "channel": link.slack_channel_id,
-                            "thread_ts": link.slack_thread_ts or None,
-                            "status": target_status,
-                            "text": text,
-                            "blocks": blocks,
-                        }
-                    )
-                return claimed
+                    return {
+                        "link_id": link.id,
+                        "claim_token": token,
+                        "channel": link.slack_channel_id,
+                        "thread_ts": link.slack_thread_ts or None,
+                        "status": target_status,
+                        "text": text,
+                        "blocks": blocks,
+                    }
+                return None
         finally:
             self._idle.set()
 
@@ -1821,18 +1897,31 @@ class SlackNotifier:
                 )
                 if not link or link.claim_token != claim_token:
                     return False
+                cleaned_ts = (thread_ts or "").strip()
+                if not link.slack_thread_ts:
+                    # Root posts MUST capture a non-empty Slack ts before advancing status.
+                    if not cleaned_ts:
+                        link.claim_token = None
+                        link.claim_expires_at = time.time() + self.retry_backoff_seconds
+                        return False
+                    link.slack_thread_ts = cleaned_ts
                 link.last_notified_status = status
-                if not link.slack_thread_ts and thread_ts:
-                    link.slack_thread_ts = thread_ts
                 link.claim_token = None
                 link.claim_expires_at = None
                 return True
         finally:
             self._idle.set()
 
-    def _release_claim(self, link_id: str, claim_token: str) -> None:
+    def _release_claim(
+        self,
+        link_id: str,
+        claim_token: str,
+        *,
+        backoff_seconds: float | None = None,
+    ) -> None:
         self._idle.clear()
         try:
+            delay = self.retry_backoff_seconds if backoff_seconds is None else backoff_seconds
             with self.database.session(write=True) as db:
                 link = db.scalar(
                     select(SlackThreadLink)
@@ -1842,62 +1931,79 @@ class SlackNotifier:
                 )
                 if link and link.claim_token == claim_token:
                     link.claim_token = None
-                    link.claim_expires_at = None
+                    link.claim_expires_at = (time.time() + delay) if delay > 0 else None
         finally:
             self._idle.set()
 
-    async def _deliver_claimed(self, claimed: list[dict[str, Any]], api: SlackApiClient) -> int:
-        sent = 0
-        for item in claimed:
-            try:
-                response = await api.post_message(
-                    item["channel"],
-                    item["text"],
-                    blocks=item["blocks"],
-                    thread_ts=item["thread_ts"],
-                )
-            except Exception:
-                logger.warning(
-                    "Failed to deliver Slack thread update for link_id=%s; releasing claim for retry.",
-                    item["link_id"],
-                )
-                with contextlib.suppress(Exception):
-                    await anyio.to_thread.run_sync(
-                        self._release_claim, item["link_id"], item["claim_token"]
-                    )
-                continue
-            posted_ts = str(response.get("ts") or "") or None
-            completed = await anyio.to_thread.run_sync(
-                self._complete_claim,
-                item["link_id"],
-                item["claim_token"],
-                item["status"],
-                posted_ts,
+    async def _deliver_one(self, item: dict[str, Any], api: SlackApiClient) -> bool:
+        try:
+            response = await api.post_message(
+                item["channel"],
+                item["text"],
+                blocks=item["blocks"],
+                thread_ts=item["thread_ts"],
             )
-            if completed:
-                sent += 1
-        return sent
+        except Exception:
+            logger.warning(
+                "Failed to deliver Slack thread update for link_id=%s; backing off %.0fs for retry.",
+                item["link_id"],
+                self.retry_backoff_seconds,
+            )
+            with contextlib.suppress(Exception):
+                await anyio.to_thread.run_sync(
+                    self._release_claim, item["link_id"], item["claim_token"]
+                )
+            return False
+        posted_ts = str(response.get("ts") or "").strip() or None
+        if not item["thread_ts"] and not posted_ts:
+            logger.warning(
+                "Slack chat.postMessage returned empty ts for root post link_id=%s; retrying after backoff.",
+                item["link_id"],
+            )
+            with contextlib.suppress(Exception):
+                await anyio.to_thread.run_sync(
+                    self._release_claim, item["link_id"], item["claim_token"]
+                )
+            return False
+        return await anyio.to_thread.run_sync(
+            self._complete_claim,
+            item["link_id"],
+            item["claim_token"],
+            item["status"],
+            posted_ts,
+        )
 
     async def deliver_link(self, link_id: str, *, client: SlackApiClient | None = None) -> int:
         """Transactionally claim and deliver one specific Slack thread link."""
         if not self.settings.slack_bot_token and client is None:
             return 0
-        claimed = await anyio.to_thread.run_sync(
-            lambda: self._claim_pending(link_id=link_id, batch_limit=1)
-        )
-        if not claimed:
+        item = await anyio.to_thread.run_sync(lambda: self._claim_one(link_id=link_id))
+        if item is None:
             return 0
         api = client or SlackApiClient(self.settings)
-        return await self._deliver_claimed(claimed, api)
+        return 1 if await self._deliver_one(item, api) else 0
 
-    async def tick_once(self, *, client: SlackApiClient | None = None) -> int:
+    async def tick_once(
+        self,
+        *,
+        client: SlackApiClient | None = None,
+        max_deliveries: int = 50,
+    ) -> int:
+        """Claim and deliver one link at a time so leases never expire waiting on earlier HTTP calls."""
         if not self.settings.slack_bot_token and client is None:
             return 0
-        claimed = await anyio.to_thread.run_sync(self._claim_pending)
-        if not claimed:
-            return 0
         api = client or SlackApiClient(self.settings)
-        return await self._deliver_claimed(claimed, api)
+        sent = 0
+        max_attempts = max(max_deliveries * 2, max_deliveries + 50)
+        for _ in range(max_attempts):
+            if sent >= max_deliveries:
+                break
+            item = await anyio.to_thread.run_sync(self._claim_one)
+            if item is None:
+                break
+            if await self._deliver_one(item, api):
+                sent += 1
+        return sent
 
     async def run(self) -> None:
         while not self._stop.is_set():
@@ -2260,14 +2366,22 @@ class SlackSocketClient:
                     "message": error.message,
                 }
             # Never post duplicate thread replies when Slack retries an interaction.
-            if can_post and not inter_outcome.duplicate and inter_outcome.channel_id:
-                with contextlib.suppress(Exception):
-                    await api.post_message(
-                        inter_outcome.channel_id,
-                        inter_outcome.text,
-                        blocks=inter_outcome.blocks,
-                        thread_ts=inter_outcome.thread_ts or None,
-                    )
+            # For declined -> cancelled tasks with a thread link, route through SlackNotifier
+            # so `last_notified_status` advances ONLY after `chat.postMessage` succeeds.
+            if can_post and not inter_outcome.duplicate:
+                if inter_outcome.status == "cancelled" and inter_outcome.thread_link_id:
+                    with contextlib.suppress(Exception):
+                        await SlackNotifier(self.database, self.settings).deliver_link(
+                            inter_outcome.thread_link_id, client=api
+                        )
+                elif inter_outcome.channel_id:
+                    with contextlib.suppress(Exception):
+                        await api.post_message(
+                            inter_outcome.channel_id,
+                            inter_outcome.text,
+                            blocks=inter_outcome.blocks,
+                            thread_ts=inter_outcome.thread_ts or None,
+                        )
             return {"type": env_type, **inter_outcome.to_http_payload()}
 
         return {"type": env_type, "ok": True, "ignored": True}
@@ -2292,17 +2406,44 @@ class SlackSocketClient:
 
         return await self._process_envelope_payload(envelope, api_client=api_client)
 
-    async def _dispatch_envelope_bounded(self, envelope: dict[str, Any]) -> None:
-        async with self._envelope_semaphore:
-            try:
-                await self._process_envelope_payload(envelope, api_client=self.api_client)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.warning(
-                    "Slack Socket Mode background envelope dispatch failed for type=%s",
-                    envelope.get("type"),
-                )
+    async def _acquire_slot(self) -> bool:
+        """Acquire a concurrency permit before acking an envelope; interrupt cleanly on stop."""
+        if self._stop.is_set():
+            return False
+        acquire_task = asyncio.create_task(self._envelope_semaphore.acquire())
+        stop_task = asyncio.create_task(self._stop.wait())
+        try:
+            done, pending = await asyncio.wait(
+                {acquire_task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            if stop_task in done:
+                if acquire_task in done and not acquire_task.cancelled():
+                    self._envelope_semaphore.release()
+                return False
+            return True
+        except asyncio.CancelledError:
+            acquire_task.cancel()
+            stop_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.gather(acquire_task, stop_task, return_exceptions=True)
+            raise
+
+    async def _dispatch_envelope_with_release(self, envelope: dict[str, Any]) -> None:
+        try:
+            await self._process_envelope_payload(envelope, api_client=self.api_client)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning(
+                "Slack Socket Mode background envelope dispatch failed for type=%s",
+                envelope.get("type"),
+            )
+        finally:
+            self._envelope_semaphore.release()
 
     async def run_once(self) -> None:
         ws_url = await self.api_client.open_socket_connection()
@@ -2323,14 +2464,21 @@ class SlackSocketClient:
                     continue
                 if env_type == "disconnect":
                     break
+                # Back-pressure the WebSocket reader to at most `max_concurrency` in-flight
+                # envelopes BEFORE acknowledging `envelope_id`, so shutdown never cancels an
+                # unbounded backlog of already-acked envelopes.
+                if not await self._acquire_slot():
+                    break
                 envelope_id = str(envelope.get("envelope_id") or "")
-                if envelope_id:
-                    await ws.send_json({"envelope_id": envelope_id})
-                # Dispatch onto a bounded background pool so slow outbound HTTP calls
-                # never block reading or acknowledging subsequent Socket Mode envelopes.
-                task = asyncio.create_task(self._dispatch_envelope_bounded(envelope))
-                self._envelope_tasks.add(task)
-                task.add_done_callback(self._envelope_tasks.discard)
+                try:
+                    if envelope_id:
+                        await ws.send_json({"envelope_id": envelope_id})
+                    task = asyncio.create_task(self._dispatch_envelope_with_release(envelope))
+                    self._envelope_tasks.add(task)
+                    task.add_done_callback(self._envelope_tasks.discard)
+                except BaseException:
+                    self._envelope_semaphore.release()
+                    raise
         finally:
             await ws.close()
             await self._drain_tasks(cancel=self._stop.is_set())

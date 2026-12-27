@@ -8584,7 +8584,7 @@
           "slack integration"
         ],
         "summary": "Slack Commands",
-        "description": "HMAC-verified Slack `/markov` slash command receiver; all DB work runs off the ASGI loop.\n\nOutbound Slack `chat.postMessage` for `ask`/`run` runs via `BackgroundTasks` (and `SlackNotifier`\nretry claims) so the webhook acknowledges well within Slack's 3-second window and captures the\nroot message `ts` for threaded completion updates.",
+        "description": "HMAC-verified Slack `/markov` slash command receiver; all DB work runs off the ASGI loop.\n\nWhen Slack supplies a valid `https://hooks.slack.com/` `response_url` on `ask`/`run`,\nexecution and root channel posting run asynchronously via `BackgroundTasks` with an\nimmediate ephemeral acknowledgement. Ephemeral acks never carry interactive approval\nbuttons \u2014 canonical Approve/Decline buttons live only on the durable root channel post.",
         "operationId": "slack_commands_v1_slack_commands_post",
         "requestBody": {
           "content": {
@@ -8610,6 +8610,9 @@
                     "type": "string"
                   },
                   "trigger_id": {
+                    "type": "string"
+                  },
+                  "response_url": {
                     "type": "string"
                   }
                 },
@@ -8692,7 +8695,7 @@
           "slack integration"
         ],
         "summary": "Slack Interactions",
-        "description": "HMAC-verified Slack interactive action receiver for version-bound approval buttons.",
+        "description": "HMAC-verified Slack interactive action receiver; acks immediately and resolves off-loop.",
         "operationId": "slack_interactions_v1_slack_interactions_post",
         "requestBody": {
           "content": {

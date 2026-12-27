@@ -274,8 +274,10 @@ inbound webhooks (shared with outbound Socket Mode):
   (`503 SLACK_NOT_CONFIGURED` if signing secret is unset; `401` on invalid/expired signatures),
   run all database work off the ASGI event loop via `anyio.to_thread.run_sync`, and deduplicate
   retries in `slack_deliveries`. Plain `@mentions` in `/v1/slack/events` record discussion only
-  and never create work requests or tasks. Approval buttons in `/v1/slack/interactions` require
-  the linked exact named agent owner and exact `manifest_sha256` (`409` on mismatch).
+  and never create work requests or tasks. Approval buttons in `/v1/slack/interactions` acknowledge
+  immediately (`200 {"ok": true}`) and verify the linked exact named agent owner and exact
+  `manifest_sha256` off-loop (refusing mismatches without mutating state and posting an ephemeral
+  notice).
   `Idempotency-Key` values starting with `slack:` are reserved (`422`) on HTTP routes. See
   [Slack app guide](slack.md) and [ADR 0014](adr/0014-slack-app-integration.md).
 

@@ -19,6 +19,7 @@ from alembic import command
 from conftest import register
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select, text
+from sqlalchemy.dialects import postgresql
 from typer.testing import CliRunner
 
 from markov.cli import app as cli_app
@@ -49,7 +50,10 @@ from markov.slack import (
     _encode_ws_frame,
     build_slack_manifest_yaml,
     handle_slack_event,
+    handle_slack_interaction,
+    is_valid_slack_response_url,
     normalize_link_code,
+    pending_thread_links_query,
     verify_slack_signature,
 )
 from markov.snapshots import redact_secrets
@@ -67,15 +71,22 @@ class _FakeSlackApi(SlackApiClient):
         settings: Settings,
         *,
         fail_next_posts: int = 0,
+        fail_channels: set[str] | None = None,
+        empty_ts_next_posts: int = 0,
         post_delay_seconds: float = 0.0,
         socket_url: str = "",
+        on_post_start: Any = None,
     ) -> None:
         super().__init__(settings)
         self.posted: list[dict[str, Any]] = []
         self.ephemerals: list[dict[str, Any]] = []
+        self.response_url_posts: list[dict[str, Any]] = []
         self.fail_next_posts = fail_next_posts
+        self.fail_channels = set(fail_channels or set())
+        self.empty_ts_next_posts = empty_ts_next_posts
         self.post_delay_seconds = post_delay_seconds
         self.socket_url = socket_url
+        self.on_post_start = on_post_start
 
     async def post_message(
         self,
@@ -85,11 +96,18 @@ class _FakeSlackApi(SlackApiClient):
         blocks: list[dict[str, Any]] | None = None,
         thread_ts: str | None = None,
     ) -> dict[str, Any]:
+        if self.on_post_start is not None:
+            self.on_post_start(channel, thread_ts)
         if self.post_delay_seconds > 0:
             await asyncio.sleep(self.post_delay_seconds)
+        if channel in self.fail_channels:
+            raise RuntimeError(f"Simulated persistent Slack failure on channel {channel}")
         if self.fail_next_posts > 0:
             self.fail_next_posts -= 1
             raise RuntimeError("Simulated transient Slack API 500 error")
+        if self.empty_ts_next_posts > 0:
+            self.empty_ts_next_posts -= 1
+            return {"ok": True, "ts": ""}
         ts = f"1750000999.{len(self.posted) + 1:06d}"
         self.posted.append(
             {
@@ -101,6 +119,20 @@ class _FakeSlackApi(SlackApiClient):
             }
         )
         return {"ok": True, "ts": ts}
+
+    async def post_response_url(
+        self,
+        response_url: str,
+        text: str,
+        *,
+        response_type: str = "ephemeral",
+    ) -> dict[str, Any]:
+        if not is_valid_slack_response_url(response_url):
+            raise Problem(400, "INVALID_RESPONSE_URL", "Invalid Slack response_url.")
+        self.response_url_posts.append(
+            {"url": response_url, "text": text, "response_type": response_type}
+        )
+        return {"ok": True}
 
     async def post_ephemeral(
         self,
@@ -321,20 +353,22 @@ def _post_command(
     user_id: str = "U_ALICE",
     user_name: str = "alice",
     trigger_id: str | None = None,
+    response_url: str | None = None,
     secret: str = SIGNING_SECRET,
     timestamp: int | None = None,
 ):
-    body = urlencode(
-        {
-            "team_id": team_id,
-            "channel_id": channel_id,
-            "user_id": user_id,
-            "user_name": user_name,
-            "command": "/markov",
-            "text": text_cmd,
-            "trigger_id": trigger_id or f"trig_{secrets.token_hex(8)}",
-        }
-    ).encode("utf-8")
+    fields: dict[str, str] = {
+        "team_id": team_id,
+        "channel_id": channel_id,
+        "user_id": user_id,
+        "user_name": user_name,
+        "command": "/markov",
+        "text": text_cmd,
+        "trigger_id": trigger_id or f"trig_{secrets.token_hex(8)}",
+    }
+    if response_url is not None:
+        fields["response_url"] = response_url
+    body = urlencode(fields).encode("utf-8")
     headers = {
         "Content-Type": "application/x-www-form-urlencoded",
         **sign_slack_request(body, secret=secret, timestamp=timestamp),
@@ -866,53 +900,73 @@ def test_commands_plain_mentions_approvals_and_membership_revocation(slack_env):
     assert teammate_ask.status_code == 200
     tm_json = teammate_ask.json()
     assert tm_json["ok"] is True
+    assert tm_json["response_type"] == "ephemeral"
+    # H3: Ephemeral slash-command ack has plain text + hub link ONLY — ZERO approval buttons!
+    assert "blocks" not in tm_json
+    assert f"https://markov.example.org/explorations/{ws_id}" in tm_json["text"]
     approval_id = tm_json["approval_id"]
     task_id = tm_json["task_id"]
     assert approval_id and task_id
-    action_block = next(b for b in tm_json["blocks"] if b["type"] == "actions")
+    # Canonical approval buttons live ONLY on the durable root channel post created by SlackNotifier!
+    root_blocks = fake_api.posted[-1]["blocks"]
+    action_block = next(b for b in root_blocks if b["type"] == "actions")
     approve_btn = next(e for e in action_block["elements"] if e["action_id"] == "markov_approve")
     btn_payload = json.loads(approve_btn["value"])
     assert btn_payload["approval_id"] == approval_id
     assert len(btn_payload["manifest_sha256"]) == 64
 
-    # Wrong user (Bob) -> 403; tampered hash -> 409; Alice exact hash -> 200.
-    wrong_user_click = _post_interaction(
-        webhook,
-        {
-            "type": "block_actions",
-            "team": {"id": "T01234ABCDE"},
-            "user": {"id": "U_BOB"},
-            "channel": {"id": "C01234ABCDE"},
-            "actions": [
-                {
-                    "action_id": "markov_approve",
-                    "action_ts": "1750000010.000100",
-                    "value": approve_btn["value"],
-                }
-            ],
-        },
-    )
-    assert wrong_user_click.status_code == 403
-    assert wrong_user_click.json()["error"]["code"] == "FORBIDDEN"
+    # H4: /v1/slack/interactions acks immediately (`200 {"ok": True}`) and enforces exact owner/hash off-loop.
+    # Wrong user (Bob) -> refused (403 in handler, ephemeral error posted, task stays approval_required).
+    wrong_payload = {
+        "type": "block_actions",
+        "team": {"id": "T01234ABCDE"},
+        "user": {"id": "U_BOB"},
+        "channel": {"id": "C01234ABCDE"},
+        "actions": [
+            {
+                "action_id": "markov_approve",
+                "action_ts": "1750000010.000100",
+                "value": approve_btn["value"],
+            }
+        ],
+    }
+    with db.session(write=True) as session:
+        with pytest.raises(Problem) as exc:
+            handle_slack_interaction(session, slack_env["config"], wrong_payload)
+        assert exc.value.status == 403
+        assert exc.value.code == "FORBIDDEN"
+        session.rollback()
+    wrong_user_click = _post_interaction(webhook, wrong_payload)
+    assert wrong_user_click.status_code == 200
+    assert wrong_user_click.json() == {"ok": True}
+    assert "Only the named agent owner" in fake_api.ephemerals[-1]["text"]
 
-    tampered_click = _post_interaction(
-        webhook,
-        {
-            "type": "block_actions",
-            "team": {"id": "T01234ABCDE"},
-            "user": {"id": "U_ALICE"},
-            "channel": {"id": "C01234ABCDE"},
-            "actions": [
-                {
-                    "action_id": "markov_approve",
-                    "action_ts": "1750000011.000100",
-                    "value": json.dumps({"approval_id": approval_id, "manifest_sha256": "0" * 64}),
-                }
-            ],
-        },
-    )
-    assert tampered_click.status_code == 409
+    # Tampered manifest_sha256 -> refused (409 in handler, ephemeral error posted, task unchanged).
+    tampered_payload = {
+        "type": "block_actions",
+        "team": {"id": "T01234ABCDE"},
+        "user": {"id": "U_ALICE"},
+        "channel": {"id": "C01234ABCDE"},
+        "actions": [
+            {
+                "action_id": "markov_approve",
+                "action_ts": "1750000011.000100",
+                "value": json.dumps({"approval_id": approval_id, "manifest_sha256": "0" * 64}),
+            }
+        ],
+    }
+    with db.session(write=True) as session:
+        with pytest.raises(Problem) as exc:
+            handle_slack_interaction(session, slack_env["config"], tampered_payload)
+        assert exc.value.status == 409
+        session.rollback()
+    tampered_click = _post_interaction(webhook, tampered_payload)
+    assert tampered_click.status_code == 200
+    assert "exact frozen action and input manifest" in fake_api.ephemerals[-1]["text"]
+    with db.session() as session:
+        assert session.get(Task, task_id).status == "approval_required"
 
+    # Named agent owner (Alice) clicking Approve with exact manifest_sha256 -> succeeds!
     valid_click = _post_interaction(
         webhook,
         {
@@ -930,12 +984,13 @@ def test_commands_plain_mentions_approvals_and_membership_revocation(slack_env):
         },
     )
     assert valid_click.status_code == 200, valid_click.text
-    assert valid_click.json()["status"] == "queued"
+    assert valid_click.json() == {"ok": True}
     with db.session() as session:
         assert session.get(Task, task_id).status == "queued"
         assert session.get(Approval, approval_id).status == "approved"
 
-    # /markov run <recipe> @<agent> -> always approval_required; Alice declines via button.
+    # /markov run <recipe> @<agent> -> plain button-free ephemeral ack; canonical buttons on root post;
+    # Alice declines via button and SlackNotifier delivers the cancelled thread reply.
     run_res = _post_command(
         webhook,
         text_cmd="run unit_tests @alice-runner Run lease suite after refactor.",
@@ -945,9 +1000,11 @@ def test_commands_plain_mentions_approvals_and_membership_revocation(slack_env):
     assert run_res.status_code == 200
     run_json = run_res.json()
     assert run_json["ok"] is True
+    assert "blocks" not in run_json
     recipe_approval_id = run_json["approval_id"]
     recipe_task_id = run_json["task_id"]
-    run_actions = next(b for b in run_json["blocks"] if b["type"] == "actions")
+    run_root = fake_api.posted[-1]
+    run_actions = next(b for b in run_root["blocks"] if b["type"] == "actions")
     decline_btn = next(e for e in run_actions["elements"] if e["action_id"] == "markov_decline")
     decline_click = _post_interaction(
         webhook,
@@ -956,6 +1013,7 @@ def test_commands_plain_mentions_approvals_and_membership_revocation(slack_env):
             "team": {"id": "T01234ABCDE"},
             "user": {"id": "U_ALICE"},
             "channel": {"id": "C01234ABCDE"},
+            "container": {"thread_ts": run_root["ts"]},
             "actions": [
                 {
                     "action_id": "markov_decline",
@@ -966,10 +1024,15 @@ def test_commands_plain_mentions_approvals_and_membership_revocation(slack_env):
         },
     )
     assert decline_click.status_code == 200
-    assert decline_click.json()["status"] == "cancelled"
+    assert decline_click.json() == {"ok": True}
     with db.session() as session:
         assert session.get(Task, recipe_task_id).status == "cancelled"
         assert session.get(Approval, recipe_approval_id).status == "declined"
+        rlink = session.scalar(
+            select(SlackThreadLink).where(SlackThreadLink.task_id == recipe_task_id)
+        )
+        assert rlink is not None
+        assert rlink.last_notified_status == "cancelled"
 
     # Removing Bob revokes Slack command and event access immediately.
     assert (
@@ -1125,8 +1188,9 @@ def test_retry_dedup_dual_app_mention_message_and_no_duplicate_interaction_post(
         assert any(d.dedup_key == "event:T01234ABCDE:Ev_DUAL_MENTION" for d in deliveries)
         assert any(d.dedup_key == f"msg:T01234ABCDE:C01234ABCDE:{dual_ts}" for d in deliveries)
 
-    # M2: Duplicate interaction returns duplicate=True and NEVER calls post_message a second time!
-    action_block = next(b for b in first_cmd.json()["blocks"] if b["type"] == "actions")
+    # M2: Duplicate interaction returns 200 ack and NEVER calls post_message a second time!
+    root_blocks = fake_api.posted[-1]["blocks"]
+    action_block = next(b for b in root_blocks if b["type"] == "actions")
     approve_btn = next(e for e in action_block["elements"] if e["action_id"] == "markov_approve")
     inter_payload = {
         "type": "block_actions",
@@ -1147,10 +1211,11 @@ def test_retry_dedup_dual_app_mention_message_and_no_duplicate_interaction_post(
     i2 = _post_interaction(webhook, inter_payload)
     posts_after_dup = len(fake_api.posted)
     assert i1.status_code == 200 and i2.status_code == 200
-    assert i1.json()["status"] == "queued"
-    assert i2.json()["duplicate"] is True
+    assert i1.json() == {"ok": True} and i2.json() == {"ok": True}
     assert posts_after_first == posts_before + 1
     assert posts_after_dup == posts_after_first
+    with db.session() as session:
+        assert session.get(Task, first_cmd.json()["task_id"]).status == "queued"
 
 
 # ---------------------------------------------------------------------------
@@ -1326,18 +1391,40 @@ async def test_initial_post_failure_recovers_and_threads_completion_h3(slack_env
     assert res.status_code == 200 and res.json()["ok"] is True
     task_id = res.json()["task_id"]
 
-    # Initial post failed: link must remain unnotified and unclaimed (approval buttons NOT lost!).
+    # Initial post failed: link must remain unnotified with retry backoff (`claim_token=None`).
     with db.session() as session:
         link = session.scalar(select(SlackThreadLink).where(SlackThreadLink.task_id == task_id))
         assert link is not None
         assert link.last_notified_status is None
         assert link.slack_thread_ts == ""
         assert link.claim_token is None
-        assert link.claim_expires_at is None
+        assert link.claim_expires_at is not None and link.claim_expires_at > time.time()
     assert len(fake_api.posted) == 0
 
-    # Slack recovers: SlackNotifier retries, posts root message WITH approval buttons, captures root ts!
-    notifier = SlackNotifier(db, cfg)
+    # Immediate tick during 30s cooldown skips the failing link cleanly; once cooldown expires,
+    # empty `ts` from Slack is ALSO treated as retryable (status stays None!).
+    notifier = SlackNotifier(db, cfg, retry_backoff_seconds=30.0)
+    assert await notifier.tick_once(client=fake_api) == 0
+
+    with db.session(write=True) as session:
+        link = session.scalar(select(SlackThreadLink).where(SlackThreadLink.task_id == task_id))
+        assert link is not None
+        link.claim_expires_at = time.time() - 1.0
+    fake_api.empty_ts_next_posts = 1
+    assert await notifier.tick_once(client=fake_api) == 0
+    with db.session() as session:
+        link = session.scalar(select(SlackThreadLink).where(SlackThreadLink.task_id == task_id))
+        assert link is not None
+        assert link.last_notified_status is None
+        assert link.slack_thread_ts == ""
+        assert link.claim_token is None
+        assert link.claim_expires_at is not None and link.claim_expires_at > time.time()
+
+    # Cooldown elapses and Slack returns a valid root `ts`: root post + approval buttons succeed!
+    with db.session(write=True) as session:
+        link = session.scalar(select(SlackThreadLink).where(SlackThreadLink.task_id == task_id))
+        assert link is not None
+        link.claim_expires_at = time.time() - 1.0
     assert await notifier.tick_once(client=fake_api) == 1
     assert len(fake_api.posted) == 1
     root_post = fake_api.posted[0]
@@ -1362,6 +1449,273 @@ async def test_initial_post_failure_recovers_and_threads_completion_h3(slack_env
     assert len(fake_api.posted) == 2
     assert fake_api.posted[1]["thread_ts"] == root_ts
     assert "Recovered and verified." in json.dumps(fake_api.posted[1]["blocks"])
+
+
+def test_pending_thread_links_query_compiles_for_update_of_table_on_postgresql():
+    """Blocking PG fix: outer-joined claim query MUST lock `OF slack_thread_links SKIP LOCKED`."""
+    stmt = pending_thread_links_query(1_750_000_000.0, batch_limit=1)
+    compiled = str(stmt.compile(dialect=postgresql.dialect()))
+    assert "LEFT OUTER JOIN tasks" in compiled
+    assert "FOR UPDATE OF slack_thread_links SKIP LOCKED" in compiled
+
+
+@pytest.mark.asyncio
+async def test_notifier_claims_one_by_one_and_backoff_skips_50_failing_links(slack_env):
+    """H1 + H2: 50 failing links back off so healthy link #51 delivers on the very first tick,
+    and each claim is taken immediately before its own HTTP call (never upfront for the whole batch)."""
+    client = slack_env["client"]
+    alice = slack_env["alice"]
+    ws_id = slack_env["workspace"]["id"]
+    proj = slack_env["project"]
+    cp_id = slack_env["checkpoint"]["id"]
+    agent_id = slack_env["auto_agent"]["id"]
+    db = slack_env["db"]
+    cfg = slack_env["config"]
+
+    for ch in ("C_FAIL", "C_HEALTHY"):
+        assert (
+            client.post(
+                f"/v1/workspaces/{ws_id}/slack-bindings",
+                headers=alice["headers"],
+                json={"slack_team_id": "T01234ABCDE", "slack_channel_id": ch},
+            ).status_code
+            == 201
+        )
+
+    with db.session(write=True) as session:
+        healthy_link_id = ""
+        for i in range(51):
+            req = persist(
+                session,
+                WorkRequest(
+                    tenant_id=proj["tenant_id"],
+                    project_id=proj["id"],
+                    workspace_id=ws_id,
+                    checkpoint_id=cp_id,
+                    requester_id=alice["user"]["id"],
+                    actor_id=alice["user"]["id"],
+                    target_kind="agent",
+                    target_id=agent_id,
+                    kind="analysis",
+                    title=f"Backoff task #{i + 1}",
+                    body=f"Goal {i + 1}",
+                    status="completed",
+                    idempotency_key=f"slack:backoff-{i:04d}",
+                    payload_sha256=sha256(f"backoff-{i}"),
+                ),
+            )
+            task = persist(
+                session,
+                Task(
+                    tenant_id=proj["tenant_id"],
+                    project_id=proj["id"],
+                    workspace_id=ws_id,
+                    request_id=req.id,
+                    checkpoint_id=cp_id,
+                    requester_id=alice["user"]["id"],
+                    agent_id=agent_id,
+                    title=f"Backoff Task #{i + 1}",
+                    goal=f"Goal {i + 1}",
+                    operation="analyze",
+                    status="succeeded",
+                    manifest={"task_id": new_id()},
+                    manifest_sha256=sha256(f"bmanifest-{i}"),
+                    result={"summary": f"Result #{i + 1}", "trust": "shared_context"},
+                ),
+            )
+            is_healthy = i == 50
+            link = persist(
+                session,
+                SlackThreadLink(
+                    tenant_id=proj["tenant_id"],
+                    project_id=proj["id"],
+                    workspace_id=ws_id,
+                    request_id=req.id,
+                    task_id=task.id,
+                    slack_team_id="T01234ABCDE",
+                    slack_channel_id="C_HEALTHY" if is_healthy else "C_FAIL",
+                    slack_thread_ts=f"1750000100.{i + 1:06d}",
+                    last_notified_status="queued",
+                ),
+            )
+            if is_healthy:
+                healthy_link_id = link.id
+
+    observed_active_claims: list[int] = []
+
+    def _check_single_claim(_channel: str, _thread_ts: str | None) -> None:
+        with db.session() as session:
+            active = len(
+                list(
+                    session.scalars(
+                        select(SlackThreadLink).where(SlackThreadLink.claim_token.is_not(None))
+                    )
+                )
+            )
+            observed_active_claims.append(active)
+
+    api = _FakeSlackApi(cfg, fail_channels={"C_FAIL"}, on_post_start=_check_single_claim)
+    notifier = SlackNotifier(db, cfg, retry_backoff_seconds=30.0)
+    sent = await notifier.tick_once(client=api)
+
+    # Healthy link #51 delivered on the VERY FIRST tick despite 50 failing links ahead of it!
+    assert sent == 1
+    assert len(api.posted) == 1
+    assert api.posted[0]["channel"] == "C_HEALTHY"
+    assert "Backoff Task #51" in api.posted[0]["text"]
+    # H2: At most ONE link held an active claim_token during every single HTTP call!
+    assert observed_active_claims and all(c == 1 for c in observed_active_claims)
+    with db.session() as session:
+        healthy_row = session.get(SlackThreadLink, healthy_link_id)
+        assert healthy_row is not None and healthy_row.last_notified_status == "succeeded"
+        failing_rows = list(
+            session.scalars(
+                select(SlackThreadLink).where(SlackThreadLink.slack_channel_id == "C_FAIL")
+            )
+        )
+        assert len(failing_rows) == 50
+        assert all(
+            r.claim_token is None
+            and r.claim_expires_at is not None
+            and r.claim_expires_at > time.time()
+            for r in failing_rows
+        )
+
+
+@pytest.mark.asyncio
+async def test_decline_failure_does_not_premark_cancelled_and_retries_cleanly(slack_env):
+    """Declining an approval must NOT pre-mark `last_notified_status='cancelled'` before Slack accepts the post."""
+    client = slack_env["client"]
+    webhook = slack_env["webhook"]
+    alice = slack_env["alice"]
+    ws_id = slack_env["workspace"]["id"]
+    db = slack_env["db"]
+    cfg = slack_env["config"]
+    fake_api: _FakeSlackApi = slack_env["fake_api"]
+
+    assert (
+        client.post(
+            f"/v1/workspaces/{ws_id}/slack-bindings",
+            headers=alice["headers"],
+            json={"slack_team_id": "T01234ABCDE", "slack_channel_id": "C01234ABCDE"},
+        ).status_code
+        == 201
+    )
+    _link_user(client, webhook, alice, slack_user_id="U_ALICE", slack_username="alice")
+
+    ask_res = _post_command(
+        webhook,
+        text_cmd="ask @alice-manual Decline retry test.",
+        user_id="U_ALICE",
+        trigger_id="trig_decline_retry",
+    )
+    assert ask_res.status_code == 200 and ask_res.json()["ok"] is True
+    task_id = ask_res.json()["task_id"]
+    root_post = fake_api.posted[-1]
+    root_ts = root_post["ts"]
+    action_block = next(b for b in root_post["blocks"] if b["type"] == "actions")
+    decline_btn = next(e for e in action_block["elements"] if e["action_id"] == "markov_decline")
+
+    # Fail the outbound Slack post when Alice clicks Decline!
+    fake_api.fail_next_posts = 1
+    decline_res = _post_interaction(
+        webhook,
+        {
+            "type": "block_actions",
+            "team": {"id": "T01234ABCDE"},
+            "user": {"id": "U_ALICE"},
+            "channel": {"id": "C01234ABCDE"},
+            "container": {"thread_ts": root_ts},
+            "actions": [
+                {
+                    "action_id": "markov_decline",
+                    "action_ts": "1750000900.000100",
+                    "value": decline_btn["value"],
+                }
+            ],
+        },
+    )
+    assert decline_res.status_code == 200
+    with db.session() as session:
+        assert session.get(Task, task_id).status == "cancelled"
+        link = session.scalar(select(SlackThreadLink).where(SlackThreadLink.task_id == task_id))
+        assert link is not None
+        # MUST NOT have pre-marked 'cancelled' since chat.postMessage failed!
+        assert link.last_notified_status == "approval_required"
+        assert link.claim_token is None
+        assert link.claim_expires_at is not None and link.claim_expires_at > time.time()
+    # Expire backoff and verify SlackNotifier delivers the cancelled reply cleanly.
+    with db.session(write=True) as session:
+        link = session.scalar(select(SlackThreadLink).where(SlackThreadLink.task_id == task_id))
+        assert link is not None
+        link.claim_expires_at = time.time() - 1.0
+
+    notifier = SlackNotifier(db, cfg)
+    assert await notifier.tick_once(client=fake_api) == 1
+    assert fake_api.posted[-1]["thread_ts"] == root_ts
+    assert "cancelled" in fake_api.posted[-1]["text"].lower()
+    with db.session() as session:
+        link = session.scalar(select(SlackThreadLink).where(SlackThreadLink.task_id == task_id))
+        assert link is not None and link.last_notified_status == "cancelled"
+
+
+def test_slash_command_response_url_fast_ack_and_ssrf_guard(slack_env):
+    """H4: Official https://hooks.slack.com/ response_url uses immediate async ack; untrusted hosts rejected."""
+    client = slack_env["client"]
+    webhook = slack_env["webhook"]
+    alice = slack_env["alice"]
+    ws_id = slack_env["workspace"]["id"]
+    db = slack_env["db"]
+    fake_api: _FakeSlackApi = slack_env["fake_api"]
+
+    assert is_valid_slack_response_url("https://hooks.slack.com/commands/T01234/1/secret") is True
+    assert is_valid_slack_response_url("http://hooks.slack.com/commands/T01234/1/secret") is False
+    assert is_valid_slack_response_url("https://evil.example.org/commands/1") is False
+    assert is_valid_slack_response_url("https://user:pass@hooks.slack.com/commands/1") is False
+
+    assert (
+        client.post(
+            f"/v1/workspaces/{ws_id}/slack-bindings",
+            headers=alice["headers"],
+            json={"slack_team_id": "T01234ABCDE", "slack_channel_id": "C01234ABCDE"},
+        ).status_code
+        == 201
+    )
+    _link_user(client, webhook, alice, slack_user_id="U_ALICE", slack_username="alice")
+
+    # Valid Slack response_url returns immediate ephemeral ack and runs ask + root post in background.
+    fast_res = _post_command(
+        webhook,
+        text_cmd="ask @alice-manual Async response_url question.",
+        user_id="U_ALICE",
+        trigger_id="trig_fast_resp_url",
+        response_url="https://hooks.slack.com/commands/T01234/1/validtoken",
+    )
+    assert fast_res.status_code == 200
+    assert fast_res.json() == {
+        "response_type": "ephemeral",
+        "text": "Accepted — working on it…",
+    }
+    assert len(fake_api.posted) == 1
+    assert any(b.get("type") == "actions" for b in (fake_api.posted[0]["blocks"] or []))
+    with db.session() as session:
+        assert len(list(session.scalars(select(Task)))) == 1
+
+    # Unlinked user with response_url receives ephemeral error via response_url!
+    err_res = _post_command(
+        webhook,
+        text_cmd="ask @alice-manual Should report unlinked via response_url.",
+        user_id="U_UNLINKED_FAST",
+        trigger_id="trig_fast_unlinked",
+        response_url="https://hooks.slack.com/commands/T01234/2/validtoken",
+    )
+    assert err_res.status_code == 200
+    assert err_res.json()["text"] == "Accepted — working on it…"
+    assert len(fake_api.response_url_posts) == 1
+    assert (
+        "Link your Slack account in Markov first with /markov link <code>."
+        in fake_api.response_url_posts[0]["text"]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1625,6 +1979,99 @@ async def test_socket_mode_concurrent_envelope_ack_does_not_block_on_slow_http_h
 
 
 @pytest.mark.asyncio
+async def test_socket_mode_bounded_concurrency_acquires_slot_before_ack(slack_env):
+    """H4: Socket Mode acquires a semaphore slot BEFORE acking so at most max_concurrency
+    envelopes are ever acked and in-flight simultaneously."""
+    client = slack_env["client"]
+    webhook = slack_env["webhook"]
+    alice = slack_env["alice"]
+    ws_id = slack_env["workspace"]["id"]
+    db = slack_env["db"]
+    cfg = slack_env["config"]
+
+    assert (
+        client.post(
+            f"/v1/workspaces/{ws_id}/slack-bindings",
+            headers=alice["headers"],
+            json={"slack_team_id": "T01234ABCDE", "slack_channel_id": "C01234ABCDE"},
+        ).status_code
+        == 201
+    )
+    _link_user(client, webhook, alice, slack_user_id="U_ALICE", slack_username="alice")
+
+    ack_times: dict[str, float] = {}
+
+    async def server_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            raw_req = await reader.readuntil(b"\r\n\r\n")
+            key = next(
+                line.split(":", 1)[1].strip()
+                for line in raw_req.decode("latin-1").split("\r\n")
+                if line.lower().startswith("sec-websocket-key:")
+            )
+            accept = base64.b64encode(
+                hashlib.sha1((key + WS_GUID).encode("ascii")).digest()
+            ).decode("ascii")
+            writer.write(
+                (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                ).encode("ascii")
+            )
+            await writer.drain()
+
+            started = time.monotonic()
+            for idx in (1, 2, 3):
+                env = {
+                    "type": "slash_commands",
+                    "envelope_id": f"env_cap_{idx}",
+                    "payload": {
+                        "team_id": "T01234ABCDE",
+                        "channel_id": "C01234ABCDE",
+                        "user_id": "U_ALICE",
+                        "user_name": "alice",
+                        "text": f"ask @alice-auto Bounded slot {idx}.",
+                        "trigger_id": f"trig_cap_{idx}",
+                    },
+                }
+                writer.write(_encode_ws_frame(0x1, json.dumps(env).encode(), masked=False))
+            await writer.drain()
+
+            for _ in range(3):
+                head = await reader.readexactly(2)
+                length = head[1] & 0x7F
+                if length == 126:
+                    length = struct.unpack("!H", await reader.readexactly(2))[0]
+                mask = await reader.readexactly(4)
+                payload = await reader.readexactly(length)
+                unmasked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+                ack = json.loads(unmasked.decode("utf-8"))
+                ack_times[ack["envelope_id"]] = time.monotonic() - started
+
+            writer.write(_encode_ws_frame(0x1, b'{"type":"disconnect"}', masked=False))
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(server_handler, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    slow_api = _FakeSlackApi(cfg, post_delay_seconds=0.35, socket_url=f"ws://127.0.0.1:{port}/link")
+    socket_client = SlackSocketClient(db, cfg, api_client=slow_api, max_concurrency=2)
+    async with server:
+        await socket_client.run_once()
+
+    assert set(ack_times) == {"env_cap_1", "env_cap_2", "env_cap_3"}
+    # Envelopes #1 and #2 ack immediately; #3 waits until one of the 2 permits releases (>= 0.25s)!
+    assert ack_times["env_cap_1"] < 0.2
+    assert ack_times["env_cap_2"] < 0.2
+    assert ack_times["env_cap_3"] >= 0.25
+    assert len(slow_api.posted) == 3
+
+
+@pytest.mark.asyncio
 async def test_stdlib_rfc6455_websocket_fragmented_126len_single_close_and_stop_m3():
     """M3: Fragmented frames, 126-length (>125 bytes), exactly ONE Close reply, and cancellable stop()."""
     received_texts: list[str] = []
@@ -1843,45 +2290,59 @@ def test_restricted_audience_and_cross_channel_approval_isolation(slack_env):
         trigger_id="trig_alice_restr_ask",
     )
     assert alice_ask.json()["ok"] is True
-    action_block = next(b for b in alice_ask.json()["blocks"] if b["type"] == "actions")
+    assert "blocks" not in alice_ask.json()
+    fake_api: _FakeSlackApi = slack_env["fake_api"]
+    action_block = next(b for b in fake_api.posted[-1]["blocks"] if b["type"] == "actions")
     approve_btn = next(e for e in action_block["elements"] if e["action_id"] == "markov_approve")
 
-    unlinked_click = _post_interaction(
-        webhook,
-        {
-            "type": "block_actions",
-            "team": {"id": "T01234ABCDE"},
-            "user": {"id": "U_STRANGER"},
-            "channel": {"id": "C_RESTRICTED"},
-            "actions": [
-                {
-                    "action_id": "markov_approve",
-                    "action_ts": "1750000500.000100",
-                    "value": approve_btn["value"],
-                }
-            ],
-        },
+    unlinked_payload = {
+        "type": "block_actions",
+        "team": {"id": "T01234ABCDE"},
+        "user": {"id": "U_STRANGER"},
+        "channel": {"id": "C_RESTRICTED"},
+        "actions": [
+            {
+                "action_id": "markov_approve",
+                "action_ts": "1750000500.000100",
+                "value": approve_btn["value"],
+            }
+        ],
+    }
+    with slack_env["db"].session(write=True) as session:
+        with pytest.raises(Problem) as exc:
+            handle_slack_interaction(session, slack_env["config"], unlinked_payload)
+        assert exc.value.status == 403
+        assert exc.value.code == "SLACK_USER_UNLINKED"
+        session.rollback()
+    unlinked_click = _post_interaction(webhook, unlinked_payload)
+    assert unlinked_click.status_code == 200
+    assert (
+        "Link your Slack account in Markov first with /markov link <code>."
+        in fake_api.ephemerals[-1]["text"]
     )
-    assert unlinked_click.status_code == 403
-    assert unlinked_click.json()["error"]["code"] == "SLACK_USER_UNLINKED"
 
-    cross_channel = _post_interaction(
-        webhook,
-        {
-            "type": "block_actions",
-            "team": {"id": "T01234ABCDE"},
-            "user": {"id": "U_ALICE"},
-            "channel": {"id": "C_PUBLIC"},
-            "actions": [
-                {
-                    "action_id": "markov_approve",
-                    "action_ts": "1750000501.000100",
-                    "value": approve_btn["value"],
-                }
-            ],
-        },
-    )
-    assert cross_channel.status_code == 404
+    cross_payload = {
+        "type": "block_actions",
+        "team": {"id": "T01234ABCDE"},
+        "user": {"id": "U_ALICE"},
+        "channel": {"id": "C_PUBLIC"},
+        "actions": [
+            {
+                "action_id": "markov_approve",
+                "action_ts": "1750000501.000100",
+                "value": approve_btn["value"],
+            }
+        ],
+    }
+    with slack_env["db"].session(write=True) as session:
+        with pytest.raises(Problem) as exc:
+            handle_slack_interaction(session, slack_env["config"], cross_payload)
+        assert exc.value.status == 404
+        session.rollback()
+    cross_channel = _post_interaction(webhook, cross_payload)
+    assert cross_channel.status_code == 200
+    with slack_env["db"].session() as session:
+        assert session.get(Task, alice_ask.json()["task_id"]).status == "approval_required"
 
 
 # ---------------------------------------------------------------------------

@@ -30,6 +30,7 @@ from markov.slack import (
     handle_slack_command,
     handle_slack_event,
     handle_slack_interaction,
+    is_valid_slack_response_url,
     list_workspace_bindings,
     slack_status_view,
     unbind_channel,
@@ -76,6 +77,66 @@ async def _deliver_link_background(
         await SlackNotifier(database, config).deliver_link(link_id, client=api_client)
 
 
+async def _process_command_background(
+    database: Database,
+    config: Settings,
+    *,
+    team_id: str,
+    channel_id: str,
+    user_id: str,
+    user_name: str,
+    text: str,
+    trigger_id: str,
+    raw_seed: str,
+    response_url: str,
+    api_client: SlackApiClient | None,
+) -> None:
+    def _run() -> SlackCommandOutcome:
+        try:
+            with database.session(write=True) as db:
+                return handle_slack_command(
+                    db,
+                    config,
+                    slack_team_id=team_id,
+                    slack_channel_id=channel_id,
+                    slack_user_id=user_id,
+                    slack_username=user_name,
+                    raw_text=text,
+                    trigger_id=trigger_id,
+                    raw_seed=raw_seed,
+                )
+        except Problem as error:
+            return SlackCommandOutcome(
+                response_type="ephemeral",
+                text=error.message,
+                blocks=[],
+                ok=False,
+                error=error.code,
+                channel_id=channel_id,
+                user_id=user_id,
+            )
+
+    try:
+        outcome = await anyio.to_thread.run_sync(_run)
+    except Exception:
+        logger.warning("Background Slack command execution failed.")
+        return
+    if outcome.ok and outcome.thread_link_id and api_client is not None:
+        with contextlib.suppress(Exception):
+            await SlackNotifier(database, config).deliver_link(
+                outcome.thread_link_id, client=api_client
+            )
+    elif not outcome.ok:
+        client = api_client or SlackApiClient(config)
+        with contextlib.suppress(Exception):
+            if is_valid_slack_response_url(response_url):
+                await client.post_response_url(
+                    response_url, outcome.text, response_type="ephemeral"
+                )
+            elif api_client is not None and channel_id and user_id:
+                await api_client.post_ephemeral(channel_id, user_id, outcome.text)
+
+
 async def _process_event_background(
     database: Database,
     config: Settings,
@@ -106,17 +167,47 @@ async def _process_event_background(
             )
 
 
-async def _post_interaction_background(
-    api_client: SlackApiClient,
-    outcome: SlackInteractionOutcome,
+async def _process_interaction_background(
+    database: Database,
+    config: Settings,
+    payload: dict[str, Any],
+    raw_seed: str,
+    api_client: SlackApiClient | None,
 ) -> None:
-    with contextlib.suppress(Exception):
-        await api_client.post_message(
-            outcome.channel_id,
-            outcome.text,
-            blocks=outcome.blocks,
-            thread_ts=outcome.thread_ts or None,
-        )
+    def _run() -> SlackInteractionOutcome:
+        with database.session(write=True) as db:
+            return handle_slack_interaction(db, config, payload, raw_seed=raw_seed)
+
+    try:
+        outcome = await anyio.to_thread.run_sync(_run)
+    except Problem as error:
+        ch = str((payload.get("channel") or {}).get("id") or "")
+        uid = str((payload.get("user") or {}).get("id") or "")
+        if api_client is not None and ch and uid:
+            with contextlib.suppress(Exception):
+                await api_client.post_ephemeral(ch, uid, error.message)
+        return
+    except Exception:
+        logger.warning("Background Slack interaction processing failed.")
+        return
+
+    if api_client is None or not outcome.ok or outcome.duplicate:
+        return
+    # Declined -> cancelled updates go through SlackNotifier so `last_notified_status`
+    # advances ONLY after `chat.postMessage` succeeds (and retries cleanly on error).
+    if outcome.status == "cancelled" and outcome.thread_link_id:
+        with contextlib.suppress(Exception):
+            await SlackNotifier(database, config).deliver_link(
+                outcome.thread_link_id, client=api_client
+            )
+    elif outcome.channel_id:
+        with contextlib.suppress(Exception):
+            await api_client.post_message(
+                outcome.channel_id,
+                outcome.text,
+                blocks=outcome.blocks,
+                thread_ts=outcome.thread_ts or None,
+            )
 
 
 @router.get("/slack/status")
@@ -235,6 +326,7 @@ def delete_workspace_slack_binding(
                             "command": {"type": "string"},
                             "text": {"type": "string"},
                             "trigger_id": {"type": "string"},
+                            "response_url": {"type": "string"},
                         },
                     }
                 }
@@ -247,9 +339,10 @@ async def slack_commands(
 ) -> dict[str, Any]:
     """HMAC-verified Slack `/markov` slash command receiver; all DB work runs off the ASGI loop.
 
-    Outbound Slack `chat.postMessage` for `ask`/`run` runs via `BackgroundTasks` (and `SlackNotifier`
-    retry claims) so the webhook acknowledges well within Slack's 3-second window and captures the
-    root message `ts` for threaded completion updates.
+    When Slack supplies a valid `https://hooks.slack.com/` `response_url` on `ask`/`run`,
+    execution and root channel posting run asynchronously via `BackgroundTasks` with an
+    immediate ephemeral acknowledgement. Ephemeral acks never carry interactive approval
+    buttons — canonical Approve/Decline buttons live only on the durable root channel post.
     """
     raw_body = await _verified_raw_body(request, config)
     try:
@@ -263,9 +356,34 @@ async def slack_commands(
     user_name = _form_field(fields, "user_name")
     text = _form_field(fields, "text")
     trigger_id = _form_field(fields, "trigger_id")
-    if text.strip().lower().startswith("link"):
+    response_url = _form_field(fields, "response_url")
+    subcommand = text.strip().split(None, 1)[0].casefold() if text.strip() else ""
+    if subcommand == "link":
         request.app.state.limiter.check(f"slack_link_consume:{team_id}:{user_id}", 15)
     database = request.app.state.database
+    api_client = _slack_api_client(request, config)
+
+    # Fast <3s ack path for `ask`/`run` when Slack supplies an official response_url.
+    # Never queues `/markov link` so raw one-use codes never enter background state.
+    if subcommand in {"ask", "run"} and is_valid_slack_response_url(response_url):
+        background.add_task(
+            _process_command_background,
+            database,
+            config,
+            team_id=team_id,
+            channel_id=channel_id,
+            user_id=user_id,
+            user_name=user_name,
+            text=text,
+            trigger_id=trigger_id,
+            raw_seed=raw_text_body,
+            response_url=response_url,
+            api_client=api_client,
+        )
+        return {
+            "response_type": "ephemeral",
+            "text": "Accepted — working on it…",
+        }
 
     def _run() -> SlackCommandOutcome:
         try:
@@ -294,18 +412,19 @@ async def slack_commands(
 
     outcome = await anyio.to_thread.run_sync(_run)
     payload = outcome.to_http_payload()
-    api_client = _slack_api_client(request, config)
-    if outcome.thread_link_id and api_client is not None:
-        # Post the canonical in-channel root message asynchronously via transactional claim
-        # so we capture its `ts` for threaded updates and never double-post in-channel.
+    if outcome.thread_link_id:
+        # Keep the ephemeral slash-command ack plain (text + hub link only, NO approval buttons);
+        # canonical Approve/Decline buttons live only on the durable root channel post.
         payload["response_type"] = "ephemeral"
-        background.add_task(
-            _deliver_link_background,
-            database,
-            config,
-            outcome.thread_link_id,
-            api_client,
-        )
+        payload.pop("blocks", None)
+        if api_client is not None:
+            background.add_task(
+                _deliver_link_background,
+                database,
+                config,
+                outcome.thread_link_id,
+                api_client,
+            )
     return payload
 
 
@@ -384,7 +503,7 @@ async def slack_events(
 async def slack_interactions(
     request: Request, config: Config, background: BackgroundTasks
 ) -> dict[str, Any]:
-    """HMAC-verified Slack interactive action receiver for version-bound approval buttons."""
+    """HMAC-verified Slack interactive action receiver; acks immediately and resolves off-loop."""
     raw_body = await _verified_raw_body(request, config)
     try:
         raw_text_body = raw_body.decode("utf-8")
@@ -402,13 +521,13 @@ async def slack_interactions(
         raise Problem(400, "INVALID_JSON", "Slack interaction payload must be a JSON object.")
 
     database = request.app.state.database
-
-    def _run() -> SlackInteractionOutcome:
-        with database.session(write=True) as db:
-            return handle_slack_interaction(db, config, payload, raw_seed=raw_payload)
-
-    outcome = await anyio.to_thread.run_sync(_run)
     api_client = _slack_api_client(request, config)
-    if outcome.ok and not outcome.duplicate and outcome.channel_id and api_client is not None:
-        background.add_task(_post_interaction_background, api_client, outcome)
-    return outcome.to_http_payload()
+    background.add_task(
+        _process_interaction_background,
+        database,
+        config,
+        payload,
+        raw_payload,
+        api_client,
+    )
+    return {"ok": True}

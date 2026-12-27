@@ -82,11 +82,13 @@ Outbound Slack thread delivery (`SlackNotifier`) runs automatically in:
 - `markov worker` when `MARKOV_EMBEDDED_WORKER=false` (split API/worker deployments) and `MARKOV_SLACK_BOT_TOKEN` is set, and
 - `markov slack socket` (Socket Mode deployments).
 
-Because every outbound post acquires a short transactional lease (`claim_token` + `claim_expires_at`,
-using `FOR UPDATE SKIP LOCKED` on PostgreSQL) and records `slack_thread_ts` and
-`last_notified_status` only after `chat.postMessage` succeeds, running `markov up` alongside
-`markov slack socket` or running multiple workers never double-posts, and transient Slack API
-failures are automatically retried without losing approval buttons or thread root timestamps.
+Because every outbound post acquires a short transactional lease immediately before its HTTP call
+(`claim_token` + `claim_expires_at`, using `FOR UPDATE OF slack_thread_links SKIP LOCKED` on
+PostgreSQL) and records a non-empty `slack_thread_ts` and `last_notified_status` only after
+`chat.postMessage` succeeds (backing off failed links for 30 s so they never starve healthy links),
+running `markov up` alongside `markov slack socket` or running multiple workers never double-posts,
+and transient Slack API failures are automatically retried without losing approval buttons or
+thread root timestamps.
 
 ## 3. Link your Slack identity
 
