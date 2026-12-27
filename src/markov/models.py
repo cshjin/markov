@@ -132,6 +132,7 @@ class Workspace(Record, ProjectScoped, Base):
     checkpoint_seq: Mapped[int] = mapped_column(Integer, default=0)
     current_checkpoint_id: Mapped[str | None] = mapped_column(String(32))
     accepted_checkpoint_id: Mapped[str | None] = mapped_column(String(32))
+    git_binding: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True, default=None)
     updated_at: Mapped[float] = mapped_column(Float, default=time.time, index=True)
 
 

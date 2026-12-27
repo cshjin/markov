@@ -90,6 +90,7 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | List exploration Slack channel bindings | Authorized exploration participant (`workspace_access`) |
 | Bind or unbind a Slack channel on an exploration | Exploration owner or active project owner (`404` outsider, `403` non-owner, `409` archived on bind; refuses runners and MCP) |
 | Execute `/markov` commands, record Slack discussion, or click approval buttons | Constant-time HMAC-SHA256 webhook signature (or Socket Mode app token) + linked active Markov account + current `workspace_access` (and exact named agent owner + `manifest_sha256` for approvals) |
+| Bind, edit, or clear an exploration Git repository reference | Exploration owner or active project owner (`404` outsider, `403` non-owner, `409` archived; refuses runners and MCP) |
 | Preview a task's proposed section edit as a checkpoint draft | Authorized exploration participant (`workspace_access`); refuses archived explorations, runners, and MCP |
 
 Mention resolution is restricted to the exploration audience. It cannot add people
@@ -115,7 +116,13 @@ client-supplied base checkpoint reject stale publication. A subsequent change
 creates a new checkpoint and immutable artifact versions.
 
 The connector captures **selected final file contents**, modes, explicit deletions,
-and a Git baseline when available. Untracked files require explicit selection.
+and a sanitized local Git baseline (`repository` with credentials stripped, `git_branch`,
+`base_commit`, and `git_dirty`) when available. Explorations can also bind a credential-free
+Git, GitHub, or GitLab repository reference (`workspaces.git_binding`) to render exact
+deterministic `path@commit#L10-L18` references and clickable GitHub/GitLab blob, branch,
+commit, and line deep links while honestly disclosing whenever a checkpoint was captured from
+a dirty working tree (`git_dirty=true`). Markov never stores Git credentials and never pushes
+or writes to remote repositories. Untracked files require explicit selection.
 Two read/hash passes detect observed changes during capture; this is not an atomic
 filesystem snapshot. Pause writers for stronger capture consistency. Binary files,
 LFS pointers, symlinks/junctions, and unsafe paths are rejected in this release.

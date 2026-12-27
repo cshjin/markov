@@ -1,10 +1,12 @@
-import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useWait } from '../useWait'
 import { SLACK_CHANNEL_ID_PATTERN, SLACK_TEAM_ID_PATTERN } from '../patterns'
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
@@ -15,6 +17,7 @@ import {
   Clock,
   Compass,
   Download,
+  ExternalLink,
   FileCode2,
   FileText,
   FlaskConical,
@@ -62,6 +65,15 @@ import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
 import { EventList } from './Dashboard'
 import { ArtifactComments } from '../ArtifactComments'
 import { DiffViewer } from '../DiffViewer'
+import { GitBindingDialog, GitFileLinkBar, GitHeaderBar } from '../GitBinding'
+import {
+  buildWebBlobUrl,
+  buildWebCommitUrl,
+  gitProviderLabel,
+  resolveEffectiveGitContext,
+  resolveHeaderGitContext,
+} from '../gitRefs'
+import type { ResolvedGitContext } from '../gitRefs'
 import type {
   Artifact,
   ArtifactComment,
@@ -101,6 +113,7 @@ export function WorkspacePage() {
   const [newDecision, setNewDecision] = useState(false)
   const [settings, setSettings] = useState(false)
   const [slackOpen, setSlackOpen] = useState(false)
+  const [gitOpen, setGitOpen] = useState(false)
   const [standingOpen, setStandingOpen] = useState(false)
   const [standingRuleId, setStandingRuleId] = useState<string | undefined>()
   const [sourceTask, setSourceTask] = useState<Task | undefined>()
@@ -192,6 +205,12 @@ export function WorkspacePage() {
   const humanRequest = state.requests.find((request) => request.id === params.get('request'))
   const isOwner = me.user.id === workspace.owner_id
   const canManageSlack = isOwner || project?.project.owner_id === me.user.id
+  const canManageGit =
+    isOwner ||
+    project?.project.owner_id === me.user.id ||
+    Boolean(project?.members.some((member) => member.id === me.user.id && member.role === 'owner'))
+  const headerGit = resolveHeaderGitContext(workspace.git_binding, checkpoint)
+  const overviewCheckpointGit = resolveEffectiveGitContext(workspace.git_binding, checkpoint)
   const boundChannels = slackBindings.data ?? []
   const activeTasks = state.tasks.filter(
     (task) => !['succeeded', 'failed', 'cancelled'].includes(task.status),
@@ -366,6 +385,12 @@ export function WorkspacePage() {
           )}
         </div>
       </div>
+      <GitHeaderBar
+        workspace={workspace}
+        gitContext={headerGit}
+        canManage={canManageGit}
+        onEdit={() => setGitOpen(true)}
+      />
       <WaitingForBanner rules={activeStanding} onManage={openStanding} />
       {checkpoint && checkpoint.id !== workspace.current_checkpoint_id && (
         <div className="stale-banner">
@@ -589,7 +614,11 @@ export function WorkspacePage() {
                         </div>
                       }
                     />
-                    <SourceFiles checkpoint={checkpoint} onArtifact={openArtifact} />
+                    <SourceFiles
+                      checkpoint={checkpoint}
+                      gitContext={overviewCheckpointGit}
+                      onArtifact={openArtifact}
+                    />
                     {!checkpoint.artifacts.length && (
                       <p className="muted text-small">
                         This is a document-only checkpoint. Its published summary is the available
@@ -1081,6 +1110,13 @@ export function WorkspacePage() {
         />
       )}
       {settings && <WorkspaceSettings state={state} onClose={() => setSettings(false)} />}
+      {gitOpen && (
+        <GitBindingDialog
+          workspace={workspace}
+          defaultRepoUrl={checkpoint?.manifest.repository || project?.project.repository || ''}
+          onClose={() => setGitOpen(false)}
+        />
+      )}
       {slackOpen && (
         <SlackBindingsDialog
           workspace={workspace}
@@ -1108,6 +1144,7 @@ export function WorkspacePage() {
           key={params.get('task')!}
           taskId={params.get('task')!}
           workspaceId={workspace.id}
+          workspaceState={state}
           onClose={() => selectParam('task')}
           onArtifact={openArtifact}
           onPublish={(task) => {
@@ -1261,28 +1298,54 @@ function SharedMessageDialog({
 
 function SourceFiles({
   checkpoint,
+  gitContext,
   onArtifact,
 }: {
   checkpoint: Checkpoint
+  gitContext?: ResolvedGitContext | null
   onArtifact: (id: string) => void
 }) {
+  const effectiveGit = gitContext ?? null
+  const providerLabel = effectiveGit ? gitProviderLabel(effectiveGit.provider) : ''
   return (
     <div className="source-file-list">
-      {checkpoint.artifacts.map((artifact) => (
-        <button key={artifact.id} onClick={() => onArtifact(artifact.id)}>
-          <span className={`file-icon file-${artifact.kind}`}>
-            {artifact.kind === 'code' ? <FileCode2 size={18} /> : <FileText size={18} />}
-          </span>
-          <div>
-            <strong>{artifact.path}</strong>
-            <small>
-              {artifact.kind} · {bytes(artifact.size)}
-            </small>
+      {checkpoint.artifacts.map((artifact) => {
+        const blobUrl = effectiveGit ? buildWebBlobUrl(effectiveGit, artifact.path) : null
+        return (
+          <div key={artifact.id} className="source-file-row">
+            <button
+              type="button"
+              className="source-file-button"
+              onClick={() => onArtifact(artifact.id)}
+            >
+              <span className={`file-icon file-${artifact.kind}`}>
+                {artifact.kind === 'code' ? <FileCode2 size={18} /> : <FileText size={18} />}
+              </span>
+              <div>
+                <strong>{artifact.path}</strong>
+                <small>
+                  {artifact.kind} · {bytes(artifact.size)}
+                </small>
+              </div>
+              <code>{artifact.sha256.slice(0, 8)}</code>
+              <ArrowUpRight size={16} />
+            </button>
+            {blobUrl && (
+              <a
+                className="source-file-external git-external-link"
+                href={blobUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`View ${artifact.path} on ${providerLabel}`}
+                aria-label={`View ${artifact.path} on ${providerLabel}`}
+              >
+                <span>{providerLabel}</span>
+                <ExternalLink size={12} aria-hidden="true" />
+              </a>
+            )}
           </div>
-          <code>{artifact.sha256.slice(0, 8)}</code>
-          <ArrowUpRight size={16} />
-        </button>
-      ))}
+        )
+      })}
     </div>
   )
 }
@@ -1375,6 +1438,11 @@ function CheckpointsView({
   const changed = selected.artifacts.filter(
     (a) => previous?.artifacts.find((p) => p.path === a.path)?.sha256 !== a.sha256,
   ).length
+  const selectedGit = resolveEffectiveGitContext(state.workspace.git_binding, selected)
+  const selectedCommitUrl = buildWebCommitUrl(
+    selectedGit,
+    selected.manifest.base_commit || undefined,
+  )
   return (
     <div className="checkpoint-layout">
       <aside className="checkpoint-versions">
@@ -1441,7 +1509,26 @@ function CheckpointsView({
             </div>
             <div>
               <span>Code baseline</span>
-              <strong className="mono">{selected.manifest.base_commit || 'Not specified'}</strong>
+              <strong className="mono">
+                {selected.manifest.base_commit ? (
+                  selectedCommitUrl ? (
+                    <a
+                      className="git-external-link"
+                      href={selectedCommitUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {selected.manifest.base_commit.slice(0, 12)}
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  ) : (
+                    selected.manifest.base_commit
+                  )
+                ) : (
+                  'Not specified'
+                )}
+                {selected.manifest.git_branch ? ` · ${selected.manifest.git_branch}` : ''}
+              </strong>
             </div>
             <div>
               <span>Source changes</span>
@@ -1450,6 +1537,18 @@ function CheckpointsView({
               </strong>
             </div>
           </div>
+          {selected.manifest.git_dirty && (
+            <div className="git-dirty-callout" role="note">
+              <Badge tone="amber">
+                <AlertTriangle size={11} aria-hidden="true" />
+                Snapshot files may differ from remote commit
+              </Badge>
+              <span className="muted text-small">
+                Captured from a working tree with uncommitted changes; unpushed edits are stored in
+                this Markov checkpoint only.
+              </span>
+            </div>
+          )}
           {selected.manifest.repository && (
             <div className="repository-reference">
               <FileCode2 size={15} />
@@ -1519,7 +1618,7 @@ function CheckpointsView({
               </a>
             }
           />
-          <SourceFiles checkpoint={selected} onArtifact={onArtifact} />
+          <SourceFiles checkpoint={selected} gitContext={selectedGit} onArtifact={onArtifact} />
           {!!selected.manifest.deleted_paths.length && (
             <div className="deleted-paths">
               <h4>Explicitly deleted paths</h4>
@@ -1557,6 +1656,17 @@ function ArtifactDialog({
   onOpenRequest: (requestId: string) => void
 }) {
   const [view, setView] = useState('preview')
+  const [lineStartInput, setLineStartInput] = useState('')
+  const [lineEndInput, setLineEndInput] = useState('')
+  const [selectionAnchorLine, setSelectionAnchorLine] = useState<number | null>(null)
+  const [focusedLine, setFocusedLine] = useState(1)
+  const lineButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
+  useEffect(() => {
+    setLineStartInput('')
+    setLineEndInput('')
+    setSelectionAnchorLine(null)
+    setFocusedLine(1)
+  }, [artifactId])
   const artifact = useQuery({
     queryKey: ['artifact', artifactId],
     queryFn: () => api<Artifact>(`/artifacts/${artifactId}`),
@@ -1573,6 +1683,86 @@ function ArtifactDialog({
   const wrongExploration = Boolean(
     artifact.data && artifact.data.workspace_id !== state.workspace.id,
   )
+  // Only attach repository links to checkpoint-backed artifacts, never generated task results.
+  const isCheckpointBacked = Boolean(
+    artifact.data && artifact.data.checkpoint_id && !artifact.data.task_id && !wrongExploration,
+  )
+  const artifactGit = isCheckpointBacked
+    ? resolveEffectiveGitContext(state.workspace.git_binding, cp)
+    : null
+
+  const selectedLines: { start: number; end: number } | null = (() => {
+    const startTrim = lineStartInput.trim()
+    if (!startTrim || sourceLines.length === 0) return null
+    const startNum = Number.parseInt(startTrim, 10)
+    if (!Number.isInteger(startNum) || startNum < 1 || startNum > sourceLines.length) return null
+    const endTrim = lineEndInput.trim()
+    if (!endTrim) return { start: startNum, end: startNum }
+    const endNum = Number.parseInt(endTrim, 10)
+    if (!Number.isInteger(endNum) || endNum < startNum || endNum > sourceLines.length) return null
+    return { start: startNum, end: endNum }
+  })()
+
+  const clearLineSelection = () => {
+    setLineStartInput('')
+    setLineEndInput('')
+    setSelectionAnchorLine(null)
+  }
+
+  const handleLineStartChange = (value: string) => {
+    setLineStartInput(value)
+    const parsed = Number.parseInt(value.trim(), 10)
+    setSelectionAnchorLine(Number.isInteger(parsed) && parsed >= 1 ? parsed : null)
+  }
+
+  const handleLineClick = (lineNum: number, shiftKey: boolean) => {
+    setFocusedLine(lineNum)
+    if (shiftKey && selectionAnchorLine !== null) {
+      const start = Math.min(selectionAnchorLine, lineNum)
+      const end = Math.max(selectionAnchorLine, lineNum)
+      setLineStartInput(String(start))
+      setLineEndInput(String(end))
+      return
+    }
+    if (selectedLines && selectedLines.start === lineNum && selectedLines.end === lineNum) {
+      clearLineSelection()
+      return
+    }
+    if (selectedLines && selectedLines.start === selectedLines.end) {
+      const anchor = selectionAnchorLine ?? selectedLines.start
+      const start = Math.min(anchor, lineNum)
+      const end = Math.max(anchor, lineNum)
+      setSelectionAnchorLine(anchor)
+      setLineStartInput(String(start))
+      setLineEndInput(String(end))
+      return
+    }
+    setSelectionAnchorLine(lineNum)
+    setLineStartInput(String(lineNum))
+    setLineEndInput(String(lineNum))
+  }
+
+  const handleLineKeyDown = (event: KeyboardEvent<HTMLButtonElement>, lineNum: number) => {
+    const maxLine = sourceLines.length
+    let targetLine: number | null = null
+    if (event.key === 'ArrowDown') targetLine = Math.min(maxLine, lineNum + 1)
+    else if (event.key === 'ArrowUp') targetLine = Math.max(1, lineNum - 1)
+    else if (event.key === 'Home') targetLine = 1
+    else if (event.key === 'End') targetLine = maxLine
+    if (targetLine === null) return
+    event.preventDefault()
+    setFocusedLine(targetLine)
+    lineButtonRefs.current.get(targetLine)?.focus()
+    if (event.shiftKey) {
+      const anchor = selectionAnchorLine ?? lineNum
+      setSelectionAnchorLine(anchor)
+      setLineStartInput(String(Math.min(anchor, targetLine)))
+      setLineEndInput(String(Math.max(anchor, targetLine)))
+    }
+  }
+
+  const activeTabLine =
+    sourceLines.length > 0 ? Math.min(sourceLines.length, Math.max(1, focusedLine)) : 1
   return (
     <Dialog
       title={artifact.data?.path ?? 'Shared source'}
@@ -1635,6 +1825,18 @@ function ArtifactDialog({
                 </a>
               </div>
             </div>
+            {artifactGit && (
+              <div className="artifact-git-header">
+                <GitFileLinkBar
+                  gitContext={artifactGit}
+                  path={artifact.data.path}
+                  lineStart={selectedLines?.start}
+                  lineEnd={selectedLines?.end}
+                  showDirtyNote
+                  onClearLines={selectedLines ? clearLineSelection : undefined}
+                />
+              </div>
+            )}
             {view === 'compare' ? (
               old.isFetching ? (
                 <Loading />
@@ -1657,14 +1859,39 @@ function ArtifactDialog({
               <div className="artifact-code" role="region" aria-label="Artifact source lines">
                 {sourceLines.length ? (
                   <ol className="artifact-line-list">
-                    {sourceLines.map((line, index) => (
-                      <li key={index} className="artifact-code-line">
-                        <span className="artifact-line-no" aria-hidden="true">
-                          {index + 1}
-                        </span>
-                        <code>{line || ' '}</code>
-                      </li>
-                    ))}
+                    {sourceLines.map((line, index) => {
+                      const lineNum = index + 1
+                      const isLineSelected = Boolean(
+                        selectedLines &&
+                        lineNum >= selectedLines.start &&
+                        lineNum <= selectedLines.end,
+                      )
+                      return (
+                        <li
+                          key={index}
+                          className={`artifact-code-line ${isLineSelected ? 'artifact-code-line-selected' : ''}`}
+                        >
+                          <button
+                            ref={(node) => {
+                              if (node) lineButtonRefs.current.set(lineNum, node)
+                              else lineButtonRefs.current.delete(lineNum)
+                            }}
+                            type="button"
+                            tabIndex={lineNum === activeTabLine ? 0 : -1}
+                            className="artifact-line-no artifact-line-no-btn"
+                            aria-pressed={isLineSelected}
+                            aria-label={`Select line ${lineNum}`}
+                            title="Click or use arrow keys + Enter/Shift to select a line or range"
+                            onFocus={() => setFocusedLine(lineNum)}
+                            onKeyDown={(event) => handleLineKeyDown(event, lineNum)}
+                            onClick={(event) => handleLineClick(lineNum, event.shiftKey)}
+                          >
+                            {lineNum}
+                          </button>
+                          <code>{line || ' '}</code>
+                        </li>
+                      )
+                    })}
                   </ol>
                 ) : (
                   <p className="muted text-small">Empty artifact.</p>
@@ -1697,6 +1924,12 @@ function ArtifactDialog({
               <ArtifactComments
                 artifact={artifact.data}
                 state={state}
+                gitContext={artifactGit}
+                lineStart={lineStartInput}
+                lineEnd={lineEndInput}
+                onLineStartChange={handleLineStartChange}
+                onLineEndChange={setLineEndInput}
+                onClearLineRange={clearLineSelection}
                 onPromote={onPromote}
                 onOpenTask={onOpenTask}
                 onOpenRequest={onOpenRequest}

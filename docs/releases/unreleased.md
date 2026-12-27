@@ -274,6 +274,28 @@ without changing the frozen-input, human-acceptance model.
     with dismissible composer reply banner supporting both Message and Ask an agent/person
     modes, and graceful `"Replying to earlier message"` handling for paginated windows),
     plus `--reply-to <message_id>` on `markov say`, `markov ask`, and `markov request`.
+- **Exploration Git and GitHub repository binding with branch, commit, and line-level links**
+  ([#102](https://github.com/cshjin/markov/issues/102)): explorations can bind a
+  credential-free Git, GitHub, or GitLab repository reference (`workspaces.git_binding`,
+  migration `0024`) via `PATCH /v1/workspaces/{id}/git-binding` (with `If-Match` optimistic
+  concurrency, or `{"clear": true}` to unbind) and `markov workspace bind-git` (`--repo`,
+  `--branch`, `--commit`, `--subdir`, `--from-local`, `--clear`). Pure URL normalization
+  (`src/markov/git_refs.py`) auto-detects `github`, `gitlab`, and `generic` remotes, refuses
+  embedded credentials, query strings, fragments, whitespace, control characters, and unsafe
+  schemes (`422 INVALID_GIT_URL`), validates safe Git branches, 7–64 hex commit SHAs (SHA-1
+  and SHA-256), and relative POSIX subdirs, and builds deterministic `path@commit#L10-L18`
+  labels plus exact GitHub/GitLab blob, commit, branch, and line URLs (never generating
+  broken web URLs for generic remotes). Authorization checks `workspace_access` first (`404`
+  outsiders/removed members), requires exploration or active project owner (`403`), refuses
+  MCP and runner credentials (`403`), rejects archived explorations (`409`), and emits
+  audited `workspace.git_binding_updated` events. `markov checkpoint preview` auto-captures
+  credential-stripped `repository`, `git_branch`, `git_subdir`, `base_commit`, and
+  `git_dirty` into snapshot metadata (omitted when unset so legacy manifest and promotion
+  hashes stay unchanged) and discloses dirty or unknown working-tree states honestly. The
+  browser adds a header Git bar & binding modal, clickable/keyboard roving-tabindex line
+  numbers in the artifact viewer synchronized with comment ranges and line-level
+  GitHub/GitLab links, line links on anchored comments, and exact Git refs + links in
+  `TaskDrawer` (`source_comment`, `section_target`, and `proposed_edit`).
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -320,6 +342,8 @@ without changing the frozen-input, human-acceptance model.
 - Migration `0023` adds nullable, indexed `messages.parent_message_id` (`String(32)`,
   `REFERENCES messages(id)`) for threaded discussion trees and backfills same-exploration
   legacy `reply_to` links.
+- Migration `0024` adds nullable `workspaces.git_binding` (`JSON`) for credential-free
+  exploration Git/GitHub/GitLab repository bindings (branch, commit, optional subdir).
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the
