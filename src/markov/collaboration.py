@@ -250,15 +250,53 @@ def submit_request(
             "INVALID_REQUEST",
             "Address human judgments to a person; agent requests are analysis or experiments.",
         )
-    if data.target_kind == "agent":
-        # Lock target agent BEFORE inserting WorkRequest (whose FK takes KEY SHARE on workspace)
-        # so requests never invert agent -> workspace lock order against recipe claims.
-        db.scalar(
-            select(Agent)
-            .where(Agent.id == data.target_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
+    # Lock every involved agent in deterministic ID order BEFORE locking the workspace
+    # or inserting WorkRequest (whose FK takes KEY SHARE on workspaces). This matches
+    # standing-request, fleet, and recipe-claim lock order: Fleet -> Agents -> Workspace.
+    agent_ids = sorted(
+        {
+            agent_id
+            for agent_id in (
+                data.target_id if data.target_kind == "agent" else None,
+                data.peer_agent_id,
+                data.gap_finder_agent_id,
+                *data.roundtable_agent_ids,
+            )
+            if agent_id
+        }
+    )
+    if agent_ids:
+        list(
+            db.scalars(
+                select(Agent)
+                .where(
+                    Agent.id.in_(agent_ids),
+                    Agent.project_id == workspace.project_id,
+                    Agent.tenant_id == workspace.tenant_id,
+                )
+                .order_by(Agent.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
         )
+    # Lock and refresh the workspace AFTER agents, then re-verify current audience,
+    # archive status, checkpoint, and recipients so concurrent changes cannot slip through.
+    locked_workspace = db.scalar(
+        select(Workspace)
+        .where(Workspace.id == workspace_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if not locked_workspace:
+        raise not_found()
+    workspace = workspace_access(db, user_id, locked_workspace.id)
+    if workspace.status == "archived":
+        raise conflict("Reopen this exploration before requesting new work.")
+    check_checkpoint(db, workspace, data.checkpoint_id)
+    recipient_access(db, workspace, data.target_kind, data.target_id)
+    for seat_id in agent_ids:
+        if seat_id != data.target_id:
+            recipient_access(db, workspace, "agent", seat_id)
     request = persist(
         db,
         WorkRequest(
@@ -349,6 +387,22 @@ def resolve_request(
         raise Problem(403, "FORBIDDEN", "Only the addressed person can answer this request.")
     if request.status != "pending":
         raise conflict("This request has already been answered.")
+    # If answering will continue an agent's task, lock that agent BEFORE mutating
+    # workspace or inserting messages so we preserve Agent -> Workspace lock order.
+    will_continue = bool(
+        outcome == "answered"
+        and continue_agent
+        and settings
+        and request.actor_kind == "agent"
+        and request.task_id
+    )
+    if will_continue:
+        db.scalar(
+            select(Agent)
+            .where(Agent.id == request.actor_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
     request.status = "completed" if outcome == "answered" else "declined"
     request.response = response
     request.resolved_by = user_id

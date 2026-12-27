@@ -74,19 +74,28 @@ def create_app(
         try:
             yield
         finally:
+            evaluator_idle = True
             if evaluator and evaluator_task:
                 evaluator.stop()
                 try:
-                    await asyncio.wait_for(evaluator_task, timeout=5.0)
+                    # Wait cooperatively long enough for an in-flight DB step / SQLite busy wait
+                    # to finish cleanly before disposing the engine; idle waits wake immediately.
+                    await asyncio.wait_for(evaluator_task, timeout=35.0)
                 except (TimeoutError, asyncio.CancelledError):
                     evaluator_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await evaluator_task
+                evaluator_idle = await asyncio.to_thread(evaluator.wait_idle, 5.0)
+                if not evaluator_idle:
+                    logger.warning(
+                        "Standing request evaluator thread still active at shutdown; "
+                        "skipping premature database disposal."
+                    )
             if worker_task:
                 worker_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await worker_task
-            if database is None:
+            if database is None and evaluator_idle:
                 await asyncio.to_thread(storage.close)
 
     app = FastAPI(

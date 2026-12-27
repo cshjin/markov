@@ -603,22 +603,61 @@ function StandingRequestForm({
       agent.policy === 'auto' &&
       !agent.paused,
   )
-  const ownHostedPeerIds = new Set(ownHostedPeers.map((agent) => agent.id))
+  const seatOption = (agentId: string) => {
+    const owned = ownAgents.find((a) => a.id === agentId)
+    if (owned) {
+      const note = owned.paused
+        ? 'paused'
+        : owned.execution_mode !== 'hosted' || owned.policy !== 'auto'
+          ? 'unavailable'
+          : null
+      return { id: owned.id, handle: owned.handle, name: owned.name, note }
+    }
+    const principal = state.principals.find((p) => p.id === agentId)
+    return {
+      id: agentId,
+      handle: principal?.handle ?? agentId.slice(0, 8),
+      name: principal?.name ?? 'Unavailable agent',
+      note: 'unavailable',
+    }
+  }
+  // Keep any currently-selected peer/gap-finder/roundtable seat visible even if it
+  // became paused or unavailable, so editing never silently drops seats or downgrades
+  // a peer/roundtable rule to solo.
+  const seatChoices = (() => {
+    const byId = new Map(
+      ownHostedPeers.map((a) => [
+        a.id,
+        { id: a.id, handle: a.handle, name: a.name, note: null as string | null },
+      ]),
+    )
+    for (const selectedId of [peerId, gapFinderId, ...roundtableIds]) {
+      if (selectedId && selectedId !== targetId && !byId.has(selectedId)) {
+        byId.set(selectedId, seatOption(selectedId))
+      }
+    }
+    return Array.from(byId.values())
+  })()
   const isHostedAnalysis = kind === 'analysis' && selectedAgent?.execution_mode === 'hosted'
   const effectivePeer =
-    isHostedAnalysis && collabMode === 'peer' && ownHostedPeerIds.has(peerId) ? peerId : ''
+    isHostedAnalysis && collabMode === 'peer' && peerId && peerId !== targetId ? peerId : ''
   const effectiveRoundtable =
     isHostedAnalysis && collabMode === 'roundtable'
-      ? roundtableIds.filter((id) => ownHostedPeerIds.has(id)).slice(0, 3)
+      ? roundtableIds.filter((id) => id && id !== targetId).slice(0, 3)
       : []
   const effectiveGapFinder =
     isHostedAnalysis &&
     collabMode !== 'solo' &&
-    ownHostedPeerIds.has(gapFinderId) &&
+    gapFinderId &&
+    gapFinderId !== targetId &&
     gapFinderId !== effectivePeer &&
     !effectiveRoundtable.includes(gapFinderId)
       ? gapFinderId
       : ''
+  const patternIncomplete =
+    isHostedAnalysis &&
+    ((collabMode === 'peer' && !effectivePeer && !effectiveGapFinder) ||
+      (collabMode === 'roundtable' && !effectiveRoundtable.length))
   const isOneShot = ONE_SHOT.includes(triggerKind)
 
   const save = useMutation({
@@ -640,9 +679,18 @@ function StandingRequestForm({
         roundtable_agent_ids: effectiveRoundtable,
       }
       if (editing) {
+        const nextMax = isOneShot ? 1 : maxFirings
+        const templateChanged =
+          !initialTemplate || JSON.stringify(template) !== JSON.stringify(initialTemplate)
+        const patchBody: { template?: StandingTemplate; max_firings?: number } = {
+          max_firings: nextMax,
+        }
+        if (templateChanged) {
+          patchBody.template = template
+        }
         return patch<StandingRequest>(
           `/standing-requests/${editing.id}`,
-          { template, max_firings: isOneShot ? 1 : maxFirings },
+          patchBody,
           editing.version,
         )
       }
@@ -924,10 +972,14 @@ function StandingRequestForm({
         </Field>
       )}
 
-      {isHostedAnalysis && ownHostedPeers.length > 0 && (
+      {isHostedAnalysis && seatChoices.length > 0 && (
         <Field
           label="Collaboration pattern (optional, your agents only)"
-          hint="Choose solo, a challenger, or up to 3 independent roundtable peers; either can add a gap-finder."
+          hint={
+            patternIncomplete
+              ? 'Choose at least one seat for this collaboration pattern, or switch to Solo.'
+              : 'Choose solo, a challenger, or up to 3 independent roundtable peers; either can add a gap-finder.'
+          }
         >
           <div
             className="segmented pattern-picker"
@@ -968,23 +1020,24 @@ function StandingRequestForm({
               aria-label="Challenger agent"
             >
               <option value="">Choose a challenger…</option>
-              {ownHostedPeers.map((agent) => (
+              {seatChoices.map((agent) => (
                 <option key={agent.id} value={agent.id}>
                   @{agent.handle}
+                  {agent.note ? ` (${agent.note})` : ''}
                 </option>
               ))}
             </select>
           )}
           {collabMode === 'roundtable' && (
             <div className="roundtable-choices">
-              {ownHostedPeers.map((agent) => {
+              {seatChoices.map((agent) => {
                 const checked = effectiveRoundtable.includes(agent.id)
                 return (
                   <label key={agent.id} className={checked ? 'checked' : ''}>
                     <input
                       type="checkbox"
                       checked={checked}
-                      disabled={!checked && effectiveRoundtable.length >= 3}
+                      disabled={!checked && (effectiveRoundtable.length >= 3 || !!agent.note)}
                       onChange={() =>
                         setRoundtableIds((current) => {
                           const next = checked
@@ -996,7 +1049,10 @@ function StandingRequestForm({
                       }
                     />
                     <span>
-                      <b>@{agent.handle}</b>
+                      <b>
+                        @{agent.handle}
+                        {agent.note ? ` (${agent.note})` : ''}
+                      </b>
                       <small>{agent.name}</small>
                     </span>
                   </label>
@@ -1012,13 +1068,14 @@ function StandingRequestForm({
               aria-label="Gap-finder agent"
             >
               <option value="">No gap-finder</option>
-              {ownHostedPeers
+              {seatChoices
                 .filter(
                   (agent) => agent.id !== effectivePeer && !effectiveRoundtable.includes(agent.id),
                 )
                 .map((agent) => (
                   <option key={agent.id} value={agent.id}>
                     Gap-finder: @{agent.handle}
+                    {agent.note ? ` (${agent.note})` : ''}
                   </option>
                 ))}
             </select>
@@ -1069,6 +1126,7 @@ function StandingRequestForm({
             !targetId ||
             !title.trim() ||
             !body.trim() ||
+            patternIncomplete ||
             (kind === 'experiment' && !selectedRecipe)
           }
         >

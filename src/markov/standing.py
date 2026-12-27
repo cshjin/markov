@@ -1593,7 +1593,11 @@ def _evaluate_rule_step(
                         list(
                             db.scalars(
                                 select(Agent)
-                                .where(Agent.id.in_(named_ids))
+                                .where(
+                                    Agent.id.in_(named_ids),
+                                    Agent.project_id == workspace.project_id,
+                                    Agent.tenant_id == workspace.tenant_id,
+                                )
                                 .order_by(Agent.id)
                                 .with_for_update()
                                 .execution_options(populate_existing=True)
@@ -1851,15 +1855,47 @@ def _evaluate_rule_step(
         return rule.cursor_seq < latest
 
 
+def _snapshot_restore_candidates(database: Database) -> dict[str, tuple[int, int]]:
+    """Capture active rules already past their exploration's latest event BEFORE any sweep.
+
+    Mapping: rule_id -> (workspace_latest_seq, observed_rule_version). An expiry or archive
+    event emitted by a sweep can advance EventSeq; keeping this pre-sweep ceiling ensures
+    another restored rule in the same exploration is still detected and paused.
+    """
+    with database.session() as db:
+        rows = list(
+            db.execute(
+                select(
+                    StandingRequest.id,
+                    StandingRequest.workspace_id,
+                    StandingRequest.cursor_seq,
+                    StandingRequest.version,
+                ).where(StandingRequest.status == "active")
+            )
+        )
+        if not rows:
+            return {}
+        latest_by_ws = {
+            ws_id: exploration_cursor(db, ws_id) for ws_id in {row.workspace_id for row in rows}
+        }
+        return {
+            row.id: (latest_by_ws[row.workspace_id], row.version)
+            for row in rows
+            if row.cursor_seq > latest_by_ws[row.workspace_id]
+        }
+
+
 def evaluate_standing_requests(
     database: Database,
     settings: Settings,
     *,
     now: float | None = None,
     stop: threading.Event | None = None,
+    restore_snapshot: dict[str, tuple[int, int]] | None = None,
 ) -> int:
     """One bounded evaluation pass across all active standing requests, isolated per rule."""
     scan_ts = now if now is not None else time.time()
+    pre_restore = restore_snapshot or {}
     with database.session() as db:
         candidates = list(
             db.execute(
@@ -1890,14 +1926,24 @@ def evaluate_standing_requests(
         if stop is not None and stop.is_set():
             break
         latest = latest_by_ws[row.workspace_id]
+        prior = pre_restore.get(row.id)
+        if prior is not None and row.version == prior[1] and row.cursor_seq > prior[0]:
+            restore_ceiling: int | None = min(prior[0], latest)
+            observed_version: int | None = prior[1]
+        elif row.cursor_seq > latest:
+            restore_ceiling = latest
+            observed_version = row.version
+        else:
+            restore_ceiling = None
+            observed_version = None
         needs_work = (
-            row.expires_at <= scan_ts
+            restore_ceiling is not None
+            or row.expires_at <= scan_ts
             or row.workspace_status == "archived"
             or row.cursor_seq != latest
         )
         if not needs_work:
             continue
-        restore_ceiling = latest if row.cursor_seq > latest else None
         try:
             for _ in range(MAX_TICKS_PER_RULE):
                 if stop is not None and stop.is_set():
@@ -1910,7 +1956,7 @@ def evaluate_standing_requests(
                     row.creator_id,
                     now=now,
                     restore_ceiling=restore_ceiling,
-                    observed_version=row.version if restore_ceiling is not None else None,
+                    observed_version=observed_version,
                 )
                 if not more:
                     break
@@ -1926,31 +1972,54 @@ class StandingEvaluator:
         self.database = database
         self.settings = settings
         self._stop = threading.Event()
+        self._idle = threading.Event()
+        self._idle.set()
         self._last_sweep = 0.0
 
     def stop(self) -> None:
         self._stop.set()
         broker.wake()
 
-    def tick(self) -> int:
+    def wait_idle(self, timeout: float = 35.0) -> bool:
+        """Wait until no worker thread is inside tick() or _wait()."""
+        return self._idle.wait(timeout)
+
+    def tick(self, *, now: float | None = None) -> int:
         if self._stop.is_set():
             return 0
-        now = time.monotonic()
-        total = 0
-        if now - self._last_sweep >= self.settings.standing_sweep_seconds:
-            self._last_sweep = now
-            total += sweep_standing_requests(self.database, stop=self._stop)
-        if not self._stop.is_set():
-            total += evaluate_standing_requests(self.database, self.settings, stop=self._stop)
-        return total
+        self._idle.clear()
+        try:
+            mono = time.monotonic()
+            total = 0
+            # Snapshot restore ceilings BEFORE sweeping so an expiry event emitted
+            # during the sweep cannot advance EventSeq past a restored rule's cursor.
+            pre_restore = _snapshot_restore_candidates(self.database)
+            if mono - self._last_sweep >= self.settings.standing_sweep_seconds:
+                self._last_sweep = mono
+                total += sweep_standing_requests(self.database, now=now, stop=self._stop)
+            if not self._stop.is_set():
+                total += evaluate_standing_requests(
+                    self.database,
+                    self.settings,
+                    now=now,
+                    stop=self._stop,
+                    restore_snapshot=pre_restore,
+                )
+            return total
+        finally:
+            self._idle.set()
 
     def _wait(self, generation: int) -> None:
-        deadline = time.monotonic() + self.settings.standing_poll_seconds
-        while not self._stop.is_set():
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or broker.generation() != generation:
-                return
-            broker.wait(min(remaining, 0.1), since=generation)
+        self._idle.clear()
+        try:
+            deadline = time.monotonic() + self.settings.standing_poll_seconds
+            while not self._stop.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or broker.generation() != generation:
+                    return
+                broker.wait(min(remaining, 0.1), since=generation)
+        finally:
+            self._idle.set()
 
     async def run(self) -> None:
         while not self._stop.is_set():

@@ -2361,3 +2361,79 @@ def test_cli_standing_edit(client, team, http_server, monkeypatch):
     assert updated["current_version"]["sequence"] == 2
     assert updated["current_version"]["template"]["title"] == "After CLI edit"
     assert updated["current_version"]["template"]["acceptance_criteria"] == ["Cite changed files."]
+
+
+def test_sweep_expiry_does_not_mask_restored_rule_in_same_tick(client, team, database, config):
+    """Pre-sweep restore snapshot prevents an expiry event from hiding a restored rule's cursor."""
+    from markov.brief import exploration_cursor
+    from markov.standing import StandingEvaluator
+
+    alice = team["alice"]
+    ws_id = team["workspace"]["id"]
+    base = time.time()
+
+    expiring_rule = create_rule(
+        client,
+        alice["headers"],
+        ws_id,
+        target_id=team["agent"]["id"],
+        title="Expiring rule A",
+        expires_at=base + 10,
+    ).json()
+    restored_rule = create_rule(
+        client,
+        alice["headers"],
+        ws_id,
+        target_id=team["agent"]["id"],
+        title="Restored rule B",
+        lifetime_days=7,
+    ).json()
+
+    with database.session(write=True) as db:
+        latest = exploration_cursor(db, ws_id)
+        row = db.get(StandingRequest, restored_rule["id"])
+        assert row is not None
+        # Exactly latest + 1: expiring_rule's sweep event will move EventSeq to latest + 1!
+        row.cursor_seq = latest + 1
+
+    evaluator = StandingEvaluator(database, config)
+    evaluator.tick(now=base + 60)
+
+    detail_a = client.get(
+        f"/v1/standing-requests/{expiring_rule['id']}", headers=alice["headers"]
+    ).json()
+    detail_b = client.get(
+        f"/v1/standing-requests/{restored_rule['id']}", headers=alice["headers"]
+    ).json()
+    assert detail_a["status"] == "expired"
+    assert detail_b["status"] == "paused"
+    assert detail_b["firings_used"] == 0
+    assert "restore" in (detail_b["paused_reason"] or "").lower()
+
+
+def test_standing_evaluator_wait_idle_tracks_inflight_tick(client, database, config, monkeypatch):
+    import threading
+
+    import markov.standing as standing_mod
+    from markov.standing import StandingEvaluator
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_eval(*args, **kwargs):
+        entered.set()
+        release.wait(timeout=5.0)
+        return 0
+
+    monkeypatch.setattr(standing_mod, "evaluate_standing_requests", slow_eval)
+    evaluator = StandingEvaluator(database, config)
+    evaluator._last_sweep = time.monotonic()  # Skip sweep; exercise evaluation step.
+    assert evaluator.wait_idle(timeout=0.1) is True
+
+    thread = threading.Thread(target=evaluator.tick)
+    thread.start()
+    assert entered.wait(timeout=2.0)
+    assert evaluator.wait_idle(timeout=0.05) is False
+    release.set()
+    thread.join(timeout=2.0)
+    assert evaluator.wait_idle(timeout=0.5) is True
