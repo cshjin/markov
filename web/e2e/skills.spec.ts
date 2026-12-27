@@ -32,6 +32,11 @@ test('skills are versioned, bound by an agent owner, and frozen into a task', as
 }) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
+  page.on('console', (message) => {
+    if (message.type() === 'error' && message.text().includes('Pattern attribute')) {
+      errors.push(message.text())
+    }
+  })
   const handle = `units-${Date.now().toString(36)}`
   await enterDemo(page)
   await page.getByRole('link', { name: 'Skills', exact: true }).click()

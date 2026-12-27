@@ -6,8 +6,6 @@
   src: url('@fontsource-variable/geist/files/geist-latin-wght-normal.woff2') format('woff2');
 }
 
-@import '@fontsource-variable/source-serif-4';
-
 :root {
   font-family:
     'Geist Variable',
