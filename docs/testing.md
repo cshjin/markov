@@ -93,7 +93,7 @@ sign-out/sign-in identity preservation, server removal and continued Local use a
 server outage. `tests/test_desktop_prepare.py` covers the downstream overlay: anchored
 edits, pinned rebrand counts and locked whole-file replacements.
 
-`desktop/scripts/verify-runtime.mjs` runs a real isolated OpenCode 2.2.5 service with a
+`desktop/scripts/verify-runtime.mjs` runs a real isolated OpenCode 2.4.2 service with a
 controlled local model. It checks private-session isolation, two-person/Agent
 attribution, cancellation, lease uncertainty, lost result delivery before/after commit,
 and retained outbox payloads after a memory-only restart. It does not evaluate model

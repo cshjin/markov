@@ -10,7 +10,7 @@ an active desktop session.
 | MCP stdio | Authorized scientific and collaboration objects | Analysis, definitions, annotations, campaign proposals | No approval or scheduler tool | Delegated MCP client |
 | Hosted OpenAI-compatible runtime | Bounded published task package | Bounded existing collaboration loop | Shared analysis only | `shared_context`; fixture mode is `synthetic` |
 | OpenAI outbound connector | Same frozen task package | Existing task protocol | Shared analysis only | Self-reported model output |
-| Native OpenCode 2.2.5 desktop worker | Frozen shared prompt; private native sessions excluded | Existing task protocol | Stateless generation on a selected native runtime | `self_reported`, validation `not_run`; native provider token policy |
+| Native OpenCode 2.4.2 desktop worker | Frozen shared prompt; private native sessions excluded | Existing task protocol | Stateless generation on a selected native runtime | `self_reported`, validation `not_run`; native provider token policy |
 | Named recipe runner | Selected sources and enrolled argv | Existing approved task protocol | Owner-managed named commands | Self-reported execution |
 | Science runner | Fixed problem/candidate/metric/spec package | Receives finite approved plans | Installed bounded decay plugin | `owner_managed`; analytic check is separate |
 | Slurm runner | Own paired job manifests | Receives approved plans | Reviewed local facility profile | Owner-managed scheduler observations |
@@ -32,7 +32,7 @@ credential sharing across researchers is not provided by this preview.
 | macOS Slurm execution endpoint | Experimental only with an actual supported site installation |
 | Arbitrary private-session resumption | Unsupported |
 | Linux MarkovStudio desktop (OpenCode V2 engine) | Pinned source/SDK, native IPC, personal service and controlled-model integration; [build and verification](../opencode-desktop.md) |
-| Windows x64 MarkovStudio desktop | Windows-runner build, extracted-ZIP native UI, personal service, IPC and controlled native transport verified; [trial guide](../windows-client.zh-CN.md) |
+| Windows x64 MarkovStudio desktop | Through alpha.5 (OpenCode 2.2.5): Windows-runner build, extracted-ZIP native UI, personal service, IPC and controlled native transport verified; [trial guide](../windows-client.zh-CN.md). The OpenCode 2.4.2 build was cross-built on Linux and only started under Wine; a Windows test is pending ([#48](https://github.com/cshjin/markov/issues/48)) |
 | macOS MarkovStudio desktop | Packaging and OS-specific credential/process behavior await actual platform validation |
 | OS/container-enforced isolated runner | Not shipped; owner-managed mode only |
 

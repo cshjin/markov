@@ -22,13 +22,16 @@ RECORDS = (
     "web/package-lock.json",
     "desktop/package.json",
     "desktop/package-lock.json",
+    "docs/adapters/runtime-capabilities.md",
     "docs/tutorial.md",
     "desktop/upstream.json",
     versions.WORKFLOW,
     versions.ABOUT,
     versions.ENGINE,
     *versions.GUIDES,
+    *(path for path, _ in versions.ENGINE_MENTIONS),
 )
+RECORDS = tuple(dict.fromkeys(RECORDS))
 
 
 @pytest.fixture
@@ -100,17 +103,35 @@ def test_a_stale_opencode_reference_is_named(tree):
     guide.write_text(guide.read_text() + "\nThe bundled OpenCode 2.0.0 engine.\n")
     manifest = json.loads((tree / "desktop/package.json").read_text())
     manifest["dependencies"]["@opencode/client"] = "2.0.0"
+    manifest["description"] = manifest["description"].replace(f"v{sdk}", "v2.0.0")
     (tree / "desktop/package.json").write_text(json.dumps(manifest))
+    testing = tree / "docs/testing.md"
+    testing.write_text(testing.read_text().replace(f"OpenCode {sdk} service", "OpenCode service"))
+    # A mention that wraps onto the next line is still found.
+    runtimes = tree / "docs/adapters/runtime-capabilities.md"
+    runtimes.write_text(
+        runtimes.read_text().replace(
+            f"Native OpenCode {sdk} desktop", "Native OpenCode\n2.0.0 desktop"
+        )
+    )
     engine = tree / versions.ENGINE
     engine.write_text(
         engine.read_text().replace(f'ENGINE_VERSION = "{sdk}"', 'ENGINE_VERSION = "2.0.0"')
     )
     assert versions.pin_problems(tree) == [
         f"desktop/package.json @opencode/client: 2.0.0 (expected {sdk})",
+        f"desktop/package.json description: 2.0.0 (expected {sdk})",
         f"{versions.ABOUT} fallback: 2.0.0 (expected {sdk})",
         f"{versions.ENGINE} ENGINE_VERSION: 2.0.0 (expected {sdk})",
         f"{versions.GUIDES[0]}: 2.0.0 (expected {sdk})",
+        f"docs/testing.md: missing (expected {sdk})",
+        f"docs/adapters/runtime-capabilities.md: 2.0.0 (expected {sdk})",
     ]
+
+
+def test_a_missing_engine_mention_is_named(tree):
+    (tree / "docs/testing.md").unlink()
+    assert versions.pin_problems(tree) == ["docs/testing.md: missing"]
 
 
 def test_upstream_follows_stable_releases_in_the_pinned_major_line():
