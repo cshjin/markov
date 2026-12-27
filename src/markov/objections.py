@@ -438,7 +438,6 @@ def dispute_view(event: Event) -> dict[str, Any]:
     }
 
 
-MAX_DISPUTE_EVENTS = 2000
 MAX_PLAIN_HOPS = 20
 
 
@@ -449,11 +448,7 @@ def dispute_events_for(
     *,
     committed_only: bool = False,
 ) -> list[Event]:
-    """Bounded dispute events for several tasks of one exploration, in commit order.
-
-    Reads the newest events up to `MAX_DISPUTE_EVENTS` and reverses them so commit order,
-    the latest dispute notes and the highest committed sequence are preserved safely.
-    """
+    """Dispute events for the exact watched tasks of one exploration, in commit order."""
     if not task_ids:
         return []
     query = select(Event).where(
@@ -463,15 +458,7 @@ def dispute_events_for(
     )
     if committed_only:
         query = query.where(Event.seq > 0)
-    rows = list(
-        db.scalars(
-            query.order_by(Event.seq.desc(), Event.created_at.desc(), Event.id.desc()).limit(
-                MAX_DISPUTE_EVENTS
-            )
-        )
-    )
-    rows.reverse()
-    return rows
+    return list(db.scalars(query.order_by(Event.seq, Event.created_at, Event.id)))
 
 
 def disputes_for(

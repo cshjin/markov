@@ -1121,3 +1121,83 @@ def test_plain_followup_chain_refreshes_intervening_disputes_and_ignores_pending
         after_count = len(dispute_events_for(db, ws.id, [source_id], committed_only=True))
         assert after_count == before_count
         db.rollback()
+
+
+def test_many_disputes_on_other_tasks_or_objections_never_hide_watched_disputes(
+    client, team, database, config
+):
+    from test_objections import CRITERIA, reviewed_task, run
+
+    watched, challenger, gap_finder = reviewed_task(client, team, database, config)
+    noisy_created = create_request(
+        client,
+        team,
+        title="Noisy sibling task",
+        acceptance_criteria=CRITERIA,
+        peer_agent_id=challenger["id"],
+        gap_finder_agent_id=gap_finder["id"],
+    )
+    assert noisy_created.status_code == 201, noisy_created.text
+    noisy_id = noisy_created.json()["task"]["id"]
+    run(database, config, noisy_id)
+
+    # Record an early dispute on watched/obj-2, followed by many disputes on obj-1 and noisy.
+    client.post(
+        f"/v1/tasks/{watched['id']}/objections/obj-2/disputes",
+        headers=team["bob"]["headers"],
+        json={"note": "Early watched obj-2 disagreement."},
+    ).raise_for_status()
+    for index in range(25):
+        client.post(
+            f"/v1/tasks/{watched['id']}/objections/obj-1/disputes",
+            headers=team["bob"]["headers"],
+            json={"note": f"Watched obj-1 dispute #{index}"},
+        ).raise_for_status()
+        client.post(
+            f"/v1/tasks/{noisy_id}/objections/obj-1/disputes",
+            headers=team["alice"]["headers"],
+            json={"note": f"Noisy task dispute #{index}"},
+        ).raise_for_status()
+
+    fu_watched = create_request(
+        client, team, title="Follow-up watched", source_task_id=watched["id"]
+    ).json()["task"]
+    fu_noisy = create_request(
+        client, team, title="Follow-up noisy", source_task_id=noisy_id
+    ).json()["task"]
+    carried_by_id = {item["id"]: item for item in fu_watched["manifest"]["open_objections"]}
+    assert set(carried_by_id) == {"obj-1", "obj-2", "obj-3"}
+    assert carried_by_id["obj-2"]["disputes"] == ["Early watched obj-2 disagreement."]
+    assert carried_by_id["obj-1"]["dispute_count"] == 25
+
+    # Now record post-freeze disputes: 1 early on watched/obj-2, then 25 on noisy and watched/obj-1.
+    client.post(
+        f"/v1/tasks/{watched['id']}/objections/obj-2/disputes",
+        headers=team["alice"]["headers"],
+        json={"note": "Post-freeze obj-2 disagreement."},
+    ).raise_for_status()
+    for index in range(25):
+        client.post(
+            f"/v1/tasks/{watched['id']}/objections/obj-1/disputes",
+            headers=team["alice"]["headers"],
+            json={"note": f"Post-freeze watched obj-1 #{index}"},
+        ).raise_for_status()
+        client.post(
+            f"/v1/tasks/{noisy_id}/objections/obj-1/disputes",
+            headers=team["bob"]["headers"],
+            json={"note": f"Post-freeze noisy obj-1 #{index}"},
+        ).raise_for_status()
+
+    ws_tasks = {
+        item["id"]: item["input_drift"]
+        for item in client.get(
+            f"/v1/workspaces/{team['workspace']['id']}", headers=team["bob"]["headers"]
+        ).json()["tasks"]
+    }
+    assert [(i["objection_id"], i["disputes"]) for i in ws_tasks[fu_watched["id"]]["items"]] == [
+        ("obj-1", 25),
+        ("obj-2", 1),
+    ]
+    assert [(i["objection_id"], i["disputes"]) for i in ws_tasks[fu_noisy["id"]]["items"]] == [
+        ("obj-1", 25)
+    ]

@@ -530,43 +530,50 @@ class HostedWorker:
         problems = list(initial_problems)
         if missing:
             # One bounded repair within the same round: answers only, the text stays final.
-            repair = await analyze(
-                self.settings,
-                package,
-                collaboration={
-                    "mode": "dispositions",
-                    "instruction": (
-                        "Your revised summary is final. Answer only these objections, by id, "
-                        "against it. Do not rewrite the summary."
-                    ),
-                    "summary": final.result.summary,
-                    "objections": [item for item in objections if item["id"] in missing],
-                    "problems": problems,
-                    "disposition_contract": REPAIR_CONTRACT,
-                },
-            )
-            calls.append(repair.metadata)
-            already_answered = set(identifiers) - set(missing)
-            raw_repair = repair.extra.get("dispositions")
-            # A repair often repeats every answer; ignore already-satisfied objections so
-            # repeating them adds neither false notes nor false problems.
-            filtered_repair = (
-                [
-                    item
-                    for item in raw_repair
-                    if not (
-                        isinstance(item, dict)
-                        and str(item.get("objection_id") or "").strip().lower() in already_answered
-                    )
-                ]
-                if isinstance(raw_repair, list)
-                else raw_repair
-            )
-            repaired, repair_problems, answered = normalize_dispositions(filtered_repair, missing)
-            notes.extend(answered)
-            dispositions.extend(repaired)
-            missing = [i for i in missing if i not in {d["objection_id"] for d in repaired}]
-            problems = _relevant_problems(initial_problems, repair_problems, missing)
+            try:
+                repair = await analyze(
+                    self.settings,
+                    package,
+                    collaboration={
+                        "mode": "dispositions",
+                        "instruction": (
+                            "Your revised summary is final. Answer only these objections, by id, "
+                            "against it. Do not rewrite the summary."
+                        ),
+                        "summary": final.result.summary,
+                        "objections": [item for item in objections if item["id"] in missing],
+                        "problems": problems,
+                        "disposition_contract": REPAIR_CONTRACT,
+                    },
+                )
+            except ModelError as repair_error:
+                problems = list(dict.fromkeys([*problems, f"repair call failed: {repair_error}"]))
+            else:
+                calls.append(repair.metadata)
+                already_answered = set(identifiers) - set(missing)
+                raw_repair = repair.extra.get("dispositions")
+                # A repair often repeats every answer; ignore already-satisfied objections so
+                # repeating them adds neither false notes nor false problems.
+                filtered_repair = (
+                    [
+                        item
+                        for item in raw_repair
+                        if not (
+                            isinstance(item, dict)
+                            and str(item.get("objection_id") or "").strip().lower()
+                            in already_answered
+                        )
+                    ]
+                    if isinstance(raw_repair, list)
+                    else raw_repair
+                )
+                repaired, repair_problems, answered = normalize_dispositions(
+                    filtered_repair, missing
+                )
+                notes.extend(answered)
+                dispositions.extend(repaired)
+                missing = [i for i in missing if i not in {d["objection_id"] for d in repaired}]
+                problems = _relevant_problems(initial_problems, repair_problems, missing)
         if missing:
             metadata = _aggregate_metadata(final, calls)
             diagnostic = incomplete_ledger_diagnostic(

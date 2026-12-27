@@ -31,7 +31,7 @@ _DIAGNOSTIC_EXTRA_SECRETS = [
     re.compile(r"\bakia[a-z0-9]{16}\b", re.IGNORECASE),
 ]
 _AUTH_ASSIGNMENT = re.compile(
-    r"""(?i)(\b(?:authorization|proxy-authorization|x-api-key|api[-_]?key|access[-_]?token)["']?\s*[:=]\s*)(?:\[REDACTED(?: CREDENTIAL)?\]|"[^"]*"|'[^']*'|(?:bearer|basic)\s+[^\s,;<>\]}]+|[^\s,"';<>\]}]+)"""
+    r"""(?i)(\b(?:authorization|proxy-authorization|x-api-key|api[-_]?key|access[-_]?token)["']?\s*[:=]\s*)(?:\[REDACTED(?: CREDENTIAL)?\]|"[^"]*"|'[^']*'|(?:[A-Za-z0-9_-]{2,20}[ \t]+)?[^\s,"';<>\]}]+)"""
 )
 _AUTH_SCHEME = re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")

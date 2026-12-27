@@ -1164,11 +1164,15 @@ def test_incomplete_ledger_redacts_pem_bodies_auth_headers_and_unknown_status(
             reply.result.summary = (
                 f"Intro {pem_block}\n"
                 "Authorization: Bearer supersecretvalue12345\n"
+                "Authorization: Token tok_secret_123456\n"
+                "Authorization: ApiKey key_secret_789012\n"
                 "api_key=my_secret_api_key_value\n"
                 "\x1b[31mSafe trailing note.\x00"
             )
             reply.extra["dispositions"] = [
                 {"objection_id": "obj-1", "status": aws_key},
+                {"objection_id": "obj-2", "status": "Authorization: Token tok_secret_123456"},
+                {"objection_id": "obj-3", "status": "Authorization: ApiKey key_secret_789012"},
             ]
         if collaboration.get("mode") == "dispositions":
             reply.extra["dispositions"] = []
@@ -1181,6 +1185,8 @@ def test_incomplete_ledger_redacts_pem_bodies_auth_headers_and_unknown_status(
         "PLACEHOLDER_BODY_LINE",
         "SECOND_KEY_BODY_LINE",
         "supersecretvalue12345",
+        "tok_secret_123456",
+        "key_secret_789012",
         "my_secret_api_key_value",
         aws_key,
         aws_key.lower(),
@@ -1191,6 +1197,7 @@ def test_incomplete_ledger_redacts_pem_bodies_auth_headers_and_unknown_status(
     preview = detail["evidence"][0]["details"]["discarded_summary_preview"]
     assert "Safe trailing note." in preview
     assert "[REDACTED CREDENTIAL]" in preview
+    assert "[REDACTED]" in preview
 
 
 def test_repair_preserves_initial_problems_and_ignores_already_answered_objections(
@@ -1246,3 +1253,46 @@ def test_repair_preserves_initial_problems_and_ignores_already_answered_objectio
     statuses = {d["objection_id"]: d["status"] for d in detail2["result"]["ledger"]["dispositions"]}
     assert statuses == {"obj-1": "addressed", "obj-2": "rejected", "obj-3": "open"}
     assert "no seat raised" not in " ".join(detail2["result"]["unknowns"])
+
+
+def test_repair_model_error_preserves_incomplete_ledger_diagnostic(
+    client, team, database, config, monkeypatch
+):
+    from markov.providers import ModelError
+
+    real = worker_module.analyze
+
+    async def failing_repair(settings, package, **kwargs):
+        collaboration = kwargs.get("collaboration") or {}
+        if collaboration.get("mode") == "dispositions":
+            raise ModelError("timed out")
+        reply = await real(settings, package, **kwargs)
+        if collaboration.get("mode") == "synthesize":
+            reply.result.summary = "Initial synthesis preview before repair timeout."
+            reply.extra["dispositions"] = [
+                {"objection_id": "obj-1", "status": "addressed"},  # missing passage
+                {"objection_id": "obj-3", "status": "open", "rationale": "Needs verification."},
+            ]
+        return reply
+
+    monkeypatch.setattr(worker_module, "analyze", failing_repair)
+    detail, _, _ = reviewed_task(client, team, database, config)
+    assert detail["status"] == "failed" and detail["result"] is None
+    assert detail["failure_reason"] == "incomplete_ledger"
+    assert "obj-1, obj-2" in detail["error"]
+    assert "repair call failed: timed out" in detail["error"]
+    assert len(detail["evidence"]) == 1
+    diagnostic = detail["evidence"][0]
+    assert diagnostic["kind"] == "failure_diagnostic"
+    details = diagnostic["details"]
+    assert details["published"] is False
+    assert details["raised_objections"] == 3
+    assert details["usable_dispositions"] == 1
+    assert details["missing_objection_ids"] == ["obj-1", "obj-2"]
+    assert details["problems"] == [
+        "obj-1: addressed without the revised passage",
+        "repair call failed: timed out",
+    ]
+    assert (
+        "Initial synthesis preview before repair timeout." in details["discarded_summary_preview"]
+    )

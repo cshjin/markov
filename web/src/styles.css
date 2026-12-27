@@ -8129,28 +8129,28 @@ body {
 .dispute-form {
   margin-top: 8px;
 }
-#root .carried-objections .warning-callout {
+#root .dialog .task-detail .carried-objections .warning-callout {
   margin: 8px 0;
   color: #6b4e12;
 }
-#root .carried-source-link {
+#root .dialog .task-detail .carried-objections .text-link {
   margin-left: auto;
   font-size: 11px;
   color: #315c40;
   text-decoration: underline;
 }
-#root .inline-error {
+#root .dialog .task-detail .inline-error {
   color: #7a3f1d;
 }
-#root .failure-diagnostic {
+#root .dialog .task-detail .failure-diagnostic {
   margin-top: 10px;
   color: #3f4a44;
 }
-#root .failure-diagnostic summary {
+#root .dialog .task-detail .raw-details.failure-diagnostic summary {
   color: #5c3822;
   font-weight: 600;
 }
-#root .failure-diagnostic .diagnostic-preview {
+#root .dialog .task-detail .failure-diagnostic .diagnostic-preview {
   margin-top: 8px;
   padding: 10px;
   background: #fff;

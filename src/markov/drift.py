@@ -30,7 +30,6 @@ from markov.objections import MAX_CARRIED
 SCHEMA_VERSION = "1.0"
 MAX_ITEMS = 50
 MAX_PATHS = 20
-MAX_DISPUTE_SCAN = 2000
 # Only these events can change any task's drift.
 RELEVANT_EVENTS = (
     "checkpoint.published",
@@ -289,7 +288,6 @@ class _Exploration:
                     Event.refs["task_id"].as_string().in_(source_ids),
                 )
                 .order_by(Event.seq, Event.created_at, Event.id)
-                .limit(MAX_DISPUTE_SCAN)
             ):
                 if row.task_id:
                     self.disputes_on[str(row.task_id)].append(row)
