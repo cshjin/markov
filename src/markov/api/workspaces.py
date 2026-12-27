@@ -108,10 +108,12 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
             .limit(200)
         )
     )
+    from markov.promotions import workspace_promotion_summary
     from markov.standing import workspace_standing_requests
 
     return {
         "workspace": record(workspace),
+        "promotion": workspace_promotion_summary(db, workspace),
         "checkpoints": [checkpoint_view(db, cp) for cp in checkpoints],
         "messages": [message_view(db, m) for m in reversed(messages)],
         "tasks": task_views(db, tasks),

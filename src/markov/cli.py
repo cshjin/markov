@@ -58,6 +58,7 @@ from markov.migration import upgrade_database
 from markov.runner import load_recipes, run_profile
 from markov.schemas import FleetDelegationCreate, FleetPolicy, Snapshot
 from markov.seed import seed_demo
+from markov.share_cli import app as share_app
 from markov.skill_cli import app as skill_app
 from markov.snapshots import prepare_snapshot
 from markov.standing_cli import app as standing_app
@@ -95,6 +96,7 @@ app.add_typer(workspace_app, name="workspace")
 app.add_typer(studio_app, name="studio")
 app.add_typer(skill_app, name="skill")
 app.add_typer(standing_app, name="standing")
+app.add_typer(share_app, name="share")
 app.command("brief")(brief_command)
 console = Console(highlight=False)
 

@@ -269,6 +269,28 @@ export interface Snapshot {
   deleted_paths: string[]
   source_task_id?: string
 }
+export interface LocalOrigin {
+  schema_version?: string
+  source_instance_id: string
+  source_workspace_id: string
+  source_checkpoint_id: string
+  source_sequence: number
+  source_sha256: string
+  promoted_by: string
+  promoted_at: number
+}
+export interface PromotionLink extends RecordBase {
+  project_id: string
+  workspace_id: string
+  promoter_id: string
+  source_instance_id: string
+  source_workspace_id: string
+  agent_map: Record<string, string>
+  promoted_checkpoint_map: Record<string, string>
+  promoted_decision_map: Record<string, string>
+  promoted_evidence_map: Record<string, string>
+  updated_at: number
+}
 export interface Checkpoint extends RecordBase {
   workspace_id: string
   sequence: number
@@ -277,6 +299,7 @@ export interface Checkpoint extends RecordBase {
   author_id: string
   parent_id: string | null
   manifest_sha256: string
+  local_origin?: LocalOrigin | null
   artifacts: Artifact[]
   manifest: {
     findings: string[]
@@ -703,9 +726,9 @@ export interface Attempt extends RecordBase {
   acknowledged_at: number | null
 }
 export interface Evidence extends RecordBase {
-  task_id: string
+  task_id: string | null
   checkpoint_id: string
-  attempt_id: string
+  attempt_id: string | null
   kind: string
   trust: string
   sha256: string
@@ -733,6 +756,20 @@ export interface Evidence extends RecordBase {
     discarded_summary_preview?: string | null
     discarded_summary_truncated?: boolean
     discarded_summary_chars?: number
+    promoted_title?: string | null
+    promoted_summary?: string | null
+    mapped_agent_id?: string | null
+    local_origin?: {
+      schema_version?: string
+      source_instance_id: string
+      source_workspace_id: string
+      source_checkpoint_id: string
+      source_evidence_id: string
+      source_sha256: string
+      source_agent_handle?: string | null
+      promoted_by: string
+      promoted_at: number
+    } | null
     [key: string]: unknown
   }
 }
@@ -921,6 +958,7 @@ export interface ProjectState {
 }
 export interface WorkspaceState {
   workspace: Workspace
+  promotion?: PromotionLink | null
   checkpoints: Checkpoint[]
   messages: Message[]
   tasks: Task[]

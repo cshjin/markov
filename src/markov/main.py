@@ -30,6 +30,7 @@ from markov.api import (
     fleets,
     pairings,
     projects,
+    promotions,
     research,
     research_execution,
     research_links,
@@ -267,6 +268,7 @@ def create_app(
         capabilities.router,
         skills.router,
         standing.router,
+        promotions.router,
     ]:
         app.include_router(router)
 

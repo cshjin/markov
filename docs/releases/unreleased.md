@@ -95,6 +95,19 @@ without changing the frozen-input, human-acceptance model.
   also routes quit-time service stops to MarkovStudio's own engine registration.
   `scripts/versions.py --upstream` now separates the `v2.6.0+` Rust/Rune desktop rewrite
   as an explicit architectural migration rather than an Electron pin bump.
+- **Local-to-group promotion** ([#83](https://github.com/cshjin/markov/issues/83),
+  [ADR 0013](../adr/0013-local-to-group-promotion.md)): explicitly preview and promote
+  selected checkpoints, decisions, and evidence from a local SQLite database (personal
+  sidecar or standalone local install) into a team-hub project with immutable
+  `local_origin` provenance, owner-scoped agent identity mapping (`connector`, `opencode`,
+  and `acp` auto-created agents start on `manual` policy), trust preservation (local
+  decisions never confer team acceptance; evidence keeps its bounded trust label),
+  strict credential and private-session exclusion, idempotent resumable receipts, and
+  incremental checkpoint appends. Adds `POST /v1/projects/{id}/promotions/preview`,
+  `POST /v1/projects/{id}/promotions`, `GET /v1/projects/{id}/promotions`,
+  `GET /v1/workspaces/{id}/promotion`, `markov share preview|promote|status`,
+  `local_origin` provenance badges in the exploration UI, and export coverage. See
+  [Start local, share with your group](../local-to-group.md).
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -123,6 +136,10 @@ without changing the frozen-input, human-acceptance model.
   now carry `parent_task_id`, and `task.reconciled` carries `outcome`.
 - Migration `0017` adds `runners.acp_profiles` (JSON, default `[]`) and
   `attempts.failure_sha256` (nullable string) for ACP profiles and idempotent failure retries.
+- Migration `0018` adds `promotion_links` and `promotion_receipts`, adds nullable
+  `checkpoints.local_origin` JSON provenance, and makes `evidence.task_id` and
+  `evidence.attempt_id` nullable so promoted local evidence carries its own provenance
+  without synthetic hub tasks.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

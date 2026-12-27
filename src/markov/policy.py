@@ -570,3 +570,50 @@ def standing_request_access(
             "Only the creator, the exploration owner, or an owner of a named agent can pause or cancel this standing request.",
         )
     return rule, workspace
+
+
+def require_promotion_client(client_header: str | None) -> None:
+    """MCP clients cannot preview, execute, or inspect local-to-group promotions."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients cannot perform local-to-group promotions.",
+        )
+
+
+def promotion_project_access(
+    db: Session, user_id: str, project_id: str, client_header: str | None
+) -> Project:
+    """Every promotion route requires current human project membership and refuses MCP clients."""
+    project = project_access(db, user_id, project_id)
+    require_promotion_client(client_header)
+    return project
+
+
+def promotion_workspace_access(
+    db: Session,
+    user_id: str,
+    workspace_id: str,
+    client_header: str | None,
+    *,
+    writable: bool = False,
+) -> Workspace:
+    """Authorize reading or incrementally promoting into a linked hub exploration."""
+    workspace = workspace_access(db, user_id, workspace_id)
+    require_promotion_client(client_header)
+    if writable and workspace.status == "archived":
+        raise Problem(
+            409,
+            "WORKSPACE_ARCHIVED",
+            "Reopen this exploration before promoting additional checkpoints into it.",
+        )
+    return workspace
+
+
+def promotion_agent_access(db: Session, user_id: str, project: Project, agent_id: str) -> Agent:
+    """A mapped hub agent must live in the target project and belong to the promoting user."""
+    agent = agent_access(db, user_id, agent_id, owner=True)
+    if (agent.project_id, agent.tenant_id) != (project.id, project.tenant_id):
+        raise not_found()
+    return agent

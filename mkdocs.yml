@@ -79,6 +79,7 @@ nav:
       - MarkovStudio 桌面端: opencode-desktop.zh-CN.md
       - Windows 客户端试用: windows-client.zh-CN.md
       - CLI, MCP, and runners: connectors.md
+      - Start local, share with your group: local-to-group.md
       - Personal agent fleets: fleets.md
       - Operations and deployment: operations.md
       - Research recovery: runbooks/studio-recovery.md
@@ -104,6 +105,7 @@ nav:
           - Exploration brief: adr/0009-exploration-brief.md
           - Coding agents through ACP (proposed): adr/0010-acp-coding-agents.md
           - Standing requests: adr/0011-standing-requests.md
+          - Local-to-group promotion: adr/0013-local-to-group-promotion.md
   - Development:
       - Contributing: contributing.md
       - Testing and verification: testing.md
