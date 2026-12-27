@@ -92,3 +92,20 @@ export function markovEngine(home = process.env.MARKOV_HOME): MarkovEngine | und
     },
   }
 }
+
+/**
+ * Resolves MarkovStudio's isolated engine unless an upstream development override (reused server,
+ * isolated dev server, local server channel, or a test root that cleared MARKOV_HOME) owns routing.
+ */
+export function activeMarkovEngine(input: {
+  readonly packaged: boolean
+  readonly env?: NodeJS.ProcessEnv
+}): MarkovEngine | undefined {
+  const env = input.env ?? process.env
+
+  if (env.OPENCODE_DESKTOP_SERVER_CHANNEL === "local") return undefined
+  if (!input.packaged && env.OPENCODE_DESKTOP_REUSE_SERVER === "1") return undefined
+  if (!input.packaged && env.OPENCODE_DESKTOP_ISOLATED_SERVER === "1") return undefined
+
+  return markovEngine(env.MARKOV_HOME)
+}

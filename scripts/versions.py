@@ -27,6 +27,20 @@ ENGINE = "desktop/src/native/jobs.ts"
 # Guides for building from the pinned source. Release notes and trial pages describe a
 # published build and keep the OpenCode version that build shipped.
 GUIDES = ("docs/opencode-desktop.md", "docs/opencode-desktop.zh-CN.md", "desktop/README.md")
+GUIDE_PATTERNS = (
+    ("opencode", r"OpenCode\s+\*{0,2}v?(\d+\.\d+\.\d+)"),
+    ("opencode_env", r"OPENCODE_VERSION=(\d+\.\d+\.\d+)"),
+    ("commit", r"`([0-9a-f]{40})`"),
+    ("bun", r"Bun\s+\*{0,2}(\d+\.\d+\.\d+)"),
+    ("electron", r"Electron is pinned to (\d+\.\d+\.\d+)"),
+)
+GUIDE_REQUIRED = {
+    "docs/opencode-desktop.md": frozenset(
+        {"opencode", "opencode_env", "commit", "bun", "electron"}
+    ),
+    "docs/opencode-desktop.zh-CN.md": frozenset({"opencode", "commit", "bun"}),
+    "desktop/README.md": frozenset({"bun"}),
+}
 # Other maintained text that names the engine release the desktop bundles. Whitespace
 # may wrap, as it does in Markdown.
 ENGINE_MENTIONS = (
@@ -37,6 +51,8 @@ ENGINE_MENTIONS = (
     ),
 )
 DESCRIPTION = r"for\s+the\s+OpenCode\s+v(\d+\.\d+\.\d+)\s+engine"
+NEXT_LINK = re.compile(r'<([^>]+)>;\s*rel="next"')
+MAX_RELEASE_PAGES = 10
 # OpenCode v2.6.0 replaced the Electron/SolidJS desktop and @opencode/plugin/gui SDK
 # with a Rust/Rune rewrite. Electron-based MarkovStudio follows stable 2.x releases
 # below this ceiling; moving to Rune is a separate architectural migration.
@@ -214,19 +230,24 @@ def pin_problems(root: Path) -> list[str]:
         # The native runner refuses any other engine release.
         engine = re.search(r'export const ENGINE_VERSION = "([^"]*)"', read(root, ENGINE))
         expect(f"{ENGINE} ENGINE_VERSION", engine.group(1) if engine else None, sdk)
+    expected_by_key = {
+        "opencode": sdk,
+        "opencode_env": sdk,
+        "commit": pin["commit"],
+        "bun": pin["bun_version"],
+        "electron": pin["electron_version"],
+    }
     for guide in GUIDES:
         if guide in missing:
             continue
         text = read(root, guide)
-        for pattern, expected in (
-            (r"OpenCode\s+\*{0,2}v?(\d+\.\d+\.\d+)", sdk),
-            (r"OPENCODE_VERSION=(\d+\.\d+\.\d+)", sdk),
-            (r"`([0-9a-f]{40})`", pin["commit"]),
-            (r"Bun\s+\*{0,2}(\d+\.\d+\.\d+)", pin["bun_version"]),
-            (r"Electron is pinned to (\d+\.\d+\.\d+)", pin["electron_version"]),
-        ):
-            for value in re.findall(pattern, text):
-                expect(guide, value, expected)
+        required = GUIDE_REQUIRED.get(guide, frozenset())
+        for key, pattern in GUIDE_PATTERNS:
+            found = re.findall(pattern, text)
+            if not found and key in required:
+                found = [None]
+            for value in found:
+                expect(guide, value, expected_by_key[key])
     for path, pattern in ENGINE_MENTIONS:
         if path not in missing:
             for value in re.findall(pattern, read(root, path)) or [None]:
@@ -276,15 +297,32 @@ def upstream_status(pinned: str, releases: list[dict]) -> dict:
     }
 
 
+def next_link(header: str | None) -> str | None:
+    match = NEXT_LINK.search(header or "")
+    if match and match.group(1).startswith("https://api.github.com/"):
+        return match.group(1)
+    return None
+
+
 def fetch_releases() -> list[dict]:
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "markov-versions"}
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    with urllib.request.urlopen(
-        urllib.request.Request(RELEASES, headers=headers), timeout=30
-    ) as response:
-        return list(json.load(response))
+    releases: list[dict] = []
+    url: str | None = RELEASES
+    for _ in range(MAX_RELEASE_PAGES):
+        if not url:
+            break
+        with urllib.request.urlopen(
+            urllib.request.Request(url, headers=headers), timeout=30
+        ) as response:
+            page = json.load(response)
+            if not isinstance(page, list):
+                raise ValueError("GitHub releases response is not a JSON list.")
+            releases.extend(page)
+            url = next_link(response.headers.get("Link"))
+    return releases
 
 
 def describe_upstream(status: dict) -> tuple[str, bool]:
@@ -312,7 +350,7 @@ def describe_upstream(status: dict) -> tuple[str, bool]:
     return message, not newer
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -325,7 +363,7 @@ def main() -> None:
         action="store_true",
         help="Also check that the pin is the newest compatible stable OpenCode release in its line.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.set:
         try:
             set_version(ROOT, args.set)
@@ -341,7 +379,7 @@ def main() -> None:
         pinned = json.loads(read(ROOT, "desktop/upstream.json"))["tag"]
         try:
             message, current = describe_upstream(upstream_status(pinned, fetch_releases()))
-        except OSError as error:
+        except (OSError, ValueError) as error:
             sys.exit(f"Could not read OpenCode releases: {error}")
         print(message, file=sys.stdout if current else sys.stderr)
     if problems or not current:

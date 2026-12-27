@@ -107,5 +107,7 @@ without changing the frozen-input, human-acceptance model.
   suggested title, body, acceptance criteria and target. It creates nothing; the
   human edits and submits through the normal request path.
 - **MarkovStudio engine database**: back up `~/.markov` (`%USERPROFILE%\.markov` on
-  Windows) before opening a `v2.5.1` desktop build on an `alpha.5` (`v2.2.5`) home;
-  engine database migrations since OpenCode `v2.4.2` are forward-only.
+  Windows) before opening a `v2.5.1` desktop build on either an `alpha.5` (`v2.2.5`)
+  or a `v2.4.2` home; upstream added forward-only SQLite engine migrations in both
+  `v2.4.2` and `v2.5.1` (11 new migrations between `v2.4.2` and `v2.5.1`), so earlier
+  engines may not reopen the migrated database.

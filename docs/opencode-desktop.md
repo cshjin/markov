@@ -233,8 +233,9 @@ authoritative sources retain explicit extensions for Node contract tests.
 MarkovStudio follows the newest compatible stable OpenCode V2 release on the Electron line
 (below `v2.6.0`). OpenCode `v2.6.0` replaced the Electron/SolidJS desktop and
 `@opencode/plugin/gui` SDK with a Rust/Rune rewrite, so moving to the Rune line — like
-moving to a new major version — is a separate architectural migration rather than a pin
-bump. Check the pin before desktop work or a release:
+moving to a new major version — is a separate architectural migration (tracked in
+[#76](https://github.com/cshjin/markov/issues/76)) rather than a pin bump. Check the pin
+before desktop work or a release:
 
 ```bash
 uv run python scripts/versions.py --upstream
@@ -249,8 +250,8 @@ the description in `desktop/package.json`, Bun in the Windows workflow, the Abou
 fallback, the native runner's `ENGINE_VERSION` (it refuses any other engine release),
 the desktop guides, `desktop/README.md`, `docs/testing.md` and the runtime matrix in
 `docs/adapters/runtime-capabilities.md`. Release notes and the Windows trial page keep
-the version their build shipped, and so does the rollback note above, which describes
-the 2.4.2 migration itself.
+the version their build shipped, and so does the rollback note below, which describes
+the 2.2.5/2.4.2 engine-database migrations.
 
 ## A research handoff
 
@@ -443,8 +444,9 @@ The previous native candidate is the `v0.2.0a5-windows-preview.1` release (`3833
 which bundles the 2.2.5 engine; the earlier browser/CLI preview remains at `3f68425`
 on `studio/v0.2`. Switching back is a code rollback. Keep the newer desktop profile and
 published server database intact; restoring an older database is a separate recovery
-decision. The first launch of a 2.4.2 build moves the engine database in the Markov home
-forward, and the 2.2.5 engine may not open it afterwards, so back up `~/.markov`
-(`%USERPROFILE%\.markov` on Windows) before trying a newer build. Saved session links and
-server entries from the earlier preview are reused; its per-window selection becomes the
-global location, starting with Local.
+decision. Both the 2.4.2 migration and the 2.5.1 upgrade (which adds 11 further
+forward-only SQLite engine migrations) move the engine database in the Markov home
+forward so an earlier engine (`2.2.5` or `2.4.2`) may not open it afterwards; back up
+`~/.markov` (`%USERPROFILE%\.markov` on Windows) before trying a newer build. Saved
+session links and server entries from the earlier preview are reused; its per-window
+selection becomes the global location, starting with Local.

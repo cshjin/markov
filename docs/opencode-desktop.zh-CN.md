@@ -158,7 +158,8 @@ Windows x64 在 PowerShell 中运行同一个构建脚本并加 `--target zip`�
 
 MarkovStudio 跟随 Electron 线上最新的兼容 OpenCode V2 稳定版（`v2.6.0` 以下）；
 `v2.6.0` 起上游桌面端改为 Rust/Rune 重写并移除了 Electron 与 `@opencode/plugin/gui`，
-迁移到 Rune 线与换到新的大版本一样属于独立的架构迁移。做桌面端改动或
+迁移到 Rune 线与换到新的大版本一样属于独立的架构迁移（见
+[#76](https://github.com/cshjin/markov/issues/76)）。做桌面端改动或
 发布之前，先运行 `uv run python scripts/versions.py --upstream`。如果固定的版本已经
 落后，先单独开一个 pull request 升级 `desktop/upstream.json`，步骤见
 [英文指南](opencode-desktop.md#following-opencode-releases)。
@@ -259,7 +260,8 @@ Link to my session，用 Use in my session 附加已发表的 checkpoint，能�
 
 上一个原生候选版本是 `v0.2.0a5-windows-preview.1`（`383375c`，内置 2.2.5 版
 引擎）；更早的浏览器 / CLI 预览保留在 `studio/v0.2` 的 `3f68425`。代码回退与恢复旧数据库
-是不同操作，已发表的研究状态和新的桌面 profile 应保留。2.4.2 构建首次启动时会把 Markov
-主目录中的引擎数据库向前迁移，2.2.5 引擎之后可能无法打开，因此试用新构建前请先备份
-`~/.markov`（Windows 上为 `%USERPROFILE%\.markov`）。旧版本保存的会话关联和服务器条目会被沿用；旧的
-按窗口选择改为全局位置，并从 Local 开始。
+是不同操作，已发表的研究状态和新的桌面 profile 应保留。2.4.2 迁移与 2.5.1 升级（在
+2.4.2 基础上又新增 11 个向前单向 SQLite 引擎迁移）都会把 Markov 主目录中的引擎数据库
+向前迁移，较早版本（2.2.5 或 2.4.2）的引擎之后可能无法打开，因此从 2.2.5 或 2.4.2 试用
+2.5.1 构建前请先备份 `~/.markov`（Windows 上为 `%USERPROFILE%\.markov`）。旧版本保存的
+会话关联和服务器条目会被沿用；旧的按窗口选择改为全局位置，并从 Local 开始。

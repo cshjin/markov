@@ -10,7 +10,7 @@ import {
   resolveMarkovHome,
   sanitizeShellEnvironment,
 } from "../upstream/packages/desktop/src/main/lifecycle/markov-home.ts"
-import { markovEngine } from "../upstream/packages/desktop/src/main/service/markov-engine.ts"
+import { activeMarkovEngine, markovEngine } from "../upstream/packages/desktop/src/main/service/markov-engine.ts"
 
 const appId = "org.markovstudio.desktop"
 const temporary = existsSync("/tmp/opencode") ? "/tmp/opencode" : tmpdir()
@@ -119,4 +119,36 @@ test("a new installation creates the home without a migration marker", async () 
   for (const directory of [result.layout.desktop, result.layout.engine, result.layout.personal, result.layout.imports])
     assert.equal(existsSync(directory), true)
   assert.equal(existsSync(join(result.layout.home, "migration.json")), false)
+})
+
+test("activeMarkovEngine yields to isolated, reuse, local-channel and cleared-home modes", () => {
+  const home = join("/data", "markov")
+
+  assert.equal(activeMarkovEngine({ packaged: false, env: { MARKOV_HOME: home } })?.home, home)
+  assert.equal(activeMarkovEngine({ packaged: true, env: { MARKOV_HOME: home } })?.home, home)
+  assert.equal(activeMarkovEngine({ packaged: false, env: {} }), undefined)
+  assert.equal(
+    activeMarkovEngine({ packaged: false, env: { MARKOV_HOME: home, OPENCODE_DESKTOP_REUSE_SERVER: "1" } }),
+    undefined,
+  )
+  assert.equal(
+    activeMarkovEngine({ packaged: false, env: { MARKOV_HOME: home, OPENCODE_DESKTOP_ISOLATED_SERVER: "1" } }),
+    undefined,
+  )
+  assert.equal(
+    activeMarkovEngine({ packaged: false, env: { MARKOV_HOME: home, OPENCODE_DESKTOP_SERVER_CHANNEL: "local" } }),
+    undefined,
+  )
+  assert.equal(
+    activeMarkovEngine({ packaged: true, env: { MARKOV_HOME: home, OPENCODE_DESKTOP_SERVER_CHANNEL: "local" } }),
+    undefined,
+  )
+  // Packaged builds ignore development-only reuse/isolated flags, matching upstream BackgroundService.
+  assert.equal(
+    activeMarkovEngine({
+      packaged: true,
+      env: { MARKOV_HOME: home, OPENCODE_DESKTOP_REUSE_SERVER: "1", OPENCODE_DESKTOP_ISOLATED_SERVER: "1" },
+    })?.home,
+    home,
+  )
 })

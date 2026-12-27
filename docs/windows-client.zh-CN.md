@@ -7,8 +7,9 @@ Windows 便携版面向 Intel / AMD 的 Windows x64 电脑，包含 MarkovStudio
 > `main` 已升至 OpenCode 2.5.1（Electron 线的最后一个 OpenCode V2 稳定版；此前在
 > [#65](https://github.com/cshjin/markov/pull/65) 升至 2.4.2）。下面的 alpha.5 下载仍内置
 > 2.2.5；2.5.1 的 Windows 构建尚待在 Windows 上验证
-> （[#48](https://github.com/cshjin/markov/issues/48)）。试用 2.4.2 及之后的构建前请先备份
-> `%USERPROFILE%\.markov`：它们会把引擎数据库向前迁移，alpha.5（2.2.5）之后可能无法再打开。
+> （[#48](https://github.com/cshjin/markov/issues/48)）。从 2.2.5（alpha.5）或 2.4.2 试用
+> 2.5.1 构建前请先备份 `%USERPROFILE%\.markov`：2.4.2 与 2.5.1（较 2.4.2 再新增 11 个向前
+> SQLite 迁移）都会把引擎数据库向前迁移，旧版引擎之后可能无法再打开。
 
 ## 下载并打开
 
