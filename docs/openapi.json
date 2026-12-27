@@ -8292,6 +8292,505 @@
         }
       }
     },
+    "/v1/slack/status": {
+      "get": {
+        "tags": [
+          "slack integration"
+        ],
+        "summary": "Get Slack Status",
+        "operationId": "get_slack_status_v1_slack_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Slack Status V1 Slack Status Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/slack/link-codes": {
+      "post": {
+        "tags": [
+          "slack integration"
+        ],
+        "summary": "Post Slack Link Code",
+        "operationId": "post_slack_link_code_v1_slack_link_codes_post",
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Post Slack Link Code V1 Slack Link Codes Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/slack/identities/{identity_id}": {
+      "delete": {
+        "tags": [
+          "slack integration"
+        ],
+        "summary": "Delete Slack Identity",
+        "operationId": "delete_slack_identity_v1_slack_identities__identity_id__delete",
+        "parameters": [
+          {
+            "name": "identity_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Identity Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Slack Identity V1 Slack Identities  Identity Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/slack/manifest": {
+      "get": {
+        "tags": [
+          "slack integration"
+        ],
+        "summary": "Get Slack Manifest",
+        "operationId": "get_slack_manifest_v1_slack_manifest_get",
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "socket",
+                "http"
+              ],
+              "type": "string",
+              "default": "socket",
+              "title": "Mode"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "json",
+                "yaml"
+              ],
+              "type": "string",
+              "default": "json",
+              "title": "Format"
+            }
+          },
+          {
+            "name": "app_url",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 500
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "App Url"
+            }
+          },
+          {
+            "name": "app_name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40,
+              "default": "Markov",
+              "title": "App Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Slack App manifest in JSON (with embedded YAML) or raw YAML.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "socket",
+                        "http"
+                      ]
+                    },
+                    "app_url": {
+                      "type": "string"
+                    },
+                    "manifest": {
+                      "type": "object"
+                    },
+                    "yaml": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "application/yaml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/slack-bindings": {
+      "get": {
+        "tags": [
+          "slack integration"
+        ],
+        "summary": "Get Workspace Slack Bindings",
+        "operationId": "get_workspace_slack_bindings_v1_workspaces__workspace_id__slack_bindings_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Get Workspace Slack Bindings V1 Workspaces  Workspace Id  Slack Bindings Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "slack integration"
+        ],
+        "summary": "Post Workspace Slack Binding",
+        "operationId": "post_workspace_slack_binding_v1_workspaces__workspace_id__slack_bindings_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlackChannelBindingCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Post Workspace Slack Binding V1 Workspaces  Workspace Id  Slack Bindings Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/slack-bindings/{binding_id}": {
+      "delete": {
+        "tags": [
+          "slack integration"
+        ],
+        "summary": "Delete Workspace Slack Binding",
+        "operationId": "delete_workspace_slack_binding_v1_slack_bindings__binding_id__delete",
+        "parameters": [
+          {
+            "name": "binding_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Binding Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Workspace Slack Binding V1 Slack Bindings  Binding Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/slack/commands": {
+      "post": {
+        "tags": [
+          "slack integration"
+        ],
+        "summary": "Slack Commands",
+        "description": "HMAC-verified Slack `/markov` slash command receiver; all DB work runs off the ASGI loop.\n\nWhen Slack supplies a valid `https://hooks.slack.com/` `response_url` on `ask`/`run`,\nexecution and root channel posting run asynchronously via `BackgroundTasks` with an\nimmediate ephemeral acknowledgement. Ephemeral acks never carry interactive approval\nbuttons \u2014 canonical Approve/Decline buttons live only on the durable root channel post.",
+        "operationId": "slack_commands_v1_slack_commands_post",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "properties": {
+                  "team_id": {
+                    "type": "string"
+                  },
+                  "channel_id": {
+                    "type": "string"
+                  },
+                  "user_id": {
+                    "type": "string"
+                  },
+                  "user_name": {
+                    "type": "string"
+                  },
+                  "command": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "trigger_id": {
+                    "type": "string"
+                  },
+                  "response_url": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Slack Commands V1 Slack Commands Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/slack/events": {
+      "post": {
+        "tags": [
+          "slack integration"
+        ],
+        "summary": "Slack Events",
+        "description": "HMAC-verified Slack Events API receiver; acknowledges immediately and runs off-loop.\n\nPlain `@mentions` record discussion only and never create work requests or tasks.",
+        "operationId": "slack_events_v1_slack_events_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "type": {
+                    "type": "string"
+                  },
+                  "challenge": {
+                    "type": "string"
+                  },
+                  "team_id": {
+                    "type": "string"
+                  },
+                  "event_id": {
+                    "type": "string"
+                  },
+                  "event": {
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Slack Events V1 Slack Events Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/slack/interactions": {
+      "post": {
+        "tags": [
+          "slack integration"
+        ],
+        "summary": "Slack Interactions",
+        "description": "HMAC-verified Slack interactive action receiver; acks immediately and resolves off-loop.",
+        "operationId": "slack_interactions_v1_slack_interactions_post",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "properties": {
+                  "payload": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "payload"
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Slack Interactions V1 Slack Interactions Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/workspaces/{workspace_id}/standing-requests": {
       "get": {
         "tags": [
@@ -14306,6 +14805,38 @@
           "supersedes_id"
         ],
         "title": "SkillVersionCreate"
+      },
+      "SlackChannelBindingCreate": {
+        "properties": {
+          "slack_team_id": {
+            "type": "string",
+            "pattern": "^[TE][A-Z0-9_-]{2,63}$",
+            "title": "Slack Team Id"
+          },
+          "slack_channel_id": {
+            "type": "string",
+            "pattern": "^[CG][A-Z0-9_-]{2,63}$",
+            "title": "Slack Channel Id"
+          },
+          "channel_name": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Channel Name",
+            "default": ""
+          },
+          "rich_previews": {
+            "type": "boolean",
+            "title": "Rich Previews",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "slack_team_id",
+          "slack_channel_id"
+        ],
+        "title": "SlackChannelBindingCreate"
       },
       "Snapshot": {
         "properties": {

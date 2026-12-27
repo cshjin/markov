@@ -232,6 +232,21 @@ class Settings(BaseSettings):
     standing_max_consecutive_failures: int = Field(default=3, ge=1, le=3)
     standing_max_active_per_workspace: int = Field(default=10, ge=1, le=200)
     standing_max_active_per_project: int = Field(default=50, ge=1, le=1000)
+    # Slack app v1 transport (server-only credentials; never exposed in public responses or manifests).
+    slack_bot_token: str = Field(default="", repr=False)
+    slack_signing_secret: str = Field(default="", repr=False)
+    slack_app_token: str = Field(default="", repr=False)
+    slack_socket_mode: bool = False
+    slack_api_base_url: str = "https://slack.com/api"
+
+    @field_validator("slack_api_base_url")
+    @classmethod
+    def valid_slack_api_base_url(cls, value: str) -> str:
+        cleaned = value.strip()
+        parsed = urlsplit(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("slack_api_base_url must be an http:// or https:// URL.")
+        return cleaned.rstrip("/")
 
     @field_validator("model_profiles")
     @classmethod

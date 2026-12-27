@@ -88,6 +88,16 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/projects/{id}/promotions` | Execute or resume a previewed local promotion (`Idempotency-Key` + `preview_sha256`) |
 | `GET /v1/projects/{id}/promotions` | List accessible local-to-group promotion links in a project |
 | `GET /v1/workspaces/{id}/promotion` | Inspect an exploration's promotion link and checkpoint `local_origin` provenance |
+| `GET /v1/slack/status` | Server Slack configuration booleans (zero tokens), webhook URLs, and caller's linked Slack identities |
+| `POST /v1/slack/link-codes` | Create a 15-minute one-use Slack identity link code (stored only as SHA-256 hash; refuses runners and MCP) |
+| `DELETE /v1/slack/identities/{id}` | Unlink the caller's own Slack identity (`404` if not caller's; refuses runners and MCP) |
+| `GET /v1/slack/manifest` | Generate a Socket Mode or HTTP Slack App manifest (`?mode=socket\|http&format=json\|yaml`) |
+| `GET /v1/workspaces/{id}/slack-bindings` | List Slack channels bound to an exploration (`workspace_access`) |
+| `POST /v1/workspaces/{id}/slack-bindings` | Bind a Slack channel to an exploration (exploration or project owner; refuses archived, runners, and MCP) |
+| `DELETE /v1/slack-bindings/{id}` | Remove a Slack channel binding (exploration or project owner; refuses runners and MCP) |
+| `POST /v1/slack/commands` | HMAC-signed Slack `/markov` slash command webhook (off-loop DB, durable retry dedup) |
+| `POST /v1/slack/events` | HMAC-signed Slack Events API webhook (discussion-only `@mentions`; never creates tasks) |
+| `POST /v1/slack/interactions` | HMAC-signed Slack interactive actions webhook (version-bound Approve/Decline buttons) |
 
 ## Anchored artifact comments
 
@@ -316,6 +326,34 @@ fabricating hub tasks or attempts. `GET /v1/workspaces/{id}/export` includes the
 exploration's `promotion` link and each checkpoint's `local_origin`. See
 [Start local, share with your group](local-to-group.md) and
 [ADR 0013](adr/0013-local-to-group-promotion.md).
+
+## Slack app integration
+
+The Slack app routes split into authenticated human management routes and HMAC-SHA256-signed
+inbound webhooks (shared with outbound Socket Mode):
+
+- **Identity linking.** `POST /v1/slack/link-codes` generates a 15-minute, one-use link code
+  and stores only its SHA-256 hash. `/markov link <code>` atomically consumes the code and links
+  `(slack_team_id, slack_user_id)` to the Markov user. Unlinked Slack users are refused on all
+  commands and interactions. `DELETE /v1/slack/identities/{id}` unlinks the caller's own
+  identity. `GET /v1/slack/status` returns only boolean readiness flags, webhook URLs, and the
+  caller's linked identities — never tokens.
+- **Channel bindings.** `GET /v1/workspaces/{id}/slack-bindings` requires `workspace_access`.
+  `POST /v1/workspaces/{id}/slack-bindings` and `DELETE /v1/slack-bindings/{id}` require the
+  exploration owner or active project owner (`404` outsider, `403` non-owner, `409` archived on
+  bind) and refuse runner credentials and MCP clients (`403`).
+- **Signed inbound webhooks.** `POST /v1/slack/commands`, `POST /v1/slack/events`, and
+  `POST /v1/slack/interactions` verify `X-Slack-Signature` and `X-Slack-Request-Timestamp`
+  using constant-time `hmac.compare_digest` with a 300-second replay window
+  (`503 SLACK_NOT_CONFIGURED` if signing secret is unset; `401` on invalid/expired signatures),
+  run all database work off the ASGI event loop via `anyio.to_thread.run_sync`, and deduplicate
+  retries in `slack_deliveries`. Plain `@mentions` in `/v1/slack/events` record discussion only
+  and never create work requests or tasks. Approval buttons in `/v1/slack/interactions` acknowledge
+  immediately (`200 {"ok": true}`) and verify the linked exact named agent owner and exact
+  `manifest_sha256` off-loop (refusing mismatches without mutating state and posting an ephemeral
+  notice).
+  `Idempotency-Key` values starting with `slack:` are reserved (`422`) on HTTP routes. See
+  [Slack app guide](slack.md) and [ADR 0014](adr/0014-slack-app-integration.md).
 
 ## Waiting for changes
 

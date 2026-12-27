@@ -26,6 +26,8 @@ from markov.models import (
     Runner,
     Skill,
     SkillVersion,
+    SlackChannelBinding,
+    SlackIdentity,
     StandingRequest,
     StandingRequestVersion,
     User,
@@ -758,3 +760,138 @@ def promotion_agent_access(db: Session, user_id: str, project: Project, agent_id
     if (agent.project_id, agent.tenant_id) != (project.id, project.tenant_id):
         raise not_found()
     return agent
+
+
+def require_slack_mutation_client(client_header: str | None) -> None:
+    """MCP clients may read Slack bindings/status, never link identities or mutate bindings."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients cannot manage Slack identity links or channel bindings.",
+        )
+
+
+def slack_identity_access(db: Session, user_id: str, identity_id: str) -> SlackIdentity:
+    """Only the linked Markov user can inspect or unlink their own Slack identity."""
+    identity = db.get(SlackIdentity, identity_id)
+    if not identity or identity.user_id != user_id:
+        raise not_found()
+    return identity
+
+
+def _is_active_project_owner(db: Session, user_id: str, workspace: Workspace) -> bool:
+    role = db.scalar(
+        select(ProjectMember.role).where(
+            ProjectMember.project_id == workspace.project_id,
+            ProjectMember.tenant_id == workspace.tenant_id,
+            ProjectMember.user_id == user_id,
+            ProjectMember.active.is_(True),
+        )
+    )
+    return role == "owner"
+
+
+def slack_workspace_bind_access(
+    db: Session,
+    user_id: str,
+    workspace_id: str,
+    client_header: str | None,
+    *,
+    check_archived: bool = True,
+) -> Workspace:
+    """Binding a Slack channel requires exploration read access, human non-MCP client,
+    and either exploration-owner or project-owner authority.
+    """
+    workspace = workspace_access(db, user_id, workspace_id)
+    require_slack_mutation_client(client_header)
+    if workspace.owner_id != user_id and not _is_active_project_owner(db, user_id, workspace):
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "Only the exploration owner or project owner can manage Slack channel bindings.",
+        )
+    if check_archived and workspace.status == "archived":
+        raise Problem(
+            409,
+            "WORKSPACE_ARCHIVED",
+            "Reopen this exploration before binding a Slack channel.",
+        )
+    return workspace
+
+
+def slack_binding_manage_access(
+    db: Session,
+    user_id: str,
+    binding_id: str,
+    client_header: str | None,
+) -> tuple[SlackChannelBinding, Workspace]:
+    """Removing a Slack channel binding requires exploration access and owner/project-owner role."""
+    binding = db.get(SlackChannelBinding, binding_id)
+    if not binding:
+        raise not_found()
+    workspace = workspace_access(db, user_id, binding.workspace_id)
+    if (binding.tenant_id, binding.project_id) != (workspace.tenant_id, workspace.project_id):
+        raise not_found()
+    require_slack_mutation_client(client_header)
+    if workspace.owner_id != user_id and not _is_active_project_owner(db, user_id, workspace):
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "Only the exploration owner or project owner can remove a Slack channel binding.",
+        )
+    return binding, workspace
+
+
+def resolve_slack_user(db: Session, slack_team_id: str, slack_user_id: str) -> User:
+    """Slack workspace membership alone grants zero access; require an active linked Markov user."""
+    if not slack_team_id or not slack_user_id:
+        raise Problem(
+            403,
+            "SLACK_USER_UNLINKED",
+            "Link your Slack account in Markov first with /markov link <code>.",
+        )
+    identity = db.scalar(
+        select(SlackIdentity).where(
+            SlackIdentity.slack_team_id == slack_team_id,
+            SlackIdentity.slack_user_id == slack_user_id,
+        )
+    )
+    if not identity:
+        raise Problem(
+            403,
+            "SLACK_USER_UNLINKED",
+            "Link your Slack account in Markov first with /markov link <code>.",
+        )
+    user = db.get(User, identity.user_id, populate_existing=True)
+    if not user or not user.active:
+        raise Problem(403, "SLACK_USER_INACTIVE", "Your linked Markov account is inactive.")
+    return user
+
+
+def resolve_slack_channel_workspace(
+    db: Session, user_id: str, slack_team_id: str, slack_channel_id: str
+) -> tuple[SlackChannelBinding, Workspace]:
+    """Resolve a bound Slack channel and re-verify the caller's current exploration access."""
+    if not slack_team_id or not slack_channel_id:
+        raise Problem(
+            404,
+            "SLACK_CHANNEL_UNBOUND",
+            "This Slack channel is not bound to a Markov exploration.",
+        )
+    binding = db.scalar(
+        select(SlackChannelBinding).where(
+            SlackChannelBinding.slack_team_id == slack_team_id,
+            SlackChannelBinding.slack_channel_id == slack_channel_id,
+        )
+    )
+    if not binding:
+        raise Problem(
+            404,
+            "SLACK_CHANNEL_UNBOUND",
+            "This Slack channel is not bound to a Markov exploration. Ask an exploration or project owner to bind it in Markov.",
+        )
+    workspace = workspace_access(db, user_id, binding.workspace_id)
+    if (binding.tenant_id, binding.project_id) != (workspace.tenant_id, workspace.project_id):
+        raise not_found()
+    return binding, workspace

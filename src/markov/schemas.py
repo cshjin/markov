@@ -945,3 +945,18 @@ class AttemptMessage(LeaseInput):
     body: Body
     to: Recipient
     kind: Literal["message", "clarification", "review", "decision"] = "message"
+
+
+SlackTeamId = Annotated[
+    str, StringConstraints(strip_whitespace=True, pattern=r"^[TE][A-Z0-9_-]{2,63}$")
+]
+SlackChannelId = Annotated[
+    str, StringConstraints(strip_whitespace=True, pattern=r"^[CG][A-Z0-9_-]{2,63}$")
+]
+
+
+class SlackChannelBindingCreate(Input):
+    slack_team_id: SlackTeamId
+    slack_channel_id: SlackChannelId
+    channel_name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)] = ""
+    rich_previews: bool = False

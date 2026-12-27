@@ -67,6 +67,7 @@ from markov.schemas import FleetDelegationCreate, FleetPolicy, Snapshot
 from markov.seed import seed_demo
 from markov.share_cli import app as share_app
 from markov.skill_cli import app as skill_app
+from markov.slack_cli import app as slack_app
 from markov.snapshots import prepare_snapshot
 from markov.standing_cli import app as standing_app
 from markov.studio_cli import app as studio_app
@@ -111,6 +112,7 @@ app.add_typer(skill_app, name="skill")
 app.add_typer(standing_app, name="standing")
 app.add_typer(comment_app, name="comment")
 app.add_typer(share_app, name="share")
+app.add_typer(slack_app, name="slack")
 app.command("brief")(brief_command)
 console = Console(highlight=False)
 
@@ -440,12 +442,35 @@ def seed(
 
 @app.command()
 def worker() -> None:
-    """Run hosted analysis and lease recovery as a separate process."""
+    """Run hosted analysis, lease recovery, and Slack thread delivery as a separate process."""
+    import contextlib
+
+    from markov.slack import SlackNotifier
+
     settings = _load_settings()
     database = Database(settings.database_url)
     upgrade_database(database.engine)
+
+    async def _run() -> None:
+        hosted = HostedWorker(database, settings)
+        notifier = SlackNotifier(database, settings) if settings.slack_bot_token else None
+        tasks = [asyncio.create_task(hosted.run())]
+        if notifier is not None:
+            tasks.append(asyncio.create_task(notifier.run()))
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            if notifier is not None:
+                notifier.stop()
+            for task in tasks:
+                task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.gather(*tasks, return_exceptions=True)
+            if notifier is not None:
+                await asyncio.to_thread(notifier.wait_idle, 5.0)
+
     try:
-        asyncio.run(HostedWorker(database, settings).run())
+        asyncio.run(_run())
     finally:
         database.close()
 

@@ -26,6 +26,8 @@ SECRET_PATTERNS = [
     re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{32,}\b"),
     re.compile(r"\bAKIA[A-Z0-9]{16}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+    re.compile(r"\bxapp-[0-9]+-[A-Za-z0-9-]+-[0-9]+-[A-Za-z0-9]+\b"),
 ]
 _DIAGNOSTIC_EXTRA_SECRETS = [
     re.compile(r"\bakia[a-z0-9]{16}\b", re.IGNORECASE),

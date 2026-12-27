@@ -17,6 +17,7 @@ import {
   Laptop,
   Link2,
   LockKeyhole,
+  MessageSquare,
   Network,
   Pause,
   Play,
@@ -57,6 +58,9 @@ import type {
   AgentPolicy,
   PublicConfig,
   Runner,
+  SlackLinkCodeResponse,
+  SlackManifestResponse,
+  SlackStatus,
 } from '../types'
 
 export function TeamPage() {
@@ -343,6 +347,9 @@ export function TeamPage() {
             </b>
           </button>
         </div>
+      </section>
+      <section className="section-block">
+        <SlackAccountPanel />
       </section>
       <div className="identity-note">
         <Network size={23} />
@@ -1118,6 +1125,7 @@ export function SettingsPage() {
           </Empty>
         )}
       </section>
+      <SlackAccountPanel className="token-panel" />
       <section className="panel runtime-panel">
         <div>
           <Cpu size={24} />
@@ -1203,5 +1211,201 @@ export function SettingsPage() {
         </Dialog>
       )}
     </div>
+  )
+}
+
+function SlackAccountPanel({ className = '' }: { className?: string }) {
+  const [linkCode, setLinkCode] = useState<SlackLinkCodeResponse | null>(null)
+  const [manifestMode, setManifestMode] = useState<'socket' | 'http'>('socket')
+  const [showManifest, setShowManifest] = useState(false)
+  const status = useQuery({
+    queryKey: ['slack-status'],
+    queryFn: () => api<SlackStatus>('/slack/status'),
+  })
+  const manifest = useQuery({
+    queryKey: ['slack-manifest', manifestMode],
+    queryFn: () => api<SlackManifestResponse>(`/slack/manifest?mode=${manifestMode}`),
+    enabled: showManifest,
+    staleTime: Infinity,
+  })
+  const generateCode = useAction(
+    () => post<SlackLinkCodeResponse>('/slack/link-codes'),
+    (result) => setLinkCode(result),
+    'One-use Slack link code created. It expires in 15 minutes.',
+  )
+  const unlink = useAction(
+    (identityId: string) => api(`/slack/identities/${identityId}`, { method: 'DELETE' }),
+    undefined,
+    'Slack identity unlinked.',
+  )
+
+  return (
+    <section className={`panel slack-panel ${className}`.trim()} aria-label="Slack app">
+      <SectionHeading
+        title="Slack app"
+        count={status.data?.identities.length}
+        action={
+          <div className="slack-panel-actions">
+            <Button
+              variant="secondary"
+              icon={Code2}
+              onClick={() => setShowManifest((current) => !current)}
+            >
+              {showManifest ? 'Hide manifest' : 'Slack app manifest'}
+            </Button>
+            <Button
+              variant="secondary"
+              icon={KeyRound}
+              loading={generateCode.isPending}
+              onClick={() => generateCode.mutate()}
+            >
+              Generate link code
+            </Button>
+          </div>
+        }
+      />
+      <p className="slack-panel-intro">
+        Link your Slack account with a one-use code to run explicit <code>/markov</code> commands
+        and approve your agents&rsquo; exact frozen manifests from Slack. Plain{' '}
+        <code>@mentions</code> only record discussion and never create work requests.
+      </p>
+      {status.isPending ? (
+        <Loading text="Loading Slack connection status…" />
+      ) : status.error ? (
+        <ErrorState error={status.error} retry={() => void status.refetch()} />
+      ) : status.data ? (
+        <>
+          <div className="slack-status-badges">
+            <Badge
+              tone={
+                (status.data.socket_mode ? status.data.socket_ready : status.data.http_ready)
+                  ? 'sage'
+                  : 'amber'
+              }
+            >
+              {status.data.socket_mode
+                ? status.data.socket_ready
+                  ? 'Socket Mode ready'
+                  : 'Socket Mode incomplete'
+                : status.data.http_ready
+                  ? 'HTTP webhooks ready'
+                  : 'HTTP webhooks incomplete'}
+            </Badge>
+            <Badge tone="blue">
+              {status.data.socket_mode ? 'Socket Mode' : 'Signed HTTP webhooks'}
+            </Badge>
+            {status.data.bot_configured && <Badge>Bot token configured</Badge>}
+            {status.data.signing_configured && <Badge>HMAC signing active</Badge>}
+          </div>
+          {status.data.missing.length > 0 && (
+            <p className="field-hint">
+              Missing on server for {status.data.socket_mode ? 'Socket Mode' : 'HTTP webhooks'}:{' '}
+              <code>{status.data.missing.join(', ')}</code>
+            </p>
+          )}
+          {linkCode && (
+            <div
+              className="slack-code-callout"
+              role="region"
+              aria-label="Generated Slack link code"
+            >
+              <div className="slack-code-head">
+                <strong>One-use link command</strong>
+                <Badge tone="amber">Expires {fullDate(linkCode.expires_at)}</Badge>
+              </div>
+              <div className="copy-block">
+                <code>{linkCode.command}</code>
+                <CopyButton value={linkCode.command} label="Copy link command" />
+              </div>
+              <p className="field-hint">
+                Run this once in Slack. Markov stores only its SHA-256 hash and cannot display it
+                again after you leave this page.
+              </p>
+            </div>
+          )}
+          {status.data.identities.length > 0 ? (
+            <div className="token-list slack-identity-list">
+              {status.data.identities.map((identity) => (
+                <div key={identity.id}>
+                  <span className="token-icon">
+                    <MessageSquare size={18} />
+                  </span>
+                  <div>
+                    <strong>
+                      {identity.slack_username
+                        ? `@${identity.slack_username}`
+                        : identity.slack_user_id}
+                    </strong>
+                    <small>
+                      Team <code>{identity.slack_team_id}</code> · User{' '}
+                      <code>{identity.slack_user_id}</code> · Linked {timeAgo(identity.created_at)}
+                    </small>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    icon={Trash2}
+                    loading={unlink.isPending}
+                    onClick={() => unlink.mutate(identity.id)}
+                  >
+                    Unlink
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <Empty icon={MessageSquare} title="No Slack identity linked yet.">
+              Generate a one-use link code, then run <code>/markov link &lt;code&gt;</code> in
+              Slack. Slack workspace membership alone grants no Markov access.
+            </Empty>
+          )}
+        </>
+      ) : null}
+      {showManifest && (
+        <div className="slack-manifest-box" role="region" aria-label="Slack app manifest">
+          <div className="slack-manifest-toolbar">
+            <div className="segmented" role="group" aria-label="Manifest transport mode">
+              <button
+                type="button"
+                className={manifestMode === 'socket' ? 'active' : ''}
+                aria-pressed={manifestMode === 'socket'}
+                onClick={() => setManifestMode('socket')}
+              >
+                Socket Mode (recommended)
+              </button>
+              <button
+                type="button"
+                className={manifestMode === 'http' ? 'active' : ''}
+                aria-pressed={manifestMode === 'http'}
+                onClick={() => setManifestMode('http')}
+              >
+                Signed HTTP webhooks
+              </button>
+            </div>
+            {manifest.data && (
+              <CopyButton
+                value={manifest.data.yaml}
+                label={
+                  manifestMode === 'socket' ? 'Copy Socket Mode manifest' : 'Copy HTTP manifest'
+                }
+              />
+            )}
+          </div>
+          {manifest.isPending ? (
+            <Loading text="Generating manifest…" />
+          ) : manifest.error ? (
+            <ErrorState error={manifest.error} retry={() => void manifest.refetch()} />
+          ) : manifest.data ? (
+            <div className="code-block">
+              <span>
+                {manifestMode === 'socket'
+                  ? 'SLACK APP MANIFEST · SOCKET MODE YAML (NO SECRETS)'
+                  : 'SLACK APP MANIFEST · SIGNED HTTP WEBHOOKS YAML (NO SECRETS)'}
+              </span>
+              <pre>{manifest.data.yaml}</pre>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </section>
   )
 }
