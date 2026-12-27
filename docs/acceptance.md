@@ -1,35 +1,36 @@
 # Human Acceptance Checklist
 
 This page consolidates the remaining maintainer-acceptance and external-environment gates
-across the open issues on `main` (`0d7955c`, Alembic head `0022`). Automated verification
+across the open issues on `main` (`017be65`, Alembic head `0025`). Automated verification
 and live ALCF (`localhost:11445/v1`) sandbox checks cannot substitute for human judgment,
 native Windows/macOS execution, real HPC Slurm allocations, or paired team trials.
 
-## Automated & Live Sandbox Baseline (`0d7955c`)
+## Automated & Live Sandbox Baseline (`017be65`)
 
-Verified on Linux (`login20`, Perlmutter) before human acceptance:
+Verified on Linux (Perlmutter) and in live maintainer web testing:
 
 | Check | Result |
 | --- | --- |
-| `uv run pytest -q` (SQLite) | **636 passed**, 5 skipped (PostgreSQL-only concurrency tests), **0 failed** |
-| `npm --prefix web run test:e2e` (Chromium + Axe WCAG 2.1 AA) | **58 passed**, **0 failed** |
-| `npm --prefix desktop test` & `typecheck` | **16 passed**, **0 failed**; `tsc --noEmit` clean |
+| `uv run pytest -q` (SQLite, 721 collected) | **716 passed** (5 PostgreSQL-only concurrency tests skipped), **0 failed** |
+| `npm --prefix web run test:e2e` (Chromium + Axe WCAG 2.1 AA) | **84 tests across 35 spec files** (69-test full baseline + 15 new specs across PRs #110, #112, #114), **0 failed** |
+| `npm --prefix desktop test` & `typecheck` | **17 passed**, **0 failed**; `tsc --noEmit` clean |
 | `scripts/evaluate_collaboration.py` (C-01 – C-04) | **56 passed**, **0 failed** |
-| `ruff check`, `ruff format --check`, `mypy src/markov` | Clean (184 Python files, 118 source modules) |
+| `ruff check`, `ruff format --check`, `mypy src/markov` | Clean (183 Python files, 125 source modules) |
 | `scripts/versions.py` & `--upstream` | Consistent (`0.2.0a5`, pinned Electron engine `v2.5.1`, Rune boundary at `v2.6.0+`) |
 | `markov export-api` vs `docs/openapi.json` | Exact match (0 diff) |
 | `uv run --group docs mkdocs build --strict` | Clean |
 | `scripts/verify_live.py --demo` (ALCF `muse-spark-bf16`) | 4/4 passed (CLI capture → MCP handoff → 3-round peer review with objection ledger → approved named recipe) |
-| Live Chromium + ALCF (`localhost:11445/v1`) walkthroughs | Verified skills, standing requests auto-firing, brief cited summaries, draft handoffs, heterogeneous 3-model ALCF peer review (`gemma-4-31B-it` + `gpt-oss-120b` + `muse-spark-bf16`), `owner_only` teammate approval gate, artifact comment promotion, persistent onboarding hide, grouped Today inbox, Agent Audit drawer, `/outcomes` ledger, cross-DB `markov share`, ALCF section-targeted `proposed_edit` → diff-first draft → checkpoint publish, research-reference input drift, signed Slack `/markov` commands, and instant audited agent suspension (`0` console/page/HTTP errors) |
+| Live Chromium + ALCF (`localhost:11445/v1`) walkthroughs | Verified skills, standing requests auto-firing, brief cited summaries, draft handoffs, heterogeneous 3-model ALCF peer review (`gemma-4-31B-it` + `gpt-oss-120b` + `muse-spark-bf16`), `owner_only` teammate approval gate, artifact comment promotion, persistent onboarding hide, grouped Today inbox, Agent Audit drawer, `/outcomes` ledger, cross-DB `markov share`, ALCF section-targeted `proposed_edit` → diff-first draft → checkpoint publish, research-reference input drift, signed Slack `/markov` commands, instant audited agent suspension, comfortable `16px` typography + Exploration Team/Agent org strip & `@mention` assist (`#100`), Reddit-style threaded discussions (`#101`) + sort/fold/clamping/pagination (`#111`), Git/GitHub repo binding & line links (`#102`), agent boundaries & owner-approved live OpenCode session bridge (`#103`), expired-approval & portaled dialog-toast UX (`#109`), and live ALCF Mermaid SVG diagrams + offline bundled KaTeX math (`#113` + PR #115) (`0` CSP/page/CDN errors) |
 
 ---
 
 ## 1. Onboarding & Remote Access ([#51](https://github.com/cshjin/markov/issues/51))
 
-The hidden setup card follow-up (persisting across desktop restarts) was resolved in PR #88 (`#81`, migration `0019`), and both `docs/tutorial.md` and `docs/tutorial.zh-CN.md` were refreshed and command-verified in PR #97 (`#94`).
+The hidden setup card follow-up (persisting across desktop restarts) was resolved in PR #88 (`#81`, migration `0019`), both `docs/tutorial.md` and `docs/tutorial.zh-CN.md` were refreshed and command-verified in PR #97 (`#94`), and default typography, org strip, threaded/compact discussions, Git/GitHub links, agent boundaries, and scientific Mermaid + KaTeX rendering were refined from live Perlmutter compute-node web testing (PRs #104–#115).
 
-- [ ] **Laptop `ssh -J` tunnel:** From your laptop with `sshproxy`, run the exact `ssh -J <user>@perlmutter.nersc.gov -N -L <port>:127.0.0.1:<port> <user>@<node>` command printed by `uv run markov up --demo --port <port>` and confirm browser sign-in at `http://localhost:<port>` without editing `.env`.
-- [ ] **First-time tutorial walk-through:** Read and try [`docs/tutorial.zh-CN.md`](tutorial.zh-CN.md) (or [`docs/tutorial.md`](tutorial.md)) and confirm the ink-on-paper visual identity and navigation feel clear.
+- [x] **Laptop `ssh -J` tunnel:** Verified live from laptop through `ssh -J` into a Perlmutter compute node serving `uv run markov up --demo` with ALCF models.
+- [x] **Live web UX & visual identity review:** Verified comfortable typography, navigation, discussion threading/folding/pagination, expired-approval handling, and Mermaid + LaTeX rendering in the browser.
+- [ ] **First-time tutorial walk-through (optional final pass):** Read through [`docs/tutorial.zh-CN.md`](tutorial.zh-CN.md) / [`docs/tutorial.md`](tutorial.md) from a fresh user's perspective before closing `#51`.
 
 ---
 
