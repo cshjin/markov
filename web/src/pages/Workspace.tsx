@@ -111,6 +111,7 @@ export function WorkspacePage() {
   const [requestSource, setRequestSource] = useState<Task | undefined>()
   const [rerunTask, setRerunTask] = useState<Task | undefined>()
   const [requestComment, setRequestComment] = useState<ArtifactComment | undefined>()
+  const [requestParentMessageId, setRequestParentMessageId] = useState<string | undefined>()
   const [supersedes, setSupersedes] = useState<string | undefined>()
   const toast = useToast()
   const query = useQuery({
@@ -158,13 +159,14 @@ export function WorkspacePage() {
   const selectParam = (key: string, value?: string) => selectParams({ [key]: value })
   const openTask = (id: string) => selectParam('task', id)
   const openArtifact = (id: string) => selectParam('artifact', id)
-  const askAgent = (agentId?: string, kind = 'analysis') => {
+  const askAgent = (agentId?: string, kind = 'analysis', parentMessageId?: string) => {
     setRequestTarget(agentId)
     setRequestKind(kind)
     setRequestBody('')
     setRequestSource(undefined)
     setRerunTask(undefined)
     setRequestComment(undefined)
+    setRequestParentMessageId(parentMessageId)
     setNewRequest(true)
   }
   const updateStatus = useAction(
@@ -726,7 +728,8 @@ export function WorkspacePage() {
             checkpoint={checkpoint}
             onTask={openTask}
             onArtifact={openArtifact}
-            onAdvanced={() => askAgent()}
+            onOpenMessage={(id) => selectParam('message', id)}
+            onAdvanced={(parentMessageId) => askAgent(undefined, 'analysis', parentMessageId)}
           />
         )}
         {tab === 'checkpoints' && (
@@ -1046,11 +1049,13 @@ export function WorkspacePage() {
           sourceTask={requestSource}
           rerunOf={rerunTask}
           sourceComment={requestComment}
+          parentMessageId={requestParentMessageId}
           onClose={() => {
             setNewRequest(false)
             setRequestSource(undefined)
             setRerunTask(undefined)
             setRequestComment(undefined)
+            setRequestParentMessageId(undefined)
           }}
         />
       )}

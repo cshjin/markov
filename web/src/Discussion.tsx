@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -7,11 +7,15 @@ import {
   AtSign,
   Bot,
   ChevronDown,
+  CornerDownRight,
   FileText,
+  GitBranch,
   GitCommitHorizontal,
+  List,
   MessageSquare,
   Paperclip,
   Plus,
+  Reply,
   Send,
   ShieldCheck,
   Sparkles,
@@ -23,6 +27,13 @@ import { hasAvailableModelProfile } from './agents'
 import { Avatar, Badge, Button, Empty, Markdown, Status } from './components'
 import { useApp } from './context'
 import { useAction } from './hooks'
+import {
+  buildMessageTree,
+  MAX_VISUAL_INDENT_DEPTH,
+  messageSnippet,
+  rawParentId,
+  type MessageTreeNode,
+} from './messageTree'
 import type { Checkpoint, Message, Principal, ProjectState, WorkspaceState } from './types'
 
 export function Discussion({
@@ -31,13 +42,18 @@ export function Discussion({
   onTask,
   onArtifact,
   onAdvanced,
+  onOpenMessage,
 }: {
   state: WorkspaceState
   checkpoint?: Checkpoint
   onTask: (id: string) => void
   onArtifact: (id: string) => void
-  onAdvanced: () => void
+  onAdvanced: (parentMessageId?: string) => void
+  onOpenMessage?: (id: string) => void
 }) {
+  const [viewMode, setViewMode] = useState<'threaded' | 'chronological'>('threaded')
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [mode, setMode] = useState<'message' | 'agent' | 'human'>('message')
   const [body, setBody] = useState('')
   const [target, setTarget] = useState('')
@@ -55,6 +71,26 @@ export function Discussion({
     rationale: string
   } | null>(null)
   const [draftError, setDraftError] = useState<string | null>(null)
+
+  const tree = useMemo(() => buildMessageTree(state.messages), [state.messages])
+  const orderedMessages = useMemo(
+    () =>
+      [...state.messages].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id)),
+    [state.messages],
+  )
+  const messagesById = useMemo(
+    () => new Map(state.messages.map((message) => [message.id, message])),
+    [state.messages],
+  )
+
+  const toggleCollapse = (messageId: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current)
+      if (next.has(messageId)) next.delete(messageId)
+      else next.add(messageId)
+      return next
+    })
+  }
 
   const requestDraft = async () => {
     setDrafting(true)
@@ -87,6 +123,7 @@ export function Discussion({
       .find((data) => data?.project.id === state.workspace.project_id) ?? projectCtx
   const projectAgents = project?.agents ?? []
   const textarea = useRef<HTMLTextAreaElement>(null)
+  const composerRef = useRef<HTMLFormElement>(null)
   const idempotencyKey = useRef(idempotency())
   const bottom = useRef<HTMLDivElement>(null)
   const targets = state.principals.filter((p) => {
@@ -100,6 +137,13 @@ export function Discussion({
       ? []
       : state.principals.filter((p) => p.handle.includes(mentionQuery.toLowerCase())).slice(0, 6)
   const effectiveTarget = targets.some((p) => p.id === target) ? target : (targets[0]?.id ?? '')
+  const handleReply = (message: Message) => {
+    setReplyTo(message)
+    window.setTimeout(() => {
+      composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      textarea.current?.focus()
+    }, 0)
+  }
   const attach = async (files: FileList | null) => {
     if (!files?.length) return
     setUploading(true)
@@ -114,8 +158,8 @@ export function Discussion({
           body: form,
         })
         if (!response.ok) {
-          const body = await response.json().catch(() => null)
-          throw new Error(body?.error?.message ?? `Upload failed (${response.status})`)
+          const payload = await response.json().catch(() => null)
+          throw new Error(payload?.error?.message ?? `Upload failed (${response.status})`)
         }
         const attachment = (await response.json()) as { id: string; filename: string; size: number }
         setStaged((current) => [...current, attachment])
@@ -128,6 +172,7 @@ export function Discussion({
   }
   const send = useAction(
     async () => {
+      const parentId = replyTo?.id
       if (mode === 'message')
         return post(
           `/workspaces/${state.workspace.id}/messages`,
@@ -135,6 +180,7 @@ export function Discussion({
             body,
             checkpoint_id: checkpoint?.id ?? null,
             attachment_ids: staged.map((item) => item.id),
+            ...(parentId ? { parent_message_id: parentId } : {}),
           },
           idempotencyKey.current,
         )
@@ -147,13 +193,24 @@ export function Discussion({
           target_kind: mode === 'agent' ? 'agent' : 'human',
           target_id: effectiveTarget,
           kind: mode === 'agent' ? 'analysis' : 'clarification',
+          ...(parentId ? { parent_message_id: parentId } : {}),
         },
         idempotencyKey.current,
       )
     },
     () => {
+      const repliedId = replyTo?.id
+      if (repliedId) {
+        setCollapsed((current) => {
+          if (!current.has(repliedId)) return current
+          const next = new Set(current)
+          next.delete(repliedId)
+          return next
+        })
+      }
       setBody('')
       setStaged([])
+      setReplyTo(null)
       setMentionQuery(null)
       idempotencyKey.current = idempotency()
       textarea.current?.focus()
@@ -175,6 +232,10 @@ export function Discussion({
       node?.setSelectionRange(before.length, before.length)
     }, 0)
   }
+  const replyActor = replyTo
+    ? state.principals.find((principal) => principal.id === replyTo.actor_id)
+    : undefined
+
   return (
     <div className="discussion-layout">
       <div className="discussion-intro">
@@ -183,24 +244,99 @@ export function Discussion({
           A shared thread, with a clear starting point. Mentions notify; explicit requests create
           work.
         </p>
+        <div
+          className="discussion-view-toggle segmented"
+          role="group"
+          aria-label="Discussion layout"
+        >
+          <button
+            type="button"
+            className={viewMode === 'threaded' ? 'active' : ''}
+            aria-pressed={viewMode === 'threaded'}
+            onClick={() => setViewMode('threaded')}
+          >
+            <GitBranch size={13} />
+            Threaded
+          </button>
+          <button
+            type="button"
+            className={viewMode === 'chronological' ? 'active' : ''}
+            aria-pressed={viewMode === 'chronological'}
+            onClick={() => setViewMode('chronological')}
+          >
+            <List size={13} />
+            Chronological
+          </button>
+        </div>
         <button
+          type="button"
+          className="discussion-jump"
           onClick={() => bottom.current?.scrollIntoView({ behavior: 'smooth' })}
           aria-label="Jump to composer"
         >
           <ArrowDown size={17} />
         </button>
       </div>
-      <div className="message-list">
+      <div className={`message-list message-list-${viewMode}`}>
         {state.messages.length ? (
-          state.messages.map((message) => (
-            <MessageCard
-              key={message.id}
-              message={message}
-              state={state}
-              onTask={onTask}
-              onArtifact={onArtifact}
-            />
-          ))
+          viewMode === 'threaded' ? (
+            tree.map((node) => (
+              <ThreadBranch
+                key={node.message.id}
+                node={node}
+                depth={0}
+                state={state}
+                collapsed={collapsed}
+                onToggleCollapse={toggleCollapse}
+                replyTargetId={replyTo?.id}
+                onReply={handleReply}
+                onTask={onTask}
+                onArtifact={onArtifact}
+                onOpenMessage={onOpenMessage}
+              />
+            ))
+          ) : (
+            orderedMessages.map((message) => {
+              const parentId = rawParentId(message)
+              const parentMessage = parentId ? messagesById.get(parentId) : undefined
+              const parentActor = parentMessage
+                ? state.principals.find((p) => p.id === parentMessage.actor_id)
+                : undefined
+              return (
+                <div key={message.id} className="chronological-item" data-message-id={message.id}>
+                  {parentId && (
+                    <div className="message-parent-note">
+                      <CornerDownRight size={13} />
+                      {parentMessage ? (
+                        <span>
+                          Replying to <strong>@{parentActor?.handle ?? 'participant'}</strong>:{' '}
+                          {messageSnippet(parentMessage.body, 72)}
+                        </span>
+                      ) : onOpenMessage ? (
+                        <button
+                          type="button"
+                          className="message-parent-link"
+                          onClick={() => onOpenMessage(parentId)}
+                        >
+                          Replying to earlier message
+                        </button>
+                      ) : (
+                        <span>Replying to earlier message</span>
+                      )}
+                    </div>
+                  )}
+                  <MessageCard
+                    message={message}
+                    state={state}
+                    onTask={onTask}
+                    onArtifact={onArtifact}
+                    onReply={handleReply}
+                    isReplyTarget={replyTo?.id === message.id}
+                  />
+                </div>
+              )
+            })
+          )
         ) : (
           <Empty icon={MessageSquare} title="The conversation can start here.">
             Share a thought, ask an agent, or bring in a teammate. No one has to relay the message.
@@ -209,12 +345,30 @@ export function Discussion({
         <div ref={bottom} />
       </div>
       <form
+        ref={composerRef}
         className="composer"
         onSubmit={(e) => {
           e.preventDefault()
           if (body.trim()) send.mutate()
         }}
       >
+        {replyTo && (
+          <div className="composer-reply-banner" role="status">
+            <Reply size={14} />
+            <span>
+              Replying to <strong>@{replyActor?.handle ?? 'participant'}</strong>:{' '}
+              <span className="composer-reply-snippet">{messageSnippet(replyTo.body)}</span>
+            </span>
+            <button
+              type="button"
+              className="composer-reply-dismiss"
+              onClick={() => setReplyTo(null)}
+              aria-label="Cancel reply"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
         <div className="composer-toolbar">
           <div className="composer-modes">
             <button
@@ -251,7 +405,7 @@ export function Discussion({
           <button
             className="composer-advanced"
             type="button"
-            onClick={onAdvanced}
+            onClick={() => onAdvanced(replyTo?.id)}
             title="Create a structured work request"
           >
             <Plus size={15} />
@@ -343,11 +497,17 @@ export function Discussion({
             rows={3}
             maxLength={16000}
             placeholder={
-              mode === 'message'
-                ? 'Share a thought. @mention a person or an agent…'
-                : mode === 'agent'
-                  ? 'What would you like the agent to examine in this checkpoint?'
-                  : 'What specific answer do you need from your teammate?'
+              replyTo
+                ? mode === 'message'
+                  ? `Reply to @${replyActor?.handle ?? 'participant'}…`
+                  : mode === 'agent'
+                    ? `Ask an agent in reply to @${replyActor?.handle ?? 'participant'}…`
+                    : `Ask a teammate in reply to @${replyActor?.handle ?? 'participant'}…`
+                : mode === 'message'
+                  ? 'Share a thought. @mention a person or an agent…'
+                  : mode === 'agent'
+                    ? 'What would you like the agent to examine in this checkpoint?'
+                    : 'What specific answer do you need from your teammate?'
             }
             value={body}
             onChange={(e) => {
@@ -454,10 +614,124 @@ export function Discussion({
             loading={send.isPending}
             disabled={!body.trim() || (mode !== 'message' && (!checkpoint || !effectiveTarget))}
           >
-            {mode === 'message' ? 'Send message' : 'Send request'}
+            {mode === 'message'
+              ? replyTo
+                ? 'Send reply'
+                : 'Send message'
+              : replyTo
+                ? 'Send threaded request'
+                : 'Send request'}
           </Button>
         </div>
       </form>
+    </div>
+  )
+}
+
+function ThreadBranch({
+  node,
+  depth,
+  state,
+  collapsed,
+  onToggleCollapse,
+  replyTargetId,
+  onReply,
+  onTask,
+  onArtifact,
+  onOpenMessage,
+}: {
+  node: MessageTreeNode
+  depth: number
+  state: WorkspaceState
+  collapsed: Set<string>
+  onToggleCollapse: (id: string) => void
+  replyTargetId?: string
+  onReply: (message: Message) => void
+  onTask: (id: string) => void
+  onArtifact: (id: string) => void
+  onOpenMessage?: (id: string) => void
+}) {
+  const isCollapsed = collapsed.has(node.message.id)
+  const hasChildren = node.children.length > 0
+  const replyLabel = `${node.descendantCount} ${node.descendantCount === 1 ? 'reply' : 'replies'}`
+  const indentCapped = depth >= MAX_VISUAL_INDENT_DEPTH
+  const parentId = rawParentId(node.message)
+
+  return (
+    <div
+      className={`thread-branch ${depth === 0 ? 'thread-root' : 'thread-nested'} ${indentCapped ? 'thread-depth-capped' : ''}`}
+      data-message-id={node.message.id}
+      data-depth={depth}
+    >
+      {node.parentMissing && (
+        <div className="message-parent-note">
+          <CornerDownRight size={13} />
+          {parentId && onOpenMessage ? (
+            <button
+              type="button"
+              className="message-parent-link"
+              onClick={() => onOpenMessage(parentId)}
+            >
+              Replying to earlier message
+            </button>
+          ) : (
+            <span>Replying to earlier message</span>
+          )}
+        </div>
+      )}
+      <MessageCard
+        message={node.message}
+        state={state}
+        onTask={onTask}
+        onArtifact={onArtifact}
+        onReply={onReply}
+        isReplyTarget={replyTargetId === node.message.id}
+        depth={depth}
+      />
+      {hasChildren && (
+        <div className="thread-controls">
+          <button
+            type="button"
+            className={`thread-toggle ${isCollapsed ? 'thread-toggle-collapsed' : ''}`}
+            aria-expanded={!isCollapsed}
+            aria-controls={!isCollapsed ? `thread-children-${node.message.id}` : undefined}
+            onClick={() => onToggleCollapse(node.message.id)}
+          >
+            {isCollapsed ? `+ ${replyLabel}` : `− Collapse thread (${replyLabel})`}
+          </button>
+        </div>
+      )}
+      {hasChildren && !isCollapsed && (
+        <div
+          id={`thread-children-${node.message.id}`}
+          className={`thread-children ${indentCapped ? 'thread-children-flat' : ''}`}
+        >
+          <button
+            type="button"
+            className="thread-rail"
+            onClick={() => onToggleCollapse(node.message.id)}
+            aria-label={`Collapse ${replyLabel}`}
+            title="Collapse thread"
+          />
+          <div className="thread-children-list">
+            {node.children.map((child) => (
+              <ThreadBranch
+                key={child.message.id}
+                node={child}
+                depth={depth + 1}
+                state={state}
+                collapsed={collapsed}
+                onToggleCollapse={onToggleCollapse}
+                replyTargetId={replyTargetId}
+                onReply={onReply}
+                onTask={onTask}
+                onArtifact={onArtifact}
+                onOpenMessage={onOpenMessage}
+              />
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -467,11 +741,17 @@ export function MessageCard({
   state,
   onTask,
   onArtifact,
+  onReply,
+  isReplyTarget = false,
+  depth,
 }: {
   message: Message
   state: WorkspaceState
   onTask: (id: string) => void
   onArtifact: (id: string) => void
+  onReply?: (message: Message) => void
+  isReplyTarget?: boolean
+  depth?: number
 }) {
   const navigate = useNavigate()
   const actor = state.principals.find((p) => p.id === message.actor_id)
@@ -487,7 +767,8 @@ export function MessageCard({
   const taskStatus = task && !isResult && ['question', 'experiment'].includes(message.intent)
   return (
     <article
-      className={`message ${isAgent ? 'message-agent' : ''} ${isResult ? 'message-result' : ''}`}
+      className={`message ${isAgent ? 'message-agent' : ''} ${isResult ? 'message-result' : ''} ${isReplyTarget ? 'message-reply-target' : ''}`}
+      data-message-id={message.id}
     >
       <Avatar name={actor?.name ?? 'Participant'} agent={isAgent} />
       <div className="message-body">
@@ -509,8 +790,10 @@ export function MessageCard({
             </Badge>
           )}
           <span>{timeAgo(message.created_at)}</span>
+          {depth !== undefined && depth > MAX_VISUAL_INDENT_DEPTH && <Badge>depth {depth}</Badge>}
           {cp && (
             <button
+              type="button"
               onClick={() =>
                 navigate(`/explorations/${state.workspace.id}?tab=checkpoints&checkpoint=${cp.id}`)
               }
@@ -604,7 +887,7 @@ export function MessageCard({
                     : 'Shared-context analysis · no experiment run'}
               </b>
               {message.task_id && (
-                <button onClick={() => onTask(message.task_id!)}>
+                <button type="button" onClick={() => onTask(message.task_id!)}>
                   Trace result
                   <ArrowRight size={12} />
                 </button>
@@ -614,6 +897,7 @@ export function MessageCard({
               <div className="source-chips">
                 {message.provenance.citations.map((path) => (
                   <button
+                    type="button"
                     key={path}
                     disabled={!source(path)}
                     onClick={() => {
@@ -645,7 +929,7 @@ export function MessageCard({
           </div>
         )}
         {taskStatus && (
-          <button className="inline-task" onClick={() => onTask(task.id)}>
+          <button type="button" className="inline-task" onClick={() => onTask(task.id)}>
             <Bot size={17} />
             <div>
               <strong>{task.title}</strong>
@@ -664,6 +948,19 @@ export function MessageCard({
             <Status value={task.status} />
             <ArrowRight size={15} />
           </button>
+        )}
+        {onReply && (
+          <div className="message-actions">
+            <button
+              type="button"
+              className={`message-reply-btn ${isReplyTarget ? 'active' : ''}`}
+              onClick={() => onReply(message)}
+              title={`Reply to ${actor?.name ?? 'Participant'}`}
+            >
+              <Reply size={13} />
+              Reply
+            </button>
+          </div>
         )}
       </div>
     </article>

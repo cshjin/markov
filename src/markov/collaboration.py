@@ -31,7 +31,7 @@ from markov.models import (
 from markov.policy import recipient_access, require_comment_mutation_client, workspace_access
 from markov.schemas import MessageCreate, RequestCreate, SectionTarget
 from markov.security import canonical_hash
-from markov.tasks import make_task, scope_fields
+from markov.tasks import make_task, request_origin_message_id, scope_fields
 
 MENTION = re.compile(r"(?<![\w@])@([a-z][a-z0-9_-]{1,31})\b")
 
@@ -82,6 +82,42 @@ def check_checkpoint(db: Session, workspace: Workspace, checkpoint_id: str | Non
             raise not_found()
 
 
+def resolve_parent_message(
+    db: Session, workspace: Workspace, parent_message_id: str | None
+) -> Message | None:
+    """Verify parent_message_id belongs to the exact same (tenant, project, workspace) and has no cycle."""
+    if not parent_message_id:
+        return None
+    parent = db.scalar(
+        select(Message).where(
+            Message.id == parent_message_id,
+            Message.workspace_id == workspace.id,
+            Message.project_id == workspace.project_id,
+            Message.tenant_id == workspace.tenant_id,
+        )
+    )
+    if not parent:
+        raise not_found()
+    seen: set[str] = {parent.id}
+    cursor = parent.parent_message_id
+    while cursor:
+        if cursor in seen:
+            raise conflict("This discussion branch contains a cycle and cannot accept replies.")
+        seen.add(cursor)
+        ancestor = db.scalar(
+            select(Message).where(
+                Message.id == cursor,
+                Message.workspace_id == workspace.id,
+                Message.project_id == workspace.project_id,
+                Message.tenant_id == workspace.tenant_id,
+            )
+        )
+        if not ancestor:
+            break
+        cursor = ancestor.parent_message_id
+    return parent
+
+
 def send_message(
     db: Session,
     user_id: str,
@@ -92,7 +128,11 @@ def send_message(
     settings: Settings | None = None,
 ) -> Message:
     workspace = workspace_access(db, user_id, workspace_id)
-    digest = canonical_hash({"workspace_id": workspace_id, **data.model_dump()})
+    payload = data.model_dump()
+    if payload.get("parent_message_id") is None:
+        # Preserve retry hashes for messages created before parent_message_id existed.
+        payload.pop("parent_message_id", None)
+    digest = canonical_hash({"workspace_id": workspace_id, **payload})
     previous = db.scalar(
         select(Message).where(
             Message.actor_id == user_id, Message.idempotency_key == idempotency_key
@@ -103,10 +143,13 @@ def send_message(
             raise conflict("An idempotency key cannot be reused for a different message.")
         return previous
     check_checkpoint(db, workspace, data.checkpoint_id)
-    if data.reply_to:
-        parent = db.get(Message, data.reply_to)
-        if not parent or parent.workspace_id != workspace.id:
-            raise not_found()
+    if data.reply_to and data.parent_message_id and data.reply_to != data.parent_message_id:
+        raise Problem(
+            422,
+            "INVALID_REQUEST",
+            "reply_to and parent_message_id must match when both are provided.",
+        )
+    parent = resolve_parent_message(db, workspace, data.parent_message_id or data.reply_to)
     if data.attachment_ids and settings is None:
         raise Problem(500, "CONFIGURATION_ERROR", "Attachment settings are unavailable.")
     attachments: list[MessageAttachment] = []
@@ -145,6 +188,7 @@ def send_message(
             ],
             checkpoint_id=data.checkpoint_id,
             reply_to=data.reply_to,
+            parent_message_id=parent.id if parent else None,
             idempotency_key=idempotency_key,
             payload_sha256=digest,
             provenance={"client": client_source},
@@ -155,13 +199,16 @@ def send_message(
         attachment.message_id = message.id
         attachment.bound_at = time.time()
     workspace.updated_at = time.time()
+    msg_refs: dict[str, Any] = {"message_id": message.id, "checkpoint_id": data.checkpoint_id}
+    if message.parent_message_id:
+        msg_refs["parent_message_id"] = message.parent_message_id
     emit(
         db,
         workspace,
         "message.created",
         "New message in " + workspace.title,
         user_id,
-        refs={"message_id": message.id, "checkpoint_id": data.checkpoint_id},
+        refs=msg_refs,
         notify=list(recipients),
         inbox_kind="mention",
     )
@@ -211,6 +258,8 @@ def submit_request(
             payload.pop("source_comment_id", None)
         if not data.section_target:
             payload.pop("section_target", None)
+        if not data.parent_message_id:
+            payload.pop("parent_message_id", None)
         if not data.skill_ids:
             payload.pop("skill_ids")
         if not data.acp_profile:
@@ -226,6 +275,7 @@ def submit_request(
             raise conflict("An idempotency key cannot be reused for different work.")
         return previous
     check_checkpoint(db, workspace, data.checkpoint_id)
+    resolve_parent_message(db, workspace, data.parent_message_id)
     recipient_access(db, workspace, data.target_kind, data.target_id)
     source_comment = None
     source_artifact = None
@@ -335,6 +385,7 @@ def submit_request(
     if workspace.status == "archived":
         raise conflict("Reopen this exploration before requesting new work.")
     check_checkpoint(db, workspace, data.checkpoint_id)
+    parent_message = resolve_parent_message(db, workspace, data.parent_message_id)
     recipient_access(db, workspace, data.target_kind, data.target_id)
     for seat_id in agent_ids:
         if seat_id != data.target_id:
@@ -427,6 +478,7 @@ def submit_request(
             checkpoint_id=data.checkpoint_id,
             request_id=request.id,
             task_id=request.task_id,
+            parent_message_id=parent_message.id if parent_message else None,
             provenance=provenance,
         ),
     )
@@ -437,6 +489,8 @@ def submit_request(
         "message_id": message.id,
         "checkpoint_id": data.checkpoint_id,
     }
+    if message.parent_message_id:
+        refs["parent_message_id"] = message.parent_message_id
     if fleet:
         refs["fleet_id"] = fleet.id
     if standing_request_id:
@@ -562,6 +616,7 @@ def resolve_request_with_notice(
     request.response = response
     request.resolved_by = user_id
     request.resolved_at = time.time()
+    origin_message_id = request_origin_message_id(db, request)
     message = persist(
         db,
         Message(
@@ -574,6 +629,7 @@ def resolve_request_with_notice(
             recipients=[{"kind": request.actor_kind, "id": request.actor_id}],
             checkpoint_id=request.checkpoint_id,
             request_id=request.id,
+            parent_message_id=origin_message_id,
         ),
     )
     db.execute(
@@ -692,6 +748,7 @@ def resolve_request_with_notice(
                         source_annotation_id=source_annotation_id,
                         source_comment_id=prior_comment_id,
                         section_target=prior_section_target,
+                        parent_message_id=message.id,
                         acceptance_criteria=[
                             criterion["description"]
                             for criterion in prior.manifest.get("acceptance_criteria", [])

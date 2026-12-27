@@ -366,6 +366,12 @@ class Message(Record, ProjectScoped, Base):
     task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"))
     request_id: Mapped[str | None] = mapped_column(ForeignKey("work_requests.id"))
     reply_to: Mapped[str | None] = mapped_column(ForeignKey("messages.id"))
+    parent_message_id: Mapped[str | None] = mapped_column(
+        String(32),
+        ForeignKey("messages.id", name="fk_messages_parent_message_id"),
+        index=True,
+        nullable=True,
+    )
     idempotency_key: Mapped[str | None] = mapped_column(String(100))
     payload_sha256: Mapped[str | None] = mapped_column(String(64))
     provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)

@@ -127,6 +127,7 @@ def ask_agent(
     research_publication_ids: list[str] | None = None,
     source_annotation_id: str | None = None,
     skills: list[str] | None = None,
+    parent_message_id: str | None = None,
 ) -> dict[str, Any]:
     """Create bounded shared-context analysis. Reuse the same idempotency key when retrying.
 
@@ -150,6 +151,7 @@ def ask_agent(
             acceptance_criteria=acceptance_criteria,
             research_publication_ids=research_publication_ids,
             source_annotation_id=source_annotation_id,
+            parent_message_id=parent_message_id,
             skill_ids=skills,
         )
 
@@ -168,12 +170,16 @@ def leave_message(
     body: str,
     checkpoint_id: str | None = None,
     idempotency_key: str | None = None,
+    parent_message_id: str | None = None,
 ) -> dict[str, Any]:
     """Leave a shared message through the person's delegated MCP client. Mentions only notify."""
+    payload: dict[str, Any] = {"body": body, "checkpoint_id": checkpoint_id}
+    if parent_message_id:
+        payload["parent_message_id"] = parent_message_id
     with MarkovClient(source="mcp") as client:
         return client.post(
             f"/workspaces/{workspace_id}/messages",
-            {"body": body, "checkpoint_id": checkpoint_id},
+            payload,
             key=idempotency_key or str(uuid.uuid4()),
         )
 

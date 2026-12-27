@@ -538,6 +538,8 @@ export interface Message extends RecordBase {
   task_id: string | null
   request_id: string | null
   reply_to: string | null
+  parent_message_id?: string | null
+  reply_count?: number
   provenance: Provenance
   attachment_ids?: string[]
   attachments?: MessageAttachment[]
@@ -1312,6 +1314,7 @@ export interface RequestInput {
   source_task_id?: string
   source_comment_id?: string
   section_target?: SectionTargetInput
+  parent_message_id?: string
   research_publication_ids?: string[]
   source_annotation_id?: string
   acceptance_criteria?: string[]

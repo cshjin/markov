@@ -147,6 +147,7 @@ class MarkovClient:
         research_publication_ids: list[str] | None = None,
         source_annotation_id: str | None = None,
         section_target: dict[str, Any] | None = None,
+        parent_message_id: str | None = None,
         skill_ids: list[str] | None = None,
         runner_id: str | None = None,
         acp_profile: str | None = None,
@@ -181,6 +182,8 @@ class MarkovClient:
             data["source_annotation_id"] = source_annotation_id
         if section_target:
             data["section_target"] = section_target
+        if parent_message_id:
+            data["parent_message_id"] = parent_message_id
         if runner_id:
             data["runner_id"] = runner_id
         if acp_profile:

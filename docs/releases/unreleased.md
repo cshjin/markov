@@ -253,6 +253,27 @@ without changing the frozen-input, human-acceptance model.
     jobs whose monitoring runner was revoked. Adds `markov agent suspend` and
     `markov project emergency-stop`, confirmation + receipt dialogs (with external HPC/facility
     job warnings) on **People & agents**, and governance event rendering in `AgentAuditDialog`.
+- **Threaded discussions with collapsible branches and reply trace**
+  ([#101](https://github.com/cshjin/markov/issues/101)):
+  - Adds nullable, indexed `messages.parent_message_id` (`REFERENCES messages(id)`,
+    migration `0023`, SQLite + PostgreSQL compatible, backfilling same-exploration legacy
+    `reply_to` links) and optional `parent_message_id` on `MessageCreate` and `RequestCreate`
+    while preserving existing idempotency payload hashes when omitted.
+  - Enforces exact `(tenant_id, project_id, workspace_id)` scoping (`404 NOT_FOUND` across
+    explorations or projects) and cycle protection on reply creation.
+  - Automatically nests task results, hosted peer-review drafts/critiques, roundtable
+    answers, hosted/runner clarification messages, and fleet child delegations under their
+    originating request message, and links human answers from `resolve_request` under the
+    request's originating message (with optional continuations nested under the answer).
+  - Returns `parent_message_id` and batched `reply_count` across `GET /v1/workspaces/{id}`,
+    `GET /v1/workspaces/{id}/messages`, `GET /v1/messages/{id}`, and exploration exports
+    (`GET /v1/workspaces/{id}/export`).
+  - Adds Reddit-style collapsible discussion trees in the browser (`Threaded` [default] /
+    `Chronological` toggle, vertical clickable thread rails, `[−] Collapse thread` /
+    `[+ N replies]` controls, bounded visual indentation depth, compact **Reply** buttons
+    with dismissible composer reply banner supporting both Message and Ask an agent/person
+    modes, and graceful `"Replying to earlier message"` handling for paginated windows),
+    plus `--reply-to <message_id>` on `markov say`, `markov ask`, and `markov request`.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -296,6 +317,9 @@ without changing the frozen-input, human-acceptance model.
 - Migration `0022` adds `slack_link_codes`, `slack_identities`, `slack_channel_bindings`,
   `slack_deliveries`, and `slack_thread_links` for Slack app v1 identity linking, channel
   bindings, durable retry deduplication, and threaded task updates.
+- Migration `0023` adds nullable, indexed `messages.parent_message_id` (`String(32)`,
+  `REFERENCES messages(id)`) for threaded discussion trees and backfills same-exploration
+  legacy `reply_to` links.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the
