@@ -370,6 +370,68 @@ export function NewRequestModal({
       ? `${rerunOf.manifest.operation.runner_id}:${rerunOf.manifest.operation.profile_name}`
       : ''
   const [acpProfileKey, setAcpProfileKey] = useState(rerunAcp)
+  const MAX_RESEARCH_PUBLICATIONS = 20
+  const initialSourceAnnotation = rerunOf?.manifest?.research_annotations?.[0] ?? null
+  const [sourceAnnotation, setSourceAnnotation] = useState(initialSourceAnnotation)
+  const [researchPubs, setResearchPubs] = useState(() => {
+    if (!rerunOf?.manifest?.research_refs?.length) return []
+    const superseded = new Map<
+      string,
+      { id: string; frozenVersion: number; version: number; title?: string }
+    >()
+    for (const item of rerunOf.input_drift?.items ?? []) {
+      if (
+        item.code === 'research_publication_superseded' &&
+        item.kind &&
+        item.key &&
+        item.current_id &&
+        item.frozen_version != null &&
+        item.current_version != null
+      ) {
+        superseded.set(`${item.kind}:${item.key}`, {
+          id: item.current_id,
+          frozenVersion: item.frozen_version,
+          version: item.current_version,
+          title: item.title,
+        })
+      }
+    }
+    const seen = new Set<string>()
+    const pubs: {
+      id: string
+      kind: string
+      key?: string
+      version: number
+      title?: string
+      upgradedFromVersion?: number
+    }[] = []
+    for (const ref of rerunOf.manifest.research_refs) {
+      const candidate = ref.key ? superseded.get(`${ref.kind}:${ref.key}`) : undefined
+      // Only upgrade the reference matching the reported frozen_version; keep explicitly
+      // selected historical comparison versions intact.
+      const latest = candidate && ref.version === candidate.frozenVersion ? candidate : undefined
+      const id = latest?.id ?? ref.id
+      if (initialSourceAnnotation && id === initialSourceAnnotation.figure_id) continue
+      if (seen.has(id)) continue
+      seen.add(id)
+      pubs.push({
+        id,
+        kind: ref.kind,
+        key: ref.key,
+        version: latest?.version ?? ref.version,
+        title: latest?.title,
+        upgradedFromVersion: latest && latest.version !== ref.version ? ref.version : undefined,
+      })
+    }
+    return pubs
+  })
+  const explicitResearchPubIds = researchPubs
+    .map((pub) => pub.id)
+    .filter((id) => !sourceAnnotation || id !== sourceAnnotation.figure_id)
+  const excessResearchPubs = !human
+    ? Math.max(0, explicitResearchPubIds.length - MAX_RESEARCH_PUBLICATIONS)
+    : 0
+  const driftItemsOmitted = rerunOf?.input_drift?.omitted_items ?? 0
   const [cpId, setCpId] = useState(
     sourceComment?.checkpoint_id ?? checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '',
   )
@@ -514,6 +576,10 @@ export function NewRequestModal({
         throw new Error('Wait for this project’s agent runners and profiles to finish loading.')
       if (isAcpAgent && hasExplicitAcpChoice && !selectedAcpRead && !selectedAcpExecute)
         throw new Error('The selected ACP profile is not ready. Choose a ready profile first.')
+      if (excessResearchPubs > 0)
+        throw new Error(
+          `Remove ${excessResearchPubs} research input${excessResearchPubs === 1 ? '' : 's'} to stay within the ${MAX_RESEARCH_PUBLICATIONS}-publication limit.`,
+        )
       const data: RequestInput = {
         title,
         body,
@@ -533,6 +599,8 @@ export function NewRequestModal({
           .map((line) => line.trim())
           .filter(Boolean)
         if (sourceTask?.status === 'succeeded') data.source_task_id = sourceTask.id
+        if (explicitResearchPubIds.length) data.research_publication_ids = explicitResearchPubIds
+        if (sourceAnnotation) data.source_annotation_id = sourceAnnotation.id
       }
       if (kind === 'analysis' && effectiveSectionArtifactId) {
         const start = Number(sectionLineStart)
@@ -700,6 +768,71 @@ export function NewRequestModal({
               bound to c{rerunOf.checkpoint_sequence} and is not an input. To build on that result,
               create a follow-up request instead.
             </p>
+          </div>
+        )}
+        {!human && (researchPubs.length > 0 || sourceAnnotation) && (
+          <div className="field" role="region" aria-label="Attached research inputs">
+            <div className="field-label field-label-row">
+              <span>Attached research inputs</span>
+              <span className="muted">
+                Superseded publications advance to their current version; remove any item to omit
+                it.
+              </span>
+            </div>
+            <div className="selected-files">
+              {researchPubs.map((pub) => (
+                <div key={pub.id}>
+                  <FileText size={16} />
+                  <span>
+                    {pub.kind.replaceAll('_', ' ')} v{pub.version}
+                    {pub.upgradedFromVersion != null
+                      ? ` (updated from v${pub.upgradedFromVersion})`
+                      : ''}
+                    {pub.title ? ` · ${pub.title}` : pub.key ? ` · ${pub.key}` : ''}
+                  </span>
+                  <small>{pub.id.slice(0, 8)}</small>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${pub.kind} ${pub.title || pub.key || pub.id.slice(0, 8)}`}
+                    onClick={() =>
+                      setResearchPubs((current) => current.filter((item) => item.id !== pub.id))
+                    }
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              ))}
+              {sourceAnnotation && (
+                <div>
+                  <FileText size={16} />
+                  <span>
+                    Figure annotation (includes figure {sourceAnnotation.figure_id.slice(0, 8)})
+                    {sourceAnnotation.body ? ` · ${sourceAnnotation.body.slice(0, 80)}` : ''}
+                  </span>
+                  <small>{sourceAnnotation.id.slice(0, 8)}</small>
+                  <button
+                    type="button"
+                    aria-label={`Remove figure annotation ${sourceAnnotation.id.slice(0, 8)}`}
+                    onClick={() => setSourceAnnotation(null)}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
+            </div>
+            {excessResearchPubs > 0 && (
+              <p className="inline-error" role="alert">
+                Remove {excessResearchPubs} research input{excessResearchPubs === 1 ? '' : 's'} to
+                stay within the {MAX_RESEARCH_PUBLICATIONS}-publication limit.
+              </p>
+            )}
+            {driftItemsOmitted > 0 && (
+              <p className="field-hint">
+                {driftItemsOmitted} additional drift change{driftItemsOmitted === 1 ? '' : 's'}{' '}
+                omitted from the preview; check the Research tab before submitting to verify all
+                publications are current.
+              </p>
+            )}
           </div>
         )}
         <div className="form-row">
@@ -1136,6 +1269,7 @@ export function NewRequestModal({
               !cpId ||
               agentDetailsPending ||
               acpReadMissing ||
+              excessResearchPubs > 0 ||
               (kind === 'experiment' && (isAcpAgent ? !selectedAcpExecute : !selectedRecipe)) ||
               patternIncomplete
             }

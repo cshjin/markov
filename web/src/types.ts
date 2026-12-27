@@ -653,6 +653,8 @@ export type InputDriftCode =
   | 'response_added'
   | 'source_review_changed'
   | 'objection_disputed'
+  | 'research_publication_superseded'
+  | 'research_annotation_added'
 export interface InputDriftItem {
   code: InputDriftCode
   material: boolean
@@ -682,6 +684,15 @@ export interface InputDriftItem {
   severity?: Objection['severity'] | string | null
   disputes?: number
   event_id?: string
+  kind?: string
+  key?: string
+  frozen_version?: number
+  current_version?: number
+  current_id?: string
+  figure_id?: string
+  version?: number | null
+  annotations?: number
+  latest_annotation_id?: string
   summary?: string
 }
 export interface InputDrift {
@@ -774,7 +785,17 @@ export interface Task extends RecordBase {
     fleet_policy?: FleetPolicy | null
     fleet_pool_refs?: PoolReference[]
     fleet_pool_omitted?: PoolOmission[]
-    research_refs?: { id: string; kind: string; sha256: string; version: number }[]
+    research_refs?: { id: string; kind: string; key?: string; sha256: string; version: number }[]
+    research_baselines?: Record<string, number>
+    research_annotations?: {
+      id: string
+      figure_id: string
+      author_id: string
+      body: string
+      selection: Record<string, unknown>
+      sha256: string
+    }[]
+    annotation_cursor?: number
     inputs: {
       artifact_id: string
       path: string
@@ -1271,6 +1292,8 @@ export interface RequestInput {
   source_task_id?: string
   source_comment_id?: string
   section_target?: SectionTargetInput
+  research_publication_ids?: string[]
+  source_annotation_id?: string
   acceptance_criteria?: string[]
 }
 

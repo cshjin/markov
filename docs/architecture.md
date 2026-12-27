@@ -151,8 +151,10 @@ that deliberately uses an older checkpoint drifts only when something newer is
 published. Drift covers inputs changed in, deleted from or left out of the current
 checkpoint, superseded decisions, decisions and human answers recorded on the frozen
 checkpoint after freezing, a different human review of a frozen prior or pool
-result (one hop), and later human disagreements (`objection.disputed`) on frozen
-source results or carried objections. Each item is material or informational. Drift is computed from the
+result (one hop), later human disagreements (`objection.disputed`) on frozen
+source results or carried objections, newer immutable versions of frozen research
+publications (`research_publication_superseded`), and figure annotations recorded on
+frozen figures after freezing (`research_annotation_added`). Each item is material or informational. Drift is computed from the
 task's own exploration under the reader's current access; runner credentials receive a
 summary without titles or paths. Lease renewal returns that summary, skipping the
 computation when nothing relevant happened since the previous renewal, so a runner may
