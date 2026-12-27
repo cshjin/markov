@@ -46,4 +46,4 @@ PostgreSQL is configurable. Hosted agents use an OpenAI-compatible model endpoin
 and independent runners can use their own model or an owner-approved named recipe.
 
 See the [security boundaries](security.md), [execution profiles](architecture.md#execution-profiles-and-evidence),
-and the [unreleased notes](releases/unreleased.md) for the supported scope changes and the [comparison](comparison.md) with Pachat, SharedNet and Octo.
+and the [unreleased notes](releases/unreleased.md) for the supported scope changes and the [comparison](comparison.md) with Pachat, SharedNet, Octo, Multica and Bloome.
