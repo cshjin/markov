@@ -11,14 +11,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from markov.acp_contract import ACP_OPERATIONS
+from markov.boundaries import secondary_seat_boundary_violation, task_boundary_violation
 from markov.config import Settings
 from markov.errors import Problem
-from markov.models import Agent, Approval, Attempt, Fleet, Runner, Task
+from markov.models import Agent, Approval, Attempt, Fleet, Runner, Task, Workspace
 from markov.objections import secondary_agent_ids
 from markov.policy import (
     agent_auto_accepts,
     can_see_workspace,
     fleet_member_access,
+    has_active_session_bridge,
     workspace_access,
 )
 from markov.providers import ModelError, resolve_seat_settings
@@ -31,10 +33,21 @@ from markov.tasks import (
 )
 
 OCCUPIED = {"running", "cancellation_requested", "reconciling"}
+_UNSET: Any = object()
 
 
-def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) -> dict[str, Any]:
-    workspace = workspace_access(db, user_id, task.workspace_id)
+def task_readiness(
+    db: Session,
+    task: Task,
+    user_id: str,
+    settings: Settings,
+    *,
+    workspace: Workspace | None = None,
+    approval: Approval | None = _UNSET,
+) -> dict[str, Any]:
+    workspace = (
+        workspace if workspace is not None else workspace_access(db, user_id, task.workspace_id)
+    )
     now = time.time()
 
     def observation(code: str, summary: str, next_action: str) -> dict[str, Any]:
@@ -99,6 +112,13 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
         return observation(
             "agent_paused", "This agent is paused.", "Ask the agent owner to resume it."
         )
+    boundary_problem = task_boundary_violation(task, agent)
+    if boundary_problem is not None:
+        return observation(
+            "boundary_violation",
+            boundary_problem,
+            "Ask the agent owner to review the agent's boundary settings or create a request within the current boundaries.",
+        )
     fleet = db.get(Fleet, task.fleet_id) if task.fleet_id else None
     if task.fleet_id:
         try:
@@ -121,16 +141,27 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
             "The frozen input manifest failed its integrity check.",
             "Ask the instance operator to investigate; publish fresh inputs rather than editing this task.",
         )
-    approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
+    if approval is _UNSET:
+        approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
     if approval and approval.expires_at <= now:
         return observation(
             "approval_expired",
             "The exact action approval has expired.",
             "Create a fresh work request for a new approval. An eligible runner can also renew an expired approval on queued work.",
         )
+    need_bridge_check = (
+        task.status != "approval_required"
+        and not approval
+        and task.requester_id != agent.owner_id
+        and agent_auto_accepts(agent, task.requester_id)
+    )
+    agent_has_bridge = has_active_session_bridge(db, agent.id) if need_bridge_check else False
     if (
         task.status == "approval_required"
-        or (needs_current_approval(task, agent, fleet, settings) and not approval)
+        or (
+            needs_current_approval(task, agent, fleet, settings, has_bridge=agent_has_bridge)
+            and not approval
+        )
         or (approval and (approval.status != "approved" or approval.consumed_at is not None))
     ):
         return observation(
@@ -159,6 +190,14 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
             "execution_busy",
             "An experiment or recipe execution already occupies this exploration.",
             "Wait for it to finish or reconcile its outcome before starting another execution.",
+        )
+    secondary_problem = secondary_seat_boundary_violation(db, task)
+    if secondary_problem is not None:
+        code, message = secondary_problem
+        return observation(
+            code,
+            message,
+            "Ask that agent's owner to review its boundary settings or live session bridge, or create a request with a different secondary agent.",
         )
     for seat_id in secondary_agent_ids(task):
         peer = db.get(Agent, seat_id)

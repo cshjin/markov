@@ -22,6 +22,8 @@ import {
   SectionHeading,
 } from './components'
 import { useApp } from './context'
+import { GitFileLinkBar } from './GitBinding'
+import type { ResolvedGitContext } from './gitRefs'
 import { useAction } from './hooks'
 import type { Artifact, ArtifactComment, WorkspaceState } from './types'
 
@@ -30,22 +32,50 @@ const PAGE_SIZE = 50
 export function ArtifactComments({
   artifact,
   state,
+  gitContext,
+  lineStart: controlledLineStart,
+  lineEnd: controlledLineEnd,
+  onLineStartChange,
+  onLineEndChange,
+  onClearLineRange,
   onPromote,
   onOpenTask,
   onOpenRequest,
 }: {
   artifact: Artifact
   state: WorkspaceState
+  gitContext?: ResolvedGitContext | null
+  lineStart?: string
+  lineEnd?: string
+  onLineStartChange?: (value: string) => void
+  onLineEndChange?: (value: string) => void
+  onClearLineRange?: () => void
   onPromote: (comment: ArtifactComment) => void
   onOpenTask: (taskId: string) => void
   onOpenRequest: (requestId: string) => void
 }) {
   const { me } = useApp()
   const [filter, setFilter] = useState<'all' | 'open' | 'resolved'>('all')
-  const [lineStart, setLineStart] = useState('')
-  const [lineEnd, setLineEnd] = useState('')
+  const [localLineStart, setLocalLineStart] = useState('')
+  const [localLineEnd, setLocalLineEnd] = useState('')
   const [body, setBody] = useState('')
   const submitKey = useRef(idempotency())
+
+  const isControlled = controlledLineStart !== undefined && controlledLineEnd !== undefined
+  const lineStart = isControlled ? controlledLineStart : localLineStart
+  const lineEnd = isControlled ? controlledLineEnd : localLineEnd
+
+  const updateLineStart = (value: string) => {
+    if (onLineStartChange) onLineStartChange(value)
+    else setLocalLineStart(value)
+    submitKey.current = idempotency()
+  }
+
+  const updateLineEnd = (value: string) => {
+    if (onLineEndChange) onLineEndChange(value)
+    else setLocalLineEnd(value)
+    submitKey.current = idempotency()
+  }
 
   const query = useInfiniteQuery({
     queryKey: ['artifact-comments', artifact.id, filter],
@@ -79,8 +109,12 @@ export function ArtifactComments({
     },
     () => {
       setBody('')
-      setLineStart('')
-      setLineEnd('')
+      if (onClearLineRange) {
+        onClearLineRange()
+      } else {
+        setLocalLineStart('')
+        setLocalLineEnd('')
+      }
       submitKey.current = idempotency()
     },
     'Comment posted. No work request was created.',
@@ -151,6 +185,17 @@ export function ArtifactComments({
                       {comment.status === 'resolved' ? 'Resolved' : 'Open'}
                     </Badge>
                   </div>
+
+                  {gitContext && comment.line_start != null && (
+                    <GitFileLinkBar
+                      gitContext={gitContext}
+                      path={artifact.path}
+                      lineStart={comment.line_start}
+                      lineEnd={comment.line_end}
+                      compact
+                      linkStyle="comment"
+                    />
+                  )}
 
                   {comment.quote && (
                     <blockquote className="artifact-comment-quote">
@@ -262,10 +307,7 @@ export function ArtifactComments({
                     inputMode="numeric"
                     placeholder="e.g. 1"
                     value={lineStart}
-                    onChange={(event) => {
-                      setLineStart(event.target.value)
-                      submitKey.current = idempotency()
-                    }}
+                    onChange={(event) => updateLineStart(event.target.value)}
                   />
                 </Field>
                 <Field
@@ -280,10 +322,7 @@ export function ArtifactComments({
                     inputMode="numeric"
                     placeholder={lineStart || 'e.g. 2'}
                     value={lineEnd}
-                    onChange={(event) => {
-                      setLineEnd(event.target.value)
-                      submitKey.current = idempotency()
-                    }}
+                    onChange={(event) => updateLineEnd(event.target.value)}
                   />
                 </Field>
               </div>

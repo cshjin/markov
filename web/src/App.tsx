@@ -7,6 +7,7 @@ import {
   Routes,
   useLocation,
   useNavigate,
+  useParams,
   useSearchParams,
 } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -84,6 +85,12 @@ const SkillsPage = lazy(() => import('./pages/Skills').then((m) => ({ default: m
 const OutcomesPage = lazy(() =>
   import('./pages/Outcomes').then((m) => ({ default: m.OutcomesPage })),
 )
+
+/** Key WorkspacePage by workspaceId so switching explorations never carries over drafts or dialogs. */
+function WorkspaceRoute() {
+  const { workspaceId } = useParams()
+  return <WorkspacePage key={workspaceId ?? ''} />
+}
 
 export function App() {
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false })
@@ -359,6 +366,7 @@ function Shell({ me }: { me: Me }) {
       ['project'],
       ['project-outcomes'],
       ['agent-audit'],
+      ['agent-session-bridges'],
       ['workspace'],
       ['fleet-tasks'],
     ],
@@ -591,7 +599,7 @@ function Shell({ me }: { me: Me }) {
                   <Route path="/" element={<Dashboard />} />
                   <Route path="/explorations" element={<Explorations />} />
                   <Route path="/studio" element={<Navigate to="/explorations" replace />} />
-                  <Route path="/explorations/:workspaceId" element={<WorkspacePage />} />
+                  <Route path="/explorations/:workspaceId" element={<WorkspaceRoute />} />
                   <Route path="/inbox" element={<InboxPage />} />
                   <Route path="/team" element={<TeamPage />} />
                   <Route path="/fleets" element={<FleetsPage />} />

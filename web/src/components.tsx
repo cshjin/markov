@@ -3,11 +3,14 @@ import {
   cloneElement,
   isValidElement,
   useCallback,
+  useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from 'react'
+import { createPortal } from 'react-dom'
 import type { ButtonHTMLAttributes, FormEvent, ReactNode } from 'react'
 import {
   AlertCircle,
@@ -23,7 +26,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useToast } from './hooks'
-import { ToastContext } from './notifications'
+import { DialogToastHostContext, ToastContext } from './notifications'
 
 export function Logo({ compact = false }: { compact?: boolean }) {
   return (
@@ -221,18 +224,27 @@ export function Dialog({
   drawer?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
+  const toastHostRef = useRef<HTMLDivElement>(null)
+  const { push: pushToastHost, pop: popToastHost } = useContext(DialogToastHostContext)
   const titleId = useId()
   useEffect(() => {
     const node = ref.current
-    node?.showModal()
-    return () => node?.close()
-  }, [])
+    if (node && !node.open) node.showModal()
+    const host = toastHostRef.current
+    if (host) pushToastHost(host)
+    return () => {
+      if (host) popToastHost(host)
+      node?.close()
+    }
+  }, [pushToastHost, popToastHost])
   return (
     <dialog
       ref={ref}
       className={`dialog ${wide ? 'dialog-wide' : ''} ${drawer ? 'dialog-drawer' : ''}`}
       aria-labelledby={titleId}
       onCancel={(e) => {
+        if (e.target !== e.currentTarget) return
+        e.stopPropagation()
         e.preventDefault()
         onClose()
       }}
@@ -250,6 +262,7 @@ export function Dialog({
         </header>
         <div className="dialog-body">{children}</div>
       </div>
+      <div ref={toastHostRef} className="dialog-toast-host" onClick={(e) => e.stopPropagation()} />
     </dialog>
   )
 }
@@ -339,6 +352,7 @@ export function TextLink({ children, onClick }: { children: ReactNode; onClick: 
 type Toast = { id: number; message: string; error?: boolean }
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
+  const [dialogHosts, setDialogHosts] = useState<HTMLDivElement[]>([])
   const notify = useCallback((message: string, error = false) => {
     const id = Date.now() + Math.random()
     setToasts((current) => [...current.slice(-3), { id, message, error }])
@@ -347,46 +361,129 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       error ? 8000 : 4500,
     )
   }, [])
+  const pushDialogHost = useCallback((node: HTMLDivElement) => {
+    setDialogHosts((current) => [...current.filter((item) => item !== node), node])
+  }, [])
+  const popDialogHost = useCallback((node: HTMLDivElement) => {
+    setDialogHosts((current) => current.filter((item) => item !== node))
+  }, [])
+  const dialogHostRegistry = useMemo(
+    () => ({ push: pushDialogHost, pop: popDialogHost }),
+    [pushDialogHost, popDialogHost],
+  )
+  const activeHost = dialogHosts.length ? dialogHosts[dialogHosts.length - 1] : null
+  const toastsMarkup = (
+    <div className="toasts" aria-live="polite" aria-atomic="false">
+      {toasts.map((toast) => (
+        <div className={`toast ${toast.error ? 'toast-error' : ''}`} key={toast.id}>
+          {toast.error ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
+          <span>{toast.message}</span>
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={() => setToasts((current) => current.filter((t) => t.id !== toast.id))}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      ))}
+    </div>
+  )
   return (
     <ToastContext.Provider value={notify}>
-      {children}
-      <div className="toasts" aria-live="polite">
-        {toasts.map((toast) => (
-          <div className={`toast ${toast.error ? 'toast-error' : ''}`} key={toast.id}>
-            {toast.error ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
-            <span>{toast.message}</span>
-            <button
-              aria-label="Dismiss notification"
-              onClick={() => setToasts((current) => current.filter((t) => t.id !== toast.id))}
-            >
-              <X size={15} />
-            </button>
-          </div>
-        ))}
-      </div>
+      <DialogToastHostContext.Provider value={dialogHostRegistry}>
+        {children}
+        {activeHost && activeHost.isConnected
+          ? createPortal(toastsMarkup, activeHost)
+          : toastsMarkup}
+      </DialogToastHostContext.Provider>
     </ToastContext.Provider>
   )
 }
+async function copyTextToClipboard(value: string): Promise<boolean> {
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
+    try {
+      await navigator.clipboard.writeText(value)
+      return true
+    } catch {
+      // Fall back to execCommand on plain HTTP origins or restricted clipboard permissions.
+    }
+  }
+  if (typeof document === 'undefined') return false
+  const openDialogs = Array.from(document.querySelectorAll('dialog[open]'))
+  const host = openDialogs[openDialogs.length - 1] ?? document.body
+  if (!host) return false
+  const textarea = document.createElement('textarea')
+  textarea.value = value
+  textarea.readOnly = true
+  textarea.setAttribute('aria-hidden', 'true')
+  textarea.style.position = 'fixed'
+  textarea.style.top = '0'
+  textarea.style.left = '-9999px'
+  textarea.style.opacity = '0'
+  const previouslyFocused =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null
+  host.appendChild(textarea)
+  try {
+    textarea.focus({ preventScroll: true })
+    textarea.select()
+    textarea.setSelectionRange(0, value.length)
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    textarea.remove()
+    previouslyFocused?.focus({ preventScroll: true })
+  }
+}
+
 export function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
   const toast = useToast()
+
+  useEffect(() => {
+    setCopied(false)
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [value])
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  const text = copied ? 'Copied' : label
   return (
     <button
+      type="button"
       className="copy-button"
-      title={label}
-      aria-label={label}
+      title={text}
+      aria-label={text}
       onClick={() => {
-        void navigator.clipboard
-          .writeText(value)
-          .then(() => {
+        void copyTextToClipboard(value).then((ok) => {
+          if (ok) {
             setCopied(true)
-            window.setTimeout(() => setCopied(false), 2000)
-          })
-          .catch(() => toast('Clipboard unavailable. Select and copy the text manually.', true))
+            if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+            timerRef.current = window.setTimeout(() => {
+              setCopied(false)
+              timerRef.current = null
+            }, 2000)
+          } else {
+            toast('Clipboard unavailable. Select and copy the text manually.', true)
+          }
+        })
       }}
     >
-      {copied ? <Check size={14} /> : <Copy size={14} />}
-      {copied ? 'Copied' : label}
+      {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+      {text}
     </button>
   )
 }

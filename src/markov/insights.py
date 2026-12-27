@@ -26,7 +26,9 @@ from markov.config import Settings
 from markov.errors import Problem, not_found
 from markov.models import (
     Agent,
+    Approval,
     Attempt,
+    Campaign,
     Event,
     Evidence,
     InboxItem,
@@ -81,8 +83,11 @@ _SAFE_AUDIT_DETAIL_KEYS = frozenset(
         "approval_id",
         "artifact_id",
         "attempt_id",
+        "boundaries",
+        "bridge_id",
         "changed",
         "checkpoint_id",
+        "context_sharing",
         "drift_at_publication",
         "drift_at_review",
         "drift_at_stop",
@@ -110,6 +115,7 @@ _SAFE_AUDIT_DETAIL_KEYS = frozenset(
         "review_status",
         "revoked_runners",
         "runner_id",
+        "runtime_kind",
         "severity",
         "skill_ids",
         "source_task_id",
@@ -134,6 +140,9 @@ _SENSITIVE_KEY_FRAGMENTS = (
     "instructions",
     "env",
 )
+
+
+_SAFE_NESTED_METRIC_KEYS = frozenset({"max_output_tokens", "input_tokens", "output_tokens"})
 
 
 @dataclass(frozen=True)
@@ -233,14 +242,16 @@ def _sanitize_value(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, str):
         return redact_secrets(value)[:500]
     if isinstance(value, list):
-        return [_sanitize_value(item, depth=depth + 1) for item in value[:20]]
+        return [_sanitize_value(item, depth=depth + 1) for item in value[:30]]
     if isinstance(value, dict):
         cleaned: dict[str, Any] = {}
         for k, v in value.items():
             if not isinstance(k, str):
                 continue
             low = k.casefold()
-            if any(fragment in low for fragment in _SENSITIVE_KEY_FRAGMENTS):
+            if low not in _SAFE_NESTED_METRIC_KEYS and any(
+                fragment in low for fragment in _SENSITIVE_KEY_FRAGMENTS
+            ):
                 continue
             cleaned[k] = _sanitize_value(v, depth=depth + 1)
         return cleaned
@@ -418,6 +429,96 @@ def inbox_digest(
                         task_row.review_status,
                     )
 
+    approval_ids = sorted(
+        {
+            str(item.refs["approval_id"])
+            for item in authorized
+            if item.kind == "approval"
+            and isinstance(item.refs, dict)
+            and isinstance(item.refs.get("approval_id"), str)
+            and item.refs["approval_id"]
+        }
+    )
+    approval_task_ids = sorted(
+        {
+            str(item.refs["task_id"])
+            for item in authorized
+            if item.kind == "approval"
+            and isinstance(item.refs, dict)
+            and isinstance(item.refs.get("task_id"), str)
+            and item.refs["task_id"]
+        }
+    )
+    campaign_ids = sorted(
+        {
+            str(item.refs["campaign_id"])
+            for item in authorized
+            if item.kind == "approval"
+            and isinstance(item.refs, dict)
+            and isinstance(item.refs.get("campaign_id"), str)
+            and item.refs["campaign_id"]
+        }
+    )
+    approval_by_id: dict[str, tuple[str, str, float]] = {}
+    approval_by_task_id: dict[str, tuple[str, str, float]] = {}
+    if approval_ids:
+        for chunk in _chunks(approval_ids):
+            for approval_row in db.execute(
+                select(
+                    Approval.id,
+                    Approval.task_id,
+                    Approval.workspace_id,
+                    Approval.status,
+                    Approval.expires_at,
+                ).where(Approval.id.in_(chunk))
+            ):
+                if approval_row.workspace_id in visible_ws_titles:
+                    approval_tuple = (
+                        approval_row.workspace_id,
+                        approval_row.status,
+                        float(approval_row.expires_at),
+                    )
+                    approval_by_id[approval_row.id] = approval_tuple
+                    approval_by_task_id[approval_row.task_id] = approval_tuple
+    missing_approval_task_ids = [tid for tid in approval_task_ids if tid not in approval_by_task_id]
+    if missing_approval_task_ids:
+        for chunk in _chunks(missing_approval_task_ids):
+            for approval_row in db.execute(
+                select(
+                    Approval.id,
+                    Approval.task_id,
+                    Approval.workspace_id,
+                    Approval.status,
+                    Approval.expires_at,
+                ).where(Approval.task_id.in_(chunk))
+            ):
+                if approval_row.workspace_id in visible_ws_titles:
+                    approval_tuple = (
+                        approval_row.workspace_id,
+                        approval_row.status,
+                        float(approval_row.expires_at),
+                    )
+                    approval_by_id[approval_row.id] = approval_tuple
+                    approval_by_task_id[approval_row.task_id] = approval_tuple
+    campaign_by_id: dict[str, tuple[str, str, float]] = {}
+    if campaign_ids:
+        for chunk in _chunks(campaign_ids):
+            for campaign_row in db.execute(
+                select(
+                    Campaign.id,
+                    Campaign.workspace_id,
+                    Campaign.status,
+                    Campaign.expires_at,
+                ).where(Campaign.id.in_(chunk))
+            ):
+                if campaign_row.workspace_id in visible_ws_titles:
+                    campaign_by_id[campaign_row.id] = (
+                        campaign_row.workspace_id,
+                        campaign_row.status,
+                        float(campaign_row.expires_at),
+                    )
+
+    now = time.time()
     grouped: dict[str, list[dict[str, Any]]] = {name: [] for name in DIGEST_BUCKETS}
     unread = 0
     for item in authorized:
@@ -430,7 +531,42 @@ def inbox_digest(
             task_info = None
 
         if item.kind == "approval":
-            item_bucket = "needs_approval"
+            approval_id = (
+                refs.get("approval_id") if isinstance(refs.get("approval_id"), str) else None
+            )
+            approval_info = approval_by_id.get(approval_id) if approval_id else None
+            if approval_info is None and task_id:
+                approval_info = approval_by_task_id.get(task_id)
+            if (
+                approval_info is not None
+                and item.workspace_id
+                and approval_info[0] != item.workspace_id
+            ):
+                approval_info = None
+            campaign_id = (
+                refs.get("campaign_id") if isinstance(refs.get("campaign_id"), str) else None
+            )
+            campaign_info = campaign_by_id.get(campaign_id) if campaign_id else None
+            if (
+                campaign_info is not None
+                and item.workspace_id
+                and campaign_info[0] != item.workspace_id
+            ):
+                campaign_info = None
+            if approval_info is not None:
+                item_bucket = (
+                    "needs_approval"
+                    if approval_info[1] == "pending" and approval_info[2] > now
+                    else "fyi"
+                )
+            elif campaign_info is not None:
+                item_bucket = (
+                    "needs_approval"
+                    if campaign_info[1] == "proposed" and campaign_info[2] > now
+                    else "fyi"
+                )
+            else:
+                item_bucket = "needs_approval"
         elif item.kind in {"human_request", "blocked"}:
             item_bucket = "needs_decision"
         elif item.kind == "result_review":

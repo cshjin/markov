@@ -8,6 +8,7 @@ export function useAction<T, V = void>(
   fn: (variables: V) => Promise<T>,
   onSuccess?: (result: T) => void,
   message?: string,
+  onError?: (error: unknown) => void,
 ) {
   const queryClient = useQueryClient()
   const toast = useToast()
@@ -20,7 +21,9 @@ export function useAction<T, V = void>(
       if (message) toast(message)
       onSuccess?.(result)
     },
-    onError: (error) =>
-      toast(error instanceof Error ? error.message : 'Unable to complete that action.', true),
+    onError: (error) => {
+      toast(error instanceof Error ? error.message : 'Unable to complete that action.', true)
+      onError?.(error)
+    },
   })
 }

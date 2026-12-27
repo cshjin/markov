@@ -15,9 +15,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from markov.archives import verify_checkpoint_integrity
+from markov.boundaries import check_section_edit_allowed, parse_boundaries
 from markov.config import Settings
 from markov.errors import Problem, conflict, not_found
-from markov.models import ArtifactVersion, Checkpoint, Task, Workspace
+from markov.models import Agent, ArtifactVersion, Checkpoint, Task, Workspace
 from markov.policy import section_edit_preview_access
 from markov.schemas import (
     PROPOSED_EDIT_MAX_RATIONALE_CHARS,
@@ -342,6 +343,20 @@ def normalize_model_proposed_edit(
     except ValidationError:
         return None, "The model returned a malformed proposed_edit, which was dropped."
     manifest = package.get("manifest") or {}
+    frozen_boundaries = parse_boundaries(manifest.get("boundaries"))
+    if not frozen_boundaries.allow_section_edits:
+        return (
+            None,
+            "Agent boundaries disallow section edits, so the model's proposed_edit was dropped.",
+        )
+    if frozen_boundaries.allowed_paths is not None:
+        from markov.acp_contract import matches_write_pattern
+
+        if not matches_write_pattern(edit.path, frozen_boundaries.allowed_paths):
+            return (
+                None,
+                f"The model returned a proposed_edit for '{edit.path}', which is outside the agent's allowed_paths boundary, so it was dropped.",
+            )
     section_target = manifest.get("section_target")
     if isinstance(section_target, dict) and section_target.get("path"):
         if edit.path != section_target.get("path") or edit.base_sha256 != section_target.get(
@@ -432,6 +447,11 @@ def validate_and_redact_proposed_edit(
             f"Proposed edit path is not canonical: {edit.path[:120]}",
         )
     manifest = task.manifest or {}
+    handle = (manifest.get("agent") or {}).get("handle")
+    check_section_edit_allowed(manifest.get("boundaries"), canonical_path, handle=handle)
+    live_agent = db.get(Agent, task.agent_id)
+    if live_agent is not None:
+        check_section_edit_allowed(live_agent, canonical_path)
     section_target = manifest.get("section_target")
     if isinstance(section_target, dict) and section_target.get("path"):
         if edit.path != section_target.get("path") or edit.base_sha256 != section_target.get(
@@ -613,13 +633,25 @@ def preview_proposed_edit_draft(
         )
         for artifact in current_artifacts
     ]
+    raw_git_branch = base_manifest.get("git_branch")
+    raw_git_subdir = base_manifest.get("git_subdir")
+    raw_git_dirty = base_manifest.get("git_dirty")
+    base_commit = str(base_manifest.get("base_commit") or "")
+    # Applying a proposed section edit changes file contents relative to base_commit;
+    # mark git_dirty=True whenever a base_commit is recorded so UI/CLI disclose divergence.
+    git_dirty: bool | None = (
+        True if base_commit else (raw_git_dirty if isinstance(raw_git_dirty, bool) else None)
+    )
     snapshot = Snapshot(
         title=title,
         summary=summary,
         files=snapshot_files,
         deleted_paths=list(verified_deleted_paths),
         repository=str(base_manifest.get("repository") or "")[:500],
-        base_commit=str(base_manifest.get("base_commit") or ""),
+        base_commit=base_commit,
+        git_branch=raw_git_branch if isinstance(raw_git_branch, str) and raw_git_branch else None,
+        git_subdir=raw_git_subdir if isinstance(raw_git_subdir, str) and raw_git_subdir else None,
+        git_dirty=git_dirty,
         coverage=coverage,
         findings=[str(item) for item in (base_manifest.get("findings") or [])][:20],
         risks=[str(item) for item in (base_manifest.get("risks") or [])][:20],

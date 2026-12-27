@@ -253,6 +253,150 @@ without changing the frozen-input, human-acceptance model.
     jobs whose monitoring runner was revoked. Adds `markov agent suspend` and
     `markov project emergency-stop`, confirmation + receipt dialogs (with external HPC/facility
     job warnings) on **People & agents**, and governance event rendering in `AgentAuditDialog`.
+- **Comfortable default typography, exploration Team & agents org strip, and `@mention`-to-request assist**
+  ([#100](https://github.com/cshjin/markov/issues/100); no schema migration required):
+  - Scaled the MarkovStudio default typography across `web/src/styles.css` (~125% readability feel at
+    100% browser zoom: `16px` body, `15px`–`16px` messages/markdown/forms, `14px`–`15px` UI controls
+    and tables, `12px`–`13px` metadata/badges/eyebrows with zero sub-`12px` copy) while preserving
+    WCAG 2.1 AA contrast and zero horizontal overflow on `390×844` mobile viewports.
+  - Added a compact **Team & agents** organization strip (`web/src/WorkspaceOrg.tsx`) near the top
+    of each exploration (visible across tabs), strictly scoped to the exploration's authorized
+    audience (`state.principals`), grouping **You** first and teammates next, each followed by live
+    agent status chips (ready / running / manual or auth needed / paused or offline). Hovering,
+    focusing, or clicking any agent chip opens an accessible info card showing owner, tagline,
+    capabilities, execution mode, model/profile, acceptance policy, bound skills, readiness,
+    exploration-scoped task counters, and a quick **Ask `@handle`** action.
+  - Added `@agent` mention-to-request assist in **Discussion** (`web/src/Discussion.tsx`) without
+    weakening the core invariant (a plain `@mention` in **Message** mode still never starts work):
+    typing `@<agent-handle>` in **Message** mode shows an inline reminder with a one-click
+    **Switch to Ask `@handle`** button that preserves every typed character, and posted human
+    discussion messages mentioning an authorized agent show an inline **Ask `@handle` to take this**
+    action opening the prefilled request dialog for explicit human review and submission.
+- **Threaded discussions with collapsible branches and reply trace**
+  ([#101](https://github.com/cshjin/markov/issues/101)):
+  - Adds nullable, indexed `messages.parent_message_id` (`REFERENCES messages(id)`,
+    migration `0023`, SQLite + PostgreSQL compatible, backfilling same-exploration legacy
+    `reply_to` links) and optional `parent_message_id` on `MessageCreate` and `RequestCreate`
+    while preserving existing idempotency payload hashes when omitted.
+  - Enforces exact `(tenant_id, project_id, workspace_id)` scoping (`404 NOT_FOUND` across
+    explorations or projects) and cycle protection on reply creation.
+  - Automatically nests task results, hosted peer-review drafts/critiques, roundtable
+    answers, hosted/runner clarification messages, and fleet child delegations under their
+    originating request message, and links human answers from `resolve_request` under the
+    request's originating message (with optional continuations nested under the answer).
+  - Returns `parent_message_id` and batched `reply_count` across `GET /v1/workspaces/{id}`,
+    `GET /v1/workspaces/{id}/messages`, `GET /v1/messages/{id}`, and exploration exports
+    (`GET /v1/workspaces/{id}/export`).
+  - Adds Reddit-style collapsible discussion trees in the browser (`Threaded` [default] /
+    `Chronological` toggle, vertical clickable thread rails, `[−] Collapse thread` /
+    `[+ N replies]` controls, bounded visual indentation depth, compact **Reply** buttons
+    with dismissible composer reply banner supporting both Message and Ask an agent/person
+    modes, and graceful `"Replying to earlier message"` handling for paginated windows),
+    plus `--reply-to <message_id>` on `markov say`, `markov ask`, and `markov request`.
+- **Exploration Git and GitHub repository binding with branch, commit, and line-level links**
+  ([#102](https://github.com/cshjin/markov/issues/102)): explorations can bind a
+  credential-free Git, GitHub, or GitLab repository reference (`workspaces.git_binding`,
+  migration `0024`) via `PATCH /v1/workspaces/{id}/git-binding` (with `If-Match` optimistic
+  concurrency, or `{"clear": true}` to unbind) and `markov workspace bind-git` (`--repo`,
+  `--branch`, `--commit`, `--subdir`, `--from-local`, `--clear`). Pure URL normalization
+  (`src/markov/git_refs.py`) auto-detects `github`, `gitlab`, and `generic` remotes, refuses
+  embedded credentials, query strings, fragments, whitespace, control characters, and unsafe
+  schemes (`422 INVALID_GIT_URL`), validates safe Git branches, 7–64 hex commit SHAs (SHA-1
+  and SHA-256), and relative POSIX subdirs, and builds deterministic `path@commit#L10-L18`
+  labels plus exact GitHub/GitLab blob, commit, branch, and line URLs (never generating
+  broken web URLs for generic remotes). Authorization checks `workspace_access` first (`404`
+  outsiders/removed members), requires exploration or active project owner (`403`), refuses
+  MCP and runner credentials (`403`), rejects archived explorations (`409`), and emits
+  audited `workspace.git_binding_updated` events. `markov checkpoint preview` auto-captures
+  credential-stripped `repository`, `git_branch`, `git_subdir`, `base_commit`, and
+  `git_dirty` into snapshot metadata (omitted when unset so legacy manifest and promotion
+  hashes stay unchanged) and discloses dirty or unknown working-tree states honestly. The
+  browser adds a header Git bar & binding modal, clickable/keyboard roving-tabindex line
+  numbers in the artifact viewer synchronized with comment ranges and line-level
+  GitHub/GitLab links, line links on anchored comments, and exact Git refs + links in
+  `TaskDrawer` (`source_comment`, `section_target`, and `proposed_edit`).
+- **Configurable agent boundaries and owner-approved live OpenCode session bridge**
+  ([#103](https://github.com/cshjin/markov/issues/103)):
+  - **Server-enforced `AgentBoundaries`**: `agents.boundaries` (migration `0025`, default `{}`)
+    accepts `allowed_operations`, `max_output_tokens`, `max_runtime_seconds`,
+    `allow_secondary_seats`, `allow_section_edits`, `allow_standing_requests`,
+    `allow_external_network`, `allowed_paths`, and redacted `scope_note` on `POST /v1/agents`
+    and `PATCH /v1/agents/{id}` (audited in `agent.created` and `agent.updated`). Enforced across
+    request creation, task freezing (`task.manifest.boundaries` + capped `limits` and aligned
+    short-runtime leases/heartbeats/timeouts), task claiming, standing requests, section targets /
+    `proposed_edit`, and ACP profile enrollment/execution (`422 AGENT_BOUNDARY_VIOLATION`).
+    Exposed as boundary pills on agent cards, in `WorkspaceOrg` popovers, and in `TaskDrawer`
+    approval panels with honest provider-managed vs request-enforced token labels.
+  - **Owner-approved live OpenCode session bridge**: `session_bridges` table and routes
+    (`POST /v1/agents/{id}/session-bridges`, `GET /v1/agents/{id}/session-bridges`,
+    `POST /v1/session-bridges/{id}/disconnect`) store only opaque local session labels (never
+    paths, tokens, or private transcripts), enforce a lead-only contract on secondary seats
+    (`422 SESSION_BRIDGE_LEAD_ONLY`), and never mutate `agent.policy`. Active bridges force
+    teammate questions into `approval_required`, where `POST /v1/approvals/{id}/resolve` records
+    explicit `context_sharing` (`shared_only` or bounded, redacted `owner_approved_excerpt`)
+    delivered solely to that single approved attempt's `context_package()`. Adds
+    `markov session list-opencode`, `markov session connect` (with pre-connect session
+    verification, remote disconnect detection, and definite `provider_error`/`timeout` failure
+    reporting), a 3-step **Connect existing session / runner** guided dialog (OpenCode / ACP /
+    Runner) with Disconnect buttons on **People & agents**, live session indicators in
+    `WorkspaceOrg`, and context-sharing radio controls in `TaskDrawer`.
+- **Compact Discussion UX: sort order, Reddit-style `[−]`/`[+]` folding, long-message clamping,
+  and per-page pagination** ([#111](https://github.com/cshjin/markov/issues/111); no schema
+  migration required):
+  - **Sort order (`Oldest first` / `Newest first`)**: added an accessible sort control beside the
+    **Threaded** / **Chronological** layout toggle (defaulting to **Oldest first**). In Threaded
+    mode, **Newest first** bubbles conversations by latest subtree activity (`latestActivityAt`)
+    while keeping nested replies inside each conversation chronological; in Chronological mode it
+    reverses the flat message timeline.
+  - **Reddit-style `[−]` / `[+]` fold & expand**: every top-level conversation and nested branch
+    header includes a `[−]` toggle that folds both the message body and all descendant replies
+    into a compact 1-line summary strip (`[+] @author · <time> · "<snippet>" · (N replies)`) with
+    keyboard focus preserved across toggles, alongside toolbar **Fold all** / **Expand all**
+    controls and the existing vertical thread rail collapse.
+  - **Compact long messages (`Show more` / `Show less`)**: real rendered DOM height measurement
+    via `ResizeObserver` (`> 228px`, re-measuring on lazy Markdown load and viewport resize)
+    clamps only overflowing Markdown bodies (`max-height: 220px` with surface-matched bottom fade),
+    auto-expands on keyboard focus inside clamped content (`onFocusCapture`, resetting `scrollTop`
+    on collapse), and keeps provenance, source chips, inline task cards (including a fallback
+    **Open work item** link for historical tasks outside the recent 200-task window), promotion
+    actions, and **Reply** always visible.
+  - **Per-page pagination, cumulative message cache, and unified reveal**: toolbar **Per page**
+    selector (`10` [default], `25`, `50`, `All`) with `aria-live="polite"` status, **Show next N**,
+    **Show all (M)**, **Back to top**, keyboard focus management, live **New activity · Jump to
+    latest** indicator, workspace-scoped cumulative caching across server sliding-window refreshes
+    and **Load older messages**, unified post-submission reveal for both inline and modal requests,
+    and iterative stack-safe tree building, verified for zero horizontal overflow on `390×844` /
+    `320px` mobile viewports and WCAG 2.1 AA contrast.
+- **Scientific & engineering Markdown: Mermaid diagrams, bundled KaTeX LaTeX math, and copyable
+  code blocks** ([#113](https://github.com/cshjin/markov/issues/113); zero external CDN requests,
+  no schema migration required):
+  - **Mermaid diagrams (`web/src/MermaidBlock.tsx`)**: fenced ```` ```mermaid ```` blocks in
+    Discussion messages, task results, decisions, and Markdown artifact previews render as
+    vector SVG figures styled to Markov's paper-and-forest palette (`securityLevel: 'strict'`,
+    serialized render queue, `50,000`-char cap, lazy dynamic `import('mermaid')` with rejected-load
+    recovery and **Retry** action so pages without diagrams skip the Mermaid bundle, and
+    defense-in-depth `sanitizeMermaidSvg` via `DOMParser` + `XMLSerializer`). Inline figures
+    preserve natural diagram dimensions without upscaling compact graphs; every diagram includes
+    a responsive **Diagram / Source** toggle, a zoomable **Expand** modal (`Fit`, monotonic
+    `50%`–`200%` `−`/`+` controls, single-SVG mounting to prevent duplicate DOM IDs, nested-dialog
+    `Escape` isolation, and focus restoration), **Copy code**, **Download SVG**, and graceful
+    invalid-syntax fallback displaying a warning banner and formatted raw source.
+  - **Bundled LaTeX / KaTeX math (`web/src/scientificMarkdown.ts`, `web/src/Markdown.tsx`)**:
+    CommonMark-native micromark syntax plugin (`remarkScientificMath`) renders `$...$`, `$$...$$`,
+    `\(...\)`, and `\[...\]` directly inside CommonMark's parser—automatically respecting 4-space
+    indented code blocks, list/blockquote fenced blocks, inline code spans, link destinations,
+    lists, blockquotes, and GFM tables without splitting containers—while enforcing Pandoc-style
+    currency and shell-variable safety (`$5 to $10`, `Pay $5 and \$10.`, `$HOME/${FOO}`,
+    `Price $5 **$x$**`, `$\text{Cost: \$5}$`). CSS and JS align on deduplicated `katex@^0.16.47`
+    with non-inlined local WOFF2 fonts (`assetsInlineLimit` excludes `.woff`/`.woff2`) served
+    strictly from `'self'` under Markov's CSP (`trust: false`, `maxExpand: 200`, `maxSize: 10`,
+    graceful `.katex-error` fallback, and keyboard-focusable bounded inline/display scroll for
+    `390×844` and `320px` viewports).
+  - **Copyable engineering code blocks & Electron/HTTP clipboard support**: fenced code blocks
+    render with a compact language header, keyboard-focusable horizontal scroll, and one-click
+    **Copy** button backed by `navigator.clipboard` with an in-dialog `<textarea>`
+    `execCommand('copy')` fallback for plain HTTP origins, plus a narrowly scoped same-origin
+    `clipboard-sanitized-write` permission handler in `desktop/src/native/main.ts`.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -296,6 +440,19 @@ without changing the frozen-input, human-acceptance model.
 - Migration `0022` adds `slack_link_codes`, `slack_identities`, `slack_channel_bindings`,
   `slack_deliveries`, and `slack_thread_links` for Slack app v1 identity linking, channel
   bindings, durable retry deduplication, and threaded task updates.
+- Migration `0023` adds nullable, indexed `messages.parent_message_id` (`String(32)`,
+  `REFERENCES messages(id)`) for threaded discussion trees and backfills same-exploration
+  legacy `reply_to` links.
+- Migration `0024` adds nullable `workspaces.git_binding` (`JSON`) for credential-free
+  exploration Git/GitHub/GitLab repository bindings (branch, commit, optional subdir).
+- Migration `0025` adds non-null `agents.boundaries` (JSON, server default `'{}'`), nullable
+  `approvals.context_sharing` / `approvals.approved_context_excerpt`, and the `session_bridges`
+  table for configurable server-enforced agent boundaries and owner-approved live session bridges.
+  **Breaking boundary default for legacy ACP network profiles:** existing agents default to
+  `boundaries.allow_external_network = false`; owners using enrolled `acp_execute` profiles with
+  `policy.network = true` must explicitly enable `boundaries.allow_external_network = true` on
+  those agents (via `PATCH /v1/agents/{id}` or People & agents) before freezing or claiming
+  network-enabled ACP execute tasks.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

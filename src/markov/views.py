@@ -5,9 +5,11 @@ from typing import Any
 from sqlalchemy import case, func, inspect, select
 from sqlalchemy.orm import Session
 
+from markov.boundaries import boundaries_dict
 from markov.config import Settings
 from markov.drift import drift_summary, input_drift, task_drift
 from markov.fleets import effective_policy
+from markov.git_refs import format_git_binding_view
 from markov.models import (
     Agent,
     Approval,
@@ -49,21 +51,109 @@ def attachment_view(attachment: MessageAttachment) -> dict[str, Any]:
     }
 
 
-def message_view(db: Session, message: Message) -> dict[str, Any]:
+def _fetch_attachment_metadata(db: Session, attachment_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Fetch attachment metadata columns only, never loading MessageAttachment.data blobs."""
+    unique_ids = list(dict.fromkeys(attachment_ids))
+    if not unique_ids:
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for offset in range(0, len(unique_ids), 400):
+        chunk = unique_ids[offset : offset + 400]
+        rows = db.execute(
+            select(
+                MessageAttachment.id,
+                MessageAttachment.filename,
+                MessageAttachment.content_type,
+                MessageAttachment.size,
+                MessageAttachment.sha256,
+            ).where(MessageAttachment.id.in_(chunk))
+        ).mappings()
+        for row in rows:
+            result[str(row["id"])] = {
+                "id": row["id"],
+                "filename": row["filename"],
+                "content_type": row["content_type"],
+                "size": row["size"],
+                "sha256": row["sha256"],
+            }
+    return result
+
+
+def message_view(
+    db: Session,
+    message: Message,
+    *,
+    reply_count: int | None = None,
+    attachments_map: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     attachments = []
     if message.attachment_ids:
-        attachments = [
-            attachment_view(attachment)
-            for attachment in db.scalars(
-                select(MessageAttachment).where(MessageAttachment.id.in_(message.attachment_ids))
+        metadata = (
+            attachments_map
+            if attachments_map is not None
+            else _fetch_attachment_metadata(db, message.attachment_ids)
+        )
+        attachments = [metadata[aid] for aid in message.attachment_ids if aid in metadata]
+    if reply_count is None:
+        reply_count = int(
+            db.scalar(
+                select(func.count(Message.id)).where(
+                    Message.parent_message_id == message.id,
+                    Message.workspace_id == message.workspace_id,
+                    Message.project_id == message.project_id,
+                    Message.tenant_id == message.tenant_id,
+                )
             )
-        ]
-        attachments.sort(key=lambda item: message.attachment_ids.index(item["id"]))
-    return {**record(message), "attachments": attachments}
+            or 0
+        )
+    return {**record(message), "reply_count": reply_count, "attachments": attachments}
+
+
+def message_views(db: Session, messages: Iterable[Message]) -> list[dict[str, Any]]:
+    """Batch message serialization: fetches reply counts and attachment metadata without N+1 or blob loads."""
+    items = list(messages)
+    if not items:
+        return []
+    ids = [m.id for m in items]
+    ws_ids = {m.workspace_id for m in items}
+    project_ids = {m.project_id for m in items}
+    tenant_ids = {m.tenant_id for m in items}
+    counts: dict[str, int] = {}
+    for offset in range(0, len(ids), 400):
+        chunk = ids[offset : offset + 400]
+        for parent_id, cnt in db.execute(
+            select(Message.parent_message_id, func.count(Message.id))
+            .where(
+                Message.parent_message_id.in_(chunk),
+                Message.workspace_id.in_(ws_ids),
+                Message.project_id.in_(project_ids),
+                Message.tenant_id.in_(tenant_ids),
+            )
+            .group_by(Message.parent_message_id)
+        ):
+            if parent_id is not None:
+                counts[parent_id] = int(cnt)
+    all_attachment_ids = [aid for m in items for aid in (m.attachment_ids or [])]
+    attachments_map = _fetch_attachment_metadata(db, all_attachment_ids)
+    return [
+        message_view(
+            db,
+            m,
+            reply_count=counts.get(m.id, 0),
+            attachments_map=attachments_map,
+        )
+        for m in items
+    ]
 
 
 def user_view(user: User) -> dict[str, Any]:
     return record(user, exclude={"password_hash", "preferences"})
+
+
+def workspace_view(workspace: Workspace) -> dict[str, Any]:
+    data = record(workspace)
+    data["git_binding"] = format_git_binding_view(workspace.git_binding)
+    return data
 
 
 def artifact_view(artifact: ArtifactVersion, *, content: bool = False) -> dict[str, Any]:
@@ -110,6 +200,7 @@ def agent_view(
         db.scalars(select(Runner).where(Runner.agent_id == agent.id).order_by(Runner.created_at))
     )
     public = record(agent, exclude=set() if agent.owner_id == user_id else {"instructions"})
+    from markov.session_bridge import active_agent_session_bridges
     from markov.skills import agent_skills
 
     model: str | None = None
@@ -131,7 +222,9 @@ def agent_view(
                 model_profile_available = False
     view = {
         **public,
+        "boundaries": boundaries_dict(agent),
         "runners": [runner_view(r, settings) for r in runners],
+        "session_bridges": active_agent_session_bridges(db, agent.id, user_id),
         "model": model,
         "model_provider": model_provider,
         "model_profile_label": model_profile_label,
@@ -175,13 +268,23 @@ def fleet_view(db: Session, fleet: Fleet, user_id: str, settings: Settings) -> d
     }
 
 
+_UNSET: Any = object()
+
+
 def task_view(
-    db: Session, task: Task, *, detail: bool = False, drift: dict[str, Any] | None = None
+    db: Session,
+    task: Task,
+    *,
+    detail: bool = False,
+    drift: dict[str, Any] | None = None,
+    workspace: Workspace | None = None,
+    approval: Approval | None = _UNSET,
 ) -> dict[str, Any]:
     """Callers must already be authorized to read the task's exploration."""
     checkpoint = db.get(Checkpoint, task.checkpoint_id)
-    workspace = db.get(Workspace, task.workspace_id)
-    approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
+    workspace = workspace if workspace is not None else db.get(Workspace, task.workspace_id)
+    if approval is _UNSET:
+        approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
     result = {
         **record(task, exclude=set() if detail else {"manifest"}),
         "checkpoint_sequence": checkpoint.sequence if checkpoint else None,
@@ -236,9 +339,53 @@ def task_view(
                 "objection_disputes": disputes(db, task)
                 if (task.result or {}).get("ledger")
                 else [],
+                "checkpoint_git": _checkpoint_git_summary(checkpoint),
+                **(
+                    {
+                        "source_comment_checkpoint_backed": _source_comment_checkpoint_backed(
+                            db, task
+                        )
+                    }
+                    if (task.manifest or {}).get("source_comment")
+                    else {}
+                ),
             }
         )
     return result
+
+
+def _source_comment_checkpoint_backed(db: Session, task: Task) -> bool:
+    source = (task.manifest or {}).get("source_comment")
+    if not isinstance(source, dict) or not isinstance(source.get("artifact_id"), str):
+        return False
+    artifact = db.get(ArtifactVersion, source["artifact_id"])
+    return bool(artifact and artifact.checkpoint_id is not None and artifact.task_id is None)
+
+
+def _checkpoint_git_summary(checkpoint: Checkpoint | None) -> dict[str, Any] | None:
+    if not checkpoint or not isinstance(checkpoint.manifest, dict):
+        return None
+    manifest = checkpoint.manifest
+    repository = str(manifest.get("repository") or "")
+    base_commit = str(manifest.get("base_commit") or "")
+    git_branch = manifest.get("git_branch")
+    git_subdir = manifest.get("git_subdir")
+    git_dirty = manifest.get("git_dirty")
+    if (
+        not repository
+        and not base_commit
+        and not git_branch
+        and not git_subdir
+        and git_dirty is None
+    ):
+        return None
+    return {
+        "repository": repository,
+        "base_commit": base_commit,
+        "git_branch": git_branch if isinstance(git_branch, str) and git_branch else None,
+        "git_subdir": git_subdir if isinstance(git_subdir, str) and git_subdir else None,
+        "git_dirty": git_dirty if isinstance(git_dirty, bool) else None,
+    }
 
 
 def collaboration_view(manifest: dict[str, Any]) -> dict[str, Any]:

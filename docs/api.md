@@ -44,12 +44,16 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/projects/{id}/kill-switch` | Project-wide audited emergency stop (project/team owner only; browser/CLI/API) |
 | `GET /v1/agents/{id}/audit` | Authorized per-agent audit timeline across visible explorations |
 | `POST /v1/agents/{id}/suspend` | Instant audited agent suspension (agent, project, or team owner; browser/CLI/API) |
+| `POST /v1/agents/{id}/session-bridges` | Owner or bound runner registers an opaque live local session label (never changes `agent.policy`; refuses MCP) |
+| `GET /v1/agents/{id}/session-bridges` | Project members inspect safe live session bridge metadata (never paths, tokens, or transcripts) |
+| `POST /v1/session-bridges/{id}/disconnect` | Owner or bound runner cleanly disconnects a live session bridge (`status = "disconnected"`) |
 | `GET /v1/inbox/digest` | Grouped "Today" digest (`needs_approval`, `needs_decision`, `awaiting_review`, `fyi`) |
 | `GET /v1/projects/{id}/capabilities` | Member-visible built-in and registered capability catalog |
 | `POST /v1/projects/{id}/capabilities` | Owner publishes a new immutable application descriptor version |
 | `GET /v1/capabilities/{id}` | Read an exact descriptor under current project membership |
 | `POST /v1/projects/{id}/workspaces` | Create an exploration |
-| `GET /v1/workspaces/{id}` | Shared state with bounded recent history |
+| `GET /v1/workspaces/{id}` | Shared state with bounded recent history and `workspace.git_binding` |
+| `PATCH /v1/workspaces/{id}/git-binding` | Bind, update, or clear (`{"clear": true}`) a credential-free Git/GitHub repository reference (exploration or project owner; refuses archived, runners, and MCP) |
 | `GET /v1/search?project_id=…&q=…` | Literal, case-insensitive search of authorized shared work |
 | `GET /v1/messages/{id}` | Read a specific shared message, including older history |
 | `POST /v1/workspaces/{id}/checkpoint-drafts` | Author-only preview |
@@ -62,13 +66,13 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/artifact-comments/{id}/resolve` | Resolve a comment (author or exploration owner; browser/CLI/API only) |
 | `POST /v1/artifact-comments/{id}/promote` | Explicitly turn a comment into a bounded work request (browser/CLI/API only) |
 | `GET /v1/checkpoints/{id}/download.zip` | Stream a version-bound archive of metadata and selected files |
-| `POST /v1/workspaces/{id}/messages` | Message; mentions only notify |
+| `POST /v1/workspaces/{id}/messages` | Message (optional `parent_message_id` for replies); mentions only notify |
 | `POST /v1/workspaces/{id}/request-draft` | Suggest a handoff from the visible discussion; creates nothing |
-| `POST /v1/workspaces/{id}/requests` | Human request or agent work |
+| `POST /v1/workspaces/{id}/requests` | Human request or agent work (optional `parent_message_id` to nest inside a thread) |
 | `POST /v1/requests/{id}/resolve` | Addressed person's response |
 | `GET /v1/tasks/{id}` | Frozen criteria/inputs, readiness, attempts, evidence and latest review |
 | `GET /v1/tasks/{id}/attempts/{attempt}/inputs/{artifact_id}?epoch=…` | Runner fetches one frozen manifest input artifact in full (unaffected by `context_max_chars`) |
-| `POST /v1/approvals/{id}/resolve` | Named owner's exact approval/decline |
+| `POST /v1/approvals/{id}/resolve` | Named owner's exact approval/decline, with optional `context_sharing` (`shared_only` or bounded, redacted `owner_approved_excerpt`) |
 | `POST /v1/tasks/{id}/review` | Human acceptance or changes requested |
 | `POST /v1/tasks/{id}/proposed-edit/preview-draft` | Create an author-only checkpoint draft from a task's proposed section edit (browser/CLI/API only) |
 | `POST /v1/tasks/{id}/objections/{objection_id}/disputes` | Append-only disagreement with an objection disposition (optional `Idempotency-Key`) |
@@ -100,6 +104,36 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/slack/commands` | HMAC-signed Slack `/markov` slash command webhook (off-loop DB, durable retry dedup) |
 | `POST /v1/slack/events` | HMAC-signed Slack Events API webhook (discussion-only `@mentions`; never creates tasks) |
 | `POST /v1/slack/interactions` | HMAC-signed Slack interactive actions webhook (version-bound Approve/Decline buttons) |
+
+## Exploration Git and GitHub bindings
+
+Explorations can store a credential-free Git repository reference (`workspaces.git_binding`,
+exposed on `GET /v1/workspaces/{id}`, project workspace lists, and
+`GET /v1/workspaces/{id}/export`) to produce deterministic branch, commit, and line-level
+references without writing to GitHub or storing any Git credentials.
+
+- `PATCH /v1/workspaces/{id}/git-binding` accepts `{repo_url, branch?, commit?, subdir?}` or
+  `{"clear": true}` and requires `If-Match: VERSION` (`428 VERSION_REQUIRED` when missing,
+  `422 INVALID_VERSION` when malformed, `409 VERSION_CONFLICT` on stale updates).
+  Authorization checks `workspace_access` first (`404` for outsiders, removed members, or
+  hidden restricted explorations), refuses runner credentials and MCP clients (`403`),
+  requires the exploration owner or an active project owner (`403`), and rejects archived
+  explorations (`409 WORKSPACE_ARCHIVED`).
+- Repository URLs accept `https://`, `ssh://`, and SCP-style `git@host:path` remotes and
+  auto-detect `provider` (`github`, `gitlab`, or `generic`). Embedded credentials
+  (`https://user:token@...`), query strings, fragments, whitespace, control characters, and
+  unsafe schemes (`javascript:`, `file:`, `http:`, etc.) are rejected with
+  `422 INVALID_GIT_URL`. Safe Git branch names (`422 INVALID_GIT_BRANCH`), 7–64 hex commit
+  SHAs (`422 INVALID_GIT_COMMIT`, supporting both SHA-1 and SHA-256 Git object IDs), and safe
+  relative POSIX subdirectories (`422 INVALID_GIT_SUBDIR`) are validated server-side.
+- Updates emit an audited `workspace.git_binding_updated` event carrying sanitized non-secret
+  references only (`action`, `provider`, `owner_repo`, `branch`, `commit`, `subdir`).
+- Checkpoint snapshots (`POST /v1/workspaces/{id}/checkpoint-drafts` and
+  `markov checkpoint preview`) also accept optional `git_branch`, `git_subdir`, and
+  `git_dirty` metadata alongside `repository` and `base_commit` (omitted from legacy
+  manifests and promotion receipts when unset so earlier hashes stay unchanged). When
+  `git_dirty` is `true` (including after browser file edits or server-applied section edits),
+  the UI and CLI disclose that snapshot files may differ from the remote commit.
 
 ## Anchored artifact comments
 
@@ -374,6 +408,35 @@ credential and access again: a caller who loses access while waiting gets `401` 
 `404`, not the events that follow. An activity wait's events and `cursor` leave out
 restricted explorations the caller cannot open.
 
+## Threaded discussions
+
+`POST /v1/workspaces/{id}/messages` and `POST /v1/workspaces/{id}/requests` accept an
+optional `parent_message_id` naming an existing message in the exact same
+`(tenant_id, project_id, workspace_id)` (`404 NOT_FOUND` if missing or outside that
+exploration; `409` if a corrupted chain contains a cycle). Omitting `parent_message_id`
+omits the field from the idempotency payload hash so existing retry keys remain valid;
+supplying it binds the retry key to that parent. Legacy `reply_to` on `MessageCreate`
+still works and populates `parent_message_id` (passing both with conflicting IDs returns
+`422`).
+
+Task-emitted messages — hosted peer-review requests and critiques (`peer_review_requested`,
+`peer_review_submitted`), independent roundtable answers (`roundtable_answer`), task
+results (`result`), hosted/runner clarification messages, and fleet child delegations —
+automatically set `parent_message_id` to their originating request message. Resolving a
+human request (`POST /v1/requests/{id}/resolve`) links the `human_response` message to the
+request's originating message, and an enabled agent continuation nests under that human
+answer.
+
+Every message view (`GET /v1/workspaces/{id}`, `GET /v1/workspaces/{id}/messages`,
+`GET /v1/messages/{id}`, and `GET /v1/workspaces/{id}/export`) includes
+`parent_message_id` and `reply_count` (direct reply count in that exploration).
+`GET /v1/workspaces/{id}/messages` supports tie-safe keyset pagination via optional
+`before` (`created_at`) and `before_id` (message `id`, which requires `before`): pass the
+oldest returned item's `created_at` and `id` as `before` and `before_id` to page cleanly
+across equal timestamps without skipping or duplicating messages. Paginated message windows
+preserve `parent_message_id` verbatim; the browser renders replies whose parent precedes the
+loaded window at top level with a link to inspect the earlier message.
+
 ## Message attachments
 
 `POST /v1/workspaces/{id}/attachments` accepts one multipart `file` field and returns
@@ -470,6 +533,60 @@ the server sends both in the claim's `native_runtime`, and MarkovStudio returns 
 the result's evidence next to the `prompt_sha256` they describe. When a runner sends
 either key it must be an array of objects (`422` otherwise). Peer reviewers and
 roundtable members receive the lead agent's skills.
+
+## Agent boundaries and owner-approved live session bridge
+
+`POST /v1/agents` and `PATCH /v1/agents/{id}` (owner-only, audited in `agent.created` and
+`agent.updated`) accept an optional strict `boundaries` object (`AgentBoundaries`, defaulting to
+`{}` for backwards compatibility):
+
+- `allowed_operations`: optional subset of `["analyze", "experiment", "acp_read", "acp_execute"]`
+  (`null` = execution mode defaults). Disallowed operations return `422 AGENT_BOUNDARY_VIOLATION`.
+- `max_output_tokens` (`256`–`32768`) and `max_runtime_seconds` (`15`–`1800`): cap frozen task
+  manifest `limits` and seat token/runtime ceilings without exceeding server/profile limits.
+  `limits.output_token_policy` is `"request_enforced"` strictly for adapters that send per-request
+  `max_tokens` (hosted and OpenAI-compatible connectors), and `"native_provider_configuration"`
+  for OpenCode native runtimes, OpenCode session bridges, and ACP sessions where output token
+  ceilings are provider-managed rather than request-enforced. Claim leases and runner/worker
+  heartbeats automatically shorten (`min(lease_seconds, max_runtime_seconds)`, heartbeating at
+  `lease / 3`) and bound downstream adapter timeouts to the remaining runtime budget.
+- `allow_secondary_seats` (default `true`): when `false`, refuses adding the agent as a
+  challenger, gap-finder, or roundtable seat (`422 AGENT_BOUNDARY_VIOLATION`) and re-checks on
+  claim and mid-flight.
+- `allow_section_edits` (default `true`) and `allowed_paths` (optional list of up to 30 relative
+  POSIX globs): enforce which files may be targeted by `section_target`, returned as
+  `proposed_edit`, or published from `acp_execute`.
+- `allow_standing_requests` (default `true`): when `false`, refuses creating, editing, resuming,
+  or firing standing requests naming that agent.
+- `allow_external_network` (default `false`): refuses enrolling, freezing, or claiming
+  `acp_execute` profiles with `policy.network = true`.
+- `scope_note` (up to 500 characters, secret-redacted): frozen into `task.manifest.boundaries`
+  (and per hosted secondary seat) and appended to `task.manifest.constraints`.
+- **Tightened boundaries on queued work.** Re-checking current boundaries never mutates immutable
+  manifests; incompatible queued tasks refuse claims and report readiness code
+  `boundary_violation` (or `session_bridge_lead_only` if a secondary seat attached a live bridge).
+
+Live local runtime sessions (such as an existing OpenCode session) connect through explicit
+`session_bridges` metadata (`POST /v1/agents/{id}/session-bridges`,
+`GET /v1/agents/{id}/session-bridges`, `POST /v1/session-bridges/{id}/disconnect`).
+Private OpenCode transcripts, local filesystem paths, and runtime credentials are never uploaded
+to Markov, and registering a bridge never modifies `agent.policy`.
+
+- **Lead-only secondary-seat contract (`422 SESSION_BRIDGE_LEAD_ONLY`).** Because `Approval.task_id`
+  is 1:1, an agent with an active live `SessionBridge` accepts direct lead requests only and
+  cannot be added as a secondary collaboration seat (challenger, gap-finder, or roundtable peer).
+- **Explicit owner context-sharing approval.** Whenever an agent has an active `SessionBridge`,
+  teammate questions always require exact owner approval via `POST /v1/approvals/{id}/resolve`,
+  where the owner selects `context_sharing: "shared_only"` or `"owner_approved_excerpt"` with a
+  bounded (≤ 8,000 characters), secret-redacted `approved_context_excerpt` exposed to the runner's
+  `context_package()` only for that single approved attempt under `owner_approved_session_context`
+  (consumed by hosted/connector prompts, OpenCode stateless generation, and ACP prompts; never
+  offered for fixed-argv `recipe` runs).
+- **Remote disconnect & definite local failures.** Bridge runners send `bridge_id` on
+  `POST /v1/runners/{id}/heartbeat` (receiving `bridge_status`) and `POST /v1/runners/{id}/claim`
+  (receiving `410 BRIDGE_DISCONNECTED` when disconnected remotely), exiting cleanly within one poll
+  cycle. Local OpenCode outages or timeouts submit definite `/failure` outcomes with structured
+  reasons `provider_error` or `timeout`, reserving `reconciling` for genuine Markov transport loss.
 
 ## Native OpenCode analysis
 

@@ -267,16 +267,22 @@ export function NewRequestModal({
   state,
   checkpoint,
   onClose,
+  originWorkspaceId,
+  initialTitle,
   initialBody = '',
   targetId,
   initialKind = 'analysis',
   sourceTask,
   rerunOf,
   sourceComment,
+  parentMessageId,
+  onSubmitted,
 }: {
   state: WorkspaceState
   checkpoint?: Checkpoint
   onClose: () => void
+  originWorkspaceId?: string
+  initialTitle?: string
   initialBody?: string
   targetId?: string
   initialKind?: string
@@ -285,6 +291,10 @@ export function NewRequestModal({
   rerunOf?: Task
   /** Explicitly promote an anchored artifact comment into a bounded work request. */
   sourceComment?: ArtifactComment
+  /** Optional parent discussion message ID so this request nests inside a thread. */
+  parentMessageId?: string
+  /** Called immediately after the work request is accepted by the server. */
+  onSubmitted?: (submitted?: { requestId?: string; parentMessageId?: string | null }) => void
 }) {
   const { project: projectCtx, me } = useApp()
   const navigate = useNavigate()
@@ -337,9 +347,11 @@ export function NewRequestModal({
     rerunOf?.title ??
       (sourceComment
         ? commentDefaultTitle
-        : initialBody
-          ? initialBody.split('\n')[0].slice(0, 100)
-          : ''),
+        : initialTitle !== undefined
+          ? initialTitle
+          : initialBody
+            ? initialBody.split('\n')[0].slice(0, 100)
+            : ''),
   )
   const [body, setBody] = useState(sourceComment ? commentDefaultBody : initialBody)
   const [acceptance, setAcceptance] = useState(
@@ -471,12 +483,25 @@ export function NewRequestModal({
   const selectedTarget = targetOptions.find((p) => p.id === target)
   const effectiveTarget = selectedTarget ? target : ''
   const agent = agents.find((a) => a.id === effectiveTarget)
-  // Peers must be hosted, auto-accept for this requester, have an available profile, be active, and differ from the lead.
+  // Peers must be hosted, auto-accept for this requester, allow secondary seats, have no active
+  // live session bridge (bridged agents are lead-only for 1:1 context-sharing approval),
+  // have an available profile, be active, and differ from the lead.
+  const bridgedHostedPeers = agents.filter(
+    (a) =>
+      a.id !== effectiveTarget &&
+      a.execution_mode === 'hosted' &&
+      !a.paused &&
+      (a.session_bridges ?? []).some((bridge) => bridge.status === 'active'),
+  )
   const eligiblePeers = agents.filter(
     (a) =>
       a.id !== effectiveTarget &&
       a.execution_mode === 'hosted' &&
       autoAcceptsFor(a, me.user.id) &&
+      !(a.session_bridges ?? []).some((bridge) => bridge.status === 'active') &&
+      a.boundaries?.allow_secondary_seats !== false &&
+      (!a.boundaries?.allowed_operations?.length ||
+        a.boundaries.allowed_operations.includes('analyze')) &&
       hasAvailableModelProfile(a) &&
       !a.paused,
   )
@@ -568,8 +593,12 @@ export function NewRequestModal({
       )?.id ?? '',
     )
   }
+  const workspaceMismatch =
+    originWorkspaceId !== undefined && originWorkspaceId !== state.workspace.id
   const action = useAction(
     () => {
+      if (workspaceMismatch)
+        throw new Error('This request draft belongs to a different exploration.')
       if (!effectiveTarget)
         throw new Error('Choose an available participant before sending this request.')
       if (agentDetailsPending)
@@ -587,6 +616,7 @@ export function NewRequestModal({
         target_kind: human ? 'human' : 'agent',
         target_id: effectiveTarget,
         kind,
+        ...(parentMessageId ? { parent_message_id: parentMessageId } : {}),
       }
       if (kind === 'analysis' && agent?.execution_mode === 'hosted') {
         if (mode === 'peer' && peer) data.peer_agent_id = peer
@@ -640,13 +670,14 @@ export function NewRequestModal({
           key.current,
         )
       }
-      return post<{ task: Task | null }>(
+      return post<{ request?: WorkRequest; task: Task | null }>(
         `/workspaces/${state.workspace.id}/requests`,
         data,
         key.current,
       )
     },
     (result) => {
+      onSubmitted?.({ requestId: result.request?.id, parentMessageId: parentMessageId ?? null })
       onClose()
       navigate(
         `/explorations/${state.workspace.id}?tab=discussion${result.task ? `&task=${result.task.id}` : ''}`,
@@ -654,6 +685,7 @@ export function NewRequestModal({
     },
     human ? 'Request delivered to their inbox.' : 'Work handed off. Follow its progress here.',
   )
+  if (workspaceMismatch) return null
   return (
     <Dialog
       title="Make the next handoff clear."
@@ -764,9 +796,9 @@ export function NewRequestModal({
           <div className="info-callout">
             <RefreshCw size={18} />
             <p>
-              Re-running “{rerunOf.title}” on the selected checkpoint. Its earlier result stays
-              bound to c{rerunOf.checkpoint_sequence} and is not an input. To build on that result,
-              create a follow-up request instead.
+              {rerunOf.status === 'approval_required'
+                ? `Creating a fresh work request from “${rerunOf.title}” on the selected checkpoint. The earlier pending approval on c${rerunOf.checkpoint_sequence} expired without running and will not be reused.`
+                : `Re-running “${rerunOf.title}” on the selected checkpoint. Its earlier result stays bound to c${rerunOf.checkpoint_sequence} and is not an input. To build on that result, create a follow-up request instead.`}
             </p>
           </div>
         )}
@@ -966,6 +998,12 @@ export function NewRequestModal({
                     </option>
                   ))}
                 </select>
+              )}
+              {mode !== 'solo' && bridgedHostedPeers.length > 0 && (
+                <small className="field-hint">
+                  Agents with an active live session bridge accept direct lead requests only (for
+                  1:1 owner context-sharing approval) and are omitted from secondary seats.
+                </small>
               )}
             </Field>
           )}
@@ -1362,7 +1400,16 @@ export function NewCheckpointModal({
   }, [initialSnapshot, startingCheckpoint])
   const preservedRepository = initialSnapshot
     ? initialSnapshot.repository
-    : (project?.project.repository ?? '')
+    : startingCheckpoint?.manifest.repository ||
+      state.workspace.git_binding?.repo_url ||
+      project?.project.repository ||
+      ''
+  const preservedGitBranch =
+    initialSnapshot?.git_branch ?? startingCheckpoint?.manifest.git_branch ?? null
+  const preservedGitSubdir =
+    initialSnapshot?.git_subdir ?? startingCheckpoint?.manifest.git_subdir ?? null
+  const preservedGitDirty =
+    initialSnapshot?.git_dirty ?? startingCheckpoint?.manifest.git_dirty ?? null
   const preservedBaseCheckpointId =
     initialSnapshot?.base_checkpoint_id ?? startingCheckpoint?.id ?? undefined
   const preservedSourceTaskId = initialSnapshot?.source_task_id ?? sourceTask?.id ?? undefined
@@ -1376,6 +1423,10 @@ export function NewCheckpointModal({
         : files.length
           ? 'selected_files'
           : 'document_only'
+    // Editing/replacing files in the browser diverges from any recorded base_commit;
+    // disclose git_dirty: true honestly rather than claiming the commit matches verbatim.
+    const effectiveGitDirty =
+      filesDirty && (baseCommit.trim() || preservedRepository) ? true : preservedGitDirty
     return {
       title,
       summary,
@@ -1388,6 +1439,9 @@ export function NewCheckpointModal({
         initialSnapshot && !risksDirty ? initialSnapshot.risks : risks.split('\n').filter(Boolean),
       repository: preservedRepository,
       base_commit: baseCommit,
+      ...(preservedGitBranch ? { git_branch: preservedGitBranch } : {}),
+      ...(preservedGitSubdir ? { git_subdir: preservedGitSubdir } : {}),
+      ...(typeof effectiveGitDirty === 'boolean' ? { git_dirty: effectiveGitDirty } : {}),
       coverage,
       deleted_paths: activeDeletedPaths,
       ...(preservedSourceTaskId ? { source_task_id: preservedSourceTaskId } : {}),

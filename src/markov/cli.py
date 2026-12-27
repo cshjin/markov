@@ -61,10 +61,12 @@ from markov.config import Settings, format_settings_error, get_settings
 from markov.db import Database
 from markov.drift import describe
 from markov.errors import Problem
+from markov.git_refs import inspect_local_git
 from markov.migration import upgrade_database
 from markov.runner import load_recipes, run_profile
 from markov.schemas import FleetDelegationCreate, FleetPolicy, Snapshot
 from markov.seed import seed_demo
+from markov.session_cli import app as session_app
 from markov.share_cli import app as share_app
 from markov.skill_cli import app as skill_app
 from markov.slack_cli import app as slack_app
@@ -113,6 +115,7 @@ app.add_typer(standing_app, name="standing")
 app.add_typer(comment_app, name="comment")
 app.add_typer(share_app, name="share")
 app.add_typer(slack_app, name="slack")
+app.add_typer(session_app, name="session")
 app.command("brief")(brief_command)
 console = Console(highlight=False)
 
@@ -814,6 +817,103 @@ def create_workspace(
         )
 
 
+@workspace_app.command("bind-git")
+def bind_workspace_git(
+    workspace_id: str,
+    repo: Annotated[
+        str | None,
+        typer.Option("--repo", help="Git repository URL (GitHub, GitLab, or generic HTTPS/SSH)."),
+    ] = None,
+    branch: Annotated[str | None, typer.Option("--branch", help="Git branch name.")] = None,
+    commit: Annotated[
+        str | None, typer.Option("--commit", help="Git commit SHA (7–64 hex characters).")
+    ] = None,
+    subdir: Annotated[
+        str | None,
+        typer.Option("--subdir", help="Optional relative subdirectory inside the repository."),
+    ] = None,
+    from_local: Annotated[
+        Path | None,
+        typer.Option(
+            "--from-local",
+            help="Auto-inspect a local Git repository (for example `.`) and bind its sanitized remote, branch, commit, and subdir.",
+        ),
+    ] = None,
+    clear: Annotated[
+        bool, typer.Option("--clear", help="Unbind the Git repository from this exploration.")
+    ] = False,
+    version: Annotated[
+        int | None,
+        typer.Option(
+            min=1, help="Expected exploration version for If-Match; defaults to a fresh read."
+        ),
+    ] = None,
+) -> None:
+    """Bind or clear a Git/GitHub repository reference on an exploration (stores zero credentials)."""
+    ws_path = f"/workspaces/{quote(workspace_id, safe='')}"
+    if clear:
+        if any(value is not None for value in (repo, branch, commit, subdir, from_local)):
+            raise ClientError(
+                "Do not combine --clear with --repo, --branch, --commit, --subdir, or --from-local."
+            )
+        with MarkovClient() as client:
+            expected = (
+                version if version is not None else client.get(ws_path)["workspace"]["version"]
+            )
+            output(
+                client.call(
+                    "PATCH",
+                    f"{ws_path}/git-binding",
+                    {"clear": True},
+                    headers={"If-Match": str(expected)},
+                )
+            )
+        return
+
+    resolved_repo = repo
+    resolved_branch = branch
+    resolved_commit = commit
+    resolved_subdir = subdir
+    if from_local is not None:
+        info = inspect_local_git(from_local, include_status=False)
+        if not info["is_git_repo"]:
+            raise ClientError(f"{from_local} is not inside a Git working tree.")
+        if not resolved_repo:
+            resolved_repo = info["repo_url"]
+        if resolved_branch is None:
+            resolved_branch = info["branch"]
+        if resolved_commit is None:
+            resolved_commit = info["commit"]
+        if resolved_subdir is None:
+            resolved_subdir = info["subdir"]
+        if not resolved_repo:
+            raise ClientError(
+                "No supported origin remote URL was found in the local Git repository. Pass --repo URL explicitly."
+            )
+
+    if not resolved_repo:
+        raise ClientError("Specify --repo URL, --from-local PATH, or --clear.")
+
+    payload: dict[str, Any] = {"repo_url": resolved_repo}
+    if resolved_branch is not None:
+        payload["branch"] = resolved_branch
+    if resolved_commit is not None:
+        payload["commit"] = resolved_commit
+    if resolved_subdir is not None:
+        payload["subdir"] = resolved_subdir
+
+    with MarkovClient() as client:
+        expected = version if version is not None else client.get(ws_path)["workspace"]["version"]
+        output(
+            client.call(
+                "PATCH",
+                f"{ws_path}/git-binding",
+                payload,
+                headers={"If-Match": str(expected)},
+            )
+        )
+
+
 @agent_app.command("create")
 def create_agent(
     project: Annotated[str, typer.Option("--project")],
@@ -1327,6 +1427,13 @@ def ask(
         str | None,
         typer.Option("--acp-profile", help="Enrolled ACP read profile name."),
     ] = None,
+    reply_to: Annotated[
+        str | None,
+        typer.Option(
+            "--reply-to",
+            help="Attach this request inside an existing discussion thread by parent message ID.",
+        ),
+    ] = None,
 ) -> None:
     """Address an agent directly, using a fixed checkpoint and a bounded task."""
     if section_heading and not section:
@@ -1343,6 +1450,7 @@ def ask(
             roundtable=roundtable,
             acceptance_criteria=acceptance,
             section_target=section_target,
+            parent_message_id=reply_to,
             skill_ids=skill,
             runner_id=runner,
             acp_profile=acp_profile,
@@ -1388,6 +1496,13 @@ def request_work(
             "--acceptance", help="Agent task completion condition; repeat up to 12 times."
         ),
     ] = None,
+    reply_to: Annotated[
+        str | None,
+        typer.Option(
+            "--reply-to",
+            help="Attach this request inside an existing discussion thread by parent message ID.",
+        ),
+    ] = None,
 ) -> None:
     """Ask a person for judgment, or an agent for a named experiment."""
     if section_heading and not section:
@@ -1412,6 +1527,8 @@ def request_work(
             data["acceptance_criteria"] = acceptance
         if section_target:
             data["section_target"] = section_target
+        if reply_to:
+            data["parent_message_id"] = reply_to
         if runner:
             data["runner_id"] = runner
         if recipe:
@@ -1422,14 +1539,30 @@ def request_work(
 
 
 @app.command()
-def say(message: str, workspace: Annotated[str, typer.Option("--workspace", "-w")]) -> None:
+def say(
+    message: str,
+    workspace: Annotated[str, typer.Option("--workspace", "-w")],
+    reply_to: Annotated[
+        str | None,
+        typer.Option(
+            "--reply-to",
+            help="Reply inside an existing discussion thread by parent message ID.",
+        ),
+    ] = None,
+) -> None:
     """Share a message. @mentions notify and never execute work implicitly."""
     with MarkovClient() as client:
         state = client.get(f"/workspaces/{workspace}")
+        payload: dict[str, Any] = {
+            "body": message,
+            "checkpoint_id": state["workspace"]["current_checkpoint_id"],
+        }
+        if reply_to:
+            payload["parent_message_id"] = reply_to
         output(
             client.post(
                 f"/workspaces/{workspace}/messages",
-                {"body": message, "checkpoint_id": state["workspace"]["current_checkpoint_id"]},
+                payload,
                 key=str(uuid.uuid4()),
             )
         )
@@ -1645,14 +1778,44 @@ def checkpoint_preview(
     snapshot = capture_snapshot(
         root, file or [], title=title, summary=summary, deleted_paths=delete
     )
-    _, manifest, warnings = prepare_snapshot(snapshot, _load_settings())
-    write_private_json(out, snapshot.model_dump())
+    body, manifest, warnings = prepare_snapshot(snapshot, _load_settings())
+    write_private_json(out, body)
     table = Table(title="Selected snapshot — local preview")
     for column in ["Path", "Bytes", "SHA-256"]:
         table.add_column(column)
     for selected in manifest["files"]:
         table.add_row(selected["path"], str(selected["size"]), selected["sha256"][:16])
     console.print(table)
+    git_bits = [
+        bit
+        for bit in (
+            f"repo {snapshot.repository}" if snapshot.repository else "",
+            f"branch {snapshot.git_branch}" if snapshot.git_branch else "",
+            f"commit {snapshot.base_commit[:7]}" if snapshot.base_commit else "",
+            f"subdir {snapshot.git_subdir}" if snapshot.git_subdir else "",
+        )
+        if bit
+    ]
+    if git_bits:
+        console.print(f"Git metadata: {' · '.join(git_bits)}", markup=False)
+    if snapshot.git_dirty is True:
+        console.print(
+            "Note: local working tree has uncommitted changes or untracked captured files (git_dirty=true). "
+            "Snapshot files may differ from the remote commit; Markov never pushes to or assumes local commits exist on GitHub.",
+            style="yellow",
+            markup=False,
+        )
+    elif snapshot.git_dirty is None and (snapshot.base_commit or snapshot.repository):
+        console.print(
+            "Note: Git working-tree cleanliness could not be determined; snapshot files may differ from the recorded commit.",
+            style="yellow",
+            markup=False,
+        )
+    elif snapshot.base_commit:
+        console.print(
+            "Note: Git baseline recorded from your local repository only; Markov does not push commits or verify remote state.",
+            markup=False,
+        )
     for warning in warnings:
         console.print(warning, style="yellow", markup=False)
     console.print(f"Saved private preview: {out}. Inspect it before `markov checkpoint publish`.")

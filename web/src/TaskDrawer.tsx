@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useWait } from './useWait'
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Check,
@@ -38,17 +39,28 @@ import {
   Status,
 } from './components'
 import { DiffViewer } from './DiffViewer'
+import { GitFileLinkBar } from './GitBinding'
+import { resolveEffectiveGitContext } from './gitRefs'
+import type { ResolvedGitContext } from './gitRefs'
 import { useAction, useToast } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
+import {
+  boundaryPills,
+  hasCustomBoundaries,
+  isProviderManagedTokenPolicy,
+  isTaskApprovalExpired,
+} from './agents'
 import { DriftPanel } from './InputDrift'
 import { CarriedObjections, ObjectionLedger } from './Objections'
 import { SaveReviewAsSkill, SkillReceipt } from './pages/Skills'
 import type {
   Artifact,
+  ContextSharingMode,
   CriterionAssessment,
   ProposedEdit,
   ProposedEditDraftPreview,
+  SessionBridge,
   Task,
   WorkRequest,
   WorkspaceState,
@@ -62,6 +74,7 @@ function isResultSummaryInput(input: { path: string; source_task_id?: string | n
 export function TaskDrawer({
   taskId,
   workspaceId,
+  workspaceState,
   onClose,
   onPublish,
   onPreviewDraft,
@@ -71,6 +84,7 @@ export function TaskDrawer({
 }: {
   taskId: string
   workspaceId?: string
+  workspaceState?: WorkspaceState
   onClose: () => void
   onPublish: (task: Task) => void
   onPreviewDraft?: (preview: ProposedEditDraftPreview, task: Task) => void
@@ -79,6 +93,7 @@ export function TaskDrawer({
   onArtifact: (id: string) => void
 }) {
   const { project, me } = useApp()
+  const queryClient = useQueryClient()
   const [savingSkill, setSavingSkill] = useState(false)
   const taskQuery = useQuery({
     queryKey: ['task', taskId],
@@ -87,21 +102,65 @@ export function TaskDrawer({
   })
   useWait(
     taskQuery.data?.workspace_id ? `/workspaces/${taskQuery.data.workspace_id}/wait` : '',
-    [['task', taskId], ['workspace'], ['project'], ['projects']],
+    [['task', taskId], ['workspace'], ['project'], ['projects'], ['agent-session-bridges']],
     !!taskQuery.data?.workspace_id,
   )
   const task = taskQuery.data
   const [note, setNote] = useState('')
+  const [contextSharing, setContextSharing] = useState<ContextSharingMode>('shared_only')
+  const [approvedExcerpt, setApprovedExcerpt] = useState('')
   const [outcome, setOutcome] = useState('failed')
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [deadlineExpired, setDeadlineExpired] = useState(false)
+  const [serverReportedExpired, setServerReportedExpired] = useState(false)
+  const bridgesQuery = useQuery({
+    queryKey: ['agent-session-bridges', task?.agent_id],
+    queryFn: () => api<SessionBridge[]>(`/agents/${task!.agent_id}/session-bridges`),
+    enabled: Boolean(task?.agent_id && task.status === 'approval_required'),
+  })
+  const taskAgent = project?.agents.find((a) => a.id === task?.agent_id)
+  const activeSessionBridges = (bridgesQuery.data ?? taskAgent?.session_bridges ?? []).filter(
+    (bridge) => bridge.status === 'active',
+  )
+  const hasActiveSessionBridge = activeSessionBridges.length > 0
+  const canShareSessionExcerpt = hasActiveSessionBridge && task?.operation !== 'recipe'
+  const effectiveContextSharing: ContextSharingMode = canShareSessionExcerpt
+    ? contextSharing
+    : 'shared_only'
+  useEffect(() => {
+    if (!canShareSessionExcerpt && contextSharing !== 'shared_only') {
+      setContextSharing('shared_only')
+    }
+  }, [canShareSessionExcerpt, contextSharing])
   const approve = useAction(
-    (approved: boolean) =>
-      post(`/approvals/${task!.approval!.id}/resolve`, {
+    (approved: boolean) => {
+      const approvalId = task?.approval?.id
+      if (!task || !approvalId) {
+        return Promise.reject(new Error('No active approval record is available for this task.'))
+      }
+      return post(`/approvals/${approvalId}/resolve`, {
         approved,
-        manifest_sha256: task!.manifest_sha256,
+        manifest_sha256: task.manifest_sha256,
         note,
-      }),
+        ...(approved && canShareSessionExcerpt
+          ? {
+              context_sharing: effectiveContextSharing,
+              ...(effectiveContextSharing === 'owner_approved_excerpt'
+                ? { approved_context_excerpt: approvedExcerpt.trim() }
+                : {}),
+            }
+          : {}),
+      })
+    },
     undefined,
     'The exact action has been recorded.',
+    (error) => {
+      if (error instanceof ApiError && error.code === 'APPROVAL_EXPIRED') {
+        setServerReportedExpired(true)
+        void queryClient.invalidateQueries({ queryKey: ['task', taskId] })
+        void queryClient.invalidateQueries({ queryKey: ['workspace'] })
+      }
+    },
   )
   const cancel = useAction(
     () => post(`/tasks/${taskId}/cancel`),
@@ -113,6 +172,35 @@ export function TaskDrawer({
     undefined,
     'Outcome reconciled. Any follow-up is a new task.',
   )
+  const { reset: resetApprove } = approve
+  const { reset: resetCancel } = cancel
+  const { reset: resetReconcile } = reconcile
+  const prevApprovalExpiresAtRef = useRef<number | null>(null)
+  useEffect(() => {
+    resetApprove()
+    resetCancel()
+    resetReconcile()
+    prevApprovalExpiresAtRef.current = null
+    setServerReportedExpired(false)
+    setDeadlineExpired(false)
+    setNowMs(Date.now())
+    setNote('')
+    setApprovedExcerpt('')
+    setContextSharing('shared_only')
+    setOutcome('failed')
+  }, [taskId, resetApprove, resetCancel, resetReconcile])
+  const approvalExpiresAt = task?.approval?.expires_at ?? null
+  useEffect(() => {
+    if (
+      approvalExpiresAt != null &&
+      prevApprovalExpiresAtRef.current != null &&
+      approvalExpiresAt > prevApprovalExpiresAtRef.current
+    ) {
+      setDeadlineExpired(false)
+      setServerReportedExpired(false)
+    }
+    prevApprovalExpiresAtRef.current = approvalExpiresAt
+  }, [approvalExpiresAt])
   const owner = project?.agents.find((a) => a.id === task?.agent_id)?.owner_id
   const isOwner =
     owner === me.user.id ||
@@ -148,7 +236,76 @@ export function TaskDrawer({
     }
   }
   const canManage = isOwner || task?.requester_id === me.user.id
+  const baseApprovalExpired = isTaskApprovalExpired(task, nowMs)
+  const approvalExpired = Boolean(
+    task?.status === 'approval_required' &&
+    (baseApprovalExpired || deadlineExpired || serverReportedExpired),
+  )
+  const taskStatusValue = task?.status
+  const checkedAt = task?.readiness?.checked_at ?? null
+  const taskDataUpdatedAt = taskQuery.dataUpdatedAt
+  useEffect(() => {
+    if (
+      taskStatusValue !== 'approval_required' ||
+      baseApprovalExpired ||
+      deadlineExpired ||
+      serverReportedExpired ||
+      approvalExpiresAt == null
+    ) {
+      return
+    }
+    const rawDelayMs =
+      typeof checkedAt === 'number' && Number.isFinite(checkedAt)
+        ? (approvalExpiresAt - checkedAt) * 1000 -
+          (taskDataUpdatedAt > 0 ? Math.max(0, Date.now() - taskDataUpdatedAt) : 0)
+        : approvalExpiresAt * 1000 - Date.now()
+    if (!Number.isFinite(rawDelayMs)) return
+    const MAX_TIMEOUT_MS = 2_147_483_647
+    const isFinalTick = rawDelayMs <= MAX_TIMEOUT_MS
+    const clampedDelay =
+      rawDelayMs <= 0 ? 0 : Math.min(Math.max(1, Math.ceil(rawDelayMs)), MAX_TIMEOUT_MS)
+    const timer = window.setTimeout(() => {
+      setNowMs(Date.now())
+      if (isFinalTick) {
+        setDeadlineExpired(true)
+        void queryClient.invalidateQueries({ queryKey: ['task', taskId] })
+        void queryClient.invalidateQueries({ queryKey: ['workspace'] })
+      }
+    }, clampedDelay)
+    return () => window.clearTimeout(timer)
+  }, [
+    taskStatusValue,
+    baseApprovalExpired,
+    deadlineExpired,
+    serverReportedExpired,
+    approvalExpiresAt,
+    checkedAt,
+    taskDataUpdatedAt,
+    queryClient,
+    taskId,
+  ])
+  const isArchived = Boolean(
+    task &&
+    ((workspaceState?.workspace.id === task.workspace_id &&
+      workspaceState.workspace.status === 'archived') ||
+      project?.workspaces.find((w) => w.id === task.workspace_id)?.status === 'archived'),
+  )
+  const isExpiredApproveError =
+    approve.isError &&
+    approve.error instanceof ApiError &&
+    approve.error.code === 'APPROVAL_EXPIRED'
   const foreignWorkspace = Boolean(workspaceId && task && task.workspace_id !== workspaceId)
+  const taskWorkspaceBinding =
+    workspaceState && task && workspaceState.workspace.id === task.workspace_id
+      ? workspaceState.workspace.git_binding
+      : project?.workspaces.find((w) => w.id === task?.workspace_id)?.git_binding
+  const taskCheckpoint =
+    (workspaceState && task && workspaceState.workspace.id === task.workspace_id
+      ? workspaceState.checkpoints.find((c) => c.id === task.checkpoint_id)
+      : undefined) ??
+    task?.checkpoint_git ??
+    null
+  const taskGit = resolveEffectiveGitContext(taskWorkspaceBinding, taskCheckpoint)
   const failureDiagnostic =
     task?.status === 'failed'
       ? task.evidence?.find((item) => item.kind === 'failure_diagnostic')
@@ -163,7 +320,11 @@ export function TaskDrawer({
         task && (
           <div className="task-detail">
             <div className="task-detail-status">
-              <Status value={task.status} />
+              {approvalExpired ? (
+                <Badge tone="amber">Approval expired</Badge>
+              ) : (
+                <Status value={task.status} />
+              )}
               {(task.manifest?.standing_request || task.standing_request) && (
                 <Badge tone="blue">
                   Standing request{' '}
@@ -195,6 +356,17 @@ export function TaskDrawer({
                   </Badge>
                 )
               })()}
+              {task.approval?.status === 'approved' && task.approval.context_sharing && (
+                <Badge
+                  tone={
+                    task.approval.context_sharing === 'owner_approved_excerpt' ? 'amber' : 'sage'
+                  }
+                >
+                  {task.approval.context_sharing === 'owner_approved_excerpt'
+                    ? 'Owner-approved session excerpt'
+                    : 'Shared checkpoint only'}
+                </Badge>
+              )}
               <span className="mono">TASK / {task.id.slice(0, 8)}</span>
             </div>
             <h2 className="task-title">{task.title}</h2>
@@ -236,6 +408,18 @@ export function TaskDrawer({
                 <GitCommitHorizontal size={12} />c{task.checkpoint_sequence}
               </Badge>
             </div>
+            {taskGit?.gitDirty && (
+              <div className="git-dirty-callout" role="note">
+                <Badge tone="amber">
+                  <AlertTriangle size={11} aria-hidden="true" />
+                  Snapshot files may differ from remote commit
+                </Badge>
+                <span className="muted text-small">
+                  Checkpoint c{task.checkpoint_sequence} was captured with local modifications or
+                  untracked files relative to its recorded Git commit.
+                </span>
+              </div>
+            )}
             <DriftPanel
               task={task}
               onArtifact={onArtifact}
@@ -262,6 +446,17 @@ export function TaskDrawer({
               const sourceComment = task.manifest?.source_comment ?? task.source_comment
               if (!sourceComment) return null
               const range = formatCommentLines(sourceComment)
+              const sourceCommentIsCheckpointBacked =
+                task.source_comment_checkpoint_backed ??
+                Boolean(
+                  workspaceState?.checkpoints.some((cp) =>
+                    cp.artifacts.some((a) => a.id === sourceComment.artifact_id),
+                  ) ||
+                  task.manifest?.inputs.some(
+                    (input) =>
+                      input.artifact_id === sourceComment.artifact_id && !input.source_task_id,
+                  ),
+                )
               return (
                 <section
                   className="task-source-comment"
@@ -279,6 +474,17 @@ export function TaskDrawer({
                       <ArrowRight size={13} />
                     </button>
                   </div>
+                  {sourceCommentIsCheckpointBacked && (
+                    <GitFileLinkBar
+                      gitContext={taskGit}
+                      path={sourceComment.path}
+                      lineStart={sourceComment.line_start}
+                      lineEnd={sourceComment.line_end}
+                      compact
+                      showDirtyNote
+                      linkStyle={sourceComment.line_start != null ? 'comment' : 'file'}
+                    />
+                  )}
                   {sourceComment.quote && (
                     <blockquote className="artifact-comment-quote">
                       <pre>{sourceComment.quote}</pre>
@@ -311,6 +517,15 @@ export function TaskDrawer({
                       <ArrowRight size={13} />
                     </button>
                   </div>
+                  <GitFileLinkBar
+                    gitContext={taskGit}
+                    path={sectionTarget.path}
+                    lineStart={sectionTarget.line_start}
+                    lineEnd={sectionTarget.line_end}
+                    compact
+                    showDirtyNote
+                    linkStyle="comment"
+                  />
                   {sectionTarget.base_excerpt && (
                     <blockquote className="artifact-comment-quote">
                       <pre>{sectionTarget.base_excerpt}</pre>
@@ -564,8 +779,12 @@ export function TaskDrawer({
                   return (
                     <>
                       <dl className="definition-list">
-                        <dt>Approved by</dt>
-                        <dd>{personName(task.approval!.approver_id, project?.members ?? [])}</dd>
+                        {task.approval?.approver_id && (
+                          <>
+                            <dt>Approved by</dt>
+                            <dd>{personName(task.approval.approver_id, project?.members ?? [])}</dd>
+                          </>
+                        )}
                         {hostedSeats.length === 1 && (
                           <>
                             <dt>Hosted model</dt>
@@ -582,8 +801,12 @@ export function TaskDrawer({
                         )}
                         <dt>Time limit</dt>
                         <dd>{task.manifest?.limits.max_runtime_seconds}s</dd>
-                        <dt>Valid until</dt>
-                        <dd>{fullDate(task.approval!.expires_at)}</dd>
+                        {task.approval?.expires_at != null && (
+                          <>
+                            <dt>Valid until</dt>
+                            <dd>{fullDate(task.approval.expires_at)}</dd>
+                          </>
+                        )}
                       </dl>
                       {hostedSeats.length > 1 && (
                         <div className="seat-model-calls" aria-label="Frozen collaboration seats">
@@ -610,40 +833,202 @@ export function TaskDrawer({
                     </>
                   )
                 })()}
+                {hasCustomBoundaries(task.manifest?.boundaries) &&
+                  (() => {
+                    const pillOpts = {
+                      outputTokenPolicy: task.manifest?.limits?.output_token_policy,
+                      executionMode: taskAgent?.execution_mode,
+                      hasOpenCodeBridge: activeSessionBridges.some(
+                        (bridge) => bridge.runtime_kind === 'opencode',
+                      ),
+                    }
+                    const pills = boundaryPills(task.manifest?.boundaries, pillOpts)
+                    const providerManagedTokens =
+                      isProviderManagedTokenPolicy(pillOpts) &&
+                      task.manifest?.boundaries?.max_output_tokens != null
+                    return (
+                      <div className="approval-boundaries" aria-label="Agent boundaries">
+                        <span className="eyebrow">
+                          {providerManagedTokens ? 'AGENT BOUNDARIES' : 'ENFORCED AGENT BOUNDARIES'}
+                        </span>
+                        {pills.length > 0 && (
+                          <div className="agent-boundary-pills">
+                            {pills.map((pill) => (
+                              <Badge key={pill} tone="blue">
+                                {pill}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                        {providerManagedTokens && (
+                          <p className="field-hint">
+                            Output token ceiling is provider-managed (configured ceiling:{' '}
+                            {task.manifest?.boundaries?.max_output_tokens} tok; not request-enforced
+                            by this adapter).
+                          </p>
+                        )}
+                        {task.manifest?.boundaries?.scope_note && (
+                          <p className="agent-scope-note">
+                            <strong>Scope note:</strong> {task.manifest.boundaries.scope_note}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  })()}
                 <div className="hash-box">
                   <span>EXACT ACTION MANIFEST</span>
                   <code>{task.manifest_sha256}</code>
                   <CopyButton value={task.manifest_sha256} />
                 </div>
-                {task.approval?.approver_id === me.user.id ? (
-                  <>
-                    <Field label="Approval note (optional)">
-                      <textarea
-                        rows={2}
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                        placeholder="Any context for the team…"
-                      />
-                    </Field>
-                    <div className="button-row">
-                      <Button
-                        variant="secondary"
-                        onClick={() => approve.mutate(false)}
-                        loading={approve.isPending}
-                      >
-                        Decline
-                      </Button>
-                      <Button
-                        icon={Check}
-                        onClick={() => approve.mutate(true)}
-                        loading={approve.isPending}
-                      >
-                        Approve this action
-                      </Button>
+                {approvalExpired ? (
+                  isExpiredApproveError ? (
+                    <div className="inline-error" role="alert">
+                      <strong>Unable to record approval</strong>
+                      <p>
+                        {approve.error instanceof Error
+                          ? approve.error.message
+                          : 'Unable to record approval.'}
+                      </p>
+                      {isArchived ? (
+                        <p>Reopen this exploration before creating a fresh work request.</p>
+                      ) : (
+                        !foreignWorkspace && (
+                          <Button
+                            variant="secondary"
+                            icon={ArrowRight}
+                            onClick={() => onRerun(task)}
+                          >
+                            Create fresh request
+                          </Button>
+                        )
+                      )}
                     </div>
-                  </>
+                  ) : (
+                    <div className="warning-callout" role="status">
+                      <p>
+                        <strong>
+                          This approval expired
+                          {task.approval?.expires_at != null
+                            ? ` on ${fullDate(task.approval.expires_at)}`
+                            : ''}
+                          .
+                        </strong>{' '}
+                        Expired approvals cannot be approved or declined.{' '}
+                        {isArchived
+                          ? `Reopen this exploration before creating a fresh work request.${canManage ? ' You can also cancel this expired task.' : ''}`
+                          : canManage
+                            ? 'Create a fresh work request to review and approve current inputs, or cancel this expired task.'
+                            : 'Create a fresh work request to review and approve current inputs.'}
+                      </p>
+                      {!foreignWorkspace && !isArchived && (
+                        <div className="button-row">
+                          <Button icon={ArrowRight} onClick={() => onRerun(task)}>
+                            Create fresh request
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )
+                ) : task.approval ? (
+                  task.approval.approver_id === me.user.id ? (
+                    <>
+                      {canShareSessionExcerpt && (
+                        <fieldset className="context-sharing-fieldset">
+                          <legend>Context sharing for this answer</legend>
+                          <p className="field-hint">
+                            Linked live session:{' '}
+                            <strong>
+                              {activeSessionBridges
+                                .map((bridge) => `${bridge.session_title} (${bridge.runtime_kind})`)
+                                .join(', ')}
+                            </strong>
+                            . Private session history is never uploaded automatically.
+                          </p>
+                          <label className="radio-option">
+                            <input
+                              type="radio"
+                              name={`context-sharing-${task.id}`}
+                              value="shared_only"
+                              checked={effectiveContextSharing === 'shared_only'}
+                              onChange={() => setContextSharing('shared_only')}
+                            />
+                            <span>
+                              Shared checkpoint only (recommended — no local session context)
+                            </span>
+                          </label>
+                          <label className="radio-option">
+                            <input
+                              type="radio"
+                              name={`context-sharing-${task.id}`}
+                              value="owner_approved_excerpt"
+                              checked={effectiveContextSharing === 'owner_approved_excerpt'}
+                              onChange={() => setContextSharing('owner_approved_excerpt')}
+                            />
+                            <span>Include an explicit context excerpt from my session</span>
+                          </label>
+                          {effectiveContextSharing === 'owner_approved_excerpt' && (
+                            <Field
+                              label="Owner-approved context excerpt"
+                              hint="Max 8,000 characters. Secrets are redacted server-side; shared only for this single approved attempt."
+                            >
+                              <textarea
+                                rows={4}
+                                maxLength={8000}
+                                required
+                                value={approvedExcerpt}
+                                onChange={(e) => setApprovedExcerpt(e.target.value)}
+                                placeholder="Paste the exact bounded context excerpt you want to share for this answer…"
+                              />
+                            </Field>
+                          )}
+                        </fieldset>
+                      )}
+                      <Field label="Approval note (optional)">
+                        <textarea
+                          rows={2}
+                          value={note}
+                          onChange={(e) => setNote(e.target.value)}
+                          placeholder="Any context for the team…"
+                        />
+                      </Field>
+                      {approve.isError && (
+                        <div className="inline-error" role="alert">
+                          <strong>Unable to record approval</strong>
+                          <p>
+                            {approve.error instanceof Error
+                              ? approve.error.message
+                              : 'Unable to record approval.'}
+                          </p>
+                        </div>
+                      )}
+                      <div className="button-row">
+                        <Button
+                          variant="secondary"
+                          onClick={() => approve.mutate(false)}
+                          loading={approve.isPending}
+                        >
+                          Decline
+                        </Button>
+                        <Button
+                          icon={Check}
+                          disabled={
+                            effectiveContextSharing === 'owner_approved_excerpt' &&
+                            !approvedExcerpt.trim()
+                          }
+                          onClick={() => approve.mutate(true)}
+                          loading={approve.isPending}
+                        >
+                          Approve this action
+                        </Button>
+                      </div>
+                    </>
+                  ) : (
+                    <p className="muted">This approval belongs to the named agent owner.</p>
+                  )
                 ) : (
-                  <p className="muted">This approval belongs to the named agent owner.</p>
+                  <p className="muted">
+                    Approval details are not currently available for this task.
+                  </p>
                 )}
               </section>
             )}
@@ -673,6 +1058,16 @@ export function TaskDrawer({
                         placeholder="Describe the local state and any side effects you checked."
                       />
                     </Field>
+                    {reconcile.isError && (
+                      <div className="inline-error" role="alert">
+                        <strong>Unable to record outcome</strong>
+                        <p>
+                          {reconcile.error instanceof Error
+                            ? reconcile.error.message
+                            : 'Unable to record confirmed outcome.'}
+                        </p>
+                      </div>
+                    )}
                     <Button
                       disabled={!note.trim()}
                       loading={reconcile.isPending}
@@ -794,6 +1189,7 @@ export function TaskDrawer({
                   <ProposedEditPanel
                     task={task}
                     proposedEdit={task.result.proposed_edit}
+                    gitContext={taskGit}
                     foreignWorkspace={foreignWorkspace}
                     onArtifact={onArtifact}
                     onPreviewDraft={onPreviewDraft}
@@ -1057,6 +1453,14 @@ export function TaskDrawer({
                 ))}
               </section>
             )}
+            {cancel.isError && (
+              <div className="inline-error" role="alert">
+                <strong>Unable to cancel task</strong>
+                <p>
+                  {cancel.error instanceof Error ? cancel.error.message : 'Unable to cancel task.'}
+                </p>
+              </div>
+            )}
             <div className="task-footer-actions">
               {['succeeded', 'failed', 'cancelled'].includes(task.status) ? (
                 <Button variant="secondary" icon={ArrowRight} onClick={() => onFollowup(task)}>
@@ -1088,12 +1492,14 @@ export function TaskDrawer({
 function ProposedEditPanel({
   task,
   proposedEdit,
+  gitContext,
   foreignWorkspace,
   onArtifact,
   onPreviewDraft,
 }: {
   task: Task
   proposedEdit: ProposedEdit
+  gitContext: ResolvedGitContext | null
   foreignWorkspace: boolean
   onArtifact: (id: string) => void
   onPreviewDraft?: (preview: ProposedEditDraftPreview, task: Task) => void
@@ -1160,6 +1566,15 @@ function ProposedEditPanel({
         <Badge tone="blue">{rangeLabel}</Badge>
         <code className="muted">{proposedEdit.base_sha256.slice(0, 8)}</code>
       </div>
+      <GitFileLinkBar
+        gitContext={gitContext}
+        path={proposedEdit.path}
+        lineStart={proposedEdit.line_start}
+        lineEnd={proposedEdit.line_end}
+        compact
+        showDirtyNote
+        linkStyle="comment"
+      />
       {proposedEdit.rationale && (
         <p className="proposed-edit-rationale">{proposedEdit.rationale}</p>
       )}

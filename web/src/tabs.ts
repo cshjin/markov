@@ -8,7 +8,15 @@ export function onTabKey(
   select: (id: string) => void,
   prefix: string,
 ) {
-  const index = ids.indexOf(active)
+  const focusedEl =
+    event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[role="tab"]') : null
+  const focusedId =
+    focusedEl?.id && focusedEl.id.startsWith(`${prefix}-`)
+      ? focusedEl.id.slice(prefix.length + 1)
+      : undefined
+  const currentId = focusedId && ids.includes(focusedId) ? focusedId : active
+  const index = ids.indexOf(currentId)
+  if (index === -1) return
   const target = {
     ArrowRight: ids[(index + 1) % ids.length],
     ArrowLeft: ids[(index - 1 + ids.length) % ids.length],

@@ -68,6 +68,9 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | Change an exploration's audience/status | Exploration owner; optimistic version check |
 | Invite or remove project members | Project owner |
 | Configure/enroll/pause/revoke an agent's runner | Agent owner |
+| Configure an agent's server-enforced boundaries | Agent owner (`POST /v1/agents`, `PATCH /v1/agents/{id}`; audited in `agent.updated`) |
+| Register or disconnect a live session bridge | Agent owner (refuses MCP) or bound active runner (`404` outsider, `403` non-owner); never modifies `agent.policy` |
+| List an agent's live session bridges | Active project member (`agent_access`); safe metadata only (no local paths, tokens, transcripts, or hidden workspace IDs) |
 | Approve a delegated action | Named agent owner; exact manifest hash |
 | Answer a human request | Addressed person |
 | Accept a checkpoint for the team | Exploration owner |
@@ -90,6 +93,7 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | List exploration Slack channel bindings | Authorized exploration participant (`workspace_access`) |
 | Bind or unbind a Slack channel on an exploration | Exploration owner or active project owner (`404` outsider, `403` non-owner, `409` archived on bind; refuses runners and MCP) |
 | Execute `/markov` commands, record Slack discussion, or click approval buttons | Constant-time HMAC-SHA256 webhook signature (or Socket Mode app token) + linked active Markov account + current `workspace_access` (and exact named agent owner + `manifest_sha256` for approvals) |
+| Bind, edit, or clear an exploration Git repository reference | Exploration owner or active project owner (`404` outsider, `403` non-owner, `409` archived; refuses runners and MCP) |
 | Preview a task's proposed section edit as a checkpoint draft | Authorized exploration participant (`workspace_access`); refuses archived explorations, runners, and MCP |
 
 Mention resolution is restricted to the exploration audience. It cannot add people
@@ -115,7 +119,13 @@ client-supplied base checkpoint reject stale publication. A subsequent change
 creates a new checkpoint and immutable artifact versions.
 
 The connector captures **selected final file contents**, modes, explicit deletions,
-and a Git baseline when available. Untracked files require explicit selection.
+and a sanitized local Git baseline (`repository` with credentials stripped, `git_branch`,
+`base_commit`, and `git_dirty`) when available. Explorations can also bind a credential-free
+Git, GitHub, or GitLab repository reference (`workspaces.git_binding`) to render exact
+deterministic `path@commit#L10-L18` references and clickable GitHub/GitLab blob, branch,
+commit, and line deep links while honestly disclosing whenever a checkpoint was captured from
+a dirty working tree (`git_dirty=true`). Markov never stores Git credentials and never pushes
+or writes to remote repositories. Untracked files require explicit selection.
 Two read/hash passes detect observed changes during capture; this is not an atomic
 filesystem snapshot. Pause writers for stronger capture consistency. Binary files,
 LFS pointers, symlinks/junctions, and unsafe paths are rejected in this release.
@@ -408,6 +418,23 @@ SSO/OIDC, verified email, remote HTTP MCP authorization, A2A interoperability,
 OS-isolated execution, large binary/S3 storage, automatic GitHub writes, and arbitrary
 private-session resumption are extension points, not shipped claims.
 
+## Threaded discussions
+
+Discussion messages form a strict per-exploration forest via nullable, indexed
+`messages.parent_message_id` (`REFERENCES messages(id)`, migration `0023`). Creating a
+message or work request with `parent_message_id` verifies that the parent exists in the
+exact same `(tenant_id, project_id, workspace_id)` (`404` otherwise) and checks the
+ancestor chain against cycles. Agent collaboration outputs (peer-review drafts,
+challenger and gap-finder critiques, roundtable answers, final results, clarifications,
+and fleet child delegations) automatically parent to their originating request message,
+and human request answers automatically parent to the request's originating message (with
+optional agent continuations nesting beneath the answer). Replies remain discussion
+structure only: replying or `@mentioning` never starts work implicitly. In the browser,
+the Discussion tab defaults to a Reddit-style collapsible tree with bounded visual
+indentation, clickable vertical thread rails, inline reply targeting for both messages and
+explicit requests, graceful top-level handling for parents outside a paginated window, and
+a one-click switch to flat Chronological view.
+
 ## Anchored artifact comments
 
 Comments attach to one immutable `ArtifactVersion`, optionally anchored to a validated
@@ -521,6 +548,22 @@ available; events advise clients to refetch state, never re-execute work.
 
 See the [research guide](studio.md), [facility matrix](facilities/compatibility-matrix.md)
 and [runtime matrix](adapters/runtime-capabilities.md) for precise capabilities.
+
+- **Agent boundaries and live session bridges**: Every agent identity carries optional
+  server-enforced `boundaries` (`allowed_operations`, `max_output_tokens`, `max_runtime_seconds`,
+  `allow_secondary_seats`, `allow_section_edits`, `allow_standing_requests`,
+  `allow_external_network`, `allowed_paths`, `scope_note`) checked at request creation, task
+  freezing, standing-request creation/firing, ACP enrollment, claiming, and result publication
+  (`422 AGENT_BOUNDARY_VIOLATION`), and frozen into `task.manifest["boundaries"]`. Tightening
+  boundaries on queued work reports `boundary_violation` in readiness without mutating frozen
+  manifests, and short `max_runtime_seconds` values shorten claim leases, heartbeat intervals, and
+  adapter timeouts accordingly. Active live session bridges (`session_bridges`) advertise only
+  opaque local session labels (never paths, tokens, or private logs), are strictly lead-only
+  (`422 SESSION_BRIDGE_LEAD_ONLY` on secondary seats because `Approval.task_id` is 1:1), force
+  teammate questions into `approval_required` so the owner explicitly chooses `shared_only` or a
+  bounded, secret-redacted `owner_approved_excerpt` delivered strictly to that single approved
+  attempt, and observe remote disconnects (`bridge_status` / `410 BRIDGE_DISCONNECTED`) within one
+  poll cycle.
 
 ## Native OpenCode workbench
 

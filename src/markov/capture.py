@@ -2,11 +2,10 @@
 
 import os
 import stat
-import subprocess
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 from markov.config import Settings
+from markov.git_refs import inspect_local_git
 from markov.schemas import Snapshot, SnapshotFile
 from markov.security import sha256
 from markov.snapshots import prepare_snapshot, safe_path
@@ -51,23 +50,6 @@ def read_consistent(path: Path, limit: int) -> tuple[bytes, str]:
     return content, "100755" if before.st_mode & stat.S_IXUSR else "100644"
 
 
-def git_value(root: Path, *args: str) -> str:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(root), *args], capture_output=True, text=True, timeout=10, check=False
-        )
-        return result.stdout.strip() if result.returncode == 0 else ""
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-
-
-def safe_repository_url(url: str) -> str:
-    if url.startswith(("http://", "https://")):
-        parsed = urlsplit(url)
-        return urlunsplit((parsed.scheme, parsed.hostname or "", parsed.path, "", ""))
-    return url
-
-
 def capture_snapshot(
     root: Path,
     paths: list[str],
@@ -81,9 +63,12 @@ def capture_snapshot(
     root = root.resolve(strict=True)
     if not root.is_dir():
         raise CaptureError("The capture root must be a project directory.")
-    base_before = git_value(root, "rev-parse", "HEAD")
+    # Avoid scanning working-tree status twice; inspect HEAD before reading, full status once after.
+    git_before = inspect_local_git(root, include_status=False)
+    base_before = git_before["commit"] or ""
     files = []
     hashes = {}
+    selected_safe_paths: list[str] = []
     for relative in paths:
         file = checked_file(root, relative)
         if not file.is_file():
@@ -97,10 +82,12 @@ def capture_snapshot(
             raise CaptureError(f"Binary/non-UTF-8 file is unsupported: {relative}") from error
         if "\x00" in decoded or decoded.startswith("version https://git-lfs.github.com/spec/"):
             raise CaptureError(f"Binary content or an LFS pointer is unsupported: {relative}")
+        canonical_rel = safe_path(relative)
+        selected_safe_paths.append(canonical_rel)
         hashes[relative] = sha256(content)
         files.append(
             SnapshotFile(
-                path=safe_path(relative),
+                path=canonical_rel,
                 content=decoded,
                 mode=mode,
                 kind="code"
@@ -122,15 +109,23 @@ def capture_snapshot(
     for path in deletions:
         if checked_file(root, path).exists():
             raise CaptureError(f"A deleted path reappeared during capture: {path}")
-    if git_value(root, "rev-parse", "HEAD") != base_before:
+    git_after = inspect_local_git(
+        root,
+        include_status=True,
+        selected_paths=selected_safe_paths,
+    )
+    if (git_after["commit"] or "") != base_before:
         raise CaptureError("The Git baseline changed during capture. Pause writers and retry.")
     snapshot = Snapshot(
         title=title,
         summary=summary,
         files=files,
         deleted_paths=deletions,
-        repository=safe_repository_url(git_value(root, "config", "--get", "remote.origin.url")),
+        repository=git_after["repo_url"] or "",
         base_commit=base_before,
+        git_branch=git_after["branch"],
+        git_subdir=git_after["subdir"] if git_after["is_git_repo"] else None,
+        git_dirty=git_after["dirty"] if git_after["is_git_repo"] else None,
         coverage="selected_files" if files or deletions else "document_only",
     )
     prepare_snapshot(snapshot, config)

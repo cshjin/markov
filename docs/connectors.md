@@ -47,7 +47,33 @@ markov checkpoint publish --workspace WORKSPACE_ID
 
 Use repeated `--delete relative/path` for selected deletions. Unselected/untracked
 files are not swept up automatically. Binary/LFS/submodule capture is not supported.
-GitHub is not written by these operations.
+`markov checkpoint preview` automatically captures a sanitized local Git remote URL
+(credentials stripped), current `git_branch`, `base_commit`, and `git_dirty` flag into
+the snapshot metadata, disclosing when uncommitted local changes exist. GitHub is never
+written by these operations.
+
+## Bind a Git or GitHub repository to an exploration
+
+Bind an explicit Git, GitHub, or GitLab repository reference (or inspect a local checkout
+with `--from-local .`) so checkpoints, artifact viewers, anchored comments, and task panels
+display deterministic `path@commit#L10-L18` references and clickable GitHub/GitLab deep links:
+
+```bash
+markov workspace bind-git WORKSPACE_ID \
+  --repo https://github.com/ORG/REPO \
+  --branch main \
+  --commit a1b2c3d4e5f6 \
+  --subdir packages/scheduler
+
+markov workspace bind-git WORKSPACE_ID --from-local .
+markov workspace bind-git WORKSPACE_ID --clear
+```
+
+Embedded credentials (`https://user:token@...`), query strings, fragments, and unsafe schemes
+are refused (`422 INVALID_GIT_URL`); `--from-local` strips any credentials from `origin`
+before sending the sanitized remote URL. Binding requires exploration-owner or project-owner
+authority and refuses archived explorations, runner credentials, and MCP clients. See
+[Exploration Git and GitHub bindings](api.md#exploration-git-and-github-bindings).
 
 ## Promote a local exploration to a team hub
 
@@ -373,6 +399,32 @@ markov runner start
   profile stops claiming. An enrolled `auth_probe` is re-checked every five minutes; without
   one, sign in on the runner machine and run `markov runner ready <profile>` (or restart the
   runner). A changed version probe marks the profile `changed` until re-enrolled.
+
+## Bridge an existing live OpenCode session
+
+To let teammates ask an existing running local OpenCode session without uploading private chat
+history or local credentials into Markov:
+
+```bash
+# 1. Read-only probe of local OpenCode sessions (IDs and titles only)
+markov session list-opencode --opencode-url http://127.0.0.1:4096
+
+# 2. Attach the session to your opencode- or connector-mode agent and poll for approved tasks
+markov session connect \
+  --agent @my-agent \
+  --session <SESSION_ID> \
+  --opencode-url http://127.0.0.1:4096
+```
+
+- **Private transcripts stay local.** `markov session list-opencode` and `markov session connect`
+  never fetch or upload OpenCode conversation history, local paths, or runtime credentials.
+- **Explicit owner context-sharing approval.** While a `SessionBridge` is active, teammate
+  questions always pause in `approval_required` (even if the agent's policy is `auto`), and the
+  owner chooses either *Shared checkpoint only* or an explicit bounded excerpt (≤ 8,000 chars,
+  secret-redacted) for that single attempt.
+- **Bounded stateless generation.** Only the frozen shared checkpoint plus any approved excerpt
+  is sent to OpenCode's stateless generation endpoint; results submit with `self_reported` trust.
+  Press `Ctrl+C` (or pass `--once`) to disconnect cleanly.
 
 ## Desktop / MCP
 

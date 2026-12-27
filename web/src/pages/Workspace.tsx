@@ -1,10 +1,12 @@
-import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useWait } from '../useWait'
 import { SLACK_CHANNEL_ID_PATTERN, SLACK_TEAM_ID_PATTERN } from '../patterns'
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
@@ -15,6 +17,7 @@ import {
   Clock,
   Compass,
   Download,
+  ExternalLink,
   FileCode2,
   FileText,
   FlaskConical,
@@ -33,7 +36,17 @@ import {
   Trash2,
   Users,
 } from 'lucide-react'
-import { api, bytes, fullDate, patch, personName, post, splitArtifactLines, timeAgo } from '../api'
+import {
+  ApiError,
+  api,
+  bytes,
+  fullDate,
+  patch,
+  personName,
+  post,
+  splitArtifactLines,
+  timeAgo,
+} from '../api'
 import {
   Avatar,
   Badge,
@@ -55,18 +68,32 @@ import { onTabKey } from '../tabs'
 import { useAction, useToast } from '../hooks'
 import { useApp } from '../context'
 import { DecisionModal, NewCheckpointModal, NewRequestModal } from '../forms'
-import { Discussion, MessageCard } from '../Discussion'
+import { Discussion, MessageCard, type PendingMessageReveal } from '../Discussion'
 import { SessionLink, UseInSession } from '../DesktopActions'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
 import { EventList } from './Dashboard'
+import { deriveRequestTitle, isTaskApprovalExpired } from '../agents'
 import { ArtifactComments } from '../ArtifactComments'
 import { DiffViewer } from '../DiffViewer'
+import { WorkspaceOrg } from '../WorkspaceOrg'
+import { GitBindingDialog, GitFileLinkBar, GitHeaderBar } from '../GitBinding'
+import {
+  buildWebBlobUrl,
+  buildWebCommitUrl,
+  gitProviderLabel,
+  resolveEffectiveGitContext,
+  resolveHeaderGitContext,
+} from '../gitRefs'
+import type { ResolvedGitContext } from '../gitRefs'
 import type {
+  Agent,
   Artifact,
   ArtifactComment,
   Checkpoint,
   Message,
+  Principal,
+  ProjectState,
   ProposedEditDraftPreview,
   SlackChannelBinding,
   Task,
@@ -91,38 +118,62 @@ const tabs = [
   { id: 'history', label: 'History', icon: Activity },
 ]
 
+interface RequestDraftState {
+  originWorkspaceId: string
+  title?: string
+  body: string
+  targetId?: string
+  kind: string
+  checkpoint?: Checkpoint
+  sourceTask?: Task
+  rerunOf?: Task
+  sourceComment?: ArtifactComment
+  parentMessageId?: string
+  fromComposer?: boolean
+  returnFocusAgentId?: string
+}
+
 export function WorkspacePage() {
   const { workspaceId } = useParams()
   const { me, project, projectId, setProjectId } = useApp()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const [newCheckpoint, setNewCheckpoint] = useState(false)
-  const [newRequest, setNewRequest] = useState(false)
+  const [requestDraft, setRequestDraft] = useState<RequestDraftState | null>(null)
+  const [composerClearSeq, setComposerClearSeq] = useState(0)
+  const [revealRequest, setRevealRequest] = useState<PendingMessageReveal | null>(null)
+  const [focusAgentSignal, setFocusAgentSignal] = useState<{ id: string; seq: number } | null>(null)
+  const [accessDeniedError, setAccessDeniedError] = useState<ApiError | null>(null)
   const [newDecision, setNewDecision] = useState(false)
   const [settings, setSettings] = useState(false)
   const [slackOpen, setSlackOpen] = useState(false)
+  const [gitOpen, setGitOpen] = useState(false)
   const [standingOpen, setStandingOpen] = useState(false)
   const [standingRuleId, setStandingRuleId] = useState<string | undefined>()
   const [sourceTask, setSourceTask] = useState<Task | undefined>()
   const [draftPreview, setDraftPreview] = useState<ProposedEditDraftPreview | undefined>()
-  const [requestBody, setRequestBody] = useState('')
-  const [requestTarget, setRequestTarget] = useState<string | undefined>()
-  const [requestKind, setRequestKind] = useState('analysis')
-  const [requestSource, setRequestSource] = useState<Task | undefined>()
-  const [rerunTask, setRerunTask] = useState<Task | undefined>()
-  const [requestComment, setRequestComment] = useState<ArtifactComment | undefined>()
+  const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [supersedes, setSupersedes] = useState<string | undefined>()
+  const rerunSeqRef = useRef(0)
+  const activeTaskId = params.get('task')
+  const activeTaskIdRef = useRef<string | null>(activeTaskId)
+  activeTaskIdRef.current = activeTaskId
+  const activeWorkspaceIdRef = useRef<string | undefined>(workspaceId)
+  activeWorkspaceIdRef.current = workspaceId
   const toast = useToast()
+  const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: ['workspace', workspaceId],
     queryFn: () => api<WorkspaceState>(`/workspaces/${workspaceId}`),
-    enabled: !!workspaceId,
+    enabled: !!workspaceId && !accessDeniedError,
     refetchInterval: 30000,
+    retry: (count, error) =>
+      !(error instanceof ApiError && [401, 403, 404].includes(error.status)) && count < 1,
   })
   const slackBindings = useQuery({
     queryKey: ['slack-bindings', workspaceId],
     queryFn: () => api<SlackChannelBinding[]>(`/workspaces/${workspaceId}/slack-bindings`),
-    enabled: !!workspaceId,
+    enabled: !!workspaceId && !accessDeniedError,
     refetchInterval: 30000,
   })
   useWait(
@@ -136,12 +187,39 @@ export function WorkspacePage() {
       ['projects'],
       ['project'],
     ],
-    !!workspaceId,
+    !!workspaceId && !accessDeniedError,
   )
+  useEffect(() => {
+    if (query.error instanceof ApiError && [401, 403, 404].includes(query.error.status)) {
+      setAccessDeniedError(query.error)
+      setNewCheckpoint(false)
+      setRequestDraft(null)
+      setNewDecision(false)
+      setSettings(false)
+      setGitOpen(false)
+      setSlackOpen(false)
+      setStandingOpen(false)
+      setStandingRuleId(undefined)
+      setReplyTo(null)
+      queryClient.removeQueries({ queryKey: ['workspace', workspaceId], exact: true })
+      queryClient.removeQueries({ queryKey: ['slack-bindings', workspaceId], exact: true })
+    }
+  }, [query.error, queryClient, workspaceId])
   const state = query.data
   useEffect(() => {
     if (state && state.workspace.project_id !== projectId) setProjectId(state.workspace.project_id)
   }, [state, projectId, setProjectId])
+  useEffect(() => {
+    setReplyTo(null)
+    setRequestDraft(null)
+    setRevealRequest(null)
+  }, [workspaceId])
+  useEffect(() => {
+    rerunSeqRef.current += 1
+    return () => {
+      rerunSeqRef.current += 1
+    }
+  }, [workspaceId, activeTaskId])
   const tab = tabs.some((t) => t.id === params.get('tab')) ? params.get('tab')! : 'overview'
   const selectParams = (values: Record<string, string | undefined>) =>
     setParams(
@@ -158,20 +236,58 @@ export function WorkspacePage() {
   const selectParam = (key: string, value?: string) => selectParams({ [key]: value })
   const openTask = (id: string) => selectParam('task', id)
   const openArtifact = (id: string) => selectParam('artifact', id)
-  const askAgent = (agentId?: string, kind = 'analysis') => {
-    setRequestTarget(agentId)
-    setRequestKind(kind)
-    setRequestBody('')
-    setRequestSource(undefined)
-    setRerunTask(undefined)
-    setRequestComment(undefined)
-    setNewRequest(true)
+  const askAgent = (
+    agentId?: string,
+    kind = 'analysis',
+    draft?: {
+      title?: string
+      body?: string
+      checkpoint?: Checkpoint
+      parentMessageId?: string
+      fromComposer?: boolean
+      returnFocusAgentId?: string
+    },
+  ) => {
+    const activeWorkspaceId = state?.workspace.id ?? workspaceId
+    if (!activeWorkspaceId) return
+    setRequestDraft({
+      originWorkspaceId: activeWorkspaceId,
+      targetId: agentId,
+      kind,
+      title: draft?.title,
+      body: draft?.body ?? '',
+      checkpoint: draft?.checkpoint,
+      parentMessageId: draft?.parentMessageId,
+      fromComposer: draft?.fromComposer,
+      returnFocusAgentId: draft?.returnFocusAgentId,
+    })
   }
   const updateStatus = useAction(
     (status: string) => patch(`/workspaces/${workspaceId}`, { status }, state!.workspace.version),
     undefined,
     'Exploration status updated.',
   )
+  const isAccessLossError =
+    accessDeniedError !== null ||
+    (query.error instanceof ApiError && [401, 403, 404].includes(query.error.status))
+  if (isAccessLossError) {
+    const err = accessDeniedError ?? (query.error as ApiError)
+    return (
+      <div className="page workspace-page">
+        <button className="back-link" onClick={() => navigate('/explorations')}>
+          <ArrowLeft size={14} />
+          All explorations
+        </button>
+        <ErrorState
+          error={err}
+          retry={() => {
+            setAccessDeniedError(null)
+            void query.refetch()
+          }}
+        />
+      </div>
+    )
+  }
   if (query.isPending) return <Loading text="Opening the shared state…" />
   if (!state) return <ErrorState error={query.error} retry={() => void query.refetch()} />
   const workspace = state.workspace
@@ -181,9 +297,32 @@ export function WorkspacePage() {
     ) ?? state.checkpoints[0]
   const current = state.checkpoints.find((cp) => cp.id === workspace.current_checkpoint_id)
   const accepted = state.checkpoints.find((cp) => cp.id === workspace.accepted_checkpoint_id)
+  const cachedProjects = queryClient.getQueriesData<ProjectState>({ queryKey: ['project'] })
+  const resolvedProject =
+    cachedProjects
+      .map(([, data]) => data)
+      .find((data) => data?.project.id === workspace.project_id) ??
+    (project?.project.id === workspace.project_id ? project : undefined)
+  const promoteMessageToRequest = (
+    message: Message,
+    agentPrincipal: Principal,
+    kind: 'analysis' | 'experiment',
+  ) => {
+    askAgent(agentPrincipal.id, kind, {
+      title: deriveRequestTitle(message.body),
+      body: message.body,
+      checkpoint: current ?? checkpoint,
+    })
+  }
   const humanRequest = state.requests.find((request) => request.id === params.get('request'))
   const isOwner = me.user.id === workspace.owner_id
   const canManageSlack = isOwner || project?.project.owner_id === me.user.id
+  const canManageGit =
+    isOwner ||
+    project?.project.owner_id === me.user.id ||
+    Boolean(project?.members.some((member) => member.id === me.user.id && member.role === 'owner'))
+  const headerGit = resolveHeaderGitContext(workspace.git_binding, checkpoint)
+  const overviewCheckpointGit = resolveEffectiveGitContext(workspace.git_binding, checkpoint)
   const boundChannels = slackBindings.data ?? []
   const activeTasks = state.tasks.filter(
     (task) => !['succeeded', 'failed', 'cancelled'].includes(task.status),
@@ -358,6 +497,20 @@ export function WorkspacePage() {
           )}
         </div>
       </div>
+      <GitHeaderBar
+        workspace={workspace}
+        gitContext={headerGit}
+        canManage={canManageGit}
+        onEdit={() => setGitOpen(true)}
+      />
+      <WorkspaceOrg
+        state={state}
+        project={resolvedProject}
+        currentUserId={me.user.id}
+        checkpoint={checkpoint}
+        focusAgentSignal={focusAgentSignal}
+        onAskAgent={(agentId, kind) => askAgent(agentId, kind, { returnFocusAgentId: agentId })}
+      />
       <WaitingForBanner rules={activeStanding} onManage={openStanding} />
       {checkpoint && checkpoint.id !== workspace.current_checkpoint_id && (
         <div className="stale-banner">
@@ -581,7 +734,11 @@ export function WorkspacePage() {
                         </div>
                       }
                     />
-                    <SourceFiles checkpoint={checkpoint} onArtifact={openArtifact} />
+                    <SourceFiles
+                      checkpoint={checkpoint}
+                      gitContext={overviewCheckpointGit}
+                      onArtifact={openArtifact}
+                    />
                     {!checkpoint.artifacts.length && (
                       <p className="muted text-small">
                         This is a document-only checkpoint. Its published summary is the available
@@ -620,8 +777,11 @@ export function WorkspacePage() {
                     key={message.id}
                     message={message}
                     state={state}
+                    projectAgents={resolvedProject?.agents ?? []}
+                    agentsLoading={!resolvedProject}
                     onTask={openTask}
                     onArtifact={openArtifact}
+                    onPromoteMessage={promoteMessageToRequest}
                   />
                 ))}
                 {!state.messages.length && (
@@ -722,11 +882,25 @@ export function WorkspacePage() {
         )}
         {tab === 'discussion' && (
           <Discussion
+            key={workspace.id}
             state={state}
             checkpoint={checkpoint}
+            clearSeq={composerClearSeq}
+            revealRequest={revealRequest}
+            replyTo={replyTo}
+            onReplyChange={setReplyTo}
             onTask={openTask}
             onArtifact={openArtifact}
-            onAdvanced={() => askAgent()}
+            onOpenMessage={(id) => selectParam('message', id)}
+            onAdvanced={(draft) =>
+              askAgent(draft?.targetId, draft?.kind ?? 'analysis', {
+                title: draft?.title,
+                body: draft?.body,
+                parentMessageId: draft?.parentMessageId,
+                fromComposer: draft?.fromComposer,
+              })
+            }
+            onPromoteMessage={promoteMessageToRequest}
           />
         )}
         {tab === 'checkpoints' && (
@@ -1030,27 +1204,44 @@ export function WorkspacePage() {
           }}
         />
       )}
-      {newRequest && (
+      {requestDraft && requestDraft.originWorkspaceId === state.workspace.id && (
         <NewRequestModal
           state={state}
+          originWorkspaceId={requestDraft.originWorkspaceId}
           checkpoint={
-            requestComment?.checkpoint_id
-              ? (state.checkpoints.find((c) => c.id === requestComment.checkpoint_id) ?? checkpoint)
-              : rerunTask
+            requestDraft.sourceComment?.checkpoint_id
+              ? (state.checkpoints.find(
+                  (c) => c.id === requestDraft.sourceComment?.checkpoint_id,
+                ) ?? checkpoint)
+              : requestDraft.rerunOf
                 ? current
-                : checkpoint
+                : (requestDraft.checkpoint ?? checkpoint)
           }
-          initialBody={requestBody}
-          targetId={requestTarget}
-          initialKind={requestKind}
-          sourceTask={requestSource}
-          rerunOf={rerunTask}
-          sourceComment={requestComment}
+          initialTitle={requestDraft.title}
+          initialBody={requestDraft.body}
+          targetId={requestDraft.targetId}
+          initialKind={requestDraft.kind}
+          sourceTask={requestDraft.sourceTask}
+          rerunOf={requestDraft.rerunOf}
+          sourceComment={requestDraft.sourceComment}
+          parentMessageId={requestDraft.parentMessageId}
+          onSubmitted={(submitted) => {
+            setReplyTo(null)
+            if (requestDraft.fromComposer) {
+              setComposerClearSeq((seq) => seq + 1)
+            }
+            setRevealRequest((prev) => ({
+              seq: (prev?.seq ?? 0) + 1,
+              requestId: submitted?.requestId,
+              parentMessageId: submitted?.parentMessageId ?? requestDraft.parentMessageId ?? null,
+            }))
+          }}
           onClose={() => {
-            setNewRequest(false)
-            setRequestSource(undefined)
-            setRerunTask(undefined)
-            setRequestComment(undefined)
+            const returnId = requestDraft.returnFocusAgentId
+            setRequestDraft(null)
+            if (returnId) {
+              setFocusAgentSignal((prev) => ({ id: returnId, seq: (prev?.seq ?? 0) + 1 }))
+            }
           }}
         />
       )}
@@ -1063,6 +1254,13 @@ export function WorkspacePage() {
         />
       )}
       {settings && <WorkspaceSettings state={state} onClose={() => setSettings(false)} />}
+      {gitOpen && (
+        <GitBindingDialog
+          workspace={workspace}
+          defaultRepoUrl={checkpoint?.manifest.repository || project?.project.repository || ''}
+          onClose={() => setGitOpen(false)}
+        />
+      )}
       {slackOpen && (
         <SlackBindingsDialog
           workspace={workspace}
@@ -1090,6 +1288,7 @@ export function WorkspacePage() {
           key={params.get('task')!}
           taskId={params.get('task')!}
           workspaceId={workspace.id}
+          workspaceState={state}
           onClose={() => selectParam('task')}
           onArtifact={openArtifact}
           onPublish={(task) => {
@@ -1120,40 +1319,52 @@ export function WorkspacePage() {
           }}
           onFollowup={(task) => {
             selectParam('task')
-            setRequestBody(task.goal)
-            setRequestSource(task)
-            setRequestTarget(task.agent_id)
-            setRequestKind('analysis')
-            setRerunTask(undefined)
-            setRequestComment(undefined)
-            setNewRequest(true)
+            setRequestDraft({
+              originWorkspaceId: state.workspace.id,
+              body: task.goal,
+              sourceTask: task,
+              targetId: task.agent_id,
+              kind: 'analysis',
+            })
           }}
           onRerun={(task) => {
+            const originWorkspaceId = state.workspace.id
+            const seq = ++rerunSeqRef.current
             const open = (source?: Task) => {
               selectParam('task')
-              setRequestBody(task.goal)
-              // Keep the same upstream result, if any; the re-run task's own result is
-              // not an input.
-              setRequestSource(source?.status === 'succeeded' ? source : undefined)
-              setRequestTarget(task.agent_id)
-              setRequestKind(
-                task.operation === 'recipe' || task.operation === 'acp_execute'
-                  ? 'experiment'
-                  : 'analysis',
-              )
-              setRerunTask(task)
-              setRequestComment(undefined)
-              setNewRequest(true)
+              setRequestDraft({
+                originWorkspaceId,
+                body: task.goal,
+                // Keep the same upstream result, if any; the re-run task's own result is
+                // not an input.
+                sourceTask: source?.status === 'succeeded' ? source : undefined,
+                targetId: task.agent_id,
+                kind:
+                  task.operation === 'recipe' || task.operation === 'acp_execute'
+                    ? 'experiment'
+                    : 'analysis',
+                rerunOf: task,
+              })
             }
+            const isStillCurrent = () =>
+              rerunSeqRef.current === seq &&
+              activeWorkspaceIdRef.current === originWorkspaceId &&
+              activeTaskIdRef.current === task.id
             const sourceId = task.manifest?.source_task_id
             const known = state.tasks.find((item) => item.id === sourceId)
             // The exploration view lists recent tasks only; fetch an older source.
-            if (!sourceId || known) open(known)
-            else
-              void api<Task>(`/tasks/${sourceId}`).then(
-                (source) => open(source),
-                () => open(),
-              )
+            if (!sourceId || known) {
+              open(known)
+              return
+            }
+            void api<Task>(`/tasks/${sourceId}`).then(
+              (source) => {
+                if (isStillCurrent()) open(source)
+              },
+              () => {
+                if (isStillCurrent()) open()
+              },
+            )
           }}
         />
       )}
@@ -1171,13 +1382,12 @@ export function WorkspacePage() {
           onClose={() => selectParam('artifact')}
           onPromote={(comment) => {
             selectParam('artifact')
-            setRequestTarget(undefined)
-            setRequestKind('analysis')
-            setRequestBody('')
-            setRequestSource(undefined)
-            setRerunTask(undefined)
-            setRequestComment(comment)
-            setNewRequest(true)
+            setRequestDraft({
+              originWorkspaceId: state.workspace.id,
+              kind: 'analysis',
+              body: '',
+              sourceComment: comment,
+            })
           }}
           onOpenTask={(taskId) => selectParams({ artifact: undefined, task: taskId })}
           onOpenRequest={(requestId) => selectParams({ artifact: undefined, request: requestId })}
@@ -1187,9 +1397,15 @@ export function WorkspacePage() {
         <SharedMessageDialog
           messageId={params.get('message')!}
           state={state}
+          projectAgents={resolvedProject?.agents ?? []}
+          agentsLoading={!resolvedProject}
           onClose={() => selectParam('message')}
           onTask={openTask}
           onArtifact={openArtifact}
+          onPromoteMessage={(message, agentPrincipal, kind) => {
+            selectParam('message')
+            promoteMessageToRequest(message, agentPrincipal, kind)
+          }}
         />
       )}
     </div>
@@ -1199,15 +1415,21 @@ export function WorkspacePage() {
 function SharedMessageDialog({
   messageId,
   state,
+  projectAgents,
+  agentsLoading,
   onClose,
   onTask,
   onArtifact,
+  onPromoteMessage,
 }: {
   messageId: string
   state: WorkspaceState
+  projectAgents: Agent[]
+  agentsLoading: boolean
   onClose: () => void
   onTask: (id: string) => void
   onArtifact: (id: string) => void
+  onPromoteMessage?: (message: Message, agent: Principal, kind: 'analysis' | 'experiment') => void
 }) {
   const message = useQuery({
     queryKey: ['message', messageId],
@@ -1232,8 +1454,11 @@ function SharedMessageDialog({
           <MessageCard
             message={message.data}
             state={state}
+            projectAgents={projectAgents}
+            agentsLoading={agentsLoading}
             onTask={onTask}
             onArtifact={onArtifact}
+            onPromoteMessage={onPromoteMessage}
           />
         )
       )}
@@ -1243,28 +1468,54 @@ function SharedMessageDialog({
 
 function SourceFiles({
   checkpoint,
+  gitContext,
   onArtifact,
 }: {
   checkpoint: Checkpoint
+  gitContext?: ResolvedGitContext | null
   onArtifact: (id: string) => void
 }) {
+  const effectiveGit = gitContext ?? null
+  const providerLabel = effectiveGit ? gitProviderLabel(effectiveGit.provider) : ''
   return (
     <div className="source-file-list">
-      {checkpoint.artifacts.map((artifact) => (
-        <button key={artifact.id} onClick={() => onArtifact(artifact.id)}>
-          <span className={`file-icon file-${artifact.kind}`}>
-            {artifact.kind === 'code' ? <FileCode2 size={18} /> : <FileText size={18} />}
-          </span>
-          <div>
-            <strong>{artifact.path}</strong>
-            <small>
-              {artifact.kind} · {bytes(artifact.size)}
-            </small>
+      {checkpoint.artifacts.map((artifact) => {
+        const blobUrl = effectiveGit ? buildWebBlobUrl(effectiveGit, artifact.path) : null
+        return (
+          <div key={artifact.id} className="source-file-row">
+            <button
+              type="button"
+              className="source-file-button"
+              onClick={() => onArtifact(artifact.id)}
+            >
+              <span className={`file-icon file-${artifact.kind}`}>
+                {artifact.kind === 'code' ? <FileCode2 size={18} /> : <FileText size={18} />}
+              </span>
+              <div>
+                <strong>{artifact.path}</strong>
+                <small>
+                  {artifact.kind} · {bytes(artifact.size)}
+                </small>
+              </div>
+              <code>{artifact.sha256.slice(0, 8)}</code>
+              <ArrowUpRight size={16} />
+            </button>
+            {blobUrl && (
+              <a
+                className="source-file-external git-external-link"
+                href={blobUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={`View ${artifact.path} on ${providerLabel}`}
+                aria-label={`View ${artifact.path} on ${providerLabel}`}
+              >
+                <span>{providerLabel}</span>
+                <ExternalLink size={12} aria-hidden="true" />
+              </a>
+            )}
           </div>
-          <code>{artifact.sha256.slice(0, 8)}</code>
-          <ArrowUpRight size={16} />
-        </button>
-      ))}
+        )
+      })}
     </div>
   )
 }
@@ -1283,7 +1534,11 @@ function TaskCard({
   return (
     <button className={`task-card ${compact ? 'task-card-compact' : ''}`} onClick={onClick}>
       <div className="task-card-status">
-        <Status value={task.status} />
+        {isTaskApprovalExpired(task) ? (
+          <Badge tone="amber">Approval expired</Badge>
+        ) : (
+          <Status value={task.status} />
+        )}
         {task.standing_request && <Badge tone="blue">Standing request</Badge>}
         {task.source_comment && <Badge tone="blue">From comment</Badge>}
         {(task.section_target || task.result?.proposed_edit) && (
@@ -1357,6 +1612,11 @@ function CheckpointsView({
   const changed = selected.artifacts.filter(
     (a) => previous?.artifacts.find((p) => p.path === a.path)?.sha256 !== a.sha256,
   ).length
+  const selectedGit = resolveEffectiveGitContext(state.workspace.git_binding, selected)
+  const selectedCommitUrl = buildWebCommitUrl(
+    selectedGit,
+    selected.manifest.base_commit || undefined,
+  )
   return (
     <div className="checkpoint-layout">
       <aside className="checkpoint-versions">
@@ -1423,7 +1683,26 @@ function CheckpointsView({
             </div>
             <div>
               <span>Code baseline</span>
-              <strong className="mono">{selected.manifest.base_commit || 'Not specified'}</strong>
+              <strong className="mono">
+                {selected.manifest.base_commit ? (
+                  selectedCommitUrl ? (
+                    <a
+                      className="git-external-link"
+                      href={selectedCommitUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {selected.manifest.base_commit.slice(0, 12)}
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  ) : (
+                    selected.manifest.base_commit
+                  )
+                ) : (
+                  'Not specified'
+                )}
+                {selected.manifest.git_branch ? ` · ${selected.manifest.git_branch}` : ''}
+              </strong>
             </div>
             <div>
               <span>Source changes</span>
@@ -1432,6 +1711,18 @@ function CheckpointsView({
               </strong>
             </div>
           </div>
+          {selected.manifest.git_dirty && (
+            <div className="git-dirty-callout" role="note">
+              <Badge tone="amber">
+                <AlertTriangle size={11} aria-hidden="true" />
+                Snapshot files may differ from remote commit
+              </Badge>
+              <span className="muted text-small">
+                Captured from a working tree with uncommitted changes; unpushed edits are stored in
+                this Markov checkpoint only.
+              </span>
+            </div>
+          )}
           {selected.manifest.repository && (
             <div className="repository-reference">
               <FileCode2 size={15} />
@@ -1501,7 +1792,7 @@ function CheckpointsView({
               </a>
             }
           />
-          <SourceFiles checkpoint={selected} onArtifact={onArtifact} />
+          <SourceFiles checkpoint={selected} gitContext={selectedGit} onArtifact={onArtifact} />
           {!!selected.manifest.deleted_paths.length && (
             <div className="deleted-paths">
               <h4>Explicitly deleted paths</h4>
@@ -1539,6 +1830,17 @@ function ArtifactDialog({
   onOpenRequest: (requestId: string) => void
 }) {
   const [view, setView] = useState('preview')
+  const [lineStartInput, setLineStartInput] = useState('')
+  const [lineEndInput, setLineEndInput] = useState('')
+  const [selectionAnchorLine, setSelectionAnchorLine] = useState<number | null>(null)
+  const [focusedLine, setFocusedLine] = useState(1)
+  const lineButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
+  useEffect(() => {
+    setLineStartInput('')
+    setLineEndInput('')
+    setSelectionAnchorLine(null)
+    setFocusedLine(1)
+  }, [artifactId])
   const artifact = useQuery({
     queryKey: ['artifact', artifactId],
     queryFn: () => api<Artifact>(`/artifacts/${artifactId}`),
@@ -1555,6 +1857,86 @@ function ArtifactDialog({
   const wrongExploration = Boolean(
     artifact.data && artifact.data.workspace_id !== state.workspace.id,
   )
+  // Only attach repository links to checkpoint-backed artifacts, never generated task results.
+  const isCheckpointBacked = Boolean(
+    artifact.data && artifact.data.checkpoint_id && !artifact.data.task_id && !wrongExploration,
+  )
+  const artifactGit = isCheckpointBacked
+    ? resolveEffectiveGitContext(state.workspace.git_binding, cp)
+    : null
+
+  const selectedLines: { start: number; end: number } | null = (() => {
+    const startTrim = lineStartInput.trim()
+    if (!startTrim || sourceLines.length === 0) return null
+    const startNum = Number.parseInt(startTrim, 10)
+    if (!Number.isInteger(startNum) || startNum < 1 || startNum > sourceLines.length) return null
+    const endTrim = lineEndInput.trim()
+    if (!endTrim) return { start: startNum, end: startNum }
+    const endNum = Number.parseInt(endTrim, 10)
+    if (!Number.isInteger(endNum) || endNum < startNum || endNum > sourceLines.length) return null
+    return { start: startNum, end: endNum }
+  })()
+
+  const clearLineSelection = () => {
+    setLineStartInput('')
+    setLineEndInput('')
+    setSelectionAnchorLine(null)
+  }
+
+  const handleLineStartChange = (value: string) => {
+    setLineStartInput(value)
+    const parsed = Number.parseInt(value.trim(), 10)
+    setSelectionAnchorLine(Number.isInteger(parsed) && parsed >= 1 ? parsed : null)
+  }
+
+  const handleLineClick = (lineNum: number, shiftKey: boolean) => {
+    setFocusedLine(lineNum)
+    if (shiftKey && selectionAnchorLine !== null) {
+      const start = Math.min(selectionAnchorLine, lineNum)
+      const end = Math.max(selectionAnchorLine, lineNum)
+      setLineStartInput(String(start))
+      setLineEndInput(String(end))
+      return
+    }
+    if (selectedLines && selectedLines.start === lineNum && selectedLines.end === lineNum) {
+      clearLineSelection()
+      return
+    }
+    if (selectedLines && selectedLines.start === selectedLines.end) {
+      const anchor = selectionAnchorLine ?? selectedLines.start
+      const start = Math.min(anchor, lineNum)
+      const end = Math.max(anchor, lineNum)
+      setSelectionAnchorLine(anchor)
+      setLineStartInput(String(start))
+      setLineEndInput(String(end))
+      return
+    }
+    setSelectionAnchorLine(lineNum)
+    setLineStartInput(String(lineNum))
+    setLineEndInput(String(lineNum))
+  }
+
+  const handleLineKeyDown = (event: KeyboardEvent<HTMLButtonElement>, lineNum: number) => {
+    const maxLine = sourceLines.length
+    let targetLine: number | null = null
+    if (event.key === 'ArrowDown') targetLine = Math.min(maxLine, lineNum + 1)
+    else if (event.key === 'ArrowUp') targetLine = Math.max(1, lineNum - 1)
+    else if (event.key === 'Home') targetLine = 1
+    else if (event.key === 'End') targetLine = maxLine
+    if (targetLine === null) return
+    event.preventDefault()
+    setFocusedLine(targetLine)
+    lineButtonRefs.current.get(targetLine)?.focus()
+    if (event.shiftKey) {
+      const anchor = selectionAnchorLine ?? lineNum
+      setSelectionAnchorLine(anchor)
+      setLineStartInput(String(Math.min(anchor, targetLine)))
+      setLineEndInput(String(Math.max(anchor, targetLine)))
+    }
+  }
+
+  const activeTabLine =
+    sourceLines.length > 0 ? Math.min(sourceLines.length, Math.max(1, focusedLine)) : 1
   return (
     <Dialog
       title={artifact.data?.path ?? 'Shared source'}
@@ -1617,6 +1999,18 @@ function ArtifactDialog({
                 </a>
               </div>
             </div>
+            {artifactGit && (
+              <div className="artifact-git-header">
+                <GitFileLinkBar
+                  gitContext={artifactGit}
+                  path={artifact.data.path}
+                  lineStart={selectedLines?.start}
+                  lineEnd={selectedLines?.end}
+                  showDirtyNote
+                  onClearLines={selectedLines ? clearLineSelection : undefined}
+                />
+              </div>
+            )}
             {view === 'compare' ? (
               old.isFetching ? (
                 <Loading />
@@ -1639,14 +2033,39 @@ function ArtifactDialog({
               <div className="artifact-code" role="region" aria-label="Artifact source lines">
                 {sourceLines.length ? (
                   <ol className="artifact-line-list">
-                    {sourceLines.map((line, index) => (
-                      <li key={index} className="artifact-code-line">
-                        <span className="artifact-line-no" aria-hidden="true">
-                          {index + 1}
-                        </span>
-                        <code>{line || ' '}</code>
-                      </li>
-                    ))}
+                    {sourceLines.map((line, index) => {
+                      const lineNum = index + 1
+                      const isLineSelected = Boolean(
+                        selectedLines &&
+                        lineNum >= selectedLines.start &&
+                        lineNum <= selectedLines.end,
+                      )
+                      return (
+                        <li
+                          key={index}
+                          className={`artifact-code-line ${isLineSelected ? 'artifact-code-line-selected' : ''}`}
+                        >
+                          <button
+                            ref={(node) => {
+                              if (node) lineButtonRefs.current.set(lineNum, node)
+                              else lineButtonRefs.current.delete(lineNum)
+                            }}
+                            type="button"
+                            tabIndex={lineNum === activeTabLine ? 0 : -1}
+                            className="artifact-line-no artifact-line-no-btn"
+                            aria-pressed={isLineSelected}
+                            aria-label={`Select line ${lineNum}`}
+                            title="Click or use arrow keys + Enter/Shift to select a line or range"
+                            onFocus={() => setFocusedLine(lineNum)}
+                            onKeyDown={(event) => handleLineKeyDown(event, lineNum)}
+                            onClick={(event) => handleLineClick(lineNum, event.shiftKey)}
+                          >
+                            {lineNum}
+                          </button>
+                          <code>{line || ' '}</code>
+                        </li>
+                      )
+                    })}
                   </ol>
                 ) : (
                   <p className="muted text-small">Empty artifact.</p>
@@ -1679,6 +2098,12 @@ function ArtifactDialog({
               <ArtifactComments
                 artifact={artifact.data}
                 state={state}
+                gitContext={artifactGit}
+                lineStart={lineStartInput}
+                lineEnd={lineEndInput}
+                onLineStartChange={handleLineStartChange}
+                onLineEndChange={setLineEndInput}
+                onClearLineRange={clearLineSelection}
                 onPromote={onPromote}
                 onOpenTask={onOpenTask}
                 onOpenRequest={onOpenRequest}

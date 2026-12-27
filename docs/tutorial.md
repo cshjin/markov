@@ -195,11 +195,19 @@ Open `http://localhost:8000`.
   Its commands already contain this server's address and your project ID, a step is marked
   done only when the server has recorded that you did it, and hiding or restoring the
   setup card on **Home** persists on your account.
-- **Explorations** lists the research questions. Open one: **Overview** summarizes the
-  current checkpoint, **Brief** computes a live catch-up (what is settled, what is open,
-  material input drift, open objections and changes since you last looked), **Research**
-  holds figures and runs, **Discussion** is the shared conversation and **Decisions**
-  records what people chose. **Standing requests** in the header manages bounded rules
+- **Explorations** lists the research questions. Open one: the **Team & agents** strip
+  near the top groups everyone in the exploration's audience (starting with **You**) alongside
+  their agents; hover, focus, or click any agent chip to inspect its mode, model, acceptance
+  policy, skills, and readiness, or launch **Ask `@handle`** directly. Below it, **Overview**
+  summarizes the current checkpoint, **Brief** computes a live catch-up (what is settled, what is
+  open, material input drift, open objections and changes since you last looked), **Research**
+  holds figures and runs, **Discussion** is the shared conversation (typing an `@agent` mention in
+  **Message** mode keeps it discussion-only while offering a one-click switch or **Ask `@handle`
+  to take this** on posted messages to open a prefilled request; both Discussion messages and
+  Markdown artifact previews render Mermaid diagrams with Diagram/Source, Expand, Copy, and SVG
+  export controls, bundled LaTeX/KaTeX math including `$...$`, `$$...$$`, `\(...\)`, and `\[...\]`,
+  and copyable fenced code blocks with zero external CDN requests), and **Decisions** records what
+  people chose. **Standing requests** in the header manages bounded rules
   that file ordinary requests for your own agents when named events occur. The tabs after
   the divider keep the exact records: **Checkpoints**, **Work queue**, **Evidence** and
   **History**.

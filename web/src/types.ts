@@ -77,6 +77,32 @@ export interface Runner extends RecordBase {
   }[]
 }
 export type AgentPolicy = 'auto' | 'owner_only' | 'manual'
+export type AgentOperation = 'analyze' | 'experiment' | 'acp_read' | 'acp_execute'
+export type ContextSharingMode = 'shared_only' | 'owner_approved_excerpt'
+export type SessionRuntimeKind = 'opencode' | 'acp' | 'cli'
+export interface AgentBoundaries {
+  allowed_operations: AgentOperation[] | null
+  max_output_tokens: number | null
+  max_runtime_seconds: number | null
+  allow_secondary_seats: boolean
+  allow_section_edits: boolean
+  allow_standing_requests: boolean
+  allow_external_network: boolean
+  allowed_paths: string[] | null
+  scope_note: string | null
+}
+export interface SessionBridge extends RecordBase {
+  agent_id: string
+  runner_id: string | null
+  owner_id: string
+  runtime_kind: SessionRuntimeKind
+  session_ref?: string
+  session_title: string
+  workspace_id: string | null
+  context_sharing_default: ContextSharingMode
+  status: 'active' | 'paused' | 'disconnected'
+  last_seen: number
+}
 export interface PublicModelProfile {
   key: string
   label: string
@@ -108,8 +134,10 @@ export interface Agent extends RecordBase {
   capabilities?: string[]
   execution_mode: 'hosted' | 'connector' | 'opencode' | 'acp'
   policy: AgentPolicy
+  boundaries?: AgentBoundaries
   paused: boolean
   runners: Runner[]
+  session_bridges?: SessionBridge[]
   model?: string | null
   model_provider?: string | null
   model_profile?: string | null
@@ -244,6 +272,28 @@ export interface FleetDelegation {
 export interface FleetDelegationResult {
   delegations: { request: WorkRequest; task: Task }[]
 }
+export type GitProvider = 'github' | 'gitlab' | 'generic'
+export interface GitBinding {
+  repo_url: string
+  provider: GitProvider
+  owner_repo: string | null
+  branch: string | null
+  commit: string | null
+  subdir: string | null
+  updated_by: string | null
+  updated_at: number | null
+  web_base_url?: string | null
+  display_name?: string | null
+  branch_url?: string | null
+  commit_url?: string | null
+}
+export interface CheckpointGitSummary {
+  repository: string
+  base_commit: string
+  git_branch?: string | null
+  git_subdir?: string | null
+  git_dirty?: boolean | null
+}
 export interface Workspace extends RecordBase {
   project_id: string
   title: string
@@ -257,6 +307,7 @@ export interface Workspace extends RecordBase {
   checkpoint_seq: number
   current_checkpoint_id: string | null
   accepted_checkpoint_id: string | null
+  git_binding?: GitBinding | null
   updated_at: number
 }
 export interface Artifact extends RecordBase {
@@ -322,6 +373,9 @@ export interface Snapshot {
   risks: string[]
   repository: string
   base_commit: string
+  git_branch?: string | null
+  git_subdir?: string | null
+  git_dirty?: boolean | null
   coverage: 'selected_files' | 'document_only'
   deleted_paths: string[]
   source_task_id?: string | null
@@ -364,6 +418,9 @@ export interface Checkpoint extends RecordBase {
     risks: string[]
     repository: string
     base_commit: string
+    git_branch?: string | null
+    git_subdir?: string | null
+    git_dirty?: boolean | null
     coverage: string
     total_bytes: number
     deleted_paths: string[]
@@ -426,6 +483,7 @@ export interface Principal {
   capabilities?: string[]
   policy?: AgentPolicy
   model_profile?: string | null
+  boundaries?: AgentBoundaries
 }
 export interface StandingRequestRef {
   id: string
@@ -538,6 +596,8 @@ export interface Message extends RecordBase {
   task_id: string | null
   request_id: string | null
   reply_to: string | null
+  parent_message_id?: string | null
+  reply_count?: number
   provenance: Provenance
   attachment_ids?: string[]
   attachments?: MessageAttachment[]
@@ -575,6 +635,8 @@ export interface Approval extends RecordBase {
   manifest_sha256: string
   expires_at: number
   note: string
+  context_sharing?: ContextSharingMode | null
+  approved_context_excerpt?: string | null
 }
 export interface ObjectionTarget {
   kind: 'claim' | 'input' | 'criterion'
@@ -815,12 +877,14 @@ export interface Task extends RecordBase {
       timeout_seconds?: number
       policy?: AcpExecutePolicy | null
     }
+    boundaries?: AgentBoundaries
     constraints: string[]
     output_contract: string[]
     limits: {
       max_runtime_seconds: number
       max_agent_rounds: number
       max_output_tokens: number | null
+      output_token_policy?: 'request_enforced' | 'native_provider_configuration'
       input_limit_bytes?: number
     }
     agent: {
@@ -878,6 +942,8 @@ export interface Task extends RecordBase {
   attempts?: Attempt[]
   evidence?: Evidence[]
   artifacts?: Artifact[]
+  checkpoint_git?: CheckpointGitSummary | null
+  source_comment_checkpoint_backed?: boolean
 }
 export interface Attempt extends RecordBase {
   task_id: string
@@ -1312,6 +1378,7 @@ export interface RequestInput {
   source_task_id?: string
   source_comment_id?: string
   section_target?: SectionTargetInput
+  parent_message_id?: string
   research_publication_ids?: string[]
   source_annotation_id?: string
   acceptance_criteria?: string[]

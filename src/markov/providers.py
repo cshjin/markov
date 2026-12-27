@@ -1,14 +1,18 @@
 """Model adapters. A failed real call is never replaced with a mock answer."""
 
+import contextlib
+import contextvars
 import json
 import re
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 
+from markov.boundaries import parse_boundaries, prompt_boundaries
 from markov.config import Settings, UnknownModelProfileError
 from markov.schemas import ResultPayload
 from markov.section_edits import (
@@ -17,6 +21,21 @@ from markov.section_edits import (
     normalize_model_proposed_edit,
 )
 from markov.snapshots import redact_secrets, redact_secrets_preserving_lines
+
+_CALL_TIMEOUT_SECONDS: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "markov_call_timeout_seconds", default=None
+)
+
+
+@contextlib.contextmanager
+def call_timeout_budget(seconds: float | None) -> Iterator[None]:
+    """Propagate a remaining runtime timeout into `analyze()` without altering its call signature."""
+    token = _CALL_TIMEOUT_SECONDS.set(seconds)
+    try:
+        yield
+    finally:
+        _CALL_TIMEOUT_SECONDS.reset(token)
+
 
 SYSTEM = """You are a named personal agent participating in Markov, a human–agent collaboration workspace.
 You are responding ONLY from an explicitly shared, immutable checkpoint. You have NO filesystem, shell,
@@ -160,9 +179,18 @@ def prompt_context(
         context["open_objections_omitted"] = manifest["open_objections_omitted"]
     if manifest.get("source_comment"):
         context["source_comment"] = manifest["source_comment"]
+    active_boundaries = prompt_boundaries(manifest)
+    if active_boundaries:
+        context["boundaries"] = active_boundaries
+    if package.get("owner_approved_session_context"):
+        context["owner_approved_session_context"] = package["owner_approved_session_context"]
+    frozen_boundaries = parse_boundaries(manifest.get("boundaries"))
     if manifest.get("section_target"):
         context["section_target"] = manifest["section_target"]
-        if (collaboration or {}).get("mode") not in {"review", "dispositions"}:
+        if frozen_boundaries.allow_section_edits and (collaboration or {}).get("mode") not in {
+            "review",
+            "dispositions",
+        }:
             context["proposed_edit_contract"] = PROPOSED_EDIT_CONTRACT
     if skills:
         # Versioned team methods. Delivering one is not evidence that the model followed it.
@@ -239,22 +267,54 @@ def prompt_context(
     return context
 
 
-def json_object(content: str) -> dict[str, Any] | None:
-    """The JSON object in a model's answer, with or without a fence or a preamble."""
-    cleaned = content.strip()
-    fence = re.search(r"```(?:json)?\s*\n(.*?)```", cleaned, re.DOTALL)
-    if fence:
-        cleaned = fence.group(1).strip()
-    elif not cleaned.startswith("{"):
-        start, end = cleaned.find("{"), cleaned.rfind("}")
-        if start < 0 or end < start:
-            return None
-        cleaned = cleaned[start : end + 1]
+def _decode_json_dict(candidate: str) -> dict[str, Any] | None:
     try:
-        parsed = json.loads(cleaned)
+        parsed = json.loads(candidate)
     except (ValueError, RecursionError):
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def json_object(content: str) -> dict[str, Any] | None:
+    """The JSON object in a model's answer, with or without fences, nested code blocks, or preamble."""
+    cleaned = content.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("{"):
+        parsed = _decode_json_dict(cleaned)
+        if parsed is not None:
+            return parsed
+
+    # Try greedy outer fence before non-greedy so JSON strings containing nested
+    # ```mermaid / ```markdown / ```python code fences are not truncated mid-string.
+    for pattern in (
+        r"```(?:json)?[ \t]*\r?\n(.*)```",
+        r"```(?:json)?[ \t]*\r?\n(.*?)```",
+    ):
+        fence = re.search(pattern, cleaned, re.DOTALL | re.IGNORECASE)
+        if fence:
+            parsed = _decode_json_dict(fence.group(1).strip())
+            if parsed is not None:
+                return parsed
+
+    # Fallback: bounded JSONDecoder.raw_decode scan across candidate `{` offsets.
+    decoder = json.JSONDecoder()
+    pos = 0
+    attempts = 0
+    while attempts < 16:
+        idx = cleaned.find("{", pos)
+        if idx < 0:
+            break
+        attempts += 1
+        try:
+            parsed, _ = decoder.raw_decode(cleaned, idx)
+        except (ValueError, RecursionError):
+            pos = idx + 1
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+        pos = idx + 1
+    return None
 
 
 def _parse_content(content: str) -> dict[str, Any]:
@@ -311,6 +371,7 @@ async def analyze(
     *,
     persona: dict[str, Any] | None = None,
     collaboration: dict[str, Any] | None = None,
+    timeout_seconds: float | None = None,
 ) -> ModelReply:
     started = time.monotonic()
     manifest = package["manifest"]
@@ -319,11 +380,21 @@ async def analyze(
     profile_key = agent.get("model_profile")
     role = _call_role(collaboration)
     stage = (collaboration or {}).get("mode") or "draft"
+    seat_scope_note = (
+        str(agent["scope_note"]).strip()
+        if persona is not None
+        and isinstance(agent.get("scope_note"), str)
+        and agent["scope_note"].strip()
+        else ""
+    )
     system = (
         SYSTEM
         + f"\nYour shared role: {agent['name']} (@{agent['handle']}).\nWorking instructions: {agent.get('instructions', '')}"
+        + (f"\nSeat scope boundary: {seat_scope_note}" if seat_scope_note else "")
     )
     context = prompt_context(package, system, collaboration)
+    if seat_scope_note:
+        context["seat_scope_note"] = seat_scope_note
     allowed = (
         {source["path"] for source in context["sources"]}
         | {"checkpoint"}
@@ -356,6 +427,7 @@ async def analyze(
                 target_truncated = True
             else:
                 full_target_content = matched_source["content"]
+        frozen_bounds = parse_boundaries(manifest.get("boundaries"))
         proposed_edit = (
             mock_proposed_edit(
                 section_target,
@@ -363,7 +435,8 @@ async def analyze(
                 full_content=full_target_content,
                 source_truncated=target_truncated,
             )
-            if isinstance(section_target, dict)
+            if frozen_bounds.allow_section_edits
+            and isinstance(section_target, dict)
             and section_target.get("path")
             and stage not in {"review", "dispositions"}
             else None
@@ -427,9 +500,19 @@ async def analyze(
     headers = {"Content-Type": "application/json"}
     if effective.model_api_key:
         headers["Authorization"] = f"Bearer {effective.model_api_key}"
+    http_timeout = float(effective.model_timeout_seconds)
+    seat_runtime = agent.get("max_runtime_seconds")
+    if isinstance(seat_runtime, (int, float)) and seat_runtime > 0:
+        http_timeout = min(http_timeout, float(seat_runtime))
+    effective_override = (
+        timeout_seconds if timeout_seconds is not None else _CALL_TIMEOUT_SECONDS.get()
+    )
+    if effective_override is not None:
+        http_timeout = min(http_timeout, float(effective_override))
+    http_timeout = max(1.0, http_timeout)
     try:
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(effective.model_timeout_seconds, connect=10),
+            timeout=httpx.Timeout(http_timeout, connect=min(10.0, http_timeout)),
             trust_env=False,
             follow_redirects=False,
         ) as client:

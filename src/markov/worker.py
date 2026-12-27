@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from markov.boundaries import check_secondary_seat_eligibility
 from markov.config import Settings
 from markov.db import Database, persist
 from markov.errors import Problem
@@ -31,7 +32,13 @@ from markov.policy import (
     recipient_access,
     workspace_access,
 )
-from markov.providers import ModelError, ModelReply, analyze, resolve_seat_settings
+from markov.providers import (
+    ModelError,
+    ModelReply,
+    analyze,
+    call_timeout_budget,
+    resolve_seat_settings,
+)
 from markov.schemas import ObjectionLedger
 from markov.security import canonical_hash
 from markov.snapshots import redact_secrets
@@ -45,9 +52,21 @@ from markov.tasks import (
     scope_fields,
     standing_event_refs,
     submit_result,
+    task_origin_message_id,
 )
 
 logger = logging.getLogger("markov.worker")
+
+
+def heartbeat_interval_seconds(lease_seconds: float) -> float:
+    """Schedule lease renewals cleanly inside short runtime budgets (e.g. 5s for a 15s runtime)."""
+    return max(1.0, lease_seconds / 3.0)
+
+
+def remaining_timeout_seconds(deadline: float | None, *, margin: float = 2.0) -> float | None:
+    if deadline is None:
+        return None
+    return max(1.0, deadline - time.monotonic() - margin)
 
 
 class _DiagnosticFailure(Problem):
@@ -281,16 +300,23 @@ class HostedWorker:
             for principal in (actor, recipient):
                 seat_agent = db.get(Agent, principal["id"], populate_existing=True)
                 is_secondary = seat_agent is not None and seat_agent.id != task.agent_id
-                if (
-                    not seat_agent
-                    or seat_agent.paused
-                    or (is_secondary and not agent_auto_accepts(seat_agent, task.requester_id))
-                ):
+                if not seat_agent or seat_agent.paused:
                     raise Problem(
                         409,
                         "AGENT_PAUSED",
                         "A peer's delegation changed before the collaboration could finish.",
                     )
+                if is_secondary:
+                    if not agent_auto_accepts(seat_agent, task.requester_id):
+                        raise Problem(
+                            409,
+                            "AGENT_PAUSED",
+                            "A peer's delegation changed before the collaboration could finish.",
+                        )
+                    try:
+                        check_secondary_seat_eligibility(db, seat_agent, "secondary")
+                    except Problem as error:
+                        raise Problem(409, "AGENT_PAUSED", error.message) from error
             safe_provenance = dict(provenance or {})
             if "model" in safe_provenance:
                 safe_provenance["model"] = _safe_provenance_str(safe_provenance["model"], 200)
@@ -298,6 +324,7 @@ class HostedWorker:
                 safe_provenance["model_profile"] = _safe_provenance_str(
                     safe_provenance["model_profile"], 64
                 )
+            parent_message_id = task_origin_message_id(db, task)
             message = persist(
                 db,
                 Message(
@@ -310,6 +337,7 @@ class HostedWorker:
                     recipients=[{"kind": "agent", "id": recipient["id"]}],
                     checkpoint_id=task.checkpoint_id,
                     task_id=task.id,
+                    parent_message_id=parent_message_id,
                     provenance={
                         "rerun": False,
                         "mode": "shared_context",
@@ -358,9 +386,20 @@ class HostedWorker:
                         "AGENT_PAUSED",
                         "A peer's delegation changed before the collaboration could finish.",
                     )
+                try:
+                    check_secondary_seat_eligibility(db, agent, "secondary")
+                except Problem as error:
+                    raise Problem(409, "AGENT_PAUSED", error.message) from error
 
     async def _perform(
-        self, runner_id: str, task_id: str, attempt_id: str, epoch: int, package: dict[str, Any]
+        self,
+        runner_id: str,
+        task_id: str,
+        attempt_id: str,
+        epoch: int,
+        package: dict[str, Any],
+        *,
+        deadline: float | None = None,
     ) -> ModelReply:
         manifest = package["manifest"]
         # Validate every frozen hosted seat's model profile before spending any model call.
@@ -372,7 +411,8 @@ class HostedWorker:
         ):
             if isinstance(seat, dict):
                 resolve_seat_settings(self.settings, seat)
-        primary = await analyze(self.settings, package)
+        with call_timeout_budget(remaining_timeout_seconds(deadline)):
+            primary = await analyze(self.settings, package)
         calls = [primary.metadata]
         roundtable = manifest.get("roundtable") or []
         if roundtable:
@@ -385,24 +425,25 @@ class HostedWorker:
                 roundtable,
             )
             actor = manifest["agent"]
-            answers = await asyncio.gather(
-                *(
-                    analyze(
-                        self.settings,
-                        package,
-                        persona=member,
-                        collaboration={
-                            "mode": "independent",
-                            "instruction": (
-                                "Answer the request independently from the shared checkpoint. "
-                                "You cannot see other participants' answers. State your own "
-                                "reasoning, citations, and unknowns."
-                            ),
-                        },
+            with call_timeout_budget(remaining_timeout_seconds(deadline)):
+                answers = await asyncio.gather(
+                    *(
+                        analyze(
+                            self.settings,
+                            package,
+                            persona=member,
+                            collaboration={
+                                "mode": "independent",
+                                "instruction": (
+                                    "Answer the request independently from the shared checkpoint. "
+                                    "You cannot see other participants' answers. State your own "
+                                    "reasoning, citations, and unknowns."
+                                ),
+                            },
+                        )
+                        for member in roundtable
                     )
-                    for member in roundtable
                 )
-            )
             for member, answer in zip(roundtable, answers, strict=True):
                 calls.append(answer.metadata)
                 await asyncio.to_thread(
@@ -427,34 +468,43 @@ class HostedWorker:
                 if manifest.get("section_target")
                 else ""
             )
-            final = await analyze(
-                self.settings,
-                package,
-                collaboration={
-                    "mode": "synthesize",
-                    "instruction": (
-                        "Synthesize the lead draft and the independent roundtable answers. "
-                        "Preserve disagreements explicitly; do not average them away. Note "
-                        "where answers converge, where they diverge, and what remains unknown. "
-                        "Peer agreement is not independent verification." + section_note
-                    ),
-                    "draft": primary.result.model_dump(exclude={"evidence"}),
-                    "roundtable": [
-                        {
-                            "agent": member["handle"],
-                            "answer": answer.result.model_dump(exclude={"evidence"}),
-                        }
-                        for member, answer in zip(roundtable, answers, strict=True)
-                    ],
-                },
-            )
+            with call_timeout_budget(remaining_timeout_seconds(deadline)):
+                final = await analyze(
+                    self.settings,
+                    package,
+                    collaboration={
+                        "mode": "synthesize",
+                        "instruction": (
+                            "Synthesize the lead draft and the independent roundtable answers. "
+                            "Preserve disagreements explicitly; do not average them away. Note "
+                            "where answers converge, where they diverge, and what remains unknown. "
+                            "Peer agreement is not independent verification." + section_note
+                        ),
+                        "draft": primary.result.model_dump(exclude={"evidence"}),
+                        "roundtable": [
+                            {
+                                "agent": member["handle"],
+                                "answer": answer.result.model_dump(exclude={"evidence"}),
+                            }
+                            for member, answer in zip(roundtable, answers, strict=True)
+                        ],
+                    },
+                )
             calls.append(final.metadata)
             primary = final
         critics = seats(manifest)
         peer = manifest.get("peer")
         if critics:
             primary = await self._critique(
-                runner_id, task_id, attempt_id, epoch, package, primary, critics, calls
+                runner_id,
+                task_id,
+                attempt_id,
+                epoch,
+                package,
+                primary,
+                critics,
+                calls,
+                deadline=deadline,
             )
         elif peer:
             # Manifests frozen before the objection ledger keep the prose review.
@@ -491,16 +541,17 @@ class HostedWorker:
                 epoch,
                 [peer],
             )
-            review = await analyze(
-                self.settings,
-                package,
-                persona=peer,
-                collaboration={
-                    "mode": "review",
-                    "instruction": "Review the other agent's draft critically. Identify weaknesses, improvements, and unknowns using only the shared sources.",
-                    "draft": primary.result.model_dump(exclude={"evidence"}),
-                },
-            )
+            with call_timeout_budget(remaining_timeout_seconds(deadline)):
+                review = await analyze(
+                    self.settings,
+                    package,
+                    persona=peer,
+                    collaboration={
+                        "mode": "review",
+                        "instruction": "Review the other agent's draft critically. Identify weaknesses, improvements, and unknowns using only the shared sources.",
+                        "draft": primary.result.model_dump(exclude={"evidence"}),
+                    },
+                )
             calls.append(review.metadata)
             await asyncio.to_thread(
                 self._collaboration_message,
@@ -523,20 +574,21 @@ class HostedWorker:
                 if manifest.get("section_target")
                 else ""
             )
-            final = await analyze(
-                self.settings,
-                package,
-                collaboration={
-                    "mode": "synthesize",
-                    "instruction": (
-                        "Revise the draft in light of the peer review. Explicitly retain "
-                        "disagreements and uncertainties; peer agreement is not independent "
-                        "execution verification." + section_note
-                    ),
-                    "draft": primary.result.model_dump(exclude={"evidence"}),
-                    "peer_review": review.result.model_dump(exclude={"evidence"}),
-                },
-            )
+            with call_timeout_budget(remaining_timeout_seconds(deadline)):
+                final = await analyze(
+                    self.settings,
+                    package,
+                    collaboration={
+                        "mode": "synthesize",
+                        "instruction": (
+                            "Revise the draft in light of the peer review. Explicitly retain "
+                            "disagreements and uncertainties; peer agreement is not independent "
+                            "execution verification." + section_note
+                        ),
+                        "draft": primary.result.model_dump(exclude={"evidence"}),
+                        "peer_review": review.result.model_dump(exclude={"evidence"}),
+                    },
+                )
             calls.append(final.metadata)
             primary = final
         primary.result.evidence = _aggregate_metadata(primary, calls)
@@ -552,6 +604,8 @@ class HostedWorker:
         draft: ModelReply,
         critics: list[dict[str, Any]],
         calls: list[dict[str, Any]],
+        *,
+        deadline: float | None = None,
     ) -> ModelReply:
         """One critique-and-revise round: seats object, then the synthesis disposes of each."""
         manifest = package["manifest"]
@@ -591,27 +645,28 @@ class HostedWorker:
             epoch,
             [seat["agent"] for seat in critics],
         )
-        reviews = await asyncio.gather(
-            *(
-                analyze(
-                    self.settings,
-                    package,
-                    persona=seat["agent"],
-                    collaboration={
-                        "mode": "review",
-                        "role": seat["role"],
-                        "instruction": ROLE_INSTRUCTIONS[seat["role"]]
-                        + " Use only the shared sources. You cannot see the other seat's review."
-                        + " If the context carries open objections from earlier results, raise"
-                        + " again each one this draft still does not answer; they are not"
-                        + " carried further otherwise.",
-                        "draft": shown,
-                        "objection_contract": OBJECTION_CONTRACT,
-                    },
+        with call_timeout_budget(remaining_timeout_seconds(deadline)):
+            reviews = await asyncio.gather(
+                *(
+                    analyze(
+                        self.settings,
+                        package,
+                        persona=seat["agent"],
+                        collaboration={
+                            "mode": "review",
+                            "role": seat["role"],
+                            "instruction": ROLE_INSTRUCTIONS[seat["role"]]
+                            + " Use only the shared sources. You cannot see the other seat's review."
+                            + " If the context carries open objections from earlier results, raise"
+                            + " again each one this draft still does not answer; they are not"
+                            + " carried further otherwise.",
+                            "draft": shown,
+                            "objection_contract": OBJECTION_CONTRACT,
+                        },
+                    )
+                    for seat in critics
                 )
-                for seat in critics
             )
-        )
         objections: list[dict[str, Any]] = []
         notes: list[str] = []
         outcomes: list[dict[str, Any]] = []
@@ -660,23 +715,24 @@ class HostedWorker:
             if manifest.get("section_target")
             else ""
         )
-        final = await analyze(
-            self.settings,
-            package,
-            collaboration={
-                "mode": "synthesize",
-                "instruction": (
-                    "Revise the draft in light of the critiques. Answer every objection by "
-                    "its id: address it in the revised text, reject it with a reason, or "
-                    "leave it open. Keep disagreements and uncertainties explicit; peer "
-                    "agreement is not independent verification." + section_note
-                ),
-                "draft": shown,
-                "critiques": critiques,
-                "objections": objections,
-                "disposition_contract": DISPOSITION_CONTRACT,
-            },
-        )
+        with call_timeout_budget(remaining_timeout_seconds(deadline)):
+            final = await analyze(
+                self.settings,
+                package,
+                collaboration={
+                    "mode": "synthesize",
+                    "instruction": (
+                        "Revise the draft in light of the critiques. Answer every objection by "
+                        "its id: address it in the revised text, reject it with a reason, or "
+                        "leave it open. Keep disagreements and uncertainties explicit; peer "
+                        "agreement is not independent verification." + section_note
+                    ),
+                    "draft": shown,
+                    "critiques": critiques,
+                    "objections": objections,
+                    "disposition_contract": DISPOSITION_CONTRACT,
+                },
+            )
         calls.append(final.metadata)
         identifiers = [item["id"] for item in objections]
         dispositions, initial_problems, answered = normalize_dispositions(
@@ -688,21 +744,22 @@ class HostedWorker:
         if missing:
             # One bounded repair within the same round: answers only, the text stays final.
             try:
-                repair = await analyze(
-                    self.settings,
-                    package,
-                    collaboration={
-                        "mode": "dispositions",
-                        "instruction": (
-                            "Your revised summary is final. Answer only these objections, by id, "
-                            "against it. Do not rewrite the summary."
-                        ),
-                        "summary": final.result.summary,
-                        "objections": [item for item in objections if item["id"] in missing],
-                        "problems": problems,
-                        "disposition_contract": REPAIR_CONTRACT,
-                    },
-                )
+                with call_timeout_budget(remaining_timeout_seconds(deadline)):
+                    repair = await analyze(
+                        self.settings,
+                        package,
+                        collaboration={
+                            "mode": "dispositions",
+                            "instruction": (
+                                "Your revised summary is final. Answer only these objections, by id, "
+                                "against it. Do not rewrite the summary."
+                            ),
+                            "summary": final.result.summary,
+                            "objections": [item for item in objections if item["id"] in missing],
+                            "problems": problems,
+                            "disposition_contract": REPAIR_CONTRACT,
+                        },
+                    )
             except ModelError as repair_error:
                 problems = list(dict.fromkeys([*problems, f"repair call failed: {repair_error}"]))
             else:
@@ -829,6 +886,24 @@ class HostedWorker:
                         payload_sha256=canonical_hash(reply.human_question),
                     ),
                 )
+                origin_message_id = task_origin_message_id(db, task)
+                clarification_msg = persist(
+                    db,
+                    Message(
+                        **scope_fields(workspace),
+                        actor_kind="agent",
+                        actor_id=task.agent_id,
+                        on_behalf_of=runner.owner_id,
+                        body=redact_secrets(reply.human_question),
+                        intent="clarification",
+                        recipients=[{"kind": "human", "id": runner.owner_id}],
+                        checkpoint_id=task.checkpoint_id,
+                        task_id=task.id,
+                        request_id=question.id,
+                        parent_message_id=origin_message_id,
+                        provenance={"mode": "shared_context", "attempt_id": attempt_id},
+                    ),
+                )
                 emit(
                     db,
                     workspace,
@@ -840,6 +915,7 @@ class HostedWorker:
                     refs={
                         "request_id": question.id,
                         "task_id": task.id,
+                        "message_id": clarification_msg.id,
                         **standing_event_refs(task),
                     },
                     notify=[("human", runner.owner_id)],
@@ -875,14 +951,19 @@ class HostedWorker:
     async def run_claimed(
         self, runner_id: str, task_id: str, attempt_id: str, epoch: int, package: dict[str, Any]
     ) -> None:
+        max_runtime = float(
+            (package["manifest"].get("limits") or {}).get("max_runtime_seconds")
+            or self.settings.lease_seconds
+        )
+        effective_lease = max(1.0, min(float(self.settings.lease_seconds), max_runtime))
+        hb_interval = heartbeat_interval_seconds(effective_lease)
+        deadline = time.monotonic() + max_runtime
         execution = asyncio.create_task(
-            self._perform(runner_id, task_id, attempt_id, epoch, package)
+            self._perform(runner_id, task_id, attempt_id, epoch, package, deadline=deadline)
         )
         try:
             while not execution.done():
-                done, _ = await asyncio.wait(
-                    {execution}, timeout=max(2, self.settings.lease_seconds / 3)
-                )
+                done, _ = await asyncio.wait({execution}, timeout=hb_interval)
                 if done:
                     break
                 if not await asyncio.to_thread(self._renew, runner_id, task_id, attempt_id, epoch):
