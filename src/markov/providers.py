@@ -11,7 +11,12 @@ import httpx
 
 from markov.config import Settings, UnknownModelProfileError
 from markov.schemas import ResultPayload
-from markov.snapshots import redact_secrets
+from markov.section_edits import (
+    PROPOSED_EDIT_CONTRACT,
+    mock_proposed_edit,
+    normalize_model_proposed_edit,
+)
+from markov.snapshots import redact_secrets, redact_secrets_preserving_lines
 
 SYSTEM = """You are a named personal agent participating in Markov, a human–agent collaboration workspace.
 You are responding ONLY from an explicitly shared, immutable checkpoint. You have NO filesystem, shell,
@@ -155,6 +160,10 @@ def prompt_context(
         context["open_objections_omitted"] = manifest["open_objections_omitted"]
     if manifest.get("source_comment"):
         context["source_comment"] = manifest["source_comment"]
+    if manifest.get("section_target"):
+        context["section_target"] = manifest["section_target"]
+        if (collaboration or {}).get("mode") not in {"review", "dispositions"}:
+            context["proposed_edit_contract"] = PROPOSED_EDIT_CONTRACT
     if skills:
         # Versioned team methods. Delivering one is not evidence that the model followed it.
         context["skill_guidance"] = (
@@ -330,6 +339,35 @@ async def analyze(
         extra = _mock_collaboration(collaboration, manifest, paths)
         if extra.get("dispositions"):
             summary += f"\n\n{MOCK_REVISION}"
+        section_target = manifest.get("section_target")
+        full_target_content: str | None = None
+        target_truncated = False
+        if isinstance(section_target, dict) and section_target.get("artifact_id"):
+            matched_source = next(
+                (
+                    src
+                    for src in package.get("sources", [])
+                    if src.get("artifact_id") == section_target["artifact_id"]
+                    and isinstance(src.get("content"), str)
+                ),
+                None,
+            )
+            if matched_source is None or matched_source.get("truncated"):
+                target_truncated = True
+            else:
+                full_target_content = matched_source["content"]
+        proposed_edit = (
+            mock_proposed_edit(
+                section_target,
+                manifest["goal"],
+                full_content=full_target_content,
+                source_truncated=target_truncated,
+            )
+            if isinstance(section_target, dict)
+            and section_target.get("path")
+            and stage not in {"review", "dispositions"}
+            else None
+        )
         result = ResultPayload(
             summary=summary,
             citations=paths or ["checkpoint"],
@@ -337,6 +375,7 @@ async def analyze(
                 "No experiment was executed.",
                 "This deterministic fixture does not establish technical correctness.",
             ],
+            proposed_edit=proposed_edit,
         )
         return ModelReply(
             result,
@@ -433,20 +472,38 @@ async def analyze(
     structured = json_object(content) or {}
     citations = parsed.get("citations", [])
     citations = [p for p in citations if isinstance(p, str)] if isinstance(citations, list) else []
-    unknowns = parsed.get("unknowns", [])
-    unknowns = [str(u)[:2000] for u in unknowns[:38]] if isinstance(unknowns, list) else []
+    raw_unknowns = parsed.get("unknowns", [])
+    # Structural validation warnings come first so model-emitted unknowns and later
+    # critique-ledger notes cannot silently push them past the 40-item ResultPayload limit.
+    system_notes: list[str] = []
     if set(citations) - allowed:
-        unknowns.append(
+        system_notes.append(
             "Some model-proposed references were not in the frozen inputs and were excluded."
         )
     if context["omitted"]:
-        unknowns.append(
+        system_notes.append(
             "Some source material was omitted or excerpted to stay within the context budget."
         )
+    proposed_edit = None
+    if stage not in {"review", "dispositions"} and "proposed_edit" in parsed:
+        proposed_edit, edit_note = normalize_model_proposed_edit(
+            parsed.get("proposed_edit"), package
+        )
+        if edit_note:
+            system_notes.append(edit_note)
+    model_unknowns = (
+        [redact_secrets(str(u))[:2000] for u in raw_unknowns[: max(0, 40 - len(system_notes))]]
+        if isinstance(raw_unknowns, list)
+        else []
+    )
+    # Redact summary before clipping so fallback raw responses (e.g., JSON lacking a string
+    # summary) never carry unredacted credentials into runner outboxes or peer-review context.
+    safe_summary = redact_secrets_preserving_lines(str(parsed["summary"]))[:100000]
     result = ResultPayload(
-        summary=str(parsed["summary"])[:100000],
+        summary=safe_summary,
         citations=list(dict.fromkeys(p for p in citations if p in allowed))[:100],
-        unknowns=unknowns,
+        unknowns=[*system_notes, *model_unknowns][:40],
+        proposed_edit=proposed_edit,
     )
     usage = body.get("usage") or {}
     input_tokens = usage.get("prompt_tokens")
@@ -488,11 +545,16 @@ async def analyze(
         "skills_included": included_skills(context, package),
     }
     question = parsed.get("human_question")
+    extra_fields: dict[str, Any] = {
+        key: structured[key] for key in ("objections", "dispositions") if key in structured
+    }
+    if system_notes:
+        extra_fields["system_notes"] = system_notes
     return ModelReply(
         result,
         metadata,
-        question[:4000] if isinstance(question, str) and question.strip() else None,
-        {key: structured[key] for key in ("objections", "dispositions") if key in structured},
+        redact_secrets(question)[:4000] if isinstance(question, str) and question.strip() else None,
+        extra_fields,
     )
 
 

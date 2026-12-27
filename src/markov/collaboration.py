@@ -29,7 +29,7 @@ from markov.models import (
     Workspace,
 )
 from markov.policy import recipient_access, require_comment_mutation_client, workspace_access
-from markov.schemas import MessageCreate, RequestCreate
+from markov.schemas import MessageCreate, RequestCreate, SectionTarget
 from markov.security import canonical_hash
 from markov.tasks import make_task, scope_fields
 
@@ -209,6 +209,8 @@ def submit_request(
             payload.pop("source_annotation_id")
         if not data.source_comment_id:
             payload.pop("source_comment_id", None)
+        if not data.section_target:
+            payload.pop("section_target", None)
         if not data.skill_ids:
             payload.pop("skill_ids")
         if not data.acp_profile:
@@ -259,6 +261,12 @@ def submit_request(
         raise Problem(
             422, "INVALID_REQUEST", "A gap-finder reviews an agent's analysis, not other work."
         )
+    if data.section_target and (data.target_kind != "agent" or data.kind != "analysis"):
+        raise Problem(
+            422,
+            "INVALID_REQUEST",
+            "A section target is only supported for agent analysis requests.",
+        )
     if data.target_kind == "human" and (
         data.kind in {"analysis", "experiment"}
         or data.peer_agent_id
@@ -271,6 +279,7 @@ def submit_request(
         or data.acceptance_criteria
         or data.research_publication_ids
         or data.source_annotation_id
+        or data.section_target
     ):
         raise Problem(
             422,
@@ -656,6 +665,17 @@ def resolve_request_with_notice(
                 prior_comment_id = (prior.manifest.get("source_comment") or {}).get("id")
                 if prior_comment_id:
                     require_comment_mutation_client(client_source)
+                prior_section = prior.manifest.get("section_target")
+                prior_section_target = (
+                    SectionTarget(
+                        artifact_id=prior_section["artifact_id"],
+                        line_start=prior_section["line_start"],
+                        line_end=prior_section["line_end"],
+                        heading=prior_section.get("heading"),
+                    )
+                    if isinstance(prior_section, dict) and prior_section.get("artifact_id")
+                    else None
+                )
 
                 def _build_continuation() -> RequestCreate:
                     return RequestCreate(
@@ -671,6 +691,7 @@ def resolve_request_with_notice(
                         research_publication_ids=research_publication_ids,
                         source_annotation_id=source_annotation_id,
                         source_comment_id=prior_comment_id,
+                        section_target=prior_section_target,
                         acceptance_criteria=[
                             criterion["description"]
                             for criterion in prior.manifest.get("acceptance_criteria", [])

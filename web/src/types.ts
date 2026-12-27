@@ -324,7 +324,8 @@ export interface Snapshot {
   base_commit: string
   coverage: 'selected_files' | 'document_only'
   deleted_paths: string[]
-  source_task_id?: string
+  source_task_id?: string | null
+  base_checkpoint_id?: string | null
 }
 export interface LocalOrigin {
   schema_version?: string
@@ -369,10 +370,50 @@ export interface Checkpoint extends RecordBase {
     files: { path: string; sha256: string; size: number }[]
   }
 }
+export interface SectionTargetInput {
+  artifact_id: string
+  line_start: number
+  line_end: number
+  heading?: string | null
+}
+export interface FrozenSectionTarget {
+  artifact_id: string
+  path: string
+  sha256: string
+  line_start: number
+  line_end: number
+  heading: string | null
+  base_excerpt: string
+}
+export interface ProposedEdit {
+  path: string
+  base_sha256: string
+  line_start: number
+  line_end: number
+  replacement: string
+  rationale: string
+}
 export interface DraftPreview {
-  draft: { id: string; manifest_sha256: string; base_sequence: number; snapshot: Snapshot }
+  draft: {
+    id: string
+    workspace_id: string
+    manifest_sha256: string
+    base_sequence: number
+    snapshot: Snapshot
+  }
   manifest: Checkpoint['manifest']
   warnings: string[]
+}
+export interface ProposedEditDraftPreview extends DraftPreview {
+  diff: {
+    path: string
+    base_sha256: string
+    before: string
+    after: string
+    line_start: number
+    line_end: number
+    rationale: string
+  }
 }
 export interface Principal {
   id: string
@@ -586,6 +627,7 @@ export interface TaskResult {
   input_manifest_sha256: string
   drift_at_publication?: InputDrift
   files?: { path: string; artifact_id: string; sha256: string; size: number }[]
+  proposed_edit?: ProposedEdit | null
   ledger?: {
     schema_version: string
     seats?: SeatOutcome[]
@@ -720,6 +762,8 @@ export interface Task extends RecordBase {
   standing_request?: StandingRequestRef | null
   /** Frozen artifact comment provenance, present in both list and detail views. */
   source_comment?: SourceCommentRef | null
+  /** Frozen section target provenance, present in both list and detail views. */
+  section_target?: FrozenSectionTarget | null
   /** A runner's structured reason for a failure, such as `inputs_drifted`. */
   failure_reason?: string | null
   readiness?: TaskReadiness
@@ -829,6 +873,7 @@ export interface Task extends RecordBase {
     skills?: FrozenSkill[]
     standing_request?: StandingRequestRef | null
     source_comment?: SourceCommentRef | null
+    section_target?: FrozenSectionTarget | null
   }
   attempts?: Attempt[]
   evidence?: Evidence[]
@@ -1266,6 +1311,7 @@ export interface RequestInput {
   acp_profile?: string
   source_task_id?: string
   source_comment_id?: string
+  section_target?: SectionTargetInput
   research_publication_ids?: string[]
   source_annotation_id?: string
   acceptance_criteria?: string[]
@@ -1308,4 +1354,52 @@ export interface CapabilityCatalog {
   project_id: string
   capabilities: Capability[]
   scope: string
+}
+
+export interface SlackIdentity extends RecordBase {
+  user_id: string
+  slack_team_id: string
+  slack_user_id: string
+  slack_username: string
+}
+
+export interface SlackStatus {
+  configured: boolean
+  signing_configured: boolean
+  bot_configured: boolean
+  app_token_configured: boolean
+  socket_mode: boolean
+  socket_ready: boolean
+  http_ready: boolean
+  missing: string[]
+  webhook_urls: {
+    commands: string
+    events: string
+    interactions: string
+  }
+  identities: SlackIdentity[]
+}
+
+export interface SlackLinkCodeResponse {
+  code: string
+  command: string
+  expires_at: number
+}
+
+export interface SlackManifestResponse {
+  mode: 'socket' | 'http'
+  app_url: string
+  manifest: Record<string, unknown>
+  yaml: string
+}
+
+export interface SlackChannelBinding extends RecordBase {
+  tenant_id: string
+  project_id: string
+  workspace_id: string
+  slack_team_id: string
+  slack_channel_id: string
+  channel_name: string
+  rich_previews: boolean
+  created_by: string
 }

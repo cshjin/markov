@@ -185,6 +185,50 @@ without changing the frozen-input, human-acceptance model.
     against current `main` (exploration **Brief**, collaboration patterns and objection
     ledger, project skills, standing requests, grouped inbox digest, ACP runners, hosted
     model profiles, OpenCode `v2.5.1`, and `markov --version` `0.2.0a5`).
+- **Slack app v1** ([#91](https://github.com/cshjin/markov/issues/91), refs
+  [#55](https://github.com/cshjin/markov/issues/55),
+  [ADR 0014](../adr/0014-slack-app-integration.md)): single workspace-level `@Markov` Slack App
+  keeping Markov as sole system of record. Adds short-lived (15 min) one-use SHA-256-hashed
+  identity link codes (`POST /v1/slack/link-codes`, `/markov link <code>`), per-user identity
+  unlinking (`DELETE /v1/slack/identities/{id}`), owner/project-owner channel bindings
+  (`GET/POST /v1/workspaces/{id}/slack-bindings`, `DELETE /v1/slack-bindings/{id}`),
+  constant-time HMAC-SHA256 webhook verification with a 300 s replay window, durable retry
+  deduplication (`slack_deliveries`), off-loop inbound DB execution (`anyio.to_thread.run_sync`),
+  explicit `/markov` commands (`help`, `link`, `status`, `checkpoint`, `ask`, `run`) routed
+  through `submit_request` (while plain `@mentions` record discussion only and never create
+  tasks), version-bound Block Kit approval buttons (`approval_id` + `manifest_sha256` checked
+  by exact named agent owner), threaded summary/result notifications (`SlackNotifier`),
+  outbound Socket Mode (`markov slack socket`, `markov slack manifest`), and Web UI controls
+  on Team/Settings and Workspace headers. See [Slack app guide](../slack.md).
+- **Section-level proposed edits with diff-first checkpoint draft review**
+  ([#93](https://github.com/cshjin/markov/issues/93), refs
+  [#55](https://github.com/cshjin/markov/issues/55), no schema migration): analysis
+  requests (and `POST /v1/artifact-comments/{id}/promote`) accept an optional
+  `section_target` (`{artifact_id, line_start, line_end, heading?}` with `StrictInt`
+  bounds), validated against the frozen checkpoint and line count and frozen into
+  `task.manifest.section_target` with a secret-redacted, bounded `base_excerpt` (≤ 2,000
+  chars). `ResultPayload` adds optional `proposed_edit` (omitted when unset so existing
+  result hashes stay unchanged), validated against exact frozen checkpoint inputs, strict
+  `section_target` line bounds, and artifact line counts and secret-redacted both during
+  model normalization (hosted, OpenAI connector, and `acp_read` ACP sessions, before
+  outboxes or peer-review contexts see drafts) and authoritatively at publication;
+  malformed real-model edits are dropped visibly at the front of `unknowns` while invalid
+  runner submissions return `422 VALIDATION_ERROR` or `422 INVALID_PROPOSED_EDIT`. A
+  proposed edit never auto-publishes or raises trust; explicit follow-ups carry a bounded,
+  redacted `proposed_edit` summary in `prior_results`.
+  `POST /v1/tasks/{id}/proposed-edit/preview-draft` (typed `ProposedEditPreviewResponse`,
+  human-only; refuses outsiders `404`, archived explorations `409`, and MCP/runners `403`)
+  verifies full current-checkpoint integrity (`409 INPUT_INTEGRITY_ERROR`) and target hash
+  (`409 STALE_BASE_ARTIFACT` when changed or deleted), applies exact span-preserving line
+  replacement without rewriting untouched line endings, and creates an author-only
+  `CheckpointDraft` preserving all current checkpoint files and metadata (`deleted_paths`,
+  `coverage`, `repository`, `base_commit`, file modes/kinds) for explicit two-phase
+  publication via `/checkpoint-drafts/{draft_id}/publish`. Includes `--section` on
+  `markov ask` / `markov request`, diff-first `markov task preview-edit`,
+  `markov checkpoint publish --draft`, the Target section picker in `NewRequestModal`,
+  cross-exploration audience guards and full metadata preservation across Back-to-editing
+  in `NewCheckpointModal`, and the inline Unified/Split `DiffViewer` review panel with
+  base/proposed source downloads in `TaskDrawer`.
 - **Instant audited agent suspension and project emergency kill switch**
   ([#92](https://github.com/cshjin/markov/issues/92), refs
   [#55](https://github.com/cshjin/markov/issues/55); no schema migration required):
@@ -249,6 +293,9 @@ without changing the frozen-input, human-acceptance model.
 - Migration `0021` adds nullable `agents.model_profile` (`String(64)`) for server-configured
   hosted model profile bindings; downgrading to `0020` tightens any `owner_only` agent
   policies to `manual` before dropping the column.
+- Migration `0022` adds `slack_link_codes`, `slack_identities`, `slack_channel_bindings`,
+  `slack_deliveries`, and `slack_thread_links` for Slack app v1 identity linking, channel
+  bindings, durable retry deduplication, and threaded task updates.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

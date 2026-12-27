@@ -142,6 +142,29 @@ MCP clients can read comments with the strictly read-only `list_artifact_comment
 and cannot create, resolve, or promote comments. See
 [Anchored artifact comments](api.md#anchored-artifact-comments).
 
+## Section-level proposed edits
+
+```bash
+markov ask @hongwei-agent "Clarify lease reconciliation invariants." \
+  --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID \
+  --section ARTIFACT_ID:10-18 --section-heading "Reconciliation" --wait
+markov task preview-edit TASK_ID
+markov checkpoint publish --draft DRAFT_ID --sha256 MANIFEST_SHA256
+```
+
+`--section ARTIFACT_ID:START-END` (available on `markov ask` and `markov request --kind analysis`)
+freezes that exact checkpoint artifact and line range into the task manifest so hosted
+models, OpenAI connectors, and `acp_read` ACP coding agents can optionally return a
+validated, secret-redacted `proposed_edit` suggestion (native OpenCode stateless generation
+focuses on prose analysis and does not currently emit `proposed_edit`).
+`markov task preview-edit` creates an author-only checkpoint draft checked against the
+exploration's current checkpoint (refusing `409 STALE_BASE_ARTIFACT` if the file changed
+since freezing), prints a bounded unified diff alongside the exploration's audience, and
+prints the draft ID and exact manifest hash for explicit publication via
+`markov checkpoint publish --draft DRAFT_ID --sha256 MANIFEST_SHA256` (`--draft` cannot be
+combined with `--workspace`, and `--yes` requires an explicit `--sha256`). See
+[Section-level proposed edits](api.md#section-level-proposed-edits).
+
 ## Standing requests
 
 ```bash
@@ -386,6 +409,21 @@ labeled accordingly. It does not restore a private session, wake a closed deskto
 app, or give the model human approval authority. Native agent identity and leased
 execution are handled by the runner protocol.
 
+## Slack app (`markov slack`)
+
+Generate a Socket Mode or signed-HTTP Slack App manifest (zero tokens) and run the outbound
+Socket Mode listener for firewalled or HPC hubs:
+
+```bash
+markov slack manifest --mode socket
+markov slack manifest --mode http --app-url https://markov.example.org
+markov slack socket
+```
+
+See the [Slack app guide](slack.md) for linking accounts with `/markov link <code>`, binding
+channels to explorations, filing `/markov ask` and `/markov run` requests, and approving exact
+manifests via buttons.
+
 ## Capability summary
 
 | Entrance | Read shared work | Submit requests | Asynchronous execution | Resume private session |
@@ -393,6 +431,7 @@ execution are handled by the runner protocol.
 | Web | Yes | Yes | Hosted tasks | No |
 | CLI | Yes | Yes | Runner subcommand | No |
 | MCP stdio | Yes | Yes, delegated client | Host-dependent; can inspect queued work | No |
+| Slack app (`@Markov`) | Concise summaries + hub links | Explicit `/markov ask` / `/markov run` (mentions never start work) | Threaded updates + exact owner approval buttons | No |
 | OpenAI connector | Frozen task context | Leased result/message protocol | Yes | No; fresh task context |
 | Recipe connector | Selected context and own approved workspace | Leased results | Yes | No |
 | ACP connector | Frozen inputs materialized in fresh temp dir | Leased results, failures and changed files (`acp_execute`) | Yes | No; one fresh ACP session per attempt |

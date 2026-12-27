@@ -8405,11 +8405,6 @@ body {
   color: #195536;
   background: var(--ok-soft);
 }
-#root .badge-red {
-  color: #8c2415;
-  background: var(--red-soft);
-  border-color: #ebbdb4;
-}
 #root .badge-neutral {
   color: var(--ink-2);
 }
@@ -9133,6 +9128,188 @@ body {
   .local-origin-meta {
     grid-template-columns: 1fr;
   }
+}
+
+/* Slack app integration */
+.slack-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.slack-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.slack-panel-intro {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.slack-status-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.slack-code-callout {
+  padding: 14px 16px;
+  border: 1px solid #d5e2d9;
+  border-radius: 9px;
+  background: #f5f9f6;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.slack-code-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.slack-code-head strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+.slack-identity-list {
+  margin-top: 4px;
+}
+.slack-manifest-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rule);
+}
+.slack-manifest-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.slack-bindings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.slack-binding-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.slack-binding-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.slack-binding-row strong {
+  display: block;
+  font-size: 13px;
+  color: var(--ink);
+}
+.slack-binding-row small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+/* Section-level proposed edits and diff-first checkpoint draft review */
+.section-target-picker {
+  padding: 14px 16px;
+  border: 1px solid #d9e4dd;
+  border-radius: 9px;
+  background: #f8fbf9;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.task-section-target {
+  padding: 14px 16px;
+  border: 1px solid #cfe0f0;
+  border-radius: 9px;
+  background: #f3f7fb;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.task-section-target h3 {
+  margin: 0;
+  font-size: 13px;
+  color: #1f3346;
+}
+.proposed-edit-panel {
+  padding: 16px;
+  border: 1px solid #d9e4dd;
+  border-radius: 10px;
+  background: #fbfaf6;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.proposed-edit-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.proposed-edit-head h4 {
+  margin: 0;
+  font-size: 14px;
+  color: #1c2421;
+}
+.proposed-edit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.proposed-edit-meta code {
+  font-size: 12px;
+  color: #24302b;
+}
+.proposed-edit-rationale {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #2d3833;
+}
+.proposed-edit-panel .diff-container,
+.preview-diff .diff-container {
+  min-width: 0;
+  max-width: 100%;
+}
+.proposed-edit-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.preview-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.diff-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px 10px;
+  border-bottom: 1px solid #e7e5dd;
+  background: #fbfaf6;
 }
 
 /* Issue #92: Instant audited agent suspension and project emergency kill switch */

@@ -86,6 +86,11 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | Activate project emergency kill switch | Project owner or team owner (`project_kill_switch_access`); refuses runners and MCP (`404` for outsiders) |
 | Read project outcomes ledger | Active project member (`project_access`); all counts aggregated over `visible_workspaces` only |
 | Preview, execute, or inspect local-to-group promotions | Active project member (and exploration access for incremental/workspace reads); refuses runners and MCP |
+| Generate Slack link codes / unlink own Slack identity | Authenticated person (refuses runners and MCP) |
+| List exploration Slack channel bindings | Authorized exploration participant (`workspace_access`) |
+| Bind or unbind a Slack channel on an exploration | Exploration owner or active project owner (`404` outsider, `403` non-owner, `409` archived on bind; refuses runners and MCP) |
+| Execute `/markov` commands, record Slack discussion, or click approval buttons | Constant-time HMAC-SHA256 webhook signature (or Socket Mode app token) + linked active Markov account + current `workspace_access` (and exact named agent owner + `manifest_sha256` for approvals) |
+| Preview a task's proposed section edit as a checkpoint draft | Authorized exploration participant (`workspace_access`); refuses archived explorations, runners, and MCP |
 
 Mention resolution is restricted to the exploration audience. It cannot add people
 to that audience. Removed members cannot replay consumed invitation links to regain
@@ -416,6 +421,28 @@ approval boundaries while freezing `source_comment`
 `task.manifest` and agent context. Comment mutations refuse runner credentials and MCP
 clients; MCP exposes only read-only `list_artifact_comments`.
 
+## Section-level proposed edits
+
+An analysis request (including an explicitly promoted artifact comment) may optionally
+freeze a `section_target` (`{artifact_id, path, sha256, line_start, line_end, heading,
+base_excerpt}`) pointing to a validated line span in one artifact of the request's frozen
+checkpoint. Hosted models, OpenAI connectors, and `acp_read` ACP sessions may optionally
+attach a validated, secret-redacted `proposed_edit` (`{path, base_sha256, line_start,
+line_end, replacement, rationale}`) staying strictly within the frozen `section_target`
+line range. Secret redaction runs both during model normalization (before connector
+outboxes or peer-review contexts ever see the draft) and authoritatively at result
+publication. A `proposed_edit` is strictly a suggestion: it never auto-publishes a
+checkpoint or raises evidence trust, and malformed real-model edits are dropped visibly at
+the front of `unknowns`. Publishing a proposed edit always goes through an explicit human
+diff-first draft preview (`POST /v1/tasks/{id}/proposed-edit/preview-draft`), which
+verifies complete current-checkpoint integrity (`409 INPUT_INTEGRITY_ERROR` on corruption)
+and `base_sha256` (`409 STALE_BASE_ARTIFACT` on newer edits or deletions), applies exact
+span-preserving line replacement without rewriting untouched line endings, builds an
+author-only `CheckpointDraft` preserving all current checkpoint files and metadata
+(`deleted_paths`, `coverage`, `repository`, `base_commit`, file modes/kinds) via
+`create_draft`, and requires explicit manifest confirmation on
+`POST /v1/checkpoint-drafts/{draft_id}/publish`.
+
 ## Drafting work from a discussion
 
 Discussion-to-work is opt-in per click: `POST /v1/workspaces/{id}/request-draft` sends
@@ -538,3 +565,18 @@ promoted evidence preserves its bounded trust label, and credentials, runner tok
 private sessions are excluded on both client and server. See
 [Start local, share with your group](local-to-group.md) and
 [ADR 0013](adr/0013-local-to-group-promotion.md).
+
+## Slack app integration
+
+One thin, workspace-level Slack App (`@Markov`) connects Slack channels to Markov explorations
+while keeping Markov as the sole system of record. Slack workspace membership alone grants zero
+access: each participant links their Slack user via a 15-minute, one-use link code stored only
+as a SHA-256 hash (`slack_link_codes`), and every command, event, or button click re-checks
+current membership and exploration audience in `policy.py`. Plain Slack `@mentions` and channel
+messages only record discussion via `send_message` and never create work requests or tasks.
+Explicit `/markov ask` and `/markov run` commands route through `submit_request` with
+deterministic `slack:` idempotency keys, version-bound approval buttons (`approval_id` +
+`manifest_sha256`), constant-time HMAC-SHA256 webhook verification (300 s replay window),
+durable retry deduplication (`slack_deliveries`), off-loop database execution, and outbound
+Socket Mode (`markov slack socket`) for firewalled or HPC deployments. See the
+[Slack app guide](slack.md) and [ADR 0014](adr/0014-slack-app-integration.md).

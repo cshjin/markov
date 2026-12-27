@@ -375,6 +375,37 @@ class ArtifactCommentCreate(Input):
     line_end: StrictInt | None = None
 
 
+class SectionTarget(Input):
+    artifact_id: str = Field(min_length=1, max_length=64)
+    line_start: StrictInt = Field(ge=1)
+    line_end: StrictInt = Field(ge=1)
+    heading: str | None = Field(default=None, max_length=200)
+
+    @field_validator("artifact_id")
+    @classmethod
+    def clean_artifact_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("artifact_id must be non-empty.")
+        return cleaned
+
+    @field_validator("heading")
+    @classmethod
+    def clean_heading(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if "\x00" in value:
+            raise ValueError("Section heading cannot contain NUL characters.")
+        cleaned = " ".join(value.split()).strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def valid_line_range(self) -> "SectionTarget":
+        if self.line_end < self.line_start:
+            raise ValueError("line_end must be greater than or equal to line_start.")
+        return self
+
+
 class CommentPromote(AcceptanceCriteriaInput):
     title: Title
     body: Body | None = None
@@ -391,6 +422,7 @@ class CommentPromote(AcceptanceCriteriaInput):
     source_task_id: str | None = None
     research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
     source_annotation_id: str | None = None
+    section_target: SectionTarget | None = None
     skill_ids: list[Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]] = Field(
         default_factory=list, max_length=10
     )
@@ -414,6 +446,7 @@ class RequestCreate(AcceptanceCriteriaInput):
     research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
     source_annotation_id: str | None = None
     source_comment_id: str | None = None
+    section_target: SectionTarget | None = None
     # Project skills for this request only, frozen at their latest versions.
     skill_ids: list[Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]] = Field(
         default_factory=list, max_length=10
@@ -720,6 +753,90 @@ class ResultFile(Input):
         return value
 
 
+PROPOSED_EDIT_MAX_REPLACEMENT_CHARS = 131_072
+PROPOSED_EDIT_MAX_RATIONALE_CHARS = 1_000
+
+
+class ProposedEdit(Input):
+    path: str = Field(min_length=1, max_length=500)
+    base_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    line_start: StrictInt = Field(ge=1)
+    line_end: StrictInt = Field(ge=1)
+    replacement: str = Field(max_length=PROPOSED_EDIT_MAX_REPLACEMENT_CHARS)
+    rationale: str = Field(default="", max_length=PROPOSED_EDIT_MAX_RATIONALE_CHARS)
+
+    @field_validator("path")
+    @classmethod
+    def valid_checkpoint_path(cls, value: str) -> str:
+        from markov.errors import Problem
+        from markov.snapshots import safe_path
+
+        if "\\" in value:
+            raise ValueError("Proposed edit path must be a normalized relative POSIX path.")
+        try:
+            cleaned = safe_path(value)
+        except Problem as error:
+            raise ValueError(error.message) from None
+        if cleaned != value:
+            raise ValueError(f"Proposed edit path is not canonical: {value[:120]}")
+        return cleaned
+
+    @field_validator("replacement")
+    @classmethod
+    def valid_replacement(cls, value: str) -> str:
+        if "\x00" in value or value.startswith("version https://git-lfs.github.com/spec/"):
+            raise ValueError("Replacement text must be UTF-8 text without NUL or Git LFS pointers.")
+        return value
+
+    @field_validator("rationale")
+    @classmethod
+    def valid_rationale(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("Rationale cannot contain NUL characters.")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def valid_line_order(self) -> "ProposedEdit":
+        if self.line_end < self.line_start:
+            raise ValueError("line_end must be greater than or equal to line_start.")
+        return self
+
+
+class ProposedEditPreviewDraft(Input):
+    title: Title | None = None
+    summary: Body | None = None
+
+
+class ProposedEditDiff(BaseModel):
+    path: str
+    base_sha256: str
+    before: str
+    after: str
+    line_start: int
+    line_end: int
+    rationale: str
+
+
+class CheckpointDraftRecord(BaseModel):
+    id: str
+    tenant_id: str
+    project_id: str
+    workspace_id: str
+    author_id: str
+    snapshot: dict[str, Any]
+    manifest_sha256: str
+    base_sequence: int
+    published_id: str | None = None
+    created_at: float
+
+
+class ProposedEditPreviewResponse(BaseModel):
+    draft: CheckpointDraftRecord
+    manifest: dict[str, Any]
+    warnings: list[str]
+    diff: ProposedEditDiff
+
+
 class ResultPayload(Input):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
@@ -731,14 +848,18 @@ class ResultPayload(Input):
     ledger: ObjectionLedger | None = None
     # Changed text files from acp_execute; omitted when empty.
     files: list[ResultFile] | None = Field(default=None, max_length=ACP_MAX_FILES)
+    # Optional suggested line-range replacement for diff-first human checkpoint review.
+    proposed_edit: ProposedEdit | None = None
 
     def published(self) -> dict[str, Any]:
-        """The submitted result as hashed and stored; results without a ledger keep their shape."""
+        """The submitted result as hashed and stored; optional fields omit when unset."""
         payload = self.model_dump()
         if payload["ledger"] is None:
             payload.pop("ledger")
         if not payload["files"]:
             payload.pop("files")
+        if payload["proposed_edit"] is None:
+            payload.pop("proposed_edit")
         return payload
 
     @field_validator("files")
@@ -876,3 +997,18 @@ class AttemptMessage(LeaseInput):
     body: Body
     to: Recipient
     kind: Literal["message", "clarification", "review", "decision"] = "message"
+
+
+SlackTeamId = Annotated[
+    str, StringConstraints(strip_whitespace=True, pattern=r"^[TE][A-Z0-9_-]{2,63}$")
+]
+SlackChannelId = Annotated[
+    str, StringConstraints(strip_whitespace=True, pattern=r"^[CG][A-Z0-9_-]{2,63}$")
+]
+
+
+class SlackChannelBindingCreate(Input):
+    slack_team_id: SlackTeamId
+    slack_channel_id: SlackChannelId
+    channel_name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=128)] = ""
+    rich_previews: bool = False

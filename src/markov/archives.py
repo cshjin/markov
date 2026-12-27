@@ -5,6 +5,7 @@ import json
 import zipfile
 from collections.abc import Iterator, Sequence
 from pathlib import PurePosixPath
+from typing import Any
 
 from markov.errors import Problem
 from markov.models import ArtifactVersion, Checkpoint
@@ -40,7 +41,10 @@ def _archive_path(value: object) -> str:
     return normalized
 
 
-def checkpoint_archive(checkpoint: Checkpoint, artifacts: Sequence[ArtifactVersion]) -> io.BytesIO:
+def verify_checkpoint_integrity(
+    checkpoint: Checkpoint, artifacts: Sequence[ArtifactVersion]
+) -> tuple[bytes, dict[str, dict[str, Any]], list[str]]:
+    """Verify a checkpoint's manifest hash, complete file set, deletions, and every artifact."""
     manifest = json.dumps(
         checkpoint.manifest,
         sort_keys=True,
@@ -53,7 +57,7 @@ def checkpoint_archive(checkpoint: Checkpoint, artifacts: Sequence[ArtifactVersi
     descriptors = checkpoint.manifest.get("files")
     if not isinstance(descriptors, list):
         raise _integrity_error()
-    expected = {}
+    expected: dict[str, dict[str, Any]] = {}
     for descriptor in descriptors:
         if not isinstance(descriptor, dict):
             raise _integrity_error()
@@ -77,12 +81,16 @@ def checkpoint_archive(checkpoint: Checkpoint, artifacts: Sequence[ArtifactVersi
     deleted_paths = [_archive_path(path) for path in deleted]
     if len(set(deleted_paths)) != len(deleted_paths) or set(deleted_paths).intersection(expected):
         raise _integrity_error()
-    entries = []
     for artifact in artifacts:
         descriptor = expected[artifact.path]
         content = artifact.content.encode("utf-8")
         if (
-            artifact.mode not in {"100644", "100755"}
+            artifact.checkpoint_id != checkpoint.id
+            or artifact.workspace_id != checkpoint.workspace_id
+            or artifact.project_id != checkpoint.project_id
+            or artifact.tenant_id != checkpoint.tenant_id
+            or artifact.mode not in {"100644", "100755"}
+            or artifact.kind not in {"document", "code", "log", "data"}
             or any(
                 descriptor.get(key) != getattr(artifact, key)
                 for key in ("sha256", "size", "mode", "kind")
@@ -91,7 +99,15 @@ def checkpoint_archive(checkpoint: Checkpoint, artifacts: Sequence[ArtifactVersi
             or len(content) != artifact.size
         ):
             raise _integrity_error()
-        entries.append((f"files/{artifact.path}", content, int(artifact.mode, 8)))
+    return manifest, expected, deleted_paths
+
+
+def checkpoint_archive(checkpoint: Checkpoint, artifacts: Sequence[ArtifactVersion]) -> io.BytesIO:
+    manifest, _, _ = verify_checkpoint_integrity(checkpoint, artifacts)
+    entries = [
+        (f"files/{artifact.path}", artifact.content.encode("utf-8"), int(artifact.mode, 8))
+        for artifact in artifacts
+    ]
     metadata = {
         "archive_format": "markov.checkpoint.v1",
         "checkpoint_id": checkpoint.id,

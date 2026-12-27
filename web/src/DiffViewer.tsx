@@ -69,12 +69,19 @@ export function DiffViewer({
   oldTitle = 'earlier',
   newTitle = 'selected',
   oldPresent = true,
+  downloads,
 }: {
   oldText?: string
   newText?: string
   oldTitle?: string
   newTitle?: string
   oldPresent?: boolean
+  downloads?: {
+    oldLabel: string
+    newLabel: string
+    onDownloadOld: () => void
+    onDownloadNew: () => void
+  }
 }) {
   const [mode, setMode] = useState<'unified' | 'split'>('unified')
   const [expanded, setExpanded] = useState<Set<number>>(new Set())
@@ -137,6 +144,24 @@ export function DiffViewer({
         {oldText && !oldText.endsWith('\n') && <span>No final newline in {oldTitle}.</span>}
         {newText && !newText.endsWith('\n') && <span>No final newline in {newTitle}.</span>}
       </div>
+      {downloads && (
+        <div className="diff-downloads">
+          <button
+            type="button"
+            className="button button-secondary button-small"
+            onClick={downloads.onDownloadOld}
+          >
+            {downloads.oldLabel}
+          </button>
+          <button
+            type="button"
+            className="button button-secondary button-small"
+            onClick={downloads.onDownloadNew}
+          >
+            {downloads.newLabel}
+          </button>
+        </div>
+      )}
       {comparison.status === 'limited' ? (
         <div className="info-callout" role="status">
           This comparison exceeds the inline diff budget. Download the two source versions for a

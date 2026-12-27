@@ -580,11 +580,14 @@ def promote_comment(
     )
     payload_digest_override: str | None = None
     if unlinked_default_cp:
+        override_payload = data.model_dump()
+        if not data.section_target:
+            override_payload.pop("section_target", None)
         payload_digest_override = canonical_hash(
             {
                 "workspace_id": workspace.id,
                 "promote_comment_id": comment.id,
-                **data.model_dump(),
+                **override_payload,
             }
         )
 
@@ -614,6 +617,7 @@ def promote_comment(
         research_publication_ids=data.research_publication_ids,
         source_annotation_id=data.source_annotation_id,
         source_comment_id=comment.id,
+        section_target=data.section_target,
         skill_ids=data.skill_ids,
         acceptance_criteria=data.acceptance_criteria,
     )
