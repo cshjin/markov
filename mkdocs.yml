@@ -104,7 +104,7 @@ nav:
           - Waits, cards, roundtables, attachments: adr/0007-wait-endpoint-and-message-attachments.md
           - Discussion to draft request: adr/0008-discussion-to-request-draft.md
           - Exploration brief: adr/0009-exploration-brief.md
-          - Coding agents through ACP (proposed): adr/0010-acp-coding-agents.md
+          - Coding agents through ACP: adr/0010-acp-coding-agents.md
           - Standing requests: adr/0011-standing-requests.md
           - OpenCode Rust/Rune desktop migration (proposed): adr/0012-opencode-rune-migration.md
           - Local-to-group promotion: adr/0013-local-to-group-promotion.md
@@ -117,6 +117,7 @@ nav:
       - Documentation site: documentation.md
   - Releases:
       - Unreleased: releases/unreleased.md
+      - Human acceptance checklist: acceptance.md
       - MarkovStudio desktop alpha.5: releases/v0.2.0a5.md
       - MarkovStudio desktop alpha.4: releases/v0.2.0a4.md
       - MarkovStudio desktop alpha.3: releases/v0.2.0a3.md
