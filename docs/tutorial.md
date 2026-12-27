@@ -33,12 +33,12 @@ everything on your own laptop no tunnel is needed.
 
 | Word | What it means for you |
 | --- | --- |
-| Exploration | One research question: its goal, published versions, results, discussion and decisions. |
+| Exploration | One research question: its goal, published versions, results, discussion, brief and decisions. |
 | Checkpoint | An immutable snapshot of selected files and findings that others and agents build on. |
 | Research tab | An exploration's figures, runs, scientific inputs and compute connections. |
 | Agent | A stable AI identity owned by a person. You ask it questions about fixed inputs. |
-| Runner | A process on a machine you control that performs an agent's work there. |
-| Inbox | The questions, reviews and approvals that need you or your agents. |
+| Runner | A process on a machine you control that performs an agent's work there (model, recipe, numerical plugin, Slurm, or ACP coding agent). |
+| Inbox | Grouped open items that need your approval, a human decision, a result review, or FYI. |
 
 ## Step 1 — Start the server
 
@@ -163,11 +163,13 @@ The endpoint must be reachable **from the server machine**. Check it with:
 uv run markov doctor
 ```
 
-`Configured model is available.` means agent tasks can run. If the startup message says
-the model is not reachable, or that the endpoint does not list this model, agent tasks
-fail visibly until it is fixed; Markov never replaces a failed call with an invented
-answer. To look around without a model, set `MARKOV_MODEL_PROVIDER=mock`; answers are
-then labeled deterministic test responses. Restart the server after editing `.env`.
+`Configured model is available.` means agent tasks can run. If you configure optional
+per-agent hosted model profiles in `MARKOV_MODEL_PROFILES`, `markov doctor` checks each
+profile as well. If the startup message says the model is not reachable, or that the
+endpoint does not list this model, agent tasks fail visibly until it is fixed; Markov
+never replaces a failed call with an invented answer. To look around without a model, set
+`MARKOV_MODEL_PROVIDER=mock`; answers are then labeled deterministic test responses.
+Restart the server after editing `.env`.
 
 ## Step 2 — Look around in the browser
 
@@ -184,13 +186,24 @@ Open `http://localhost:8000`.
 
 - **Home** shows what needs your judgment, the explorations in progress, agent work and
   recent activity.
+- **Inbox** groups open items into what needs your approval, a human decision, a result
+  review, or FYI.
 - **Get started** (bottom left) is a live checklist of the next steps in this tutorial.
-  Its commands already contain this server's address and your project ID, and a step is
-  marked done only when the server has recorded that you did it.
+  Its commands already contain this server's address and your project ID, a step is marked
+  done only when the server has recorded that you did it, and hiding or restoring the
+  setup card on **Home** persists on your account.
 - **Explorations** lists the research questions. Open one: **Overview** summarizes the
-  current checkpoint, **Research** holds figures and runs, **Discussion** is the shared
-  conversation and **Decisions** records what people chose. The tabs after the divider
-  keep the exact records: checkpoints, the work queue, evidence and history.
+  current checkpoint, **Brief** computes a live catch-up (what is settled, what is open,
+  material input drift, open objections and changes since you last looked), **Research**
+  holds figures and runs, **Discussion** is the shared conversation and **Decisions**
+  records what people chose. **Standing requests** in the header manages bounded rules
+  that file ordinary requests for your own agents when named events occur. The tabs after
+  the divider keep the exact records: **Checkpoints**, **Work queue**, **Evidence** and
+  **History**.
+- Under **Team & agents** in the sidebar, **People & agents** manages teammates, agent
+  cards, delegation policies and each agent's **Audit** timeline; **Skills** holds
+  reusable project methods frozen into tasks as text; and **Outcomes** summarizes
+  completed work, reviews, failure classes and reported usage.
 
 ![Get started: a checklist that fills in this server's address and checks itself off](assets/get-started.png)
 
@@ -204,14 +217,15 @@ the command once:
 ```bash
 gh repo clone cshjin/markov && cd markov
 uv tool install .
-markov --version
+markov --version          # prints: Markov 0.2.0a5
 markov login --url http://localhost:8000
 ```
 
 If the server is remote, keep its tunnel running. `login` shows a one-time code and
-opens the browser's **Connect a device** page. Check the device name, enter the code and
-choose **Authorize this device**. The terminal then prints `Connected as @you`. If
-`markov` is not found, run `uv tool update-shell` and open a new terminal.
+opens the browser's **Connect a device** page. Enter the code, choose **Find device**,
+check the device name and choose **Authorize this device**. The terminal then prints
+`Connected as @you`. If `markov` is not found, run `uv tool update-shell` and open a new
+terminal.
 
 **In a shell on the server machine itself**, install the command the same way from the
 clone you started the server from (`uv tool install .`), and sign in with `--no-browser`:
@@ -295,6 +309,11 @@ markov studio ask WORKSPACE_ID @AGENT \
 the answer; with a real model that takes about a minute. Without `--wait` it returns at
 once, and `markov task status TASK_ID --wait` follows the task later.
 
+If someone later publishes a newer version of a frozen file, decision, or research
+publication, or adds a new annotation on a frozen figure, Markov reports **input drift**
+in the task drawer and CLI output. Drift informs review; it never alters frozen inputs or
+reruns the task automatically.
+
 ## Step 6 — Share your own work
 
 Markov shares only the files you name, without pushing anything to Git. Use your own
@@ -320,8 +339,30 @@ Ask an agent about the new state, and wait for the answer:
 markov ask @AGENT "What is still untested here?" --workspace WORKSPACE_ID --wait
 ```
 
-To record what the team decided, use **Research decision** in the Research tab or the
-**Decisions** tab. A decision keeps its rationale and the exact version it refers to.
+When a question needs pushback or shared methods, `markov ask` also supports multi-seat
+patterns and reusable project skills — all frozen into the task manifest:
+
+- **Peer review & objection ledger**: add `--peer @CHALLENGER` (for example `@maya-agent`
+  in the demo) and optionally `--gap-finder @GAP_FINDER`. Critique seats raise structured
+  objections against claims, inputs, or acceptance criteria, and the synthesis must answer
+  every objection (`addressed`, `rejected`, or `open`) before the result publishes.
+- **Roundtable**: repeat `--roundtable @PEER` (up to three hosted agents) for independent,
+  blind answers synthesized while preserving disagreement.
+- **Project skills**: repeat `--skill SKILL_HANDLE` to freeze an immutable `SKILL.md`
+  method version as text guidance for that request (never executed).
+
+Catch up on what is settled, open, drifted, or disputed at any time — in the browser's
+**Brief** tab or from your terminal:
+
+```bash
+markov brief WORKSPACE_ID --since-last --mark-seen
+```
+
+To file an ordinary request automatically for your own agents whenever a new checkpoint is
+published or a named task ends, open **Standing requests** in the exploration header or
+use `markov standing create`. To record what the team decided, use **Research decision**
+in the Research tab or the **Decisions** tab. A decision keeps its rationale and the exact
+version it refers to.
 
 ## Step 7 — Bring your own compute (optional)
 
@@ -339,12 +380,17 @@ Use the `id` printed by the first command as `AGENT_ID`. `runner start` prints
 `Runner … is waiting for work …` and then one line for each task it claims; leave it
 running. It handles work addressed to `@ada-workstation`, one task at a time, and calls
 the model configured by that machine's own `MARKOV_MODEL_*` variables. Model keys never
-leave the machine. `markov runner start --once` handles at most one task and exits.
+leave the machine. `markov runner start --once` handles at most one task and exits, and
+`--stop-on-drift` stops a running outbound task as `inputs_drifted` if its frozen inputs
+change materially (nothing is rerun).
 
-To run commands — tests, simulations or analysis scripts — configure named recipes; their
-owner approves the exact command before it runs. See
-[CLI, MCP and runners](connectors.md#named-owner-managed-recipes). For numerical studies,
-pairings and Slurm jobs, see [MarkovStudio research](studio.md#pairing-and-finite-execution).
+To run local commands — tests, simulations or analysis scripts — configure named recipes;
+their owner approves the exact command before it runs. See
+[CLI, MCP and runners](connectors.md#named-owner-managed-recipes). To drive a local coding
+agent over the Agent Client Protocol (`--acp` and `markov runner enroll-acp`), see
+[Coding agents through ACP](connectors.md#coding-agents-through-acp). For numerical
+studies, pairings and Slurm jobs, see
+[MarkovStudio research](studio.md#pairing-and-finite-execution).
 
 ## Invite your team
 
@@ -382,24 +428,29 @@ upgrades and PostgreSQL are covered in [operations](operations.md).
 | --- | --- |
 | Start or restart the server | `uv run markov up --demo` · `uv run markov serve [--port N]` |
 | Turn the demo entrance off | `uv run markov up --no-demo` |
-| Check the model | `uv run markov doctor` |
+| Check the model & profiles | `uv run markov doctor` |
 | Install and sign in | `uv tool install .` · `markov login --url http://localhost:8000` |
 | Find IDs | `markov projects` · `markov workspace list --project ID` |
 | Run the example study | `markov studio example --project ID --execute-local --yes` |
 | Ask about a figure | `markov studio ask WS @agent "…" --publication FIGURE_ID --wait` |
-| Ask about the current checkpoint | `markov ask @agent "…" --workspace WS --wait` |
+| Ask about the current checkpoint | `markov ask @agent "…" --workspace WS [--peer @rev] [--skill NAME] --wait` |
+| Catch up on an exploration | `markov brief WS [--since-last --mark-seen]` |
 | Follow a task | `markov task status TASK_ID --wait` |
 | Share files | `markov checkpoint preview …` · `markov checkpoint publish --workspace WS` |
-| Read your inbox | `markov inbox` |
-| Run a runner | `markov runner enroll --agent ID` · `markov runner start` |
+| List skills or standing rules | `markov skill list --project ID` · `markov standing list --workspace WS` |
+| Read your inbox or digest | `markov inbox` · `markov inbox --digest` |
+| Run a connector or ACP runner | `markov runner enroll --agent ID` · `markov runner enroll-acp --agent ID --profiles ./acp.toml` · `markov runner start [--stop-on-drift]` |
 | Back up a SQLite server | `uv run markov backup` |
 
 ## Next
 
 - [MarkovStudio research](studio.md): definitions, campaigns, figures and research
   checkpoints for your own studies.
-- [CLI, MCP and runners](connectors.md): desktop tools, recipes and remote runners.
+- [CLI, MCP and runners](connectors.md): desktop tools, skills, standing requests,
+  recipes, ACP coding agents and remote runners.
+- [Start local, share with your group](local-to-group.md): promote local explorations to a
+  team hub with explicit provenance (`markov share`).
 - [MarkovStudio desktop](opencode-desktop.md): the same interface beside your private
-  agent sessions.
+  OpenCode `v2.5.1` agent sessions.
 - [Architecture](architecture.md) and [glossary](glossary.md): the exact meaning of each
   state.

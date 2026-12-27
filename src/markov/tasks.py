@@ -5,7 +5,7 @@ import time
 from pathlib import PurePosixPath
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from markov.acp_contract import (
@@ -33,6 +33,7 @@ from markov.models import (
     Attempt,
     Checkpoint,
     Decision,
+    Event,
     Evidence,
     Fleet,
     InboxItem,
@@ -587,6 +588,23 @@ def make_task(
         data.research_publication_ids,
         data.source_annotation_id,
     )
+    watched_figures = {
+        str(ref["id"]) for ref in research_refs if ref.get("kind") == "figure" and ref.get("id")
+    } | {str(item["figure_id"]) for item in research_annotations if item.get("figure_id")}
+    # Only committed (seq > 0) figure annotation events enter annotation_cursor so a
+    # same-transaction pending annotation can never diverge between freezing and drift.
+    annotation_cursor = (
+        db.scalar(
+            select(func.max(Event.seq)).where(
+                Event.workspace_id == workspace.id,
+                Event.kind == "research.figure.annotated",
+                Event.seq > 0,
+            )
+        )
+        or 0
+        if watched_figures
+        else 0
+    )
     from markov.skills import freeze_skills
 
     if data.skill_ids and operation["kind"] == "recipe":
@@ -732,6 +750,7 @@ def make_task(
         "open_objections": open_objections,
         **({"open_objections_omitted": open_objections_omitted} if open_objections_omitted else {}),
         **({"dispute_cursor": dispute_cursor} if watched_sources else {}),
+        **({"annotation_cursor": annotation_cursor} if watched_figures else {}),
         # Exact skill versions, resolved once: publishing a new version never changes this task.
         "skills": skills,
         "inputs": [

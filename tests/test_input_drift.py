@@ -1203,3 +1203,439 @@ def test_many_disputes_on_other_tasks_or_objections_never_hide_watched_disputes(
     assert [(i["objection_id"], i["disputes"]) for i in ws_tasks[fu_noisy["id"]]["items"]] == [
         ("obj-1", 25)
     ]
+
+
+def test_research_publication_superseded_causes_material_drift_and_wakes_runners(
+    client, team, database
+):
+    from test_studio_catalog import catalog, publication
+
+    from markov.models import Agent
+
+    items = catalog(client, team)
+    problem_v1 = items["problem"]
+    spec_v1 = items["spec"]
+
+    with database.session(write=True) as db:
+        db.get(Agent, team["agent"]["id"]).execution_mode = "connector"
+
+    watched = create_request(
+        client,
+        team,
+        title="Analyze frozen research definitions",
+        research_publication_ids=[problem_v1["id"], spec_v1["id"]],
+    ).json()["task"]
+    unrelated = create_request(client, team, title="Task without research refs").json()["task"]
+    assert watched["input_drift"]["items"] == [] and watched["input_drift"]["material"] is False
+
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    assert work["task"]["id"] == watched["id"]
+    attempt_route = f"/v1/tasks/{watched['id']}/attempts/{work['attempt']['id']}"
+    epoch = {"epoch": work["attempt"]["epoch"]}
+    ack = client.post(attempt_route + "/ack", headers=runner["headers"], json=epoch).json()
+    assert ack["input_drift"]["material"] is False
+    cursor = ack["drift_cursor"]
+
+    # Publishing a publication with a DIFFERENT key (v1 and even v2) never causes false drift.
+    other_v1 = publication(
+        client,
+        team,
+        "other-problem-key",
+        {**problem_v1["content"], "comparison_key": "other-v1"},
+        title="Unrelated problem v1",
+    )
+    assert (
+        client.post(
+            attempt_route + "/heartbeat",
+            headers=runner["headers"],
+            json={**epoch, "drift_cursor": cursor},
+        ).json()["input_drift"]
+        is None
+    )
+    publication(
+        client,
+        team,
+        "other-problem-key",
+        {**problem_v1["content"], "comparison_key": "other-v2"},
+        title="Unrelated problem v2",
+        previous_id=other_v1["id"],
+    )
+    after_other = client.post(
+        attempt_route + "/heartbeat",
+        headers=runner["headers"],
+        json={**epoch, "drift_cursor": cursor},
+    ).json()
+    assert after_other["input_drift"] is not None
+    assert after_other["input_drift"]["material"] is False
+    assert drift_of(client, team, watched["id"])["items"] == []
+    cursor = after_other["drift_cursor"]
+
+    # Superseding the frozen (kind, key) causes material drift and wakes the runner heartbeat.
+    secret_title = "Sensitive revised problem title"
+    problem_v2 = publication(
+        client,
+        team,
+        problem_v1["key"],
+        {**problem_v1["content"], "comparison_key": "revised-v2"},
+        title=secret_title,
+        previous_id=problem_v1["id"],
+    )
+    renewed = client.post(
+        attempt_route + "/heartbeat",
+        headers=runner["headers"],
+        json={**epoch, "drift_cursor": cursor},
+    )
+    assert renewed.status_code == 200, renewed.text
+    assert set(renewed.json()["input_drift"]) == SUMMARY_KEYS
+    assert renewed.json()["input_drift"]["material"] is True
+    assert renewed.json()["input_drift"]["counts"] == {"research_publication_superseded": 1}
+    assert secret_title not in renewed.text and problem_v1["key"] not in renewed.text
+
+    current = detail(client, team, watched["id"]).json()
+    assert current["manifest_sha256"] == watched["manifest_sha256"]
+    assert current["manifest"]["research_refs"] == watched["manifest"]["research_refs"]
+    drift = current["input_drift"]
+    assert drift["material"] is True
+    assert drift["counts"] == {"research_publication_superseded": 1}
+    assert drift["items"] == [
+        {
+            "code": "research_publication_superseded",
+            "material": True,
+            "kind": "problem",
+            "key": problem_v1["key"],
+            "frozen_version": 1,
+            "current_version": 2,
+            "current_id": problem_v2["id"],
+            "title": secret_title,
+            "summary": (
+                f"Research problem {secret_title} ({problem_v1['key']}) advanced from v1 to v2."
+            ),
+        }
+    ]
+    assert "research publication superseded x1" in describe(drift)
+    assert drift_of(client, team, unrelated["id"])["items"] == []
+
+    # Publishing v3 updates the single drift item to report v1 -> v3.
+    problem_v3 = publication(
+        client,
+        team,
+        problem_v1["key"],
+        {**problem_v1["content"], "comparison_key": "revised-v3"},
+        title="Problem v3",
+        previous_id=problem_v2["id"],
+    )
+    drift_v3 = drift_of(client, team, watched["id"])
+    assert drift_v3["counts"] == {"research_publication_superseded": 1}
+    assert drift_v3["items"][0]["frozen_version"] == 1
+    assert drift_v3["items"][0]["current_version"] == 3
+    assert drift_v3["items"][0]["current_id"] == problem_v3["id"]
+
+    # Exploration brief surfaces the drifted task.
+    brief = client.get(
+        f"/v1/workspaces/{team['workspace']['id']}/brief", headers=team["bob"]["headers"]
+    ).json()
+    brief_item = next(item for item in brief["input_drift"] if item["task_id"] == watched["id"])
+    assert brief_item["counts"]["research_publication_superseded"] == 1
+
+
+def test_research_figure_annotation_after_freezing_causes_material_drift_and_wakes_runners(
+    client, team, database
+):
+    from test_studio_catalog import catalog
+    from test_studio_figures import figure
+    from test_studio_runs import imported
+
+    from markov.events import emit
+    from markov.models import Agent, FigureAnnotation
+    from markov.tasks import scope_fields
+
+    items = catalog(client, team)
+    result, _ = imported(client, team, items)
+    plot = figure(client, team, items, [result["result"]["id"]], title="Convergence comparison")
+
+    def add_annotation(body: str, person: str = "bob"):
+        response = client.post(
+            f"/v1/research/figures/{plot['id']}/annotations",
+            headers={**team[person]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+            json={
+                "body": body,
+                "selection": {"kind": "points", "result_ids": [result["result"]["id"]]},
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    pre_ann = add_annotation("Pre-freeze annotation must never count as drift.")
+
+    with database.session(write=True) as db:
+        db.get(Agent, team["agent"]["id"]).execution_mode = "connector"
+
+    # Task A: created via annotation handoff (freezes pre_ann + plot figure ref).
+    ann_handoff = client.post(
+        f"/v1/research/annotations/{pre_ann['id']}/requests",
+        headers={**team["bob"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Analyze annotated figure",
+            "body": "Explain the convergence slope.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "research_publication_ids": [result["result"]["id"]],
+        },
+    )
+    assert ann_handoff.status_code == 201, ann_handoff.text
+    task_a = ann_handoff.json()["task"]
+    assert task_a["manifest"]["annotation_cursor"] > 0
+
+    # Task B: freezes the figure publication ref directly (without source_annotation_id).
+    task_b = create_request(
+        client,
+        team,
+        title="Analyze figure ref directly",
+        research_publication_ids=[plot["id"]],
+    ).json()["task"]
+
+    # Task C: simulate a legacy manifest frozen before annotation_cursor existed.
+    task_c = create_request(
+        client,
+        team,
+        title="Legacy figure task",
+        research_publication_ids=[plot["id"]],
+    ).json()["task"]
+    with database.session(write=True) as db:
+        row = db.get(Task, task_c["id"])
+        assert row is not None
+        del row.manifest["annotation_cursor"]
+        flag_modified(row, "manifest")
+
+    for tid in (task_a["id"], task_b["id"], task_c["id"]):
+        assert drift_of(client, team, tid)["items"] == []
+
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    assert work["task"]["id"] == task_a["id"]
+    attempt_route = f"/v1/tasks/{task_a['id']}/attempts/{work['attempt']['id']}"
+    epoch = {"epoch": work["attempt"]["epoch"]}
+    ack = client.post(attempt_route + "/ack", headers=runner["headers"], json=epoch).json()
+    assert ack["input_drift"]["material"] is False
+    cursor = ack["drift_cursor"]
+
+    # Add two new annotations AFTER freezing (sleep briefly so legacy created_at > task.created_at).
+    time.sleep(0.01)
+    secret_body = "Private sensitive annotation body that must never leak"
+    post_ann1 = add_annotation(secret_body, person="alice")
+    post_ann2 = add_annotation("Second post-freeze note.", person="bob")
+    assert post_ann1["id"] != post_ann2["id"]
+
+    # Runner heartbeat wakes via research.figure.annotated and receives a leak-free summary.
+    renewed = client.post(
+        attempt_route + "/heartbeat",
+        headers=runner["headers"],
+        json={**epoch, "drift_cursor": cursor},
+    )
+    assert renewed.status_code == 200, renewed.text
+    assert set(renewed.json()["input_drift"]) == SUMMARY_KEYS
+    assert renewed.json()["input_drift"]["material"] is True
+    assert renewed.json()["input_drift"]["counts"] == {"research_annotation_added": 1}
+    assert secret_body not in renewed.text and plot["title"] not in renewed.text
+
+    for tid in (task_a["id"], task_b["id"], task_c["id"]):
+        drift = drift_of(client, team, tid)
+        assert drift["material"] is True
+        assert drift["counts"] == {"research_annotation_added": 1}
+        item = drift["items"][0]
+        assert item["code"] == "research_annotation_added"
+        assert item["material"] is True
+        assert item["figure_id"] == plot["id"]
+        assert item["key"] == plot["key"]
+        assert item["version"] == 1
+        assert item["title"] == "Convergence comparison"
+        assert item["annotations"] == 2
+        assert item["latest_annotation_id"] == post_ann2["id"]
+        assert item["event_id"]
+        assert "2 new annotations" in item["summary"]
+        assert secret_body not in str(drift)
+
+    # Publishing v2 of the same figure reports BOTH codes in canonical ORDER.
+    plot_v2 = figure(
+        client,
+        team,
+        items,
+        [result["result"]["id"]],
+        previous_id=plot["id"],
+        chart="line",
+        title="Convergence comparison v2",
+    )
+    combined = drift_of(client, team, task_a["id"])
+    assert codes(combined) == ["research_publication_superseded", "research_annotation_added"]
+    assert combined["items"][0]["current_id"] == plot_v2["id"]
+    assert combined["items"][0]["current_version"] == 2
+
+    # Uncommitted negative-seq annotation events are excluded consistently from drift.
+    with database.session(write=True) as db:
+        ws = db.get(Workspace, team["workspace"]["id"])
+        row_a = db.get(Task, task_a["id"])
+        assert ws is not None and row_a is not None
+        before_count = task_drift(db, row_a)["items"][1]["annotations"]
+        pending_ann = FigureAnnotation(
+            **scope_fields(ws),
+            figure_id=plot["id"],
+            author_id=team["alice"]["user"]["id"],
+            body="Pending same-tx annotation",
+            selection={"kind": "points", "result_ids": [result["result"]["id"]]},
+            idempotency_key=uuid.uuid4().hex,
+            payload_sha256=sha256("pending"),
+        )
+        db.add(pending_ann)
+        db.flush()
+        pending_ev = emit(
+            db,
+            ws,
+            "research.figure.annotated",
+            "Pending annotation",
+            team["alice"]["user"]["id"],
+            refs={"figure_id": plot["id"], "annotation_id": pending_ann.id},
+        )
+        assert pending_ev.seq < 0
+        after_count = task_drift(db, row_a)["items"][1]["annotations"]
+        assert after_count == before_count
+        db.rollback()
+
+
+def test_research_drift_is_isolated_across_explorations_and_batch_loaded(client, team, database):
+    from test_studio_catalog import catalog, publication
+    from test_studio_figures import figure
+    from test_studio_runs import imported
+
+    from markov.models import Agent
+
+    items = catalog(client, team)
+    result, _ = imported(client, team, items)
+    plot = figure(client, team, items, [result["result"]["id"]], title="Primary figure")
+
+    with database.session(write=True) as db:
+        db.get(Agent, team["agent"]["id"]).execution_mode = "connector"
+
+    primary_tasks = [
+        create_request(
+            client,
+            team,
+            title=f"Primary research task #{i}",
+            research_publication_ids=[items["problem"]["id"], plot["id"]],
+        ).json()["task"]
+        for i in range(6)
+    ]
+
+    # Build a sibling exploration with the EXACT same (kind, key) publications and figure!
+    sibling = client.post(
+        f"/v1/projects/{team['project']['id']}/workspaces",
+        headers=team["alice"]["headers"],
+        json={"title": "Sibling exploration", "goal": "Isolated research space."},
+    ).json()
+    sibling_cp = publish(
+        client, team, {"proposal.md": PROPOSAL}, workspace=sibling["id"], title="Sibling c1"
+    )
+    sibling_team = {**team, "workspace": sibling, "checkpoint": sibling_cp}
+    sibling_items = catalog(client, sibling_team)
+    sibling_result, _ = imported(client, sibling_team, sibling_items)
+    sibling_plot = figure(
+        client, sibling_team, sibling_items, [sibling_result["result"]["id"]], title="Sibling fig"
+    )
+    # Supersede the same problem key and annotate the sibling figure in the sibling exploration.
+    publication(
+        client,
+        sibling_team,
+        sibling_items["problem"]["key"],
+        {**sibling_items["problem"]["content"], "comparison_key": "sibling-v2"},
+        title="Sibling problem v2",
+        previous_id=sibling_items["problem"]["id"],
+    )
+    client.post(
+        f"/v1/research/figures/{sibling_plot['id']}/annotations",
+        headers={**team["alice"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "body": "Sibling annotation",
+            "selection": {"kind": "points", "result_ids": [sibling_result["result"]["id"]]},
+        },
+    ).raise_for_status()
+
+    # Cross-workspace isolation: primary exploration sees ZERO drift!
+    for task in primary_tasks:
+        assert drift_of(client, team, task["id"])["items"] == []
+
+    # Research decision v1 wakes runner heartbeat via research.decision.published (decision_added).
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    assert work["task"]["id"] == primary_tasks[0]["id"]
+    attempt_route = f"/v1/tasks/{primary_tasks[0]['id']}/attempts/{work['attempt']['id']}"
+    epoch = {"epoch": work["attempt"]["epoch"]}
+    ack = client.post(attempt_route + "/ack", headers=runner["headers"], json=epoch).json()
+    cursor = ack["drift_cursor"]
+    dec = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/research/decisions",
+        headers=team["alice"]["headers"],
+        json={
+            "key": "step-choice",
+            "title": "Prefer 1000 steps",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "publication_ids": [plot["id"]],
+            "choice": "keep",
+            "rationale": "Meets accuracy budget.",
+        },
+    )
+    assert dec.status_code == 201, dec.text
+    renewed = client.post(
+        attempt_route + "/heartbeat",
+        headers=runner["headers"],
+        json={**epoch, "drift_cursor": cursor},
+    ).json()
+    assert renewed["input_drift"] is not None
+    assert renewed["input_drift"]["counts"]["decision_added"] == 1
+
+    # Now trigger research drift in primary exploration and check batch-loading query budget.
+    publication(
+        client,
+        team,
+        items["problem"]["key"],
+        {**items["problem"]["content"], "comparison_key": "primary-v2"},
+        title="Primary problem v2",
+        previous_id=items["problem"]["id"],
+    )
+    client.post(
+        f"/v1/research/figures/{plot['id']}/annotations",
+        headers={**team["bob"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "body": "Primary post-freeze note",
+            "selection": {"kind": "points", "result_ids": [result["result"]["id"]]},
+        },
+    ).raise_for_status()
+
+    statements: list[str] = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    event.listen(database.engine, "before_cursor_execute", capture)
+    try:
+        ws_view = client.get(
+            f"/v1/workspaces/{team['workspace']['id']}", headers=team["bob"]["headers"]
+        )
+        assert ws_view.status_code == 200, ws_view.text
+    finally:
+        event.remove(database.engine, "before_cursor_execute", capture)
+
+    by_id = {item["id"]: item["input_drift"] for item in ws_view.json()["tasks"]}
+    for task in primary_tasks:
+        assert by_id[task["id"]]["counts"] == {
+            "decision_added": 1,
+            "research_annotation_added": 1,
+            "research_publication_superseded": 1,
+        }
+    reads = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    pub_reads = [s for s in reads if "research_publications" in s.lower()]
+    ann_reads = [s for s in reads if "figure_annotations" in s.lower()]
+    # Batch-loaded ONCE per exploration (not once per task) with no IN (...) list.
+    assert len(pub_reads) == 1 and " IN " not in pub_reads[0].upper()
+    assert len(ann_reads) == 1 and " IN " not in ann_reads[0].upper()
+    assert all("WHERE" in statement.upper() for statement in reads)

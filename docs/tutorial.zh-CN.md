@@ -30,12 +30,12 @@ English version: [Tutorial](tutorial.md).
 
 | 名词 | 对你意味着什么 |
 | --- | --- |
-| Exploration（探索） | 一个研究问题：目标、已发布的版本、结果、讨论和决定都在一起。 |
+| Exploration（探索） | 一个研究问题：目标、已发布的版本、结果、讨论、简报和决定都在一起。 |
 | Checkpoint（检查点） | 选定文件和结论的不可变快照，别人和 Agent 都基于它继续工作。 |
 | Research 标签 | 探索中的图、运行（run）、科学输入和计算连接。 |
 | Agent | 归属于某个人的稳定 AI 身份。你就固定的输入向它提问。 |
-| Runner | 运行在你控制的机器上、替 Agent 在那里执行工作的进程。 |
-| Inbox | 需要你或你的 Agent 处理的问题、审阅和审批。 |
+| Runner | 运行在你控制的机器上、替 Agent 在那里执行工作的进程（模型、recipe、数值插件、Slurm 或 ACP 编程代理）。 |
+| Inbox | 按类别分组的未决事项：需要你审批、做决定、审阅结果，或仅供参考（FYI）。 |
 
 ## 第 1 步：启动服务器
 
@@ -146,10 +146,11 @@ MARKOV_MODEL_API_KEY=
 uv run markov doctor
 ```
 
-看到 `Configured model is available.` 说明 Agent 任务可以运行。如果启动信息提示模型不可达，
-或接口没有列出这个模型，Agent 任务会明确显示失败，直到问题解决；Markov 不会用编造的回答
-代替失败的调用。只想先看看界面时，可设置 `MARKOV_MODEL_PROVIDER=mock`，回答会标记为确定性
-测试结果。修改 `.env` 后需要重启服务器。
+看到 `Configured model is available.` 说明 Agent 任务可以运行。如果在
+`MARKOV_MODEL_PROFILES` 中配置了可选的按 Agent 托管模型档位，`markov doctor` 也会逐一检查。
+如果启动信息提示模型不可达，或接口没有列出这个模型，Agent 任务会明确显示失败，直到问题解决；
+Markov 不会用编造的回答代替失败的调用。只想先看看界面时，可设置
+`MARKOV_MODEL_PROVIDER=mock`，回答会标记为确定性测试结果。修改 `.env` 后需要重启服务器。
 
 ## 第 2 步：在浏览器里看一看
 
@@ -165,11 +166,19 @@ uv run markov doctor
 ![Home：需要你处理的事项、进行中的探索、Agent 工作和最近动态](assets/overview.png)
 
 - **Home** 列出需要你判断的事项、进行中的探索、Agent 的工作和最近动态。
+- **Inbox** 将未决事项分组为需要你审批、需要你决定、等待审阅的结果和仅作通知（FYI）。
 - **Get started**（左下角）是本教程后续步骤的实时清单。其中的命令已经填好这台服务器的
-  地址和你的项目 ID；只有服务器记录到你确实完成了某一步，它才会标为完成。
-- **Explorations** 列出研究问题。打开一个：**Overview** 概括当前检查点，**Research**
-  是图和运行，**Discussion** 是共享讨论，**Decisions** 记录大家的选择。分隔线之后的标签
-  保存精确记录：检查点、工作队列、证据和历史。
+  地址和你的项目 ID；只有服务器记录到你确实完成了某一步，它才会标为完成，在 **Home** 隐藏
+  或恢复设置卡片也会持久化到你的账号偏好中。
+- **Explorations** 列出研究问题。打开一个：**Overview** 概括当前检查点，**Brief** 实时
+  计算探索简报（已定论事项、未决事项、实质性输入漂移、未解决异议以及你上次查看以来的变化），
+  **Research** 是图和运行，**Discussion** 是共享讨论，**Decisions** 记录大家的选择。页面
+  顶部的 **Standing requests** 管理有界常驻规则，在指定事件发生时以你的名义为自己的 Agent
+  自动发起普通请求。分隔线之后的标签保存精确记录：**Checkpoints**、**Work queue**、
+  **Evidence** 和 **History**。
+- 左侧栏 **Team & agents** 下：**People & agents** 管理协作者、Agent 卡片、委托策略以及
+  每个 Agent 的 **Audit** 审计时间线；**Skills** 管理作为文本冻结进任务的可复用项目方法；
+  **Outcomes** 汇总已完成任务、人工审阅结果、失败分类与报告用量。
 
 ![Get started：自动填好服务器地址、按真实记录打勾的清单](assets/get-started.png)
 
@@ -182,14 +191,14 @@ uv run markov doctor
 ```bash
 gh repo clone cshjin/markov && cd markov
 uv tool install .
-markov --version
+markov --version          # 输出：Markov 0.2.0a5
 markov login --url http://localhost:8000
 ```
 
 如果服务器在远程，请保持隧道运行。`login` 会显示一次性代码，并打开浏览器中的
-**Connect a device** 页面。核对设备名称，输入代码，选择 **Authorize this device**，终端
-随后显示 `Connected as @you`。如果提示找不到 `markov`，运行 `uv tool update-shell` 后
-打开新终端。
+**Connect a device** 页面。输入代码后选择 **Find device**，核对设备名称，再选择
+**Authorize this device**，终端随后显示 `Connected as @you`。如果提示找不到 `markov`，
+运行 `uv tool update-shell` 后打开新终端。
 
 **在服务器所在机器的终端里**，同样在启动服务器的那个克隆目录中安装命令（`uv tool install .`），
 登录时加上 `--no-browser`：
@@ -265,6 +274,10 @@ markov studio ask WORKSPACE_ID @AGENT \
 真实模型时大约需要一分钟。不加 `--wait` 时命令立即返回，之后可以用
 `markov task status TASK_ID --wait` 跟踪任务。
 
+如果之后有人发布了所冻结文件、决定或研究出版物的新版本，或在已冻结的图上添加了新的批注，
+Markov 会在任务抽屉和命令行输出中报告**输入漂移（input drift）**。漂移只用于辅助审阅，
+永远不会改动已冻结的输入，也不会自动重跑任务。
+
 ## 第 6 步：分享你自己的工作
 
 Markov 只分享你明确指定的文件，不需要向 Git push。使用你自己的项目目录，或者在示例目录
@@ -289,8 +302,28 @@ markov checkpoint publish --workspace WORKSPACE_ID
 markov ask @AGENT "What is still untested here?" --workspace WORKSPACE_ID --wait
 ```
 
-要记录团队的决定，在 Research 标签中使用 **Research decision**，或使用 **Decisions** 标签。
-决定会保留理由，以及它所针对的确切版本。
+当问题需要多视角推敲或固定方法规范时，`markov ask` 还支持多席位协作模式与项目技能（全部
+冻结到任务清单中）：
+
+- **同行评审与异议台账（objection ledger）**：加上 `--peer @CHALLENGER`（例如演示中的
+  `@maya-agent`），并可选加 `--gap-finder @GAP_FINDER`。评审席位针对具体论断、冻结输入或
+  验收条件提出结构化异议，综合回复必须逐条回应（`addressed`、`rejected` 或 `open`）才能发布。
+- **圆桌（roundtable）**：重复 `--roundtable @PEER`（最多三位托管 Agent），各席位独立
+  盲答，再由综合调用在保留分歧的前提下汇总。
+- **项目技能（skills）**：重复 `--skill SKILL_HANDLE`，把不可变的 `SKILL.md` 方法版本作为
+  文本指导冻结进本次请求（绝不执行技能文本）。
+
+随时查看探索中的已定论事项、未决事项、输入漂移或异议——在浏览器的 **Brief** 标签中，或在
+终端运行：
+
+```bash
+markov brief WORKSPACE_ID --since-last --mark-seen
+```
+
+如果希望在新检查点发布或指定任务结束时，以你的名义为自己的 Agent 自动发起一条普通请求，
+可在探索顶部打开 **Standing requests** 或使用 `markov standing create`。要记录团队的
+决定，在 Research 标签中使用 **Research decision**，或使用 **Decisions** 标签。决定会
+保留理由，以及它所针对的确切版本。
 
 ## 第 7 步：接入自己的计算资源（可选）
 
@@ -306,11 +339,14 @@ markov runner start
 `AGENT_ID` 用第一条命令输出中的 `id`。`runner start` 会打印 `Runner … is waiting for work …`，
 之后每领取一个任务打印一行；让它一直运行。它一次处理一个发给 `@ada-workstation` 的任务，
 调用这台机器自己的 `MARKOV_MODEL_*` 所配置的模型；模型密钥不会离开这台机器。
-`markov runner start --once` 最多处理一个任务后退出。
+`markov runner start --once` 最多处理一个任务后退出；加上 `--stop-on-drift` 后，如果任务
+冻结的输入在执行期间发生实质性漂移，runner 会明确以 `inputs_drifted` 停止（绝不自动重跑）。
 
-要运行命令（测试、模拟或分析脚本），需要配置具名 recipe；所属人批准确切的命令后才会执行。
-见 [CLI、MCP 与 runner](connectors.md#named-owner-managed-recipes)。数值研究的配对与 Slurm
-作业见 [MarkovStudio 研究指南（英文）](studio.md#pairing-and-finite-execution)。
+要运行本地命令（测试、模拟或分析脚本），需要配置具名 recipe；所属人批准确切的命令后才会执行，
+见 [CLI、MCP 与 runner](connectors.md#named-owner-managed-recipes)。要通过 Agent Client
+Protocol 驱动本地编程代理（`--acp` 与 `markov runner enroll-acp`），见
+[通过 ACP 接入编程代理（英文）](connectors.md#coding-agents-through-acp)。数值研究的配对与
+Slurm 作业见 [MarkovStudio 研究指南（英文）](studio.md#pairing-and-finite-execution)。
 
 ## 邀请你的团队
 
@@ -347,22 +383,25 @@ markov runner start
 | --- | --- |
 | 启动或重启服务器 | `uv run markov up --demo` · `uv run markov serve [--port N]` |
 | 关闭演示入口 | `uv run markov up --no-demo` |
-| 检查模型 | `uv run markov doctor` |
+| 检查模型与档位 | `uv run markov doctor` |
 | 安装并登录 | `uv tool install .` · `markov login --url http://localhost:8000` |
 | 查找 ID | `markov projects` · `markov workspace list --project ID` |
 | 运行示例研究 | `markov studio example --project ID --execute-local --yes` |
 | 就一张图提问 | `markov studio ask WS @agent "…" --publication FIGURE_ID --wait` |
-| 就当前检查点提问 | `markov ask @agent "…" --workspace WS --wait` |
+| 就当前检查点提问 | `markov ask @agent "…" --workspace WS [--peer @rev] [--skill NAME] --wait` |
+| 查看探索简报 | `markov brief WS [--since-last --mark-seen]` |
 | 跟踪任务 | `markov task status TASK_ID --wait` |
 | 分享文件 | `markov checkpoint preview …` · `markov checkpoint publish --workspace WS` |
-| 查看 Inbox | `markov inbox` |
-| 运行 runner | `markov runner enroll --agent ID` · `markov runner start` |
+| 查看技能或常驻规则 | `markov skill list --project ID` · `markov standing list --workspace WS` |
+| 查看 Inbox 或分组摘要 | `markov inbox` · `markov inbox --digest` |
+| 运行 connector 或 ACP runner | `markov runner enroll --agent ID` · `markov runner enroll-acp --agent ID --profiles ./acp.toml` · `markov runner start [--stop-on-drift]` |
 | 备份 SQLite 服务器 | `uv run markov backup` |
 
 ## 接下来
 
 - [MarkovStudio 研究指南（英文）](studio.md)：为你自己的研究编写定义、计划、图和研究检查点；
   中文验收步骤见 [MarkovStudio 中文验收](studio.zh-CN.md)。
-- [CLI、MCP 与 runner](connectors.md)：桌面工具、recipe 和远程 runner。
-- [MarkovStudio 桌面端](opencode-desktop.zh-CN.md)：在私有 Agent 会话旁使用同一套界面。
+- [CLI、MCP 与 runner](connectors.md)：桌面工具、技能、常驻请求、recipe、ACP 编程代理和远程 runner。
+- [从本地起步，再共享给团队（英文）](local-to-group.md)：将本地探索连同溯源记录显式提升到团队中心（`markov share`）。
+- [MarkovStudio 桌面端](opencode-desktop.zh-CN.md)：在私有 OpenCode `v2.5.1` Agent 会话旁使用同一套界面。
 - [架构](architecture.md)与[术语表](glossary.md)：每种状态的确切含义。
