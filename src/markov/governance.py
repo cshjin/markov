@@ -60,6 +60,7 @@ from markov.policy import (
     standing_named_agent_ids,
 )
 from markov.schemas import AgentSuspendRequest, ProjectKillSwitchRequest
+from markov.session_bridge import disconnect_agent_bridges
 from markov.snapshots import redact_diagnostic_text
 from markov.tasks import close_inbox, standing_event_refs
 from markov.views import agent_view
@@ -438,6 +439,7 @@ def suspend_agent(
         if data.revoke_runners
         else 0
     )
+    disconnect_agent_bridges(db, agent_id=locked_agent.id, now=now)
 
     # 4. Lock & stop active tasks where this agent is lead OR a secondary collaboration seat.
     stop_note = f"Agent @{locked_agent.handle} suspended: {clean_reason}"
@@ -552,6 +554,7 @@ def activate_project_kill_switch(
     revoked_runners = (
         _revoke_runners(db, project, agent_id=None, now=now) if data.revoke_runners else 0
     )
+    disconnect_agent_bridges(db, project_id=project.id, now=now)
 
     # 6. Lock & stop all active tasks in the project.
     stop_note = f"Project emergency stop: {clean_reason}"

@@ -44,6 +44,9 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/projects/{id}/kill-switch` | Project-wide audited emergency stop (project/team owner only; browser/CLI/API) |
 | `GET /v1/agents/{id}/audit` | Authorized per-agent audit timeline across visible explorations |
 | `POST /v1/agents/{id}/suspend` | Instant audited agent suspension (agent, project, or team owner; browser/CLI/API) |
+| `POST /v1/agents/{id}/session-bridges` | Owner or bound runner registers an opaque live local session label (never changes `agent.policy`; refuses MCP) |
+| `GET /v1/agents/{id}/session-bridges` | Project members inspect safe live session bridge metadata (never paths, tokens, or transcripts) |
+| `POST /v1/session-bridges/{id}/disconnect` | Owner or bound runner cleanly disconnects a live session bridge (`status = "disconnected"`) |
 | `GET /v1/inbox/digest` | Grouped "Today" digest (`needs_approval`, `needs_decision`, `awaiting_review`, `fyi`) |
 | `GET /v1/projects/{id}/capabilities` | Member-visible built-in and registered capability catalog |
 | `POST /v1/projects/{id}/capabilities` | Owner publishes a new immutable application descriptor version |
@@ -68,7 +71,7 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/requests/{id}/resolve` | Addressed person's response |
 | `GET /v1/tasks/{id}` | Frozen criteria/inputs, readiness, attempts, evidence and latest review |
 | `GET /v1/tasks/{id}/attempts/{attempt}/inputs/{artifact_id}?epoch=…` | Runner fetches one frozen manifest input artifact in full (unaffected by `context_max_chars`) |
-| `POST /v1/approvals/{id}/resolve` | Named owner's exact approval/decline |
+| `POST /v1/approvals/{id}/resolve` | Named owner's exact approval/decline, with optional `context_sharing` (`shared_only` or bounded, redacted `owner_approved_excerpt`) |
 | `POST /v1/tasks/{id}/review` | Human acceptance or changes requested |
 | `POST /v1/tasks/{id}/proposed-edit/preview-draft` | Create an author-only checkpoint draft from a task's proposed section edit (browser/CLI/API only) |
 | `POST /v1/tasks/{id}/objections/{objection_id}/disputes` | Append-only disagreement with an objection disposition (optional `Idempotency-Key`) |
@@ -470,6 +473,40 @@ the server sends both in the claim's `native_runtime`, and MarkovStudio returns 
 the result's evidence next to the `prompt_sha256` they describe. When a runner sends
 either key it must be an array of objects (`422` otherwise). Peer reviewers and
 roundtable members receive the lead agent's skills.
+
+## Agent boundaries and owner-approved live session bridge
+
+`POST /v1/agents` and `PATCH /v1/agents/{id}` (owner-only, audited in `agent.updated`) accept an
+optional strict `boundaries` object (`AgentBoundaries`, defaulting to `{}` for backwards
+compatibility):
+
+- `allowed_operations`: optional subset of `["analyze", "experiment", "acp_read", "acp_execute"]`
+  (`null` = execution mode defaults). Disallowed operations return `422 AGENT_BOUNDARY_VIOLATION`.
+- `max_output_tokens` (`256`–`32768`) and `max_runtime_seconds` (`15`–`1800`): cap frozen task
+  manifest `limits` and seat token budgets without exceeding server/profile ceilings.
+- `allow_secondary_seats` (default `true`): when `false`, refuses adding the agent as a
+  challenger, gap-finder, or roundtable seat (`422 AGENT_BOUNDARY_VIOLATION`) and re-checks on
+  claim and mid-flight.
+- `allow_section_edits` (default `true`) and `allowed_paths` (optional list of up to 30 relative
+  POSIX globs): enforce which files may be targeted by `section_target`, returned as
+  `proposed_edit`, or published from `acp_execute`.
+- `allow_standing_requests` (default `true`): when `false`, refuses creating, editing, resuming,
+  or firing standing requests naming that agent.
+- `allow_external_network` (default `false`): refuses enrolling, freezing, or claiming
+  `acp_execute` profiles with `policy.network = true`.
+- `scope_note` (up to 500 characters, secret-redacted): frozen into `task.manifest.boundaries` and
+  appended to `task.manifest.constraints`.
+
+Live local runtime sessions (such as an existing OpenCode session) connect through explicit
+`session_bridges` metadata (`POST /v1/agents/{id}/session-bridges`,
+`GET /v1/agents/{id}/session-bridges`, `POST /v1/session-bridges/{id}/disconnect`).
+Private OpenCode transcripts, local filesystem paths, and runtime credentials are never uploaded
+to Markov, and registering a bridge never modifies `agent.policy`. Whenever an agent has an active
+`SessionBridge`, teammate questions always require exact owner approval via
+`POST /v1/approvals/{id}/resolve`, where the owner selects `context_sharing: "shared_only"` or
+`"owner_approved_excerpt"` with a bounded (≤ 8,000 characters), secret-redacted
+`approved_context_excerpt` exposed to the runner's `context_package()` only for that single
+approved attempt under `owner_approved_session_context`.
 
 ## Native OpenCode analysis
 

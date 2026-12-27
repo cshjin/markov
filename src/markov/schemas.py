@@ -135,6 +135,124 @@ Capability = Annotated[
 
 
 AgentPolicy = Literal["auto", "owner_only", "manual"]
+AgentOperation = Literal["analyze", "experiment", "acp_read", "acp_execute"]
+ContextSharingMode = Literal["shared_only", "owner_approved_excerpt"]
+SessionRuntimeKind = Literal["opencode", "acp", "cli"]
+
+
+class AgentBoundaries(Input):
+    """First-class server-enforced execution and collaboration boundaries for an agent."""
+
+    allowed_operations: list[AgentOperation] | None = Field(default=None, max_length=4)
+    max_output_tokens: StrictInt | None = Field(default=None, ge=256, le=32768)
+    max_runtime_seconds: StrictInt | None = Field(default=None, ge=15, le=1800)
+    allow_secondary_seats: bool = True
+    allow_section_edits: bool = True
+    allow_standing_requests: bool = True
+    allow_external_network: bool = False
+    allowed_paths: list[str] | None = Field(default=None, max_length=30)
+    scope_note: str | None = Field(default=None, max_length=500)
+
+    @field_validator("allowed_operations")
+    @classmethod
+    def valid_allowed_operations(
+        cls, value: list[AgentOperation] | None
+    ) -> list[AgentOperation] | None:
+        if value is None:
+            return None
+        deduped = list(dict.fromkeys(value))
+        if not deduped:
+            raise ValueError(
+                "Specify at least one allowed operation, or omit allowed_operations for defaults."
+            )
+        return deduped
+
+    @field_validator("allowed_paths")
+    @classmethod
+    def valid_allowed_paths(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in value:
+            pattern = validate_write_pattern(raw.strip())
+            if pattern not in seen:
+                seen.add(pattern)
+                cleaned.append(pattern)
+        if not cleaned:
+            raise ValueError(
+                "Specify at least one path glob pattern, or omit allowed_paths to allow all paths."
+            )
+        return cleaned
+
+    @field_validator("scope_note")
+    @classmethod
+    def clean_scope_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if "\x00" in value:
+            raise ValueError("scope_note cannot contain NUL characters.")
+        trimmed = value.strip()
+        if not trimmed:
+            return None
+        from markov.snapshots import redact_secrets
+
+        return redact_secrets(trimmed)[:500]
+
+
+class SessionBridgeCreate(Input):
+    """Owner or bound runner registration of a live local runtime session label.
+
+    Never accepts filesystem paths, URLs, credentials, or private conversation logs.
+    """
+
+    runtime_kind: SessionRuntimeKind = "opencode"
+    session_ref: str = Field(min_length=1, max_length=160)
+    session_title: str = Field(default="", max_length=200)
+    runner_id: str | None = Field(default=None, min_length=1, max_length=64)
+    workspace_id: str | None = Field(default=None, min_length=1, max_length=64)
+    context_sharing_default: ContextSharingMode = "shared_only"
+
+    @field_validator("session_ref")
+    @classmethod
+    def opaque_session_ref(cls, value: str) -> str:
+        import re
+
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("session_ref must be a non-empty opaque session identifier.")
+        if any(char in cleaned for char in ("\x00", "\n", "\r", "/", "\\")):
+            raise ValueError(
+                "session_ref must be an opaque local session identifier, never a filesystem path or URL."
+            )
+        if (
+            cleaned.startswith("~")
+            or ".." in cleaned
+            or "://" in cleaned
+            or re.match(r"^[A-Za-z]:", cleaned)
+        ):
+            raise ValueError(
+                "session_ref must be an opaque local session identifier, never a filesystem path or URL."
+            )
+        from markov.snapshots import redact_secrets
+
+        if redact_secrets(cleaned) != cleaned or re.search(
+            r"(?i)\b(?:bearer|basic)\s+\S+", cleaned
+        ):
+            raise ValueError("session_ref cannot contain credentials or tokens.")
+        return cleaned
+
+    @field_validator("session_title")
+    @classmethod
+    def clean_session_title(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("session_title cannot contain NUL characters.")
+        collapsed = " ".join(value.split()).strip()
+        if not collapsed:
+            return ""
+        from markov.snapshots import redact_secrets
+
+        return redact_secrets(collapsed)[:200]
 
 
 class AgentCreate(Input):
@@ -146,6 +264,7 @@ class AgentCreate(Input):
     execution_mode: Literal["hosted", "connector", "opencode", "acp"] = "hosted"
     model_profile: str | None = Field(default=None, max_length=64)
     policy: AgentPolicy = "auto"
+    boundaries: AgentBoundaries | None = None
     tagline: str = Field(default="", max_length=140)
     capabilities: list[Capability] = Field(default_factory=list, max_length=8)
 
@@ -170,6 +289,7 @@ class AgentUpdate(Input):
     instructions: str | None = Field(default=None, max_length=6000)
     model_profile: str | None = Field(default=None, max_length=64)
     policy: AgentPolicy | None = None
+    boundaries: AgentBoundaries | None = None
     paused: bool | None = None
     tagline: str | None = Field(default=None, max_length=140)
     capabilities: list[Capability] | None = Field(default=None, max_length=8)
@@ -463,6 +583,38 @@ class ApprovalResolve(Input):
     manifest_sha256: str = Field(min_length=64, max_length=64)
     approved: bool
     note: str = Field(default="", max_length=4000)
+    context_sharing: ContextSharingMode | None = None
+    approved_context_excerpt: str | None = Field(default=None, max_length=8000)
+
+    @field_validator("approved_context_excerpt")
+    @classmethod
+    def clean_approved_excerpt(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if "\x00" in value:
+            raise ValueError("approved_context_excerpt cannot contain NUL characters.")
+        trimmed = value.strip()
+        return trimmed or None
+
+    @model_validator(mode="after")
+    def consistent_context_sharing(self) -> "ApprovalResolve":
+        if not self.approved:
+            return self
+        if self.context_sharing == "owner_approved_excerpt":
+            if not self.approved_context_excerpt:
+                raise ValueError(
+                    "Provide a non-empty approved_context_excerpt when context_sharing is 'owner_approved_excerpt'."
+                )
+        elif self.context_sharing == "shared_only":
+            if self.approved_context_excerpt is not None:
+                raise ValueError(
+                    "approved_context_excerpt cannot be supplied when context_sharing is 'shared_only'."
+                )
+        elif self.approved_context_excerpt is not None:
+            raise ValueError(
+                "Set context_sharing='owner_approved_excerpt' when supplying approved_context_excerpt."
+            )
+        return self
 
 
 class CriterionAssessment(Input):

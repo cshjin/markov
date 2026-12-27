@@ -41,14 +41,17 @@ import { DiffViewer } from './DiffViewer'
 import { useAction, useToast } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
+import { boundaryPills, hasCustomBoundaries } from './agents'
 import { DriftPanel } from './InputDrift'
 import { CarriedObjections, ObjectionLedger } from './Objections'
 import { SaveReviewAsSkill, SkillReceipt } from './pages/Skills'
 import type {
   Artifact,
+  ContextSharingMode,
   CriterionAssessment,
   ProposedEdit,
   ProposedEditDraftPreview,
+  SessionBridge,
   Task,
   WorkRequest,
   WorkspaceState,
@@ -92,13 +95,33 @@ export function TaskDrawer({
   )
   const task = taskQuery.data
   const [note, setNote] = useState('')
+  const [contextSharing, setContextSharing] = useState<ContextSharingMode>('shared_only')
+  const [approvedExcerpt, setApprovedExcerpt] = useState('')
   const [outcome, setOutcome] = useState('failed')
+  const bridgesQuery = useQuery({
+    queryKey: ['agent-session-bridges', task?.agent_id],
+    queryFn: () => api<SessionBridge[]>(`/agents/${task!.agent_id}/session-bridges`),
+    enabled: Boolean(task?.agent_id && task.status === 'approval_required'),
+  })
+  const taskAgent = project?.agents.find((a) => a.id === task?.agent_id)
+  const activeSessionBridges = (bridgesQuery.data ?? taskAgent?.session_bridges ?? []).filter(
+    (bridge) => bridge.status === 'active',
+  )
+  const hasActiveSessionBridge = activeSessionBridges.length > 0
   const approve = useAction(
     (approved: boolean) =>
       post(`/approvals/${task!.approval!.id}/resolve`, {
         approved,
         manifest_sha256: task!.manifest_sha256,
         note,
+        ...(approved
+          ? {
+              context_sharing: contextSharing,
+              ...(contextSharing === 'owner_approved_excerpt'
+                ? { approved_context_excerpt: approvedExcerpt.trim() }
+                : {}),
+            }
+          : {}),
       }),
     undefined,
     'The exact action has been recorded.',
@@ -195,6 +218,17 @@ export function TaskDrawer({
                   </Badge>
                 )
               })()}
+              {task.approval?.status === 'approved' && task.approval.context_sharing && (
+                <Badge
+                  tone={
+                    task.approval.context_sharing === 'owner_approved_excerpt' ? 'amber' : 'sage'
+                  }
+                >
+                  {task.approval.context_sharing === 'owner_approved_excerpt'
+                    ? 'Owner-approved session excerpt'
+                    : 'Shared checkpoint only'}
+                </Badge>
+              )}
               <span className="mono">TASK / {task.id.slice(0, 8)}</span>
             </div>
             <h2 className="task-title">{task.title}</h2>
@@ -610,6 +644,25 @@ export function TaskDrawer({
                     </>
                   )
                 })()}
+                {hasCustomBoundaries(task.manifest?.boundaries) && (
+                  <div className="approval-boundaries" aria-label="Enforced agent boundaries">
+                    <span className="eyebrow">ENFORCED AGENT BOUNDARIES</span>
+                    {boundaryPills(task.manifest?.boundaries).length > 0 && (
+                      <div className="agent-boundary-pills">
+                        {boundaryPills(task.manifest?.boundaries).map((pill) => (
+                          <Badge key={pill} tone="blue">
+                            {pill}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                    {task.manifest?.boundaries?.scope_note && (
+                      <p className="agent-scope-note">
+                        <strong>Scope note:</strong> {task.manifest.boundaries.scope_note}
+                      </p>
+                    )}
+                  </div>
+                )}
                 <div className="hash-box">
                   <span>EXACT ACTION MANIFEST</span>
                   <code>{task.manifest_sha256}</code>
@@ -617,6 +670,57 @@ export function TaskDrawer({
                 </div>
                 {task.approval?.approver_id === me.user.id ? (
                   <>
+                    {hasActiveSessionBridge && (
+                      <fieldset className="context-sharing-fieldset">
+                        <legend>Context sharing for this answer</legend>
+                        <p className="field-hint">
+                          Linked live session:{' '}
+                          <strong>
+                            {activeSessionBridges
+                              .map((bridge) => `${bridge.session_title} (${bridge.runtime_kind})`)
+                              .join(', ')}
+                          </strong>
+                          . Private session history is never uploaded automatically.
+                        </p>
+                        <label className="radio-option">
+                          <input
+                            type="radio"
+                            name={`context-sharing-${task.id}`}
+                            value="shared_only"
+                            checked={contextSharing === 'shared_only'}
+                            onChange={() => setContextSharing('shared_only')}
+                          />
+                          <span>
+                            Shared checkpoint only (recommended — no local session context)
+                          </span>
+                        </label>
+                        <label className="radio-option">
+                          <input
+                            type="radio"
+                            name={`context-sharing-${task.id}`}
+                            value="owner_approved_excerpt"
+                            checked={contextSharing === 'owner_approved_excerpt'}
+                            onChange={() => setContextSharing('owner_approved_excerpt')}
+                          />
+                          <span>Include an explicit context excerpt from my session</span>
+                        </label>
+                        {contextSharing === 'owner_approved_excerpt' && (
+                          <Field
+                            label="Owner-approved context excerpt"
+                            hint="Max 8,000 characters. Secrets are redacted server-side; shared only for this single approved attempt."
+                          >
+                            <textarea
+                              rows={4}
+                              maxLength={8000}
+                              required
+                              value={approvedExcerpt}
+                              onChange={(e) => setApprovedExcerpt(e.target.value)}
+                              placeholder="Paste the exact bounded context excerpt you want to share for this answer…"
+                            />
+                          </Field>
+                        )}
+                      </fieldset>
+                    )}
                     <Field label="Approval note (optional)">
                       <textarea
                         rows={2}
@@ -635,6 +739,9 @@ export function TaskDrawer({
                       </Button>
                       <Button
                         icon={Check}
+                        disabled={
+                          contextSharing === 'owner_approved_excerpt' && !approvedExcerpt.trim()
+                        }
                         onClick={() => approve.mutate(true)}
                         loading={approve.isPending}
                       >

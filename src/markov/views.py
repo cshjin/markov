@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import case, func, inspect, select
 from sqlalchemy.orm import Session
 
+from markov.boundaries import boundaries_dict
 from markov.config import Settings
 from markov.drift import drift_summary, input_drift, task_drift
 from markov.fleets import effective_policy
@@ -110,6 +111,7 @@ def agent_view(
         db.scalars(select(Runner).where(Runner.agent_id == agent.id).order_by(Runner.created_at))
     )
     public = record(agent, exclude=set() if agent.owner_id == user_id else {"instructions"})
+    from markov.session_bridge import active_agent_session_bridges
     from markov.skills import agent_skills
 
     model: str | None = None
@@ -131,7 +133,9 @@ def agent_view(
                 model_profile_available = False
     view = {
         **public,
+        "boundaries": boundaries_dict(agent),
         "runners": [runner_view(r, settings) for r in runners],
+        "session_bridges": active_agent_session_bridges(db, agent.id, user_id),
         "model": model,
         "model_provider": model_provider,
         "model_profile_label": model_profile_label,

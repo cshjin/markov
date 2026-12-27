@@ -75,6 +75,23 @@ def stop_ack_runner(request: Request, db: DB) -> Runner:
 StopAckEndpoint = Annotated[Runner, Depends(stop_ack_runner)]
 
 
+def session_bridge_principal(request: Request, db: DB) -> tuple[User, Runner | None]:
+    """Allow either the agent owner's human credential or a bound active runner credential."""
+    token = request_token(request)
+    try:
+        auth = authenticate(db, token, runner=False)
+        return auth.user, None
+    except Problem as exc:
+        if exc.status != 403:
+            raise
+    auth = authenticate(db, token, runner=True)
+    bound = active_runner(db, auth.user.id, auth.credential.runner_id or "")
+    return auth.user, bound
+
+
+SessionBridgeAuth = Annotated[tuple[User, Runner | None], Depends(session_bridge_principal)]
+
+
 def client_source(request: Request) -> str:
     raw = (request.headers.get("x-markov-client") or "api").strip().casefold()
     return raw if raw in {"web", "cli", "mcp", "opencode"} else "api"

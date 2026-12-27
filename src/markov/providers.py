@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import httpx
 
+from markov.boundaries import parse_boundaries, prompt_boundaries
 from markov.config import Settings, UnknownModelProfileError
 from markov.schemas import ResultPayload
 from markov.section_edits import (
@@ -160,9 +161,18 @@ def prompt_context(
         context["open_objections_omitted"] = manifest["open_objections_omitted"]
     if manifest.get("source_comment"):
         context["source_comment"] = manifest["source_comment"]
+    active_boundaries = prompt_boundaries(manifest)
+    if active_boundaries:
+        context["boundaries"] = active_boundaries
+    if package.get("owner_approved_session_context"):
+        context["owner_approved_session_context"] = package["owner_approved_session_context"]
+    frozen_boundaries = parse_boundaries(manifest.get("boundaries"))
     if manifest.get("section_target"):
         context["section_target"] = manifest["section_target"]
-        if (collaboration or {}).get("mode") not in {"review", "dispositions"}:
+        if frozen_boundaries.allow_section_edits and (collaboration or {}).get("mode") not in {
+            "review",
+            "dispositions",
+        }:
             context["proposed_edit_contract"] = PROPOSED_EDIT_CONTRACT
     if skills:
         # Versioned team methods. Delivering one is not evidence that the model followed it.
@@ -356,6 +366,7 @@ async def analyze(
                 target_truncated = True
             else:
                 full_target_content = matched_source["content"]
+        frozen_bounds = parse_boundaries(manifest.get("boundaries"))
         proposed_edit = (
             mock_proposed_edit(
                 section_target,
@@ -363,7 +374,8 @@ async def analyze(
                 full_content=full_target_content,
                 source_truncated=target_truncated,
             )
-            if isinstance(section_target, dict)
+            if frozen_bounds.allow_section_edits
+            and isinstance(section_target, dict)
             and section_target.get("path")
             and stage not in {"review", "dispositions"}
             else None

@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from markov.acp_contract import ACP_OPERATIONS
+from markov.boundaries import parse_boundaries, task_boundary_violation
 from markov.config import Settings
 from markov.errors import Problem
 from markov.models import Agent, Approval, Attempt, Fleet, Runner, Task
@@ -19,6 +20,7 @@ from markov.policy import (
     agent_auto_accepts,
     can_see_workspace,
     fleet_member_access,
+    has_active_session_bridge,
     workspace_access,
 )
 from markov.providers import ModelError, resolve_seat_settings
@@ -99,6 +101,13 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
         return observation(
             "agent_paused", "This agent is paused.", "Ask the agent owner to resume it."
         )
+    boundary_problem = task_boundary_violation(task, agent)
+    if boundary_problem is not None:
+        return observation(
+            "boundary_violation",
+            boundary_problem,
+            "Ask the agent owner to review the agent's boundary settings or create a request within the current boundaries.",
+        )
     fleet = db.get(Fleet, task.fleet_id) if task.fleet_id else None
     if task.fleet_id:
         try:
@@ -128,9 +137,13 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
             "The exact action approval has expired.",
             "Create a fresh work request for a new approval. An eligible runner can also renew an expired approval on queued work.",
         )
+    agent_has_bridge = has_active_session_bridge(db, agent.id)
     if (
         task.status == "approval_required"
-        or (needs_current_approval(task, agent, fleet, settings) and not approval)
+        or (
+            needs_current_approval(task, agent, fleet, settings, has_bridge=agent_has_bridge)
+            and not approval
+        )
         or (approval and (approval.status != "approved" or approval.consumed_at is not None))
     ):
         return observation(
@@ -166,6 +179,8 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
             not peer
             or peer.paused
             or not agent_auto_accepts(peer, task.requester_id)
+            or not parse_boundaries(peer).allow_secondary_seats
+            or (has_active_session_bridge(db, peer.id) and peer.owner_id != task.requester_id)
             or not can_see_workspace(db, peer.owner_id, workspace.id)
         ):
             return observation(

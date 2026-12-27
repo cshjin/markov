@@ -65,6 +65,7 @@ from markov.migration import upgrade_database
 from markov.runner import load_recipes, run_profile
 from markov.schemas import FleetDelegationCreate, FleetPolicy, Snapshot
 from markov.seed import seed_demo
+from markov.session_cli import app as session_app
 from markov.share_cli import app as share_app
 from markov.skill_cli import app as skill_app
 from markov.slack_cli import app as slack_app
@@ -113,6 +114,7 @@ app.add_typer(standing_app, name="standing")
 app.add_typer(comment_app, name="comment")
 app.add_typer(share_app, name="share")
 app.add_typer(slack_app, name="slack")
+app.add_typer(session_app, name="session")
 app.command("brief")(brief_command)
 console = Console(highlight=False)
 

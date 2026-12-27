@@ -77,6 +77,32 @@ export interface Runner extends RecordBase {
   }[]
 }
 export type AgentPolicy = 'auto' | 'owner_only' | 'manual'
+export type AgentOperation = 'analyze' | 'experiment' | 'acp_read' | 'acp_execute'
+export type ContextSharingMode = 'shared_only' | 'owner_approved_excerpt'
+export type SessionRuntimeKind = 'opencode' | 'acp' | 'cli'
+export interface AgentBoundaries {
+  allowed_operations: AgentOperation[] | null
+  max_output_tokens: number | null
+  max_runtime_seconds: number | null
+  allow_secondary_seats: boolean
+  allow_section_edits: boolean
+  allow_standing_requests: boolean
+  allow_external_network: boolean
+  allowed_paths: string[] | null
+  scope_note: string | null
+}
+export interface SessionBridge extends RecordBase {
+  agent_id: string
+  runner_id: string | null
+  owner_id: string
+  runtime_kind: SessionRuntimeKind
+  session_ref?: string
+  session_title: string
+  workspace_id: string | null
+  context_sharing_default: ContextSharingMode
+  status: 'active' | 'paused' | 'disconnected'
+  last_seen: number
+}
 export interface PublicModelProfile {
   key: string
   label: string
@@ -108,8 +134,10 @@ export interface Agent extends RecordBase {
   capabilities?: string[]
   execution_mode: 'hosted' | 'connector' | 'opencode' | 'acp'
   policy: AgentPolicy
+  boundaries?: AgentBoundaries
   paused: boolean
   runners: Runner[]
+  session_bridges?: SessionBridge[]
   model?: string | null
   model_provider?: string | null
   model_profile?: string | null
@@ -426,6 +454,7 @@ export interface Principal {
   capabilities?: string[]
   policy?: AgentPolicy
   model_profile?: string | null
+  boundaries?: AgentBoundaries
 }
 export interface StandingRequestRef {
   id: string
@@ -575,6 +604,8 @@ export interface Approval extends RecordBase {
   manifest_sha256: string
   expires_at: number
   note: string
+  context_sharing?: ContextSharingMode | null
+  approved_context_excerpt?: string | null
 }
 export interface ObjectionTarget {
   kind: 'claim' | 'input' | 'criterion'
@@ -815,6 +846,7 @@ export interface Task extends RecordBase {
       timeout_seconds?: number
       policy?: AcpExecutePolicy | null
     }
+    boundaries?: AgentBoundaries
     constraints: string[]
     output_contract: string[]
     limits: {

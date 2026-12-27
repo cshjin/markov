@@ -68,6 +68,9 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | Change an exploration's audience/status | Exploration owner; optimistic version check |
 | Invite or remove project members | Project owner |
 | Configure/enroll/pause/revoke an agent's runner | Agent owner |
+| Configure an agent's server-enforced boundaries | Agent owner (`POST /v1/agents`, `PATCH /v1/agents/{id}`; audited in `agent.updated`) |
+| Register or disconnect a live session bridge | Agent owner (refuses MCP) or bound active runner (`404` outsider, `403` non-owner); never modifies `agent.policy` |
+| List an agent's live session bridges | Active project member (`agent_access`); safe metadata only (no local paths, tokens, transcripts, or hidden workspace IDs) |
 | Approve a delegated action | Named agent owner; exact manifest hash |
 | Answer a human request | Addressed person |
 | Accept a checkpoint for the team | Exploration owner |
@@ -521,6 +524,17 @@ available; events advise clients to refetch state, never re-execute work.
 
 See the [research guide](studio.md), [facility matrix](facilities/compatibility-matrix.md)
 and [runtime matrix](adapters/runtime-capabilities.md) for precise capabilities.
+
+- **Agent boundaries and live session bridges**: Every agent identity carries optional
+  server-enforced `boundaries` (`allowed_operations`, `max_output_tokens`, `max_runtime_seconds`,
+  `allow_secondary_seats`, `allow_section_edits`, `allow_standing_requests`,
+  `allow_external_network`, `allowed_paths`, `scope_note`) checked at request creation, task
+  freezing, standing-request creation/firing, ACP enrollment, claiming, and result publication
+  (`422 AGENT_BOUNDARY_VIOLATION`), and frozen into `task.manifest["boundaries"]`. Active live
+  session bridges (`session_bridges`) advertise only opaque local session labels (never paths,
+  tokens, or private logs) and force teammate questions into `approval_required` so the owner
+  explicitly chooses `shared_only` or a bounded, secret-redacted `owner_approved_excerpt`
+  delivered strictly to that single approved attempt.
 
 ## Native OpenCode workbench
 

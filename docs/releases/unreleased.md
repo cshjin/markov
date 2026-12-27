@@ -253,6 +253,28 @@ without changing the frozen-input, human-acceptance model.
     jobs whose monitoring runner was revoked. Adds `markov agent suspend` and
     `markov project emergency-stop`, confirmation + receipt dialogs (with external HPC/facility
     job warnings) on **People & agents**, and governance event rendering in `AgentAuditDialog`.
+- **Configurable agent boundaries and owner-approved live OpenCode session bridge**
+  ([#103](https://github.com/cshjin/markov/issues/103)):
+  - **Server-enforced `AgentBoundaries`**: `agents.boundaries` (migration `0023`, default `{}`)
+    accepts `allowed_operations`, `max_output_tokens`, `max_runtime_seconds`,
+    `allow_secondary_seats`, `allow_section_edits`, `allow_standing_requests`,
+    `allow_external_network`, `allowed_paths`, and redacted `scope_note` on `POST /v1/agents`
+    and `PATCH /v1/agents/{id}` (audited in `agent.updated`). Enforced across request creation,
+    task freezing (`task.manifest.boundaries` + capped `limits`), task claiming, standing
+    requests, section targets / `proposed_edit`, and ACP profile enrollment/execution
+    (`422 AGENT_BOUNDARY_VIOLATION`). Exposed as boundary pills on agent cards and in
+    `TaskDrawer` approval panels.
+  - **Owner-approved live OpenCode session bridge**: `session_bridges` table and routes
+    (`POST /v1/agents/{id}/session-bridges`, `GET /v1/agents/{id}/session-bridges`,
+    `POST /v1/session-bridges/{id}/disconnect`) store only opaque local session labels (never
+    paths, tokens, or private transcripts) and never mutate `agent.policy`. Active bridges
+    force teammate questions into `approval_required`, where `POST /v1/approvals/{id}/resolve`
+    records explicit `context_sharing` (`shared_only` or bounded, redacted
+    `owner_approved_excerpt`) delivered solely to that single approved attempt's
+    `context_package()`. Adds `markov session list-opencode`, `markov session connect`,
+    a 3-step **Connect existing session / runner** guided dialog (OpenCode / ACP / Runner)
+    with Disconnect buttons on **People & agents**, and context-sharing radio controls in
+    `TaskDrawer`.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -296,6 +318,9 @@ without changing the frozen-input, human-acceptance model.
 - Migration `0022` adds `slack_link_codes`, `slack_identities`, `slack_channel_bindings`,
   `slack_deliveries`, and `slack_thread_links` for Slack app v1 identity linking, channel
   bindings, durable retry deduplication, and threaded task updates.
+- Migration `0023` adds non-null `agents.boundaries` (JSON, server default `'{}'`), nullable
+  `approvals.context_sharing` / `approvals.approved_context_excerpt`, and the `session_bridges`
+  table for configurable server-enforced agent boundaries and owner-approved live session bridges.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

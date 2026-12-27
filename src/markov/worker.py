@@ -8,6 +8,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from markov.boundaries import parse_boundaries
 from markov.config import Settings
 from markov.db import Database, persist
 from markov.errors import Problem
@@ -284,7 +285,13 @@ class HostedWorker:
                 if (
                     not seat_agent
                     or seat_agent.paused
-                    or (is_secondary and not agent_auto_accepts(seat_agent, task.requester_id))
+                    or (
+                        is_secondary
+                        and (
+                            not agent_auto_accepts(seat_agent, task.requester_id)
+                            or not parse_boundaries(seat_agent).allow_secondary_seats
+                        )
+                    )
                 ):
                     raise Problem(
                         409,
@@ -352,7 +359,12 @@ class HostedWorker:
             for seat in seat_agents:
                 recipient_access(db, workspace, "agent", seat["id"])
                 agent = db.get(Agent, seat["id"], populate_existing=True)
-                if not agent or agent.paused or not agent_auto_accepts(agent, task.requester_id):
+                if (
+                    not agent
+                    or agent.paused
+                    or not agent_auto_accepts(agent, task.requester_id)
+                    or not parse_boundaries(agent).allow_secondary_seats
+                ):
                     raise Problem(
                         409,
                         "AGENT_PAUSED",

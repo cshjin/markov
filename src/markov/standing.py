@@ -20,6 +20,12 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from markov.boundaries import (
+    boundary_operation_for_request,
+    check_operation_allowed,
+    check_secondary_seat_allowed,
+    check_standing_requests_allowed,
+)
 from markov.brief import exploration_cursor
 from markov.collaboration import submit_request
 from markov.config import Settings
@@ -336,6 +342,11 @@ def _validate_template(
     target = agents[template.target_id]
     if require_unpaused_target and target.paused:
         raise Problem(409, "AGENT_PAUSED", "This agent is paused. Its owner can resume it.")
+    for named_agent in agents.values():
+        check_standing_requests_allowed(named_agent)
+    check_operation_allowed(
+        target, boundary_operation_for_request(target.execution_mode, template.kind)
+    )
     if template.kind == "experiment":
         runner = db.get(Runner, template.runner_id or "")
         if not runner or runner.agent_id != target.id or runner.status != "active":
@@ -354,6 +365,7 @@ def _validate_template(
         peer = agents[template.peer_agent_id]
         if peer.id == target.id:
             raise Problem(422, "INVALID_PEER", "Choose a different agent in this project.")
+        check_secondary_seat_allowed(peer, "challenger")
         if (
             target.execution_mode != "hosted"
             or peer.execution_mode != "hosted"
@@ -371,6 +383,7 @@ def _validate_template(
             raise Problem(
                 422, "INVALID_PEER", "The gap-finder must be a different agent in this project."
             )
+        check_secondary_seat_allowed(gap, "gap_finder")
         if (
             target.execution_mode != "hosted"
             or gap.execution_mode != "hosted"
@@ -386,6 +399,7 @@ def _validate_template(
         member = agents[peer_id]
         if member.id == target.id:
             raise Problem(422, "INVALID_PEER", "Choose different agents in this project.")
+        check_secondary_seat_allowed(member, "roundtable")
         if (
             target.execution_mode != "hosted"
             or member.execution_mode != "hosted"
@@ -935,6 +949,8 @@ def resume_standing_request(
     except ValidationError as error:
         raise Problem(409, "INVALID_TEMPLATE", str(error)) from error
     except Problem as error:
+        if error.code == "AGENT_BOUNDARY_VIOLATION":
+            raise
         raise Problem(409, error.code, error.message) from error
     _validate_trigger_open(db, workspace, rule.trigger_kind, rule.trigger_config, closed_status=409)
     rule.status = "active"

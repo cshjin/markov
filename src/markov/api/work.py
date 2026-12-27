@@ -16,7 +16,7 @@ from markov.db import persist
 from markov.drift import changed_since, drift_summary, event_cursor, task_drift
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
-from markov.models import Agent, Event, InboxItem, Message, Task, WorkRequest
+from markov.models import Agent, Event, InboxItem, Message, SessionBridge, Task, WorkRequest
 from markov.objections import dispute_view
 from markov.policy import (
     can_see_workspace,
@@ -78,7 +78,16 @@ def task_detail(task_id: str, user: Human, db: DB, config: Config) -> dict:
 def resolve_approval(approval_id: str, data: ApprovalResolve, user: Human, db: DB) -> dict:
     return task_view(
         db,
-        approve_task(db, user.id, approval_id, data.manifest_sha256, data.approved, data.note),
+        approve_task(
+            db,
+            user.id,
+            approval_id,
+            data.manifest_sha256,
+            data.approved,
+            data.note,
+            context_sharing=data.context_sharing,
+            approved_context_excerpt=data.approved_context_excerpt,
+        ),
         detail=True,
     )
 
@@ -295,7 +304,13 @@ def heartbeat(
 ) -> dict:
     same_runner(endpoint, runner_id)
     db.refresh(endpoint, with_for_update=True)
-    endpoint.last_seen = time.time()
+    now = time.time()
+    endpoint.last_seen = now
+    db.execute(
+        update(SessionBridge)
+        .where(SessionBridge.runner_id == endpoint.id, SessionBridge.status == "active")
+        .values(last_seen=now)
+    )
     if data and data.acp_profile_statuses is not None:
         if endpoint.adapter != "acp":
             raise Problem(
