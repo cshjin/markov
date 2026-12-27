@@ -90,6 +90,10 @@ const statusLabels: Record<string, string> = {
   unreviewed: 'Awaiting review',
   completed: 'Answered',
   declined: 'Declined',
+  active: 'Active',
+  paused: 'Paused',
+  exhausted: 'Exhausted',
+  expired: 'Expired',
 }
 export function Status({ value, dot = true }: { value: string; dot?: boolean }) {
   return (

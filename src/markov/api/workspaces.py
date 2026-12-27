@@ -40,6 +40,9 @@ from markov.models import (
     ResearchConfirmation,
     ResearchPublication,
     ResearchRun,
+    StandingRequest,
+    StandingRequestFiring,
+    StandingRequestVersion,
     Task,
     WorkingCopy,
     WorkRequest,
@@ -105,6 +108,8 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
             .limit(200)
         )
     )
+    from markov.standing import workspace_standing_requests
+
     return {
         "workspace": record(workspace),
         "checkpoints": [checkpoint_view(db, cp) for cp in checkpoints],
@@ -131,7 +136,10 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
             record(e)
             for e in db.scalars(
                 select(Evidence)
-                .where(Evidence.workspace_id == workspace.id)
+                .where(
+                    Evidence.workspace_id == workspace.id,
+                    Evidence.kind != "failure_diagnostic",
+                )
                 .order_by(Evidence.created_at.desc())
                 .limit(100)
             )
@@ -145,6 +153,7 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
                 .limit(200)
             )
         ],
+        "standing_requests": workspace_standing_requests(db, user.id, workspace.id, limit=100),
         "principals": principals(db, workspace),
     }
 
@@ -715,6 +724,44 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
         data["workspace"]["project_id"],
         data["workspace"]["tenant_id"],
     )
+    from markov.standing import standing_version_view
+
+    data["standing_requests"] = [
+        record(rule)
+        for rule in db.scalars(
+            select(StandingRequest)
+            .where(
+                StandingRequest.workspace_id == workspace_id,
+                StandingRequest.project_id == data["workspace"]["project_id"],
+                StandingRequest.tenant_id == data["workspace"]["tenant_id"],
+            )
+            .order_by(StandingRequest.created_at, StandingRequest.id)
+        )
+    ]
+    data["standing_request_versions"] = [
+        standing_version_view(version)
+        for version in db.scalars(
+            select(StandingRequestVersion)
+            .where(
+                StandingRequestVersion.workspace_id == workspace_id,
+                StandingRequestVersion.project_id == data["workspace"]["project_id"],
+                StandingRequestVersion.tenant_id == data["workspace"]["tenant_id"],
+            )
+            .order_by(StandingRequestVersion.standing_request_id, StandingRequestVersion.sequence)
+        )
+    ]
+    data["standing_request_firings"] = [
+        record(firing)
+        for firing in db.scalars(
+            select(StandingRequestFiring)
+            .where(
+                StandingRequestFiring.workspace_id == workspace_id,
+                StandingRequestFiring.project_id == data["workspace"]["project_id"],
+                StandingRequestFiring.tenant_id == data["workspace"]["tenant_id"],
+            )
+            .order_by(StandingRequestFiring.created_at, StandingRequestFiring.id)
+        )
+    ]
     data["fleets"] = []
     # Current project-visible metadata for fleets referenced by this exploration.
     # Historical execution policy remains in each immutable task manifest.

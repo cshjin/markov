@@ -73,10 +73,34 @@ def idempotency_key(value: Annotated[str | None, Header(alias="Idempotency-Key")
             "IDEMPOTENCY_KEY_REQUIRED",
             "Supply an Idempotency-Key of 8–100 characters for this operation.",
         )
+    if value.casefold().startswith("standing:"):
+        raise Problem(
+            422,
+            "RESERVED_IDEMPOTENCY_KEY",
+            "Idempotency keys starting with 'standing:' are reserved for standing requests.",
+        )
     return value
 
 
 IdempotencyKey = Annotated[str, Depends(idempotency_key)]
+
+
+def optional_idempotency_key(
+    value: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not 8 <= len(cleaned) <= 100:
+        raise Problem(
+            422,
+            "INVALID_IDEMPOTENCY_KEY",
+            "Supply an Idempotency-Key of 8–100 characters.",
+        )
+    return cleaned
+
+
+OptionalIdempotencyKey = Annotated[str | None, Depends(optional_idempotency_key)]
 
 
 def expected_version(value: Annotated[str | None, Header(alias="If-Match")] = None) -> int:

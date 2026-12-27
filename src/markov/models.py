@@ -248,6 +248,12 @@ class WorkRequest(Record, ProjectScoped, Base):
     resolved_at: Mapped[float | None] = mapped_column(Float)
     task_id: Mapped[str | None] = mapped_column(String(32))
     fleet_id: Mapped[str | None] = mapped_column(ForeignKey("fleets.id"), index=True)
+    standing_request_id: Mapped[str | None] = mapped_column(
+        ForeignKey("standing_requests.id"), index=True
+    )
+    standing_request_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("standing_request_versions.id")
+    )
     idempotency_key: Mapped[str] = mapped_column(String(100))
     payload_sha256: Mapped[str] = mapped_column(String(64))
 
@@ -262,6 +268,7 @@ class Task(Record, ProjectScoped, Base):
     request_id: Mapped[str] = mapped_column(ForeignKey("work_requests.id"), unique=True)
     checkpoint_id: Mapped[str] = mapped_column(ForeignKey("checkpoints.id"))
     fleet_id: Mapped[str | None] = mapped_column(ForeignKey("fleets.id"), index=True)
+    parent_task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), index=True)
     requester_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), index=True)
     peer_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id"))
@@ -618,6 +625,87 @@ class ExplorationView(Record, ProjectScoped, Base):
     viewed_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 
+class StandingRequest(Record, ProjectScoped, Base):
+    """A person's bounded rule in one exploration that files ordinary requests in their name."""
+
+    __tablename__ = "standing_requests"
+    __table_args__ = (
+        Index("ix_standing_requests_status_workspace", "status", "workspace_id"),
+        Index("ix_standing_requests_status_expires", "status", "expires_at"),
+    )
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    creator_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True)
+    trigger_kind: Mapped[str] = mapped_column(String(30))
+    trigger_config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    cursor_seq: Mapped[int] = mapped_column(Integer, default=0)
+    max_firings: Mapped[int] = mapped_column(Integer, default=1)
+    firings_used: Mapped[int] = mapped_column(Integer, default=0)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[float] = mapped_column(Float, index=True)
+    paused_reason: Mapped[str | None] = mapped_column(Text)
+    current_version_id: Mapped[str | None] = mapped_column(String(32))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time, index=True)
+
+
+class StandingRequestVersion(Record, ProjectScoped, Base):
+    """Immutable template revision of a standing request; earlier firings keep their version."""
+
+    __tablename__ = "standing_request_versions"
+    __table_args__ = (UniqueConstraint("standing_request_id", "sequence"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    standing_request_id: Mapped[str] = mapped_column(ForeignKey("standing_requests.id"), index=True)
+    sequence: Mapped[int] = mapped_column(Integer)
+    template: Mapped[dict[str, Any]] = mapped_column(JSON)
+    sha256: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+
+
+class StandingRequestFiring(Record, ProjectScoped, Base):
+    """One trigger match for one standing request; unique key enforces at-most-once firing."""
+
+    __tablename__ = "standing_request_firings"
+    __table_args__ = (
+        UniqueConstraint("standing_request_id", "trigger_key"),
+        Index("ix_standing_firings_rule_window", "standing_request_id", "outcome", "created_at"),
+        Index("ix_standing_firings_creator_window", "creator_id", "outcome", "created_at"),
+    )
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    standing_request_id: Mapped[str] = mapped_column(ForeignKey("standing_requests.id"), index=True)
+    version_id: Mapped[str] = mapped_column(ForeignKey("standing_request_versions.id"))
+    creator_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    trigger_key: Mapped[str] = mapped_column(String(100))
+    event_id: Mapped[str | None] = mapped_column(ForeignKey("events.id"))
+    outcome: Mapped[str] = mapped_column(String(20))
+    reason: Mapped[str | None] = mapped_column(Text)
+    request_id: Mapped[str | None] = mapped_column(ForeignKey("work_requests.id"))
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"))
+
+
+class StandingRequestQuota(Base):
+    """Per-creator lock row serializing the per-creator hourly firing ceiling."""
+
+    __tablename__ = "standing_request_quotas"
+    user_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id"), primary_key=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class ProjectStandingCounter(Base):
+    """Per-project lock row serializing active standing-request caps; never locked by evaluator."""
+
+    __tablename__ = "project_standing_counters"
+    project_id: Mapped[str] = mapped_column(String(32), ForeignKey("projects.id"), primary_key=True)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
 @event.listens_for(SkillVersion, "before_update")
 def _skill_versions_are_immutable(mapper: Any, connection: Any, target: SkillVersion) -> None:
     raise ValueError("Skill versions are immutable; publish a new version instead.")
+
+
+@event.listens_for(StandingRequestVersion, "before_update")
+def _standing_request_versions_are_immutable(
+    mapper: Any, connection: Any, target: StandingRequestVersion
+) -> None:
+    raise ValueError("Standing request versions are immutable; add a new version instead.")

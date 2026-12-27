@@ -35,6 +35,7 @@ from markov.api import (
     research_links,
     research_runs,
     skills,
+    standing,
     work,
     workspaces,
 )
@@ -45,6 +46,7 @@ from markov.middleware import BodyLimitMiddleware
 from markov.migration import upgrade_database
 from markov.models import new_id
 from markov.security import RateLimiter
+from markov.standing import StandingEvaluator
 from markov.worker import HostedWorker
 
 logger = logging.getLogger("markov.api")
@@ -67,13 +69,34 @@ def create_app(
             if config.embedded_worker
             else None
         )
-        yield
-        if worker_task:
-            worker_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await worker_task
-        if database is None:
-            storage.close()
+        evaluator = StandingEvaluator(storage, config) if config.standing_evaluator else None
+        evaluator_task = asyncio.create_task(evaluator.run()) if evaluator else None
+        try:
+            yield
+        finally:
+            evaluator_idle = True
+            if evaluator and evaluator_task:
+                evaluator.stop()
+                try:
+                    # Wait cooperatively long enough for an in-flight DB step / SQLite busy wait
+                    # to finish cleanly before disposing the engine; idle waits wake immediately.
+                    await asyncio.wait_for(evaluator_task, timeout=35.0)
+                except (TimeoutError, asyncio.CancelledError):
+                    evaluator_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await evaluator_task
+                evaluator_idle = await asyncio.to_thread(evaluator.wait_idle, 5.0)
+                if not evaluator_idle:
+                    logger.warning(
+                        "Standing request evaluator thread still active at shutdown; "
+                        "skipping premature database disposal."
+                    )
+            if worker_task:
+                worker_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await worker_task
+            if database is None and evaluator_idle:
+                await asyncio.to_thread(storage.close)
 
     app = FastAPI(
         title="MarkovStudio Collaboration and Research API",
@@ -243,6 +266,7 @@ def create_app(
         event_feed.router,
         capabilities.router,
         skills.router,
+        standing.router,
     ]:
         app.include_router(router)
 

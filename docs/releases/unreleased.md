@@ -49,10 +49,23 @@ without changing the frozen-input, human-acceptance model.
   have a challenger and an optional gap-finder seat (also available on roundtables).
   Critique seats return structured objections against a quoted claim, a frozen input or
   an acceptance condition, and the synthesis must answer each one (addressed, rejected
-  or open); a missing answer fails the task instead of being dropped. The ledger is
-  stored with the result and shown beside the acceptance conditions with open or
-  rejected blockers called out. People can record disagreement as an append-only event,
-  follow-ups freeze the unresolved objections, and the exploration brief lists them.
+  or open); a missing answer after the bounded repair call fails the task instead of
+  being dropped, preserving a bounded, redacted failure diagnostic without publishing
+  a result or raising trust. The ledger is stored with the result and shown beside the
+  acceptance conditions with open or rejected blockers called out. People can record
+  disagreement as an append-only event (with optional `Idempotency-Key` support for
+  safe retries), follow-ups freeze the unresolved objections and display them in the
+  task drawer (with omission counts when truncated), disputes recorded after freezing
+  surface as `objection_disputed` material input drift, and the exploration brief lists
+  open or disputed objections.
+- **Standing requests** ([#61](https://github.com/cshjin/markov/issues/61)): a person's
+  bounded, versioned rule in one exploration that files ordinary requests in their name
+  for their own agents on four Markov events (`checkpoint_published`, `task_ended`,
+  `fleet_barrier`, `request_answered`). Evaluated off the ASGI loop with per-rule and
+  per-creator hourly limits, savepoint refusals, immutable versions, `standing:`
+  idempotency fencing, Brief "Waiting for" integration, exploration banner and management
+  dialog, `markov standing` CLI, read-only MCP tools, and complete export coverage.
+  ([ADR 0011](../adr/0011-standing-requests.md))
 - **ACP coding-agent runner** ([#60](https://github.com/cshjin/markov/issues/60),
   [ADR 0010](../adr/0010-acp-coding-agents.md)): `execution_mode: "acp"` agents and
   `adapter: "acp"` runners drive local ACP coding agents over JSON-RPC stdio in a fresh
@@ -103,7 +116,12 @@ without changing the frozen-input, human-acceptance model.
   gain `skills` (empty for agents without skills); runners on an older release ignore
   the skill texts in the context package.
 - Migration `0015` adds `exploration_views`, each person's last-viewed marker.
-- Migration `0016` adds `runners.acp_profiles` (JSON, default `[]`) and
+- Migration `0016` adds `tasks.parent_task_id` (backfilled from existing fleet manifests),
+  `work_requests.standing_request_id` and `standing_request_version_id`, and the
+  `standing_requests`, `standing_request_versions`, `standing_request_firings`,
+  `standing_request_quotas`, and `project_standing_counters` tables. Terminal task events
+  now carry `parent_task_id`, and `task.reconciled` carries `outcome`.
+- Migration `0017` adds `runners.acp_profiles` (JSON, default `[]`) and
   `attempts.failure_sha256` (nullable string) for ACP profiles and idempotent failure retries.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.

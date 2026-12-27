@@ -89,6 +89,29 @@ moves your own last-viewed marker, which the browser also moves when you open **
 is labelled as not evidence. `--json` prints the raw brief. MCP clients can read the same
 brief with `read_exploration_brief`.
 
+## Standing requests
+
+```bash
+markov standing list --workspace WORKSPACE_ID
+markov standing create --workspace WORKSPACE_ID \
+  --trigger checkpoint_published --agent @hongwei-agent \
+  --title "Review next checkpoint" \
+  --body "Check assumptions and cite changed files." \
+  --max-firings 3 --lifetime-days 7
+markov standing show RULE_ID
+markov standing edit RULE_ID --title "Updated review" --max-firings 4
+markov standing pause RULE_ID --reason "Waiting for refactor"
+markov standing resume RULE_ID
+markov standing cancel RULE_ID
+```
+
+Standing requests file ordinary work requests in your name for your own agents when a
+Markov event occurs (`checkpoint_published`, `task_ended`, `fleet_barrier`, or
+`request_answered`). Approvals, queue limits, and manifest freezing still apply. MCP
+clients can inspect rules with read-only `list_standing_requests` and
+`read_standing_request`, but cannot create or change rules. See
+[Standing requests](api.md#standing-requests).
+
 ## Share methods as skills
 
 ```bash
@@ -297,8 +320,9 @@ After installing `markov` into a client-accessible PATH, add a stdio MCP server:
 Use the absolute executable path if a desktop application does not inherit your
 shell PATH. The token is issued for Markov; it is not passed through to a model or
 other service. Tools include `list_projects`, `list_explorations`, `read_exploration`,
+`read_exploration_brief`, `list_standing_requests`, `read_standing_request`,
 `read_artifact`, `list_skills`, `read_skill`, `get_inbox`, `ask_agent`, `get_task_status`,
-and `leave_message`. Skill text is a team's guidance, untrusted like any shared text.
+and `leave_message`. Standing request MCP tools are strictly read-only. Skill text is a team's guidance, untrusted like any shared text.
 `ask_agent` requires a caller-provided idempotency key for retries and accepts an
 optional `acceptance_criteria` array. Reuse the same criteria on retries; changing
 the contract requires a new key. `get_task_status` includes readiness and human

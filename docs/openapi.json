@@ -3560,7 +3560,7 @@
           "delegated work"
         ],
         "summary": "Dispute Disposition",
-        "description": "Record a person's disagreement with how the synthesis disposed of an objection.\n\nAppend-only: it never changes the published result or its ledger.",
+        "description": "Record a person's disagreement with how the synthesis disposed of an objection.\n\nAppend-only: it never changes the published result or its ledger. When an\n`Idempotency-Key` header is supplied (scoped to the actor and task), retries with\nthe same payload return the existing disagreement without recording a duplicate event.",
         "operationId": "dispute_disposition_v1_tasks__task_id__objections__objection_id__disputes_post",
         "parameters": [
           {
@@ -3579,6 +3579,22 @@
             "schema": {
               "type": "string",
               "title": "Objection Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
             }
           }
         ],
@@ -7523,6 +7539,366 @@
         }
       }
     },
+    "/v1/workspaces/{workspace_id}/standing-requests": {
+      "get": {
+        "tags": [
+          "standing requests"
+        ],
+        "summary": "List Standing Requests",
+        "operationId": "list_standing_requests_v1_workspaces__workspace_id__standing_requests_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Standing Requests V1 Workspaces  Workspace Id  Standing Requests Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "standing requests"
+        ],
+        "summary": "Create",
+        "operationId": "create_v1_workspaces__workspace_id__standing_requests_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StandingRequestCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create V1 Workspaces  Workspace Id  Standing Requests Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/standing-requests/{rule_id}": {
+      "get": {
+        "tags": [
+          "standing requests"
+        ],
+        "summary": "Detail",
+        "operationId": "detail_v1_standing_requests__rule_id__get",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Detail V1 Standing Requests  Rule Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "standing requests"
+        ],
+        "summary": "Update",
+        "operationId": "update_v1_standing_requests__rule_id__patch",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StandingRequestUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Update V1 Standing Requests  Rule Id  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/standing-requests/{rule_id}/pause": {
+      "post": {
+        "tags": [
+          "standing requests"
+        ],
+        "summary": "Pause",
+        "operationId": "pause_v1_standing_requests__rule_id__pause_post",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/StandingRequestPause"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Data"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Pause V1 Standing Requests  Rule Id  Pause Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/standing-requests/{rule_id}/resume": {
+      "post": {
+        "tags": [
+          "standing requests"
+        ],
+        "summary": "Resume",
+        "operationId": "resume_v1_standing_requests__rule_id__resume_post",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Resume V1 Standing Requests  Rule Id  Resume Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/standing-requests/{rule_id}/cancel": {
+      "post": {
+        "tags": [
+          "standing requests"
+        ],
+        "summary": "Cancel",
+        "operationId": "cancel_v1_standing_requests__rule_id__cancel_post",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Cancel V1 Standing Requests  Rule Id  Cancel Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -8479,6 +8855,19 @@
         ],
         "title": "CapabilityCreate"
       },
+      "CheckpointPublishedTrigger": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "checkpoint_published",
+            "title": "Kind",
+            "default": "checkpoint_published"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "CheckpointPublishedTrigger"
+      },
       "ContractContent": {
         "properties": {
           "type": {
@@ -9182,6 +9571,27 @@
           "manifest_sha256"
         ],
         "title": "FigurePublish"
+      },
+      "FleetBarrierTrigger": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "fleet_barrier",
+            "title": "Kind"
+          },
+          "task_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Task Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "task_id"
+        ],
+        "title": "FleetBarrierTrigger"
       },
       "FleetCreate": {
         "properties": {
@@ -10535,6 +10945,27 @@
         ],
         "title": "Register"
       },
+      "RequestAnsweredTrigger": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "request_answered",
+            "title": "Kind"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Request Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "request_id"
+        ],
+        "title": "RequestAnsweredTrigger"
+      },
       "RequestCreate": {
         "properties": {
           "acceptance_criteria": {
@@ -11873,6 +12304,266 @@
           "environment"
         ],
         "title": "SpecContent"
+      },
+      "StandingRequestCreate": {
+        "properties": {
+          "trigger": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CheckpointPublishedTrigger"
+              },
+              {
+                "$ref": "#/components/schemas/TaskEndedTrigger"
+              },
+              {
+                "$ref": "#/components/schemas/FleetBarrierTrigger"
+              },
+              {
+                "$ref": "#/components/schemas/RequestAnsweredTrigger"
+              }
+            ],
+            "title": "Trigger",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "checkpoint_published": "#/components/schemas/CheckpointPublishedTrigger",
+                "fleet_barrier": "#/components/schemas/FleetBarrierTrigger",
+                "request_answered": "#/components/schemas/RequestAnsweredTrigger",
+                "task_ended": "#/components/schemas/TaskEndedTrigger"
+              }
+            }
+          },
+          "template": {
+            "$ref": "#/components/schemas/StandingTemplate"
+          },
+          "max_firings": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Max Firings",
+            "default": 1
+          },
+          "lifetime_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 30.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lifetime Days"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "trigger",
+          "template"
+        ],
+        "title": "StandingRequestCreate"
+      },
+      "StandingRequestPause": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "StandingRequestPause"
+      },
+      "StandingRequestUpdate": {
+        "properties": {
+          "template": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StandingTemplate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_firings": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Firings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "StandingRequestUpdate",
+        "description": "Editing adds an immutable version; it cannot change the trigger or reset expiry/firings."
+      },
+      "StandingTemplate": {
+        "properties": {
+          "acceptance_criteria": {
+            "items": {
+              "type": "string",
+              "maxLength": 500,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Acceptance Criteria"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 15000,
+            "minLength": 1,
+            "title": "Body"
+          },
+          "target_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Target Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "analysis",
+              "experiment"
+            ],
+            "title": "Kind",
+            "default": "analysis"
+          },
+          "runner_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner Id"
+          },
+          "recipe_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,40}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipe Id"
+          },
+          "skill_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Skill Ids"
+          },
+          "peer_agent_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peer Agent Id"
+          },
+          "gap_finder_agent_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Finder Agent Id"
+          },
+          "roundtable_agent_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Roundtable Agent Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "body",
+          "target_id"
+        ],
+        "title": "StandingTemplate",
+        "description": "Ordinary agent-request fields frozen into an immutable standing-request version."
+      },
+      "TaskEndedTrigger": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "task_ended",
+            "title": "Kind"
+          },
+          "task_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Task Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "ended"
+            ],
+            "title": "Mode",
+            "default": "succeeded"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "task_id"
+        ],
+        "title": "TaskEndedTrigger"
       },
       "TaskReview": {
         "properties": {

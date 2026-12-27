@@ -56,6 +56,7 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `GET /v1/tasks/{id}/attempts/{attempt}/inputs/{artifact_id}?epoch=…` | Runner fetches one frozen manifest input artifact in full (unaffected by `context_max_chars`) |
 | `POST /v1/approvals/{id}/resolve` | Named owner's exact approval/decline |
 | `POST /v1/tasks/{id}/review` | Human acceptance or changes requested |
+| `POST /v1/tasks/{id}/objections/{objection_id}/disputes` | Append-only disagreement with an objection disposition (optional `Idempotency-Key`) |
 | `POST /v1/tasks/{id}/cancel` | Immediate cancellation or request a stop |
 | `POST /v1/tasks/{id}/reconcile` | Owner records an uncertain outcome |
 | `GET /v1/workspaces/{id}/export` | Complete observable history and contents |
@@ -63,6 +64,13 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `GET /v1/activity/wait` | Long-poll across visible projects; `?project_id=` to scope |
 | `POST /v1/workspaces/{id}/attachments` | Stage one inline attachment (multipart, size/type limits) |
 | `GET /v1/messages/{id}/attachments/{attachment_id}` | Download an attachment bound to that message |
+| `GET /v1/workspaces/{id}/standing-requests` | List standing requests for an exploration |
+| `POST /v1/workspaces/{id}/standing-requests` | Create a bounded standing request (browser/CLI/API only) |
+| `GET /v1/standing-requests/{id}` | Inspect a standing request, its immutable versions, and firings |
+| `PATCH /v1/standing-requests/{id}` | Add a new immutable template version or adjust `max_firings` |
+| `POST /v1/standing-requests/{id}/pause` | Pause an active standing request |
+| `POST /v1/standing-requests/{id}/resume` | Resume a paused rule from the latest event position |
+| `POST /v1/standing-requests/{id}/cancel` | Permanently cancel a standing request |
 
 ## Drafting a handoff from a discussion
 
@@ -81,7 +89,8 @@ caller; nothing is stored. It contains `exploration`, `checkpoints` (`current`,
 `accepted` and their file `difference`: `added`, `changed` and `not_in_current` paths,
 at most 20 each, with full `counts`), `decisions` (`in_effect` and `superseded`, with
 `superseded_by`), `open_requests` grouped by `addressee`, each request with a
-`readiness` reason, `awaiting_review` (succeeded and unreviewed results, with the
+`readiness` reason, `waiting_for` (active unexpired standing requests in this exploration),
+`awaiting_review` (succeeded and unreviewed results, with the
 `reviewer_ids` who can still read the exploration and review them), `input_drift`
 (open or unreviewed tasks whose inputs changed materially after freezing, with counts
 by kind of change but no paths), `recent_activity` (the
@@ -107,7 +116,7 @@ activity first). With a `since` window, the model is told the window (`after`, `
 `counts`) and leads with what changed in it. It returns `{label, text, citations, rejected_citations, cursor,
 since, omitted, model}`, where `omitted` counts what was left out of the model's
 input. Citations are written into `text` as
-`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]` or `[message:ID]`;
+`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]`, `[message:ID]` or `[standing:ID]`;
 every other way a model writes a reference is checked too: other capitalisation or
 spacing, several references or extra words in one bracket, and a bare `kind:ID` in
 prose or parentheses. Kept ones are rewritten canonically. Each kept one names a record in this exploration and has a
@@ -120,6 +129,43 @@ checked again. Without a working model the endpoint returns `503 SUMMARY_UNAVAIL
 an empty or unusable answer returns `502 SUMMARY_INVALID`, and a brief too large for
 the context budget even after trimming returns `422 BRIEF_TOO_LARGE`. See
 [ADR 0009](adr/0009-exploration-brief.md).
+
+## Standing requests
+
+Standing requests let a person define a bounded rule in one exploration that files
+ordinary work requests in their name when a Markov event occurs. Every route first checks
+current read access to the exploration (`404` otherwise). Mutations refuse runner
+credentials and MCP clients (`X-Markov-Client: mcp`, `403`). Every agent named by the
+template (`target_id`, `peer_agent_id`, `gap_finder_agent_id`, `roundtable_agent_ids`)
+must be owned by the creator.
+
+Supported triggers:
+
+- `{"kind": "checkpoint_published"}` — fires on `checkpoint.published`, freezing that
+  checkpoint. Up to `max_firings` (default 1, ceiling 10).
+- `{"kind": "task_ended", "task_id": "…", "mode": "succeeded" | "ended"}` — one-shot
+  (`max_firings: 1`). Matches `task.completed`, `task.failed`, `task.cancelled`,
+  `task.reconciled`, and `approval.declined`. A succeeded task becomes `source_task_id`;
+  a `succeeded` rule whose task ends otherwise pauses with the reason.
+- `{"kind": "fleet_barrier", "task_id": "…"}` — one-shot (`max_firings: 1`). Names an
+  open fleet task (or one with open direct children). Fires once when the parent and all
+  children (`tasks.parent_task_id`) are terminal. If `target_id` is a member of that
+  fleet, files inside the fleet on the parent's checkpoint following fleet policy and
+  budget without falling back; otherwise lists up to 20 children (plus a count of the
+  rest) in the body.
+- `{"kind": "request_answered", "request_id": "…"}` — one-shot (`max_firings: 1`). Names
+  a pending human request and freezes its checkpoint; a declined request pauses the rule.
+
+Limits: default lifetime 7 days (ceiling 30 days), 6 firings/rule/hour, 20
+firings/creator/hour (configurable), pause after 3 consecutive refusals (refusals never
+consume a firing; one-shot rules pause immediately on refusal or skip), and active
+unexpired caps of 10 per exploration and 50 per project (configurable). Template body is
+at most 15,000 characters so the appended provenance note stays within the 16,000-character
+request limit. `Idempotency-Key` values beginning with `standing:` are reserved and
+rejected (`422`) on HTTP routes. Editing (`PATCH`) creates a new immutable version without
+changing already-filed requests or allowing changes to the trigger or expiry. Exploration
+exports include `standing_requests`, `standing_request_versions`, and
+`standing_request_firings`. See [ADR 0011](adr/0011-standing-requests.md).
 
 ## Waiting for changes
 
@@ -444,6 +490,7 @@ request made now would receive.
 | `decision_added` | Yes, unless it and the decision now in effect accept the task's checkpoint | A decision recorded on the frozen checkpoint after freezing, with the decision now in effect if it was later superseded |
 | `response_added` | Yes | A human answer completed on the frozen checkpoint after freezing. Decision answers appear as decisions, and a task's own question does not count |
 | `source_review_changed` | Only when changes are requested | A frozen prior or pool result received a different human review (one hop only) |
+| `objection_disputed` | Yes | An objection on a frozen source result (or a carried open objection) received a new human disagreement after freezing |
 | `input_removed` | Yes | A checkpoint published after freezing explicitly deleted a frozen input (`deleted_in_sequence`), and no later one restored it |
 | `input_changed` | Yes | The current content of a frozen input differs from what the task used and from what was current when it was frozen |
 | `input_not_selected` | No | A newer checkpoint left a frozen input out without deleting it |
@@ -644,16 +691,32 @@ optional `seats` list records each critique seat's outcome (`structured`, `raise
 `rejected_blockers`, `unlocated_passages` (addressed objections whose quoted passage is
 not in the published summary) and `seats`. Ledger text is redacted like the summary.
 The manifest's `max_agent_rounds` counts every model call the pattern can make,
-including one repair call that asks the lead only for missing dispositions.
+including one repair call that asks the lead only for missing dispositions. If the
+repair still leaves any objection without a usable disposition, the task fails with
+`failure_reason: "incomplete_ledger"` and `result: null`, while preserving a bounded,
+redacted `failure_diagnostic` evidence record (`error_code: "INCOMPLETE_LEDGER"`,
+`published: false`, raised/usable counts, `missing_objection_ids`, disposition problems
+and a clipped preview of the discarded synthesis) in task detail and exploration
+exports without publishing a result, listing it in the workspace Evidence tab, or
+raising trust.
 
 `POST /v1/tasks/{id}/objections/{objection_id}/disputes` with `{"note": "…"}` records
 a person's disagreement with a disposition as an `objection.disputed` event. The
 requester, the exploration owner and the agent owner can do this; it never changes the
-result. Task detail lists them as `objection_disputes`. A request with
+result. Supplying an optional `Idempotency-Key` header (8–100 characters), scoped to
+the actor and task, makes retries safe: an identical retry by the same person on the
+same task and objection returns the existing dispute without creating a duplicate
+event, while reusing the key on the same task with a different objection or note
+returns `409 IDEMPOTENCY_CONFLICT`. Omitting the header remains supported. Task
+detail lists recorded disagreements as `objection_disputes`. A request with
 `source_task_id` freezes that result's open or disputed objections into its manifest
 as `open_objections` (at most 20, each with its latest three dispute notes clipped to
-1,000 characters and a `dispute_count`), and the agent receives them with its context.
-A source without critique seats also passes on what it inherited. A source with its own
+1,000 characters and a `dispute_count`, plus `open_objections_omitted` when more than
+20 were unresolved) and records `dispute_cursor` so only disputes recorded after
+freezing surface as `objection_disputed` input drift. The agent receives carried
+objections with its context, and the browser shows them in the task drawer.
+A source without critique seats also passes on what it inherited (including any
+`open_objections_omitted` count). A source with its own
 critique round does not: its seats received the inherited objections and raised again
 whatever its draft still left unanswered. Task views include `collaboration`
 (`{mode, roles}`), so lists show the pattern without the manifest.

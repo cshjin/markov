@@ -103,7 +103,7 @@ nav:
           - Discussion to draft request: adr/0008-discussion-to-request-draft.md
           - Exploration brief: adr/0009-exploration-brief.md
           - Coding agents through ACP (proposed): adr/0010-acp-coding-agents.md
-          - Standing requests (proposed): adr/0011-standing-requests.md
+          - Standing requests: adr/0011-standing-requests.md
   - Development:
       - Contributing: contributing.md
       - Testing and verification: testing.md

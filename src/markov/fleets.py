@@ -328,6 +328,17 @@ def submit_fleet_work(
             .execution_options(populate_existing=True)
         )
     )
+    # Lock and refresh workspace AFTER agents, then re-verify access and archive status.
+    locked_workspace = db.scalar(
+        select(Workspace)
+        .where(Workspace.id == workspace.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if not locked_workspace:
+        raise not_found()
+    workspace = fleet_workspace_access(db, user_id, fleet, locked_workspace.id)
+    _new_work(fleet, workspace)
     return [
         _create(
             db,
@@ -352,6 +363,7 @@ def runner_parent(
     epoch: int,
     *,
     lock: bool,
+    extra_agent_ids: list[str] | None = None,
 ) -> tuple[Task, Fleet, Workspace]:
     from markov.tasks import check_lease
 
@@ -360,9 +372,34 @@ def runner_parent(
         raise not_found()
     if not parent.fleet_id:
         raise Problem(422, "NOT_FLEET_TASK", "Only fleet tasks can delegate.")
-    # Fleet first, BEFORE check_lease takes the actor agent/runner/task locks.
+    # Fleet first, BEFORE locking agents (in deterministic ID order) and runner/task.
     fleet = fleet_access(db, runner.owner_id, parent.fleet_id, owner=True, lock=lock)
+    if lock and extra_agent_ids:
+        all_agents = sorted({runner.agent_id, *extra_agent_ids})
+        list(
+            db.scalars(
+                select(Agent)
+                .where(
+                    Agent.id.in_(all_agents),
+                    Agent.project_id == fleet.project_id,
+                    Agent.tenant_id == fleet.tenant_id,
+                )
+                .order_by(Agent.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
     parent, _, workspace = check_lease(db, runner, task_id, attempt_id, epoch, lock=lock)
+    if lock:
+        locked_ws = db.scalar(
+            select(Workspace)
+            .where(Workspace.id == workspace.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if not locked_ws:
+            raise not_found()
+        workspace = locked_ws
     fleet_workspace_access(db, runner.owner_id, fleet, workspace.id)
     fleet_member_access(db, fleet, runner.agent_id)
     return parent, fleet, workspace
@@ -377,7 +414,15 @@ def delegate_work(
     key: str,
     settings: Settings,
 ) -> WorkRequest:
-    parent, fleet, workspace = runner_parent(db, runner, task_id, attempt_id, data.epoch, lock=True)
+    parent, fleet, workspace = runner_parent(
+        db,
+        runner,
+        task_id,
+        attempt_id,
+        data.epoch,
+        lock=True,
+        extra_agent_ids=[data.target_agent_id],
+    )
     item_key = "delegate:" + canonical_hash([attempt_id, key])
     payload = data.model_dump()
     if not data.acceptance_criteria:

@@ -151,6 +151,8 @@ def prompt_context(
     if manifest.get("open_objections"):
         # A follow-up carries the objections its source left open or a person disputed.
         context["open_objections"] = manifest["open_objections"]
+    if manifest.get("open_objections_omitted"):
+        context["open_objections_omitted"] = manifest["open_objections_omitted"]
     if skills:
         # Versioned team methods. Delivering one is not evidence that the model followed it.
         context["skill_guidance"] = (
@@ -582,7 +584,7 @@ Write 3 to 8 sentences of plain prose in the language of the exploration: what i
 still open, and who owes what. If the input has a "since" section, lead with what changed after that
 point (its activity and messages); if it reports no changes, say that nothing changed since then. Do not speculate, judge quality, or recommend anything the records do
 not say. Cite every factual sentence with the records it comes from, written exactly as
-[checkpoint:ID], [decision:ID], [request:ID], [task:ID] or [message:ID], using only IDs that appear in
+[checkpoint:ID], [decision:ID], [request:ID], [task:ID], [message:ID] or [standing:ID], using only IDs that appear in
 the input. Return a JSON object with one key, "summary", whose value is the prose with its citations.
 """
 

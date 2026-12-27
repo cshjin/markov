@@ -1627,7 +1627,7 @@ network = false
         assert rejected.status_code == 422, (bad_path, rejected.text)
 
 
-def test_migration_0016_upgrade_and_downgrade(tmp_path):
+def test_migration_0017_upgrade_and_downgrade(tmp_path):
     from alembic import command
 
     from markov.db import Database
@@ -1638,10 +1638,10 @@ def test_migration_0016_upgrade_and_downgrade(tmp_path):
         cfg = migration_config()
         with db.engine.begin() as conn:
             cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "0015")
             command.upgrade(cfg, "0016")
-            command.downgrade(cfg, "0015")
-            command.upgrade(cfg, "0016")
+            command.upgrade(cfg, "0017")
+            command.downgrade(cfg, "0016")
+            command.upgrade(cfg, "0017")
     finally:
         db.close()
 

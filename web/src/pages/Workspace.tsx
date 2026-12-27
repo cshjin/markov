@@ -11,6 +11,7 @@ import {
   Check,
   CheckCircle2,
   CircleDot,
+  Clock,
   Compass,
   Download,
   FileCode2,
@@ -53,6 +54,7 @@ import { DecisionModal, NewCheckpointModal, NewRequestModal } from '../forms'
 import { Discussion, MessageCard } from '../Discussion'
 import { SessionLink, UseInSession } from '../DesktopActions'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
+import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
 import { EventList } from './Dashboard'
 import { DiffViewer } from '../DiffViewer'
 import type { Artifact, Checkpoint, Message, Task, WorkspaceState } from '../types'
@@ -84,6 +86,8 @@ export function WorkspacePage() {
   const [newRequest, setNewRequest] = useState(false)
   const [newDecision, setNewDecision] = useState(false)
   const [settings, setSettings] = useState(false)
+  const [standingOpen, setStandingOpen] = useState(false)
+  const [standingRuleId, setStandingRuleId] = useState<string | undefined>()
   const [sourceTask, setSourceTask] = useState<Task | undefined>()
   const [requestBody, setRequestBody] = useState('')
   const [requestTarget, setRequestTarget] = useState<string | undefined>()
@@ -100,7 +104,13 @@ export function WorkspacePage() {
   })
   useWait(
     workspaceId ? `/workspaces/${workspaceId}/wait` : '',
-    [['workspace', workspaceId], ['projects'], ['project']],
+    [
+      ['workspace', workspaceId],
+      ['standing-requests', workspaceId],
+      ['standing-request'],
+      ['projects'],
+      ['project'],
+    ],
     !!workspaceId,
   )
   const state = query.data
@@ -149,6 +159,14 @@ export function WorkspacePage() {
   const activeTasks = state.tasks.filter(
     (task) => !['succeeded', 'failed', 'cancelled'].includes(task.status),
   )
+  const standingParam = params.get('standing') ?? undefined
+  const activeStanding = (state.standing_requests ?? []).filter(
+    (rule) => rule.status === 'active' && !rule.expired,
+  )
+  const openStanding = (ruleId?: string) => {
+    setStandingRuleId(ruleId)
+    setStandingOpen(true)
+  }
   const people = state.principals.filter((p) => p.kind === 'human')
   const tabCount = (id: string) =>
     id === 'discussion'
@@ -184,6 +202,9 @@ export function WorkspacePage() {
           <SessionLink workspace={workspace.id} />
           <Button variant="secondary" icon={Bot} onClick={() => askAgent()} disabled={!checkpoint}>
             Ask an agent
+          </Button>
+          <Button variant="secondary" icon={Clock} onClick={() => openStanding()}>
+            Standing requests{activeStanding.length ? ` (${activeStanding.length})` : ''}
           </Button>
           {checkpoint && (
             <Link
@@ -288,6 +309,7 @@ export function WorkspacePage() {
           )}
         </div>
       </div>
+      <WaitingForBanner rules={activeStanding} onManage={openStanding} />
       {checkpoint && checkpoint.id !== workspace.current_checkpoint_id && (
         <div className="stale-banner">
           <GitCommitHorizontal size={17} />
@@ -367,6 +389,7 @@ export function WorkspacePage() {
                 },
                 task: openTask,
                 message: (id) => selectParams({ message: id }),
+                standing: openStanding,
               }}
             />
           </Suspense>
@@ -735,56 +758,67 @@ export function WorkspacePage() {
                 different kinds of information. Markov keeps their origins visible.
               </p>
             </div>
-            {state.evidence.length ? (
-              <div className="evidence-grid">
-                {state.evidence.map((evidence) => {
-                  const task = state.tasks.find((t) => t.id === evidence.task_id)
-                  const cp = state.checkpoints.find((c) => c.id === evidence.checkpoint_id)
-                  return (
-                    <button
-                      className="panel evidence-card"
-                      key={evidence.id}
-                      onClick={() => openTask(evidence.task_id)}
-                    >
-                      <div className="evidence-card-top">
-                        <span
-                          className={`evidence-icon ${evidence.kind === 'test_run' ? 'blue' : ''}`}
-                        >
-                          {evidence.kind === 'test_run' ? (
-                            <FileCode2 size={21} />
-                          ) : (
-                            <Bot size={21} />
-                          )}
-                        </span>
-                        <Badge tone={evidence.trust === 'synthetic' ? 'amber' : 'sage'}>
-                          {evidence.trust.replaceAll('_', ' ')}
-                        </Badge>
-                        <ArrowUpRight size={16} />
-                      </div>
-                      <h3>{task?.title ?? 'Execution record'}</h3>
-                      <p>
-                        {evidence.kind === 'test_run'
-                          ? `Named recipe · exit code ${evidence.details.exit_code}`
-                          : `${evidence.details.model ?? 'Model'} · no experiment run`}
-                      </p>
-                      <div className="evidence-card-facts">
-                        <span>
-                          <GitCommitHorizontal size={14} />c{cp?.sequence}
-                        </span>
-                        <span>{evidence.details.duration_seconds?.toFixed(1) ?? '—'}s runtime</span>
-                        <span>{timeAgo(evidence.created_at)}</span>
-                      </div>
-                      <code>sha256 {evidence.sha256.slice(0, 20)}…</code>
-                    </button>
-                  )
-                })}
-              </div>
-            ) : (
-              <Empty icon={SearchCheck} title="No evidence recorded yet.">
-                Agent analyses and runner reports will appear here, with their sources and limits
-                attached. A planned experiment is not an executed one.
-              </Empty>
-            )}
+            {(() => {
+              const evidenceItems = state.evidence.filter(
+                (item) => item.kind !== 'failure_diagnostic',
+              )
+              return evidenceItems.length ? (
+                <div className="evidence-grid">
+                  {evidenceItems.map((evidence) => {
+                    const task = state.tasks.find((t) => t.id === evidence.task_id)
+                    const cp = state.checkpoints.find((c) => c.id === evidence.checkpoint_id)
+                    return (
+                      <button
+                        className="panel evidence-card"
+                        key={evidence.id}
+                        onClick={() => openTask(evidence.task_id)}
+                      >
+                        <div className="evidence-card-top">
+                          <span
+                            className={`evidence-icon ${evidence.kind === 'test_run' ? 'blue' : ''}`}
+                          >
+                            {evidence.kind === 'test_run' ? (
+                              <FileCode2 size={21} />
+                            ) : (
+                              <Bot size={21} />
+                            )}
+                          </span>
+                          <Badge tone={evidence.trust === 'synthetic' ? 'amber' : 'sage'}>
+                            {evidence.trust.replaceAll('_', ' ')}
+                          </Badge>
+                          <ArrowUpRight size={16} />
+                        </div>
+                        <h3>{task?.title ?? 'Execution record'}</h3>
+                        <p>
+                          {evidence.kind === 'test_run'
+                            ? `Named recipe · exit code ${evidence.details.exit_code}`
+                            : `${typeof evidence.details.model === 'string' && evidence.details.model ? evidence.details.model : 'Model'} · no experiment run`}
+                        </p>
+                        <div className="evidence-card-facts">
+                          <span>
+                            <GitCommitHorizontal size={14} />c{cp?.sequence}
+                          </span>
+                          <span>
+                            {typeof evidence.details.duration_seconds === 'number' &&
+                            Number.isFinite(evidence.details.duration_seconds)
+                              ? evidence.details.duration_seconds.toFixed(1)
+                              : '—'}
+                            s runtime
+                          </span>
+                          <span>{timeAgo(evidence.created_at)}</span>
+                        </div>
+                        <code>sha256 {evidence.sha256.slice(0, 20)}…</code>
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <Empty icon={SearchCheck} title="No evidence recorded yet.">
+                  Agent analyses and runner reports will appear here, with their sources and limits
+                  attached. A planned experiment is not an executed one.
+                </Empty>
+              )
+            })()}
           </div>
         )}
         {tab === 'decisions' && (
@@ -910,8 +944,21 @@ export function WorkspacePage() {
         />
       )}
       {settings && <WorkspaceSettings state={state} onClose={() => setSettings(false)} />}
+      {(standingOpen || !!standingParam) && (
+        <StandingRequestsDialog
+          state={state}
+          initialRuleId={standingRuleId ?? standingParam}
+          onClose={() => {
+            setStandingOpen(false)
+            setStandingRuleId(undefined)
+            if (standingParam) selectParam('standing')
+          }}
+          onOpenTask={openTask}
+        />
+      )}
       {params.get('task') && (
         <TaskDrawer
+          key={params.get('task')!}
           taskId={params.get('task')!}
           onClose={() => selectParam('task')}
           onArtifact={openArtifact}
@@ -1072,6 +1119,7 @@ function TaskCard({
     <button className={`task-card ${compact ? 'task-card-compact' : ''}`} onClick={onClick}>
       <div className="task-card-status">
         <Status value={task.status} />
+        {task.standing_request && <Badge tone="blue">Standing request</Badge>}
         <span className="mono">{task.id.slice(0, 5)}</span>
       </div>
       <h3>{task.title}</h3>

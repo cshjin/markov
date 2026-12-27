@@ -3980,7 +3980,7 @@ input[type='checkbox'] {
 .inline-error {
   background: #fff4ef;
   border: 1px solid #eed6c7;
-  color: #ad7451;
+  color: #7a3f1d;
   padding: 12px 14px;
   font-size: 11px;
   line-height: 1.8;
@@ -8128,4 +8128,203 @@ body {
 }
 .dispute-form {
   margin-top: 8px;
+}
+#root .dialog .task-detail .carried-objections .warning-callout {
+  margin: 8px 0;
+  color: #6b4e12;
+}
+#root .dialog .task-detail .carried-objections .text-link {
+  margin-left: auto;
+  font-size: 11px;
+  color: #315c40;
+  text-decoration: underline;
+}
+#root .dialog .task-detail .inline-error {
+  color: #7a3f1d;
+}
+#root .dialog .task-detail .failure-diagnostic {
+  margin-top: 10px;
+  color: #3f4a44;
+}
+#root .dialog .task-detail .raw-details.failure-diagnostic summary {
+  color: #5c3822;
+  font-weight: 600;
+}
+#root .dialog .task-detail .failure-diagnostic .diagnostic-preview {
+  margin-top: 8px;
+  padding: 10px;
+  background: #fff;
+  border: 1px solid #eed6c7;
+  border-radius: 5px;
+  color: #2f3a34;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+/* Standing requests */
+.standing-banner {
+  margin: 0 0 14px;
+  padding: 12px 16px;
+  border: 1px solid #d4dfd8;
+  border-radius: 9px;
+  background: #f4f8f5;
+  color: #243830;
+}
+.standing-banner-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.standing-banner-action {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 550;
+  color: #24523c;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.standing-banner-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.standing-banner-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 0;
+  font-size: 12px;
+  color: #243830;
+  text-align: left;
+}
+.standing-banner-item:hover {
+  text-decoration: underline;
+}
+.standing-banner-item small,
+.standing-banner-more {
+  color: #4b5a53;
+  font-size: 11px;
+}
+.standing-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.standing-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.standing-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.standing-card {
+  padding: 14px 16px;
+  border: 1px solid #e6e4dc;
+  border-radius: 9px;
+  background: #fdfcf8;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.standing-card h3 {
+  font-size: 14px;
+  color: #24302b;
+  margin: 0;
+}
+.standing-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.standing-card-top .mono {
+  margin-left: auto;
+  color: #55615c;
+  font-size: 11px;
+}
+.standing-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: #55615c;
+}
+.standing-reason {
+  margin: 0;
+  font-size: 12px;
+  color: #7c4d00;
+}
+.standing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.standing-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.standing-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.standing-detail-body h3 {
+  font-size: 15px;
+  margin: 0;
+  color: #24302b;
+}
+.standing-history h4 {
+  font-size: 13px;
+  color: #313d38;
+  margin: 0 0 8px;
+}
+.standing-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.standing-history-item {
+  padding: 10px 12px;
+  border: 1px solid #eae8e0;
+  border-radius: 7px;
+  background: #faf9f4;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.status-active .status-dot {
+  background: #2f7d57;
+}
+.status-paused .status-dot {
+  background: #b57614;
+}
+.status-exhausted .status-dot,
+.status-expired .status-dot {
+  background: #7b8480;
 }

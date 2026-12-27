@@ -98,7 +98,7 @@ from public outputs, explicit progress, versions and events, not from summaries.
 | "One drafts, another pushes back, a third catches what's missing" | Bloome; Multica's review step | An objection ledger for peer reviews and roundtables ([#59](https://github.com/cshjin/markov/issues/59), shipped) |
 | Catch-up for newcomers and other time zones | Bloome; Multica's vision | A deterministic exploration brief with an optional cited summary ([#62](https://github.com/cshjin/markov/issues/62), shipped) |
 | Driving the coding agents people already use | Bloome through ACP; Multica's runtimes | An ACP runner adapter, read-only by default ([#60](https://github.com/cshjin/markov/issues/60), shipped; [ADR 0010](adr/0010-acp-coding-agents.md)) |
-| Wakeups and autopilots | Multica | Standing requests: owner-authored, bounded follow-ups ([#61](https://github.com/cshjin/markov/issues/61), proposed in [ADR 0011](adr/0011-standing-requests.md)) |
+| Wakeups and autopilots | Multica | Standing requests: owner-authored, bounded follow-ups ([#61](https://github.com/cshjin/markov/issues/61), shipped in [ADR 0011](adr/0011-standing-requests.md)) |
 
 ### What we refused, and why
 

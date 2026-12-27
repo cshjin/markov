@@ -1,7 +1,7 @@
 """All entry points, including downloads and connector calls, use these checks."""
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -24,6 +24,8 @@ from markov.models import (
     Runner,
     Skill,
     SkillVersion,
+    StandingRequest,
+    StandingRequestVersion,
     User,
     WorkingCopy,
     Workspace,
@@ -281,6 +283,15 @@ def can_see_workspace(db: Session, user_id: str, workspace_id: str) -> bool:
         return False
 
 
+def active_workspace_member(db: Session, user_id: str, workspace_id: str) -> bool:
+    """Whether an account is currently active AND currently authorized to read the exploration."""
+    user = db.get(User, user_id, populate_existing=True)
+    if not user or not user.active:
+        return False
+    db.get(Workspace, workspace_id, populate_existing=True)
+    return can_see_workspace(db, user_id, workspace_id)
+
+
 def visible_projects(db: Session, user_id: str) -> list[Project]:
     return list(
         db.scalars(
@@ -437,3 +448,125 @@ def lock_runner_identity(db: Session, runner: Runner) -> None:
     )
     db.refresh(runner, with_for_update=True)
     active_runner(db, runner.owner_id, runner.id)
+
+
+def require_standing_mutation_client(client_header: str | None) -> None:
+    """MCP clients may read standing requests, never create or change them."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients can read standing requests, not create or change them.",
+        )
+
+
+def standing_named_agent_ids(template: dict[str, Any] | None) -> list[str]:
+    """Every distinct agent ID named by a standing request template."""
+    if not template:
+        return []
+    candidates: list[str | None] = [
+        template.get("target_id"),
+        template.get("peer_agent_id"),
+        template.get("gap_finder_agent_id"),
+        *(template.get("roundtable_agent_ids") or []),
+    ]
+    return list(
+        dict.fromkeys(agent_id for agent_id in candidates if isinstance(agent_id, str) and agent_id)
+    )
+
+
+def standing_agents_access(
+    db: Session, creator_id: str, workspace: Workspace, agent_ids: list[str]
+) -> list[Agent]:
+    """Every agent named by a standing request must belong to the creator in this project."""
+    agents: list[Agent] = []
+    for agent_id in dict.fromkeys(agent_ids):
+        agent = agent_access(db, creator_id, agent_id, owner=True)
+        if (agent.project_id, agent.tenant_id) != (workspace.project_id, workspace.tenant_id):
+            raise not_found()
+        workspace_access(db, agent.owner_id, workspace.id)
+        agents.append(agent)
+    return agents
+
+
+def standing_named_agent_owners(
+    db: Session, rule: StandingRequest, workspace: Workspace
+) -> set[str]:
+    """Current owners of any agent named by the rule's latest template version."""
+    version = (
+        db.get(StandingRequestVersion, rule.current_version_id) if rule.current_version_id else None
+    )
+    agent_ids = standing_named_agent_ids(version.template if version else None)
+    if not agent_ids:
+        return set()
+    return {
+        agent.owner_id
+        for agent in db.scalars(
+            select(Agent).where(
+                Agent.id.in_(agent_ids),
+                Agent.project_id == workspace.project_id,
+                Agent.tenant_id == workspace.tenant_id,
+            )
+        )
+    }
+
+
+def standing_request_permissions(
+    db: Session, user_id: str, rule: StandingRequest, workspace: Workspace
+) -> dict[str, bool]:
+    """Action permissions for a caller already authorized to read the exploration."""
+    is_creator = rule.creator_id == user_id
+    can_control = (
+        is_creator
+        or workspace.owner_id == user_id
+        or user_id in standing_named_agent_owners(db, rule, workspace)
+    )
+    mutable = rule.status in {"active", "paused"}
+    return {
+        "can_edit": is_creator and mutable,
+        "can_pause": can_control and rule.status == "active",
+        "can_resume": is_creator and rule.status == "paused",
+        "can_cancel": can_control and mutable,
+    }
+
+
+def standing_request_access(
+    db: Session,
+    user_id: str,
+    rule_id: str,
+    *,
+    action: Literal["read", "edit", "pause", "cancel", "resume"] = "read",
+    lock: bool = False,
+) -> tuple[StandingRequest, Workspace]:
+    """Authorize standing request actions; every action first requires exploration read access."""
+    query = (
+        select(StandingRequest)
+        .where(StandingRequest.id == rule_id)
+        .execution_options(populate_existing=True)
+    )
+    rule = db.scalar(query.with_for_update() if lock else query)
+    if not rule:
+        raise not_found()
+    workspace = workspace_access(db, user_id, rule.workspace_id)
+    if (rule.project_id, rule.tenant_id) != (workspace.project_id, workspace.tenant_id):
+        raise not_found()
+    if action == "read":
+        return rule, workspace
+    if action in {"edit", "resume"}:
+        if rule.creator_id != user_id:
+            raise Problem(
+                403,
+                "FORBIDDEN",
+                "Only the standing request's creator can edit or resume it.",
+            )
+        return rule, workspace
+    allowed = {rule.creator_id, workspace.owner_id} | standing_named_agent_owners(
+        db, rule, workspace
+    )
+    if user_id not in allowed:
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "Only the creator, the exploration owner, or an owner of a named agent can pause or cancel this standing request.",
+        )
+    return rule, workspace

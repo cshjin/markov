@@ -172,6 +172,7 @@ def task_view(
         "approval": record(approval) if approval else None,
         # List views carry no manifest, so the collaboration pattern travels separately.
         "collaboration": collaboration_view(task.manifest or {}),
+        "standing_request": (task.manifest or {}).get("standing_request"),
     }
     if detail:
         actor = (

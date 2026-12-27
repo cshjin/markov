@@ -15,6 +15,7 @@ from markov.models import (
     Agent,
     Checkpoint,
     Decision,
+    Fleet,
     InboxItem,
     Message,
     MessageAttachment,
@@ -171,6 +172,12 @@ def submit_request(
     idempotency_key: str,
     settings: Settings,
     client_source: str = "web",
+    *,
+    standing_request_id: str | None = None,
+    standing_request_version_id: str | None = None,
+    standing_request_sequence: int | None = None,
+    fleet: Fleet | None = None,
+    notify_request: bool = True,
 ) -> WorkRequest:
     workspace = workspace_access(db, user_id, workspace_id)
     if workspace.status == "archived":
@@ -249,6 +256,53 @@ def submit_request(
             "INVALID_REQUEST",
             "Address human judgments to a person; agent requests are analysis or experiments.",
         )
+    # Lock every involved agent in deterministic ID order BEFORE locking the workspace
+    # or inserting WorkRequest (whose FK takes KEY SHARE on workspaces). This matches
+    # standing-request, fleet, and recipe-claim lock order: Fleet -> Agents -> Workspace.
+    agent_ids = sorted(
+        {
+            agent_id
+            for agent_id in (
+                data.target_id if data.target_kind == "agent" else None,
+                data.peer_agent_id,
+                data.gap_finder_agent_id,
+                *data.roundtable_agent_ids,
+            )
+            if agent_id
+        }
+    )
+    if agent_ids:
+        list(
+            db.scalars(
+                select(Agent)
+                .where(
+                    Agent.id.in_(agent_ids),
+                    Agent.project_id == workspace.project_id,
+                    Agent.tenant_id == workspace.tenant_id,
+                )
+                .order_by(Agent.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
+    # Lock and refresh the workspace AFTER agents, then re-verify current audience,
+    # archive status, checkpoint, and recipients so concurrent changes cannot slip through.
+    locked_workspace = db.scalar(
+        select(Workspace)
+        .where(Workspace.id == workspace_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if not locked_workspace:
+        raise not_found()
+    workspace = workspace_access(db, user_id, locked_workspace.id)
+    if workspace.status == "archived":
+        raise conflict("Reopen this exploration before requesting new work.")
+    check_checkpoint(db, workspace, data.checkpoint_id)
+    recipient_access(db, workspace, data.target_kind, data.target_id)
+    for seat_id in agent_ids:
+        if seat_id != data.target_id:
+            recipient_access(db, workspace, "agent", seat_id)
     request = persist(
         db,
         WorkRequest(
@@ -261,12 +315,24 @@ def submit_request(
             kind=data.kind,
             title=data.title,
             body=data.body,
+            fleet_id=fleet.id if fleet else None,
+            standing_request_id=standing_request_id,
+            standing_request_version_id=standing_request_version_id,
             idempotency_key=idempotency_key,
             payload_sha256=digest,
         ),
     )
     if data.target_kind == "agent":
-        make_task(db, workspace, request, data, settings)
+        make_task(db, workspace, request, data, settings, fleet=fleet)
+    provenance: dict[str, Any] = {"client": client_source}
+    if fleet:
+        provenance["fleet_id"] = fleet.id
+    if standing_request_id:
+        provenance["standing_request"] = {
+            "id": standing_request_id,
+            "version_id": standing_request_version_id,
+            "sequence": standing_request_sequence,
+        }
     message = persist(
         db,
         Message(
@@ -275,28 +341,36 @@ def submit_request(
             actor_id=user_id,
             on_behalf_of=user_id,
             body=data.body,
-            intent="question" if data.kind == "analysis" else data.kind,
+            intent="delegation"
+            if fleet
+            else ("question" if data.kind == "analysis" else data.kind),
             recipients=[{"kind": data.target_kind, "id": data.target_id}],
             checkpoint_id=data.checkpoint_id,
             request_id=request.id,
             task_id=request.task_id,
-            provenance={"client": client_source},
+            provenance=provenance,
         ),
     )
     workspace.updated_at = time.time()
+    refs: dict[str, Any] = {
+        "request_id": request.id,
+        "task_id": request.task_id,
+        "message_id": message.id,
+        "checkpoint_id": data.checkpoint_id,
+    }
+    if fleet:
+        refs["fleet_id"] = fleet.id
+    if standing_request_id:
+        refs["standing_request_id"] = standing_request_id
+        refs["standing_request_version_id"] = standing_request_version_id
     emit(
         db,
         workspace,
-        "request.created",
+        "fleet.delegation.created" if fleet else "request.created",
         data.title,
         user_id,
-        refs={
-            "request_id": request.id,
-            "task_id": request.task_id,
-            "message_id": message.id,
-            "checkpoint_id": data.checkpoint_id,
-        },
-        notify=[(data.target_kind, data.target_id)],
+        refs=refs,
+        notify=[(data.target_kind, data.target_id)] if notify_request else [],
         inbox_kind="agent_task" if data.target_kind == "agent" else "human_request",
     )
     return request
@@ -385,6 +459,22 @@ def resolve_request_with_notice(
         raise Problem(403, "FORBIDDEN", "Only the addressed person can answer this request.")
     if request.status != "pending":
         raise conflict("This request has already been answered.")
+    # If answering will continue an agent's task, lock that agent BEFORE mutating
+    # workspace or inserting messages so we preserve Agent -> Workspace lock order.
+    will_continue = bool(
+        outcome == "answered"
+        and continue_agent
+        and settings
+        and request.actor_kind == "agent"
+        and request.task_id
+    )
+    if will_continue:
+        db.scalar(
+            select(Agent)
+            .where(Agent.id == request.actor_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
     request.status = "completed" if outcome == "answered" else "declined"
     request.response = response
     request.resolved_by = user_id
