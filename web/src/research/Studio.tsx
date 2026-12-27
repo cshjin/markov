@@ -531,7 +531,14 @@ function CampaignCard({ campaign: c, userId }: { campaign: Campaign; userId: str
           onClose={() => setApprove(false)}
           wide
         >
-          <pre className="research-preview">{JSON.stringify(c.manifest, null, 2)}</pre>
+          <pre
+            className="research-preview"
+            role="region"
+            aria-label="Exact plan manifest"
+            tabIndex={0}
+          >
+            {JSON.stringify(c.manifest, null, 2)}
+          </pre>
           <p className="mono research-hash">{c.manifest_sha256}</p>
           {submit.error && (
             <p className="inline-error" role="alert">
@@ -1027,7 +1034,14 @@ function PublicationInspector({
                 Possibly stale: an explicit upstream dependency has a newer published version.
               </p>
             )}
-            <pre className="research-preview">{JSON.stringify(p.content, null, 2)}</pre>
+            <pre
+              className="research-preview"
+              role="region"
+              aria-label="Published content"
+              tabIndex={0}
+            >
+              {JSON.stringify(p.content, null, 2)}
+            </pre>
             <p className="mono research-hash">sha256 {p.sha256}</p>
             <a
               className="button button-secondary"

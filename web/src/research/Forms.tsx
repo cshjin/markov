@@ -17,7 +17,10 @@ export function JsonDetails({
   return (
     <details className="research-json">
       <summary>{title}</summary>
-      <pre>{JSON.stringify(value, null, 2)}</pre>
+      {/* It scrolls, so it must be reachable by keyboard. */}
+      <pre role="region" aria-label={title} tabIndex={0}>
+        {JSON.stringify(value, null, 2)}
+      </pre>
     </details>
   )
 }
