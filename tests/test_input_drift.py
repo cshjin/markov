@@ -859,6 +859,13 @@ def test_objection_disputes_after_freezing_cause_material_drift_and_wake_runners
         json={"note": "Frozen before follow-up."},
     ).raise_for_status()
 
+    # Switch to connector mode before freezing so the follow-up can be claimed by an
+    # outbound connector runner and verify lease renewal sees objection.disputed via RELEVANT_EVENTS.
+    with database.session(write=True) as db:
+        from markov.models import Agent
+
+        db.get(Agent, team["agent"]["id"]).execution_mode = "connector"
+
     followup = create_request(
         client, team, title="Follow-up on reviewed draft", source_task_id=source_id
     ).json()["task"]
@@ -866,11 +873,6 @@ def test_objection_disputes_after_freezing_cause_material_drift_and_wake_runners
     assert followup["input_drift"]["items"] == [] and followup["input_drift"]["material"] is False
     assert followup["manifest"]["dispute_cursor"] > 0
 
-    # Enroll a connector runner to verify lease renewal sees objection.disputed via RELEVANT_EVENTS.
-    with database.session(write=True) as db:
-        from markov.models import Agent
-
-        db.get(Agent, team["agent"]["id"]).execution_mode = "connector"
     runner = enroll(client, team)
     work = claim(client, runner)
     assert work["task"]["id"] == followup["id"]
