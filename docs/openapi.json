@@ -11245,6 +11245,19 @@
             "title": "Source Accepted Checkpoint",
             "default": false
           },
+          "source_supersedes_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Supersedes Id"
+          },
           "source_created_at": {
             "anyOf": [
               {
@@ -11337,6 +11350,18 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$",
             "title": "Source Sha256"
+          },
+          "source_details_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Details Sha256"
           }
         },
         "additionalProperties": false,

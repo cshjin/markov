@@ -1,4 +1,11 @@
-"""Explicit, previewed, idempotent promotion from a local Markov instance to a team hub."""
+"""Explicit, previewed, idempotent promotion from a local Markov instance to a team hub.
+
+A single `POST /v1/projects/{project_id}/promotions` HTTP request executes inside one atomic
+database transaction: a mid-request failure rolls back completely with zero partial rows,
+while a lost HTTP response after commit replays the saved completed receipt idempotently.
+The `in_progress` receipt state additionally supports multi-step or incremental resumption
+from `PromotionLink`'s promoted maps without creating duplicates.
+"""
 
 import json
 import re
@@ -7,6 +14,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, StringConstraints, field_validator, model_validator
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from markov.acp_contract import validate_json_depth
@@ -30,6 +38,7 @@ from markov.models import (
 )
 from markov.policy import (
     can_see_workspace,
+    lock_project_no_key_update,
     project_access,
     project_handle_available,
     promotion_agent_access,
@@ -188,6 +197,7 @@ class PromotionDecisionItem(Input):
     title: Title
     rationale: Body
     source_accepted_checkpoint: bool = False
+    source_supersedes_id: SourceId | None = None
     source_created_at: float | None = None
 
 
@@ -201,6 +211,7 @@ class PromotionEvidenceItem(Input):
     source_agent_handle: Handle | None = None
     details: dict[str, Any] = Field(default_factory=dict)
     source_sha256: Sha256Hex
+    source_details_sha256: Sha256Hex | None = None
 
     @field_validator("kind")
     @classmethod
@@ -302,8 +313,8 @@ class PromotionExecute(PromotionBundle):
     acknowledge_warnings: bool = False
 
 
-def bundle_preview_sha256(project_id: str, bundle: PromotionBundle) -> str:
-    """Canonical SHA-256 contract binding a previewed bundle to one target project."""
+def bundle_payload_sha256(project_id: str, bundle: PromotionBundle) -> str:
+    """Canonical SHA-256 of the submitted bundle payload bound to one target project."""
     payload = (
         bundle.model_dump(exclude={"preview_sha256", "acknowledge_warnings"})
         if isinstance(bundle, PromotionExecute)
@@ -314,6 +325,208 @@ def bundle_preview_sha256(project_id: str, bundle: PromotionBundle) -> str:
 
 def _safe_policy_for_mode(execution_mode: str) -> str:
     return "manual" if execution_mode in {"connector", "opencode", "acp"} else "auto"
+
+
+def _promoted_decision_rationale(
+    source_instance_id: str,
+    source_workspace_id: str,
+    dec: PromotionDecisionItem,
+) -> str:
+    local_status = (
+        "accepted locally (not team-accepted on hub)"
+        if dec.source_accepted_checkpoint
+        else "recorded locally"
+    )
+    supersedes_clause = (
+        f"; supersedes local decision `{dec.source_supersedes_id}`"
+        if dec.source_supersedes_id
+        else ""
+    )
+    provenance_note = (
+        f"\n\n---\n*Promoted from local instance `{source_instance_id}`, "
+        f"exploration `{source_workspace_id}`, decision `{dec.source_decision_id}` "
+        f"(local checkpoint `{dec.source_checkpoint_id}`{supersedes_clause}). "
+        f"Local status: {local_status}.*"
+    )
+    return dec.rationale + provenance_note
+
+
+def _order_decisions(
+    db: Session,
+    decisions: list[PromotionDecisionItem],
+    existing_link: PromotionLink | None,
+) -> list[PromotionDecisionItem]:
+    """Validate supersession graph and return decisions topologically ordered (predecessors first)."""
+    if not decisions:
+        return []
+    by_id = {dec.source_decision_id: dec for dec in decisions}
+    promoted_dec_map = existing_link.promoted_decision_map if existing_link else {}
+    known_dec_ids = set(by_id.keys()) | set(promoted_dec_map.keys())
+
+    superseded_by_in_bundle: dict[str, str] = {}
+    for dec in decisions:
+        pred = dec.source_supersedes_id
+        if not pred:
+            continue
+        if pred == dec.source_decision_id:
+            raise Problem(
+                422,
+                "INVALID_DECISION",
+                f"Decision '{dec.source_decision_id}' cannot supersede itself.",
+            )
+        if pred not in known_dec_ids:
+            raise Problem(
+                422,
+                "UNKNOWN_DECISION",
+                f"Decision '{dec.source_decision_id}' supersedes unselected decision '{pred}'.",
+            )
+        if pred in superseded_by_in_bundle:
+            raise Problem(
+                422,
+                "INVALID_DECISION",
+                f"Local decision '{pred}' is superseded more than once in this bundle.",
+            )
+        superseded_by_in_bundle[pred] = dec.source_decision_id
+        # If this is a brand new decision superseding an already-promoted decision on the hub,
+        # verify that hub decision has not already been superseded by another decision.
+        if (
+            existing_link is not None
+            and dec.source_decision_id not in promoted_dec_map
+            and pred in promoted_dec_map
+        ):
+            hub_pred_id = promoted_dec_map[pred]
+            existing_successor = db.scalar(
+                select(Decision.id).where(Decision.supersedes_id == hub_pred_id)
+            )
+            if existing_successor is not None:
+                raise conflict(f"Promoted decision '{pred}' was already superseded on the hub.")
+
+    ordered: list[PromotionDecisionItem] = []
+    state: dict[str, int] = {}  # 0/absent=unvisited, 1=visiting, 2=done
+
+    def visit(dec_id: str) -> None:
+        mark = state.get(dec_id, 0)
+        if mark == 2:
+            return
+        if mark == 1:
+            raise Problem(
+                422,
+                "INVALID_DECISION",
+                "Decision supersession references contain a cycle.",
+            )
+        state[dec_id] = 1
+        dec = by_id[dec_id]
+        if dec.source_supersedes_id and dec.source_supersedes_id in by_id:
+            visit(dec.source_supersedes_id)
+        state[dec_id] = 2
+        ordered.append(dec)
+
+    for dec in decisions:
+        visit(dec.source_decision_id)
+    return ordered
+
+
+def _verify_existing_provenance(
+    db: Session,
+    bundle: PromotionBundle,
+    existing_link: PromotionLink | None,
+    ordered_decisions: list[PromotionDecisionItem],
+) -> None:
+    """Reject any incoming already-promoted record whose immutable provenance/content differs."""
+    if existing_link is None:
+        return
+
+    cp_map = existing_link.promoted_checkpoint_map
+    dec_map = existing_link.promoted_decision_map
+    ev_map = existing_link.promoted_evidence_map
+
+    for item in bundle.checkpoints:
+        hub_cp_id = cp_map.get(item.source_checkpoint_id)
+        if hub_cp_id is None:
+            continue
+        existing_cp = db.get(Checkpoint, hub_cp_id)
+        if existing_cp is None or existing_cp.workspace_id != existing_link.workspace_id:
+            raise Problem(
+                409,
+                "PROVENANCE_CONFLICT",
+                f"Previously promoted checkpoint '{item.source_checkpoint_id}' is missing or mismatched on the hub.",
+            )
+        origin = existing_cp.local_origin or {}
+        if (
+            origin.get("source_checkpoint_id") != item.source_checkpoint_id
+            or origin.get("source_sha256") != item.source_sha256
+            or origin.get("source_sequence") != item.source_sequence
+        ):
+            raise Problem(
+                409,
+                "PROVENANCE_CONFLICT",
+                f"Local checkpoint '{item.source_checkpoint_id}' was already promoted with different provenance "
+                "(source sequence or content SHA-256 mismatch).",
+            )
+
+    for dec in ordered_decisions:
+        hub_dec_id = dec_map.get(dec.source_decision_id)
+        if hub_dec_id is None:
+            continue
+        existing_dec = db.get(Decision, hub_dec_id)
+        if existing_dec is None or existing_dec.workspace_id != existing_link.workspace_id:
+            raise Problem(
+                409,
+                "PROVENANCE_CONFLICT",
+                f"Previously promoted decision '{dec.source_decision_id}' is missing or mismatched on the hub.",
+            )
+        expected_rationale = _promoted_decision_rationale(
+            bundle.source_instance_id, bundle.source_workspace_id, dec
+        )
+        expected_cp_id = cp_map.get(dec.source_checkpoint_id)
+        expected_supersedes_id = (
+            dec_map.get(dec.source_supersedes_id) if dec.source_supersedes_id else None
+        )
+        if (
+            existing_dec.title != dec.title
+            or existing_dec.rationale != expected_rationale
+            or expected_cp_id is None
+            or existing_dec.checkpoint_id != expected_cp_id
+            or existing_dec.supersedes_id != expected_supersedes_id
+        ):
+            raise Problem(
+                409,
+                "PROVENANCE_CONFLICT",
+                f"Local decision '{dec.source_decision_id}' was already promoted with different content or provenance.",
+            )
+
+    for ev in bundle.evidence:
+        hub_ev_id = ev_map.get(ev.source_evidence_id)
+        if hub_ev_id is None:
+            continue
+        existing_ev = db.get(Evidence, hub_ev_id)
+        if existing_ev is None or existing_ev.workspace_id != existing_link.workspace_id:
+            raise Problem(
+                409,
+                "PROVENANCE_CONFLICT",
+                f"Previously promoted evidence '{ev.source_evidence_id}' is missing or mismatched on the hub.",
+            )
+        existing_details = existing_ev.details or {}
+        ev_origin = existing_details.get("local_origin") or {}
+        expected_cp_id = cp_map.get(ev.source_checkpoint_id)
+        expected_title = ev.title or f"Promoted local {ev.kind.replace('_', ' ')}"
+        if (
+            existing_ev.kind != ev.kind
+            or existing_ev.trust != ev.trust
+            or expected_cp_id is None
+            or existing_ev.checkpoint_id != expected_cp_id
+            or ev_origin.get("source_evidence_id") != ev.source_evidence_id
+            or ev_origin.get("source_checkpoint_id") != ev.source_checkpoint_id
+            or ev_origin.get("source_sha256") != ev.source_sha256
+            or ev_origin.get("source_details_sha256") != ev.source_details_sha256
+            or existing_details.get("promoted_title") != expected_title
+            or existing_details.get("promoted_summary") != ev.summary
+        ):
+            raise Problem(
+                409,
+                "PROVENANCE_CONFLICT",
+                f"Local evidence '{ev.source_evidence_id}' was already promoted with different content or provenance.",
+            )
 
 
 def _handle_available_readonly(db: Session, project: Project, handle: str) -> bool:
@@ -438,8 +651,8 @@ def _validate_and_prepare_bundle(
     bundle: PromotionBundle,
     existing_link: PromotionLink | None,
     settings: Settings,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
-    """Validate zero-secret boundaries, file paths/sizes, content hashes, references, and agents."""
+) -> tuple[list[dict[str, Any]], list[PromotionDecisionItem], list[dict[str, Any]], list[str]]:
+    """Validate zero-secret boundaries, file paths/sizes, content hashes, references, provenance, and agents."""
     # 1. Strictly reject forbidden keys and raw credential tokens in metadata and evidence details.
     _scan_forbidden_content(
         {
@@ -553,7 +766,7 @@ def _validate_and_prepare_bundle(
             }
         )
 
-    # 3. Validate decision and evidence references + evidence SHA-256 hashes.
+    # 3. Validate decision references & supersession order, plus evidence references & SHA-256 hashes.
     known_source_checkpoints = {cp.source_checkpoint_id for cp in bundle.checkpoints}
     if existing_link:
         known_source_checkpoints |= set(existing_link.promoted_checkpoint_map.keys())
@@ -565,6 +778,8 @@ def _validate_and_prepare_bundle(
                 f"Decision '{dec.source_decision_id}' references unselected checkpoint "
                 f"'{dec.source_checkpoint_id}'.",
             )
+    ordered_decisions = _order_decisions(db, bundle.decisions, existing_link)
+
     mapped_handles = {m.source_handle for m in bundle.agent_mappings}
     if existing_link:
         mapped_handles |= set(existing_link.agent_map.keys())
@@ -590,53 +805,26 @@ def _validate_and_prepare_bundle(
                 f"@{ev.source_agent_handle}. Add an agent_mappings entry for it.",
             )
 
-    # 4. Validate and build agent mapping plan (enforces owner=True).
+    # 4. Verify immutable provenance consistency for any already-promoted records (H1).
+    _verify_existing_provenance(db, bundle, existing_link, ordered_decisions)
+
+    # 5. Validate and build agent mapping plan (enforces owner=True).
     agent_plan = _plan_agents(db, user_id, project, bundle, existing_link)
-    return prepared_checkpoints, agent_plan, warnings
+    return prepared_checkpoints, ordered_decisions, agent_plan, warnings
 
 
-def _find_existing_link(
+def _build_preview_contract(
     db: Session,
-    project_id: str,
-    source_instance_id: str,
-    source_workspace_id: str,
-    *,
-    lock: bool = False,
-) -> PromotionLink | None:
-    query = select(PromotionLink).where(
-        PromotionLink.project_id == project_id,
-        PromotionLink.source_instance_id == source_instance_id,
-        PromotionLink.source_workspace_id == source_workspace_id,
-    )
-    if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
-    return db.scalar(query)
-
-
-def preview_promotion(
-    db: Session,
-    user_id: str,
-    project_id: str,
+    project: Project,
     bundle: PromotionBundle,
-    settings: Settings,
-    client_header: str | None,
+    existing_link: PromotionLink | None,
+    existing_workspace: Workspace | None,
+    prepared_checkpoints: list[dict[str, Any]],
+    ordered_decisions: list[PromotionDecisionItem],
+    agent_plan: list[dict[str, Any]],
+    warnings: list[str],
 ) -> dict[str, Any]:
-    """Validate a promotion bundle and return an exact preview contract; stores nothing."""
-    project = promotion_project_access(db, user_id, project_id, client_header)
-    existing_link = _find_existing_link(
-        db, project.id, bundle.source_instance_id, bundle.source_workspace_id
-    )
-    existing_workspace: Workspace | None = None
-    if existing_link is not None:
-        existing_workspace = promotion_workspace_access(
-            db, user_id, existing_link.workspace_id, client_header, writable=True
-        )
-
-    prepared_checkpoints, agent_plan, warnings = _validate_and_prepare_bundle(
-        db, user_id, project, bundle, existing_link, settings
-    )
-    preview_hash = bundle_preview_sha256(project.id, bundle)
-
+    """Assemble the preview response and compute the execution-plan-bound preview_sha256 (H3)."""
     promoted_cp_map = existing_link.promoted_checkpoint_map if existing_link else {}
     promoted_dec_map = existing_link.promoted_decision_map if existing_link else {}
     promoted_ev_map = existing_link.promoted_evidence_map if existing_link else {}
@@ -678,7 +866,7 @@ def preview_promotion(
 
     included_decisions: list[dict[str, Any]] = []
     already_promoted_decisions: list[dict[str, Any]] = []
-    for dec in bundle.decisions:
+    for dec in ordered_decisions:
         if dec.source_decision_id in promoted_dec_map:
             already_promoted_decisions.append(
                 {
@@ -692,6 +880,7 @@ def preview_promotion(
                 {
                     "source_decision_id": dec.source_decision_id,
                     "source_checkpoint_id": dec.source_checkpoint_id,
+                    "source_supersedes_id": dec.source_supersedes_id,
                     "title": dec.title,
                     "accepts_checkpoint_on_hub": False,
                     "source_accepted_checkpoint": dec.source_accepted_checkpoint,
@@ -719,8 +908,52 @@ def preview_promotion(
                     "trust": ev.trust,
                     "title": ev.title or f"Promoted local {ev.kind.replace('_', ' ')}",
                     "source_sha256": ev.source_sha256,
+                    "source_details_sha256": ev.source_details_sha256,
                 }
             )
+
+    mode = "append" if existing_workspace else "create"
+    effective_visibility = (
+        existing_workspace.visibility if existing_workspace else bundle.visibility
+    )
+    effective_member_ids = sorted(
+        existing_workspace.member_ids if existing_workspace else bundle.member_ids
+    )
+    payload_hash = bundle_payload_sha256(project.id, bundle)
+    execution_plan = {
+        "mode": mode,
+        "target_workspace_id": existing_workspace.id if existing_workspace else None,
+        "audience": {
+            "visibility": effective_visibility,
+            "member_ids": effective_member_ids,
+        },
+        "included_checkpoint_ids": [cp["source_checkpoint_id"] for cp in included_checkpoints],
+        "already_promoted_checkpoint_ids": [
+            cp["source_checkpoint_id"] for cp in already_promoted_checkpoints
+        ],
+        "included_decision_ids": [d["source_decision_id"] for d in included_decisions],
+        "already_promoted_decision_ids": [
+            d["source_decision_id"] for d in already_promoted_decisions
+        ],
+        "included_evidence_ids": [e["source_evidence_id"] for e in included_evidence],
+        "already_promoted_evidence_ids": [
+            e["source_evidence_id"] for e in already_promoted_evidence
+        ],
+        "agent_plan": [
+            {
+                "source_handle": a["source_handle"],
+                "action": a["action"],
+                "hub_agent_id": a["hub_agent_id"],
+                "hub_handle": a["hub_handle"],
+                "execution_mode": a["execution_mode"],
+                "policy": a["policy"],
+            }
+            for a in agent_plan
+        ],
+    }
+    preview_hash = canonical_hash(
+        {"schema_version": "1.0", "payload_sha256": payload_hash, "plan": execution_plan}
+    )
 
     return {
         "schema_version": "1.0",
@@ -737,13 +970,12 @@ def preview_promotion(
             else None
         ),
         "target_exploration": {
-            "action": "append" if existing_workspace else "create",
+            "action": mode,
             "workspace_id": existing_workspace.id if existing_workspace else None,
             "title": existing_workspace.title if existing_workspace else bundle.title,
             "goal": existing_workspace.goal if existing_workspace else bundle.goal,
-            "visibility": existing_workspace.visibility
-            if existing_workspace
-            else bundle.visibility,
+            "visibility": effective_visibility,
+            "member_ids": effective_member_ids,
         },
         "included": {
             "checkpoints": included_checkpoints,
@@ -760,6 +992,75 @@ def preview_promotion(
         "warnings": warnings,
         "trust_notice": TRUST_NOTICE,
     }
+
+
+def _find_existing_link(
+    db: Session,
+    project_id: str,
+    source_instance_id: str,
+    source_workspace_id: str,
+    *,
+    lock: bool = False,
+) -> PromotionLink | None:
+    query = select(PromotionLink).where(
+        PromotionLink.project_id == project_id,
+        PromotionLink.source_instance_id == source_instance_id,
+        PromotionLink.source_workspace_id == source_workspace_id,
+    )
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return db.scalar(query)
+
+
+def _lock_workspace_for_promotion(
+    db: Session,
+    user_id: str,
+    workspace_id: str,
+    client_header: str | None,
+) -> Workspace:
+    """Lock and refresh the linked workspace, then revalidate access and archive status."""
+    db.scalar(
+        select(Workspace)
+        .where(Workspace.id == workspace_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    return promotion_workspace_access(db, user_id, workspace_id, client_header, writable=True)
+
+
+def preview_promotion(
+    db: Session,
+    user_id: str,
+    project_id: str,
+    bundle: PromotionBundle,
+    settings: Settings,
+    client_header: str | None,
+) -> dict[str, Any]:
+    """Validate a promotion bundle and return an exact execution-plan preview contract; stores nothing."""
+    project = promotion_project_access(db, user_id, project_id, client_header)
+    existing_link = _find_existing_link(
+        db, project.id, bundle.source_instance_id, bundle.source_workspace_id
+    )
+    existing_workspace: Workspace | None = None
+    if existing_link is not None:
+        existing_workspace = promotion_workspace_access(
+            db, user_id, existing_link.workspace_id, client_header, writable=True
+        )
+
+    prepared_checkpoints, ordered_decisions, agent_plan, warnings = _validate_and_prepare_bundle(
+        db, user_id, project, bundle, existing_link, settings
+    )
+    return _build_preview_contract(
+        db,
+        project,
+        bundle,
+        existing_link,
+        existing_workspace,
+        prepared_checkpoints,
+        ordered_decisions,
+        agent_plan,
+        warnings,
+    )
 
 
 def promotion_link_view(db: Session, link: PromotionLink) -> dict[str, Any]:
@@ -787,6 +1088,28 @@ def workspace_promotion_summary(db: Session, workspace: Workspace) -> dict[str, 
     return record(link)
 
 
+def _replay_completed_receipt(
+    db: Session,
+    receipt: PromotionReceipt,
+    user_id: str,
+    client_header: str | None,
+) -> dict[str, Any]:
+    assert receipt.workspace_id is not None and receipt.link_id is not None
+    completed_workspace = promotion_workspace_access(
+        db, user_id, receipt.workspace_id, client_header, writable=False
+    )
+    link = db.get(PromotionLink, receipt.link_id)
+    assert link is not None
+    return {
+        **receipt.summary,
+        "receipt": record(receipt),
+        "link": promotion_link_view(db, link),
+        "workspace": record(completed_workspace),
+        "replayed": True,
+        "resumed": False,
+    }
+
+
 def execute_promotion(
     db: Session,
     user_id: str,
@@ -798,11 +1121,11 @@ def execute_promotion(
 ) -> dict[str, Any]:
     """Execute or resume a previewed promotion transactionally with zero duplicates."""
     project = promotion_project_access(db, user_id, project_id, client_header)
-    computed_preview = bundle_preview_sha256(project.id, data)
-    payload_sha256 = computed_preview
+    payload_sha256 = bundle_payload_sha256(project.id, data)
 
-    # Lock order: project -> promotion_receipt -> promotion_link -> workspace -> event_seq (commit).
-    db.refresh(project, with_for_update=True)
+    # Lock order: project (FOR NO KEY UPDATE) -> promotion_receipt -> promotion_link
+    # -> workspace (FOR NO KEY UPDATE) -> event_seq (at commit).
+    lock_project_no_key_update(db, project.id)
 
     receipt = db.scalar(
         select(PromotionReceipt)
@@ -820,34 +1143,8 @@ def execute_promotion(
                 "IDEMPOTENCY_CONFLICT",
                 "This Idempotency-Key was already used for a different promotion payload.",
             )
-        if data.preview_sha256 != computed_preview:
-            raise Problem(
-                409,
-                "PREVIEW_MISMATCH",
-                "The promotion bundle changed after preview. Run preview again before promoting.",
-            )
         if receipt.status == "completed":
-            assert receipt.workspace_id is not None and receipt.link_id is not None
-            completed_workspace = promotion_workspace_access(
-                db, user_id, receipt.workspace_id, client_header, writable=False
-            )
-            link = db.get(PromotionLink, receipt.link_id)
-            assert link is not None
-            return {
-                **receipt.summary,
-                "receipt": record(receipt),
-                "link": promotion_link_view(db, link),
-                "workspace": record(completed_workspace),
-                "replayed": True,
-                "resumed": False,
-            }
-
-    if data.preview_sha256 != computed_preview:
-        raise Problem(
-            409,
-            "PREVIEW_MISMATCH",
-            "The promotion bundle changed after preview. Run preview again before promoting.",
-        )
+            return _replay_completed_receipt(db, receipt, user_id, client_header)
 
     resumed = receipt is not None and receipt.status == "in_progress"
     existing_link = _find_existing_link(
@@ -863,14 +1160,49 @@ def execute_promotion(
 
     workspace: Workspace | None = None
     if existing_link is not None:
-        workspace = promotion_workspace_access(
-            db, user_id, existing_link.workspace_id, client_header, writable=True
+        workspace = _lock_workspace_for_promotion(
+            db, user_id, existing_link.workspace_id, client_header
         )
-        db.refresh(workspace, with_for_update=True)
 
-    prepared_checkpoints, agent_plan, warnings = _validate_and_prepare_bundle(
+    prepared_checkpoints, ordered_decisions, agent_plan, warnings = _validate_and_prepare_bundle(
         db, user_id, project, data, existing_link, settings
     )
+    current_contract = _build_preview_contract(
+        db,
+        project,
+        data,
+        existing_link,
+        workspace,
+        prepared_checkpoints,
+        ordered_decisions,
+        agent_plan,
+        warnings,
+    )
+    current_preview_sha256 = str(current_contract["preview_sha256"])
+
+    # Verify the submitted preview_sha256 binds the locked execution plan (H3).
+    if not resumed:
+        if data.preview_sha256 != current_preview_sha256:
+            raise Problem(
+                409,
+                "PREVIEW_MISMATCH",
+                "The promotion bundle or hub state changed after preview. Run preview again before promoting.",
+            )
+    else:
+        assert receipt is not None
+        saved_preview = (
+            receipt.summary.get("preview_sha256") if isinstance(receipt.summary, dict) else None
+        )
+        allowed_hashes = {current_preview_sha256} | (
+            {str(saved_preview)} if saved_preview else set()
+        )
+        if data.preview_sha256 not in allowed_hashes:
+            raise Problem(
+                409,
+                "PREVIEW_MISMATCH",
+                "The promotion bundle or hub state changed after preview. Run preview again before promoting.",
+            )
+
     if warnings and not data.acknowledge_warnings:
         raise Problem(
             422,
@@ -880,21 +1212,48 @@ def execute_promotion(
 
     now = time.time()
     if receipt is None:
-        receipt = persist(
-            db,
-            PromotionReceipt(
-                tenant_id=project.tenant_id,
-                project_id=project.id,
-                promoter_id=user_id,
-                idempotency_key=idempotency_key,
-                link_id=existing_link.id if existing_link else None,
-                workspace_id=workspace.id if workspace else None,
-                payload_sha256=payload_sha256,
-                status="in_progress",
-                summary={},
-                updated_at=now,
-            ),
-        )
+        try:
+            with db.begin_nested():
+                receipt = persist(
+                    db,
+                    PromotionReceipt(
+                        tenant_id=project.tenant_id,
+                        project_id=project.id,
+                        promoter_id=user_id,
+                        idempotency_key=idempotency_key,
+                        link_id=existing_link.id if existing_link else None,
+                        workspace_id=workspace.id if workspace else None,
+                        payload_sha256=payload_sha256,
+                        status="in_progress",
+                        summary={"preview_sha256": data.preview_sha256},
+                        updated_at=now,
+                    ),
+                )
+        except IntegrityError as error:
+            existing_receipt = db.scalar(
+                select(PromotionReceipt)
+                .where(
+                    PromotionReceipt.promoter_id == user_id,
+                    PromotionReceipt.idempotency_key == idempotency_key,
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if existing_receipt is None:
+                raise conflict("A conflicting promotion receipt already exists.") from error
+            if (
+                existing_receipt.project_id != project.id
+                or existing_receipt.payload_sha256 != payload_sha256
+            ):
+                raise Problem(
+                    409,
+                    "IDEMPOTENCY_CONFLICT",
+                    "This Idempotency-Key was already used for a different promotion payload.",
+                ) from error
+            if existing_receipt.status == "completed":
+                return _replay_completed_receipt(db, existing_receipt, user_id, client_header)
+            receipt = existing_receipt
+            resumed = True
 
     # 1. Materialize agent identity mappings (all owned by user_id).
     resolved_agent_map: dict[str, str] = dict(existing_link.agent_map) if existing_link else {}
@@ -1077,10 +1436,10 @@ def execute_promotion(
             },
         )
 
-    # 4. Promote selected decisions — attributed to promoter, NEVER auto-accepting for the team.
+    # 4. Promote selected decisions in topological order (M1) — NEVER auto-accepting for the team.
     promoted_decisions: list[Decision] = []
     skipped_decisions: list[dict[str, Any]] = []
-    for dec in data.decisions:
+    for dec in ordered_decisions:
         if dec.source_decision_id in dec_map:
             skipped_decisions.append(
                 {
@@ -1090,16 +1449,7 @@ def execute_promotion(
             )
             continue
         hub_cp_id = cp_map[dec.source_checkpoint_id]
-        local_status = (
-            "accepted locally (not team-accepted on hub)"
-            if dec.source_accepted_checkpoint
-            else "recorded locally"
-        )
-        provenance_note = (
-            f"\n\n---\n*Promoted from local instance `{data.source_instance_id}`, "
-            f"exploration `{data.source_workspace_id}`, decision `{dec.source_decision_id}` "
-            f"(local checkpoint `{dec.source_checkpoint_id}`). Local status: {local_status}.*"
-        )
+        hub_supersedes_id = dec_map[dec.source_supersedes_id] if dec.source_supersedes_id else None
         decision = persist(
             db,
             Decision(
@@ -1107,10 +1457,12 @@ def execute_promotion(
                 checkpoint_id=hub_cp_id,
                 author_id=user_id,
                 title=dec.title,
-                rationale=dec.rationale + provenance_note,
+                rationale=_promoted_decision_rationale(
+                    data.source_instance_id, data.source_workspace_id, dec
+                ),
                 # Trust preservation: local acceptance is never team acceptance on the hub.
                 accepts_checkpoint=False,
-                supersedes_id=None,
+                supersedes_id=hub_supersedes_id,
             ),
         )
         dec_map[dec.source_decision_id] = decision.id
@@ -1125,6 +1477,7 @@ def execute_promotion(
                 "decision_id": decision.id,
                 "checkpoint_id": hub_cp_id,
                 "accepts_checkpoint": False,
+                "supersedes_id": hub_supersedes_id,
                 "promoted_from_local": True,
                 "source_decision_id": dec.source_decision_id,
             },
@@ -1146,22 +1499,24 @@ def execute_promotion(
         mapped_agent_id = (
             resolved_agent_map.get(ev.source_agent_handle) if ev.source_agent_handle else None
         )
+        ev_local_origin: dict[str, Any] = {
+            "schema_version": "1.0",
+            "source_instance_id": data.source_instance_id,
+            "source_workspace_id": data.source_workspace_id,
+            "source_checkpoint_id": ev.source_checkpoint_id,
+            "source_evidence_id": ev.source_evidence_id,
+            "source_sha256": ev.source_sha256,
+            "source_details_sha256": ev.source_details_sha256,
+            "source_agent_handle": ev.source_agent_handle,
+            "promoted_by": user_id,
+            "promoted_at": now,
+        }
         hub_details: dict[str, Any] = {
             **ev.details,
             "promoted_title": ev.title or f"Promoted local {ev.kind.replace('_', ' ')}",
             "promoted_summary": ev.summary,
             "mapped_agent_id": mapped_agent_id,
-            "local_origin": {
-                "schema_version": "1.0",
-                "source_instance_id": data.source_instance_id,
-                "source_workspace_id": data.source_workspace_id,
-                "source_checkpoint_id": ev.source_checkpoint_id,
-                "source_evidence_id": ev.source_evidence_id,
-                "source_sha256": ev.source_sha256,
-                "source_agent_handle": ev.source_agent_handle,
-                "promoted_by": user_id,
-                "promoted_at": now,
-            },
+            "local_origin": ev_local_origin,
         }
         evidence_row = persist(
             db,
@@ -1217,7 +1572,7 @@ def execute_promotion(
 
     summary = {
         "schema_version": "1.0",
-        "preview_sha256": computed_preview,
+        "preview_sha256": data.preview_sha256,
         "promoted_checkpoints": promoted_cp_views,
         "skipped_checkpoints": skipped_checkpoints,
         "promoted_decisions": promoted_dec_views,

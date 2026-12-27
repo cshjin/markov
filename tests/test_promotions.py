@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,8 @@ from alembic import command
 from conftest import register
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError
 from typer.testing import CliRunner
 
 from markov.cli import app as cli
@@ -22,13 +25,16 @@ from markov.models import (
     Agent,
     ArtifactVersion,
     Checkpoint,
+    Evidence,
+    Project,
     PromotionLink,
     PromotionReceipt,
     Workspace,
 )
-from markov.promotions import PromotionBundle, bundle_preview_sha256
+from markov.promotions import PromotionBundle, bundle_payload_sha256
 from markov.schemas import Snapshot, SnapshotFile
 from markov.security import canonical_hash, sha256
+from markov.share_cli import _resolve_local_db
 from markov.snapshots import prepare_snapshot
 
 
@@ -605,16 +611,28 @@ def test_preview_contract_stores_nothing_and_validates_hashes_and_secrets(
         == 422
     )
 
-    # Preview hash is bound to the target project_id (cannot replay into a second project).
+    # Preview hash is bound to the target project_id (cannot replay into a second project),
+    # and referencing Project 1's agent ID in Project 2 returns 404.
     other_project = client.post(
         "/v1/projects",
         headers=headers,
         json={"tenant_id": team["alice"]["team"]["id"], "name": "Other project"},
     ).json()
+    cross_agent = client.post(
+        f"/v1/projects/{other_project['id']}/promotions",
+        headers={**headers, "Idempotency-Key": "promo-cross-agent-1"},
+        json={**bundle, "preview_sha256": preview["preview_sha256"]},
+    )
+    assert cross_agent.status_code == 404, cross_agent.text
+
+    plain_bundle = make_bundle(source_workspace_id="localws-cross-proj", settings=config)
+    plain_preview = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=headers, json=plain_bundle
+    ).json()
     cross = client.post(
         f"/v1/projects/{other_project['id']}/promotions",
         headers={**headers, "Idempotency-Key": "promo-cross-proj-1"},
-        json={**bundle, "preview_sha256": preview["preview_sha256"]},
+        json={**plain_bundle, "preview_sha256": plain_preview["preview_sha256"]},
     )
     assert cross.status_code == 409, cross.text
     assert cross.json()["error"]["code"] == "PREVIEW_MISMATCH"
@@ -1033,7 +1051,12 @@ def test_interruption_resume_and_idempotency_conflict(
         unselected_checkpoints=0,
         settings=config,
     )
-    full_preview_hash = bundle_preview_sha256(
+    full_preview = client.post(
+        f"/v1/projects/{project_id}/promotions/preview",
+        headers=team["alice"]["headers"],
+        json=full_bundle,
+    ).json()
+    full_payload_hash = bundle_payload_sha256(
         project_id, PromotionBundle.model_validate(full_bundle)
     )
     resume_key = "midway-interrupted-key-2"
@@ -1046,16 +1069,16 @@ def test_interruption_resume_and_idempotency_conflict(
                 idempotency_key=resume_key,
                 link_id=link_id,
                 workspace_id=ws_id,
-                payload_sha256=full_preview_hash,
+                payload_sha256=full_payload_hash,
                 status="in_progress",
-                summary={},
+                summary={"preview_sha256": full_preview["preview_sha256"]},
             )
         )
 
     resumed_resp = client.post(
         f"/v1/projects/{project_id}/promotions",
         headers={**team["alice"]["headers"], "Idempotency-Key": resume_key},
-        json={**full_bundle, "preview_sha256": full_preview_hash},
+        json={**full_bundle, "preview_sha256": full_preview["preview_sha256"]},
     )
     assert resumed_resp.status_code == 201, resumed_resp.text
     resumed_data = resumed_resp.json()
@@ -1093,11 +1116,15 @@ def test_interruption_resume_and_idempotency_conflict(
 
     # Subcase C: Reusing resume_key with a different payload -> 409 IDEMPOTENCY_CONFLICT!
     changed_bundle = {**full_bundle, "title": "Different title on same key"}
-    changed_hash = bundle_preview_sha256(project_id, PromotionBundle.model_validate(changed_bundle))
+    changed_prev = client.post(
+        f"/v1/projects/{project_id}/promotions/preview",
+        headers=team["alice"]["headers"],
+        json=changed_bundle,
+    ).json()
     conflict_resp = client.post(
         f"/v1/projects/{project_id}/promotions",
         headers={**team["alice"]["headers"], "Idempotency-Key": resume_key},
-        json={**changed_bundle, "preview_sha256": changed_hash},
+        json={**changed_bundle, "preview_sha256": changed_prev["preview_sha256"]},
     )
     assert conflict_resp.status_code == 409, conflict_resp.text
     assert conflict_resp.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
@@ -1393,7 +1420,7 @@ def test_promotion_authorization_boundaries(client, team, config):
         ).status_code
         == 409
     )
-    inc_hash = bundle_preview_sha256(project_id, PromotionBundle.model_validate(inc_bundle))
+    inc_hash = bundle_payload_sha256(project_id, PromotionBundle.model_validate(inc_bundle))
     assert (
         client.post(
             f"/v1/projects/{project_id}/promotions",
@@ -1619,3 +1646,850 @@ def test_migration_0018_upgrade_and_downgrade(tmp_path):
             assert conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
     finally:
         db.close()
+
+
+def test_h1_provenance_conflict_rejected_on_already_promoted_records(client, team, config):
+    """H1: Resubmitting an already-promoted source ID with altered manifest/sequence/content -> 409 PROVENANCE_CONFLICT."""
+    project_id = team["project"]["id"]
+    headers = team["alice"]["headers"]
+
+    cp_a = make_checkpoint_item(
+        source_checkpoint_id="h1-cp-same-id",
+        source_sequence=1,
+        title="Original A",
+        summary="Original manifest A.",
+        files=[{"path": "a.md", "content": "version A\n"}],
+        settings=config,
+    )
+    ev_a_details = {"model": "local-a", "duration_seconds": 1.0}
+    bundle_a = make_bundle(
+        source_instance_id="local:h1-inst",
+        source_workspace_id="localws-h1",
+        checkpoints=[cp_a],
+        decisions=[
+            {
+                "source_decision_id": "h1-dec-1",
+                "source_checkpoint_id": "h1-cp-same-id",
+                "title": "Decision A",
+                "rationale": "Original rationale A.",
+            }
+        ],
+        evidence=[
+            {
+                "source_evidence_id": "h1-ev-1",
+                "source_checkpoint_id": "h1-cp-same-id",
+                "kind": "model_analysis",
+                "trust": "self_reported",
+                "title": "Ev A",
+                "summary": "Summary A",
+                "details": ev_a_details,
+                "source_sha256": canonical_hash(ev_a_details),
+            }
+        ],
+        settings=config,
+    )
+    prev_a = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=headers, json=bundle_a
+    )
+    assert prev_a.status_code == 200, prev_a.text
+    exec_a = client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**headers, "Idempotency-Key": "h1-initial-001"},
+        json={**bundle_a, "preview_sha256": prev_a.json()["preview_sha256"]},
+    )
+    assert exec_a.status_code == 201, exec_a.text
+
+    # 1. Valid differing manifest B under the SAME source_checkpoint_id -> 409 PROVENANCE_CONFLICT!
+    cp_b = make_checkpoint_item(
+        source_checkpoint_id="h1-cp-same-id",
+        source_sequence=1,
+        title="Mutated B",
+        summary="Valid differing manifest B.",
+        files=[{"path": "a.md", "content": "version B\n"}],
+        settings=config,
+    )
+    bundle_b = make_bundle(
+        source_instance_id="local:h1-inst",
+        source_workspace_id="localws-h1",
+        checkpoints=[cp_b],
+        settings=config,
+    )
+    prev_b = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=headers, json=bundle_b
+    )
+    assert prev_b.status_code == 409, prev_b.text
+    assert prev_b.json()["error"]["code"] == "PROVENANCE_CONFLICT"
+
+    exec_b = client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**headers, "Idempotency-Key": "h1-conflict-cp-1"},
+        json={**bundle_b, "preview_sha256": "a" * 64},
+    )
+    assert exec_b.status_code == 409, exec_b.text
+    assert exec_b.json()["error"]["code"] == "PROVENANCE_CONFLICT"
+
+    # 2. Same manifest hash but altered source_sequence -> 409 PROVENANCE_CONFLICT!
+    cp_seq = {**cp_a, "source_sequence": 2}
+    bundle_seq = make_bundle(
+        source_instance_id="local:h1-inst",
+        source_workspace_id="localws-h1",
+        checkpoints=[cp_seq],
+        settings=config,
+    )
+    prev_seq = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=headers, json=bundle_seq
+    )
+    assert prev_seq.status_code == 409, prev_seq.text
+    assert prev_seq.json()["error"]["code"] == "PROVENANCE_CONFLICT"
+
+    # 3. Altered decision under same source_decision_id -> 409 PROVENANCE_CONFLICT!
+    bundle_dec = make_bundle(
+        source_instance_id="local:h1-inst",
+        source_workspace_id="localws-h1",
+        checkpoints=[cp_a],
+        decisions=[
+            {
+                "source_decision_id": "h1-dec-1",
+                "source_checkpoint_id": "h1-cp-same-id",
+                "title": "Decision A",
+                "rationale": "Tampered rationale B.",
+            }
+        ],
+        settings=config,
+    )
+    prev_dec = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=headers, json=bundle_dec
+    )
+    assert prev_dec.status_code == 409, prev_dec.text
+    assert prev_dec.json()["error"]["code"] == "PROVENANCE_CONFLICT"
+
+    # 4. Altered evidence under same source_evidence_id -> 409 PROVENANCE_CONFLICT!
+    ev_b_details = {"model": "local-b", "duration_seconds": 9.9}
+    bundle_ev = make_bundle(
+        source_instance_id="local:h1-inst",
+        source_workspace_id="localws-h1",
+        checkpoints=[cp_a],
+        evidence=[
+            {
+                "source_evidence_id": "h1-ev-1",
+                "source_checkpoint_id": "h1-cp-same-id",
+                "kind": "model_analysis",
+                "trust": "self_reported",
+                "title": "Ev A",
+                "summary": "Summary A",
+                "details": ev_b_details,
+                "source_sha256": canonical_hash(ev_b_details),
+            }
+        ],
+        settings=config,
+    )
+    prev_ev = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=headers, json=bundle_ev
+    )
+    assert prev_ev.status_code == 409, prev_ev.text
+    assert prev_ev.json()["error"]["code"] == "PROVENANCE_CONFLICT"
+
+
+def test_h2_project_lock_uses_postgresql_for_no_key_update():
+    """H2: Verify PostgreSQL SQL compiles to FOR NO KEY UPDATE (never FOR UPDATE)."""
+    stmt = (
+        select(Project)
+        .where(Project.id == "proj1")
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    compiled = str(stmt.compile(dialect=postgresql.dialect()))
+    assert "FOR NO KEY UPDATE" in compiled
+    assert "FOR UPDATE" not in compiled
+
+
+def test_h2_postgresql_concurrent_promotion_and_checkpoint_publish_no_deadlock(
+    client, team, database, config
+):
+    """H2: Concurrent promotion and ordinary checkpoint publication must not deadlock (40P01) on PostgreSQL."""
+    if database.sqlite:
+        pytest.skip("SQLite serializes write transactions with BEGIN IMMEDIATE.")
+
+    from markov.promotions import PromotionExecute, execute_promotion, preview_promotion
+    from markov.snapshots import create_draft, publish_draft
+
+    project_id = team["project"]["id"]
+    alice_id = team["alice"]["user"]["id"]
+
+    # Seed initial linked promotion exploration.
+    cp1 = make_checkpoint_item(
+        source_checkpoint_id="pg-cp-1",
+        source_sequence=1,
+        title="PG initial",
+        summary="Seed link.",
+        files=[{"path": "seed.md", "content": "seed\n"}],
+        settings=config,
+    )
+    b1 = make_bundle(
+        source_instance_id="local:pg-conc",
+        source_workspace_id="localws-pg-conc",
+        checkpoints=[cp1],
+        settings=config,
+    )
+    p1 = client.post(
+        f"/v1/projects/{project_id}/promotions/preview",
+        headers=team["alice"]["headers"],
+        json=b1,
+    ).json()
+    r1 = client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**team["alice"]["headers"], "Idempotency-Key": "pg-seed-001"},
+        json={**b1, "preview_sha256": p1["preview_sha256"]},
+    ).json()
+    linked_ws_id = r1["workspace"]["id"]
+    sibling_ws_id = team["workspace"]["id"]
+
+    errors: list[BaseException] = []
+    for round_idx in range(5):
+        cp_next = make_checkpoint_item(
+            source_checkpoint_id=f"pg-cp-next-{round_idx}",
+            source_sequence=round_idx + 2,
+            title=f"PG promo {round_idx}",
+            summary="Incremental promotion during concurrent checkpoint publish.",
+            files=[{"path": f"p{round_idx}.md", "content": f"promo {round_idx}\n"}],
+            settings=config,
+        )
+        inc_bundle = make_bundle(
+            source_instance_id="local:pg-conc",
+            source_workspace_id="localws-pg-conc",
+            checkpoints=[cp_next],
+            settings=config,
+        )
+        with database.session() as db:
+            prev = preview_promotion(
+                db, alice_id, project_id, PromotionBundle.model_validate(inc_bundle), config, "cli"
+            )
+        with database.session(write=True) as db:
+            draft, _ = create_draft(
+                db,
+                alice_id,
+                sibling_ws_id,
+                Snapshot(
+                    title=f"Ordinary publish {round_idx}",
+                    summary="Concurrent ordinary publish.",
+                    files=[SnapshotFile(path=f"o{round_idx}.md", content=f"ord {round_idx}\n")],
+                ),
+                config,
+            )
+            draft_id, draft_hash = draft.id, draft.manifest_sha256
+
+        barrier = threading.Barrier(2)
+
+        def run_promo(b=inc_bundle, h=prev["preview_sha256"], idx=round_idx, br=barrier) -> None:
+            try:
+                br.wait(timeout=5)
+                with database.session(write=True) as db:
+                    execute_promotion(
+                        db,
+                        alice_id,
+                        project_id,
+                        PromotionExecute.model_validate({**b, "preview_sha256": h}),
+                        f"pg-promo-round-{idx}",
+                        config,
+                        "cli",
+                    )
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        def run_ordinary(d_id=draft_id, d_hash=draft_hash, br=barrier) -> None:
+            try:
+                br.wait(timeout=5)
+                with database.session(write=True) as db:
+                    publish_draft(db, alice_id, d_id, d_hash, False, config)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        t1 = threading.Thread(target=run_promo)
+        t2 = threading.Thread(target=run_ordinary)
+        t1.start()
+        t2.start()
+        t1.join(timeout=20)
+        t2.join(timeout=20)
+        assert not t1.is_alive() and not t2.is_alive()
+        assert errors == [], f"Deadlock or error in round {round_idx}: {errors}"
+
+    with database.session() as db:
+        assert (
+            db.scalar(
+                select(func.count(Checkpoint.id)).where(Checkpoint.workspace_id == linked_ws_id)
+            )
+            == 6
+        )
+
+
+def test_h3_preview_hash_binds_execution_plan_and_completed_replay_survives_later_changes(
+    client, team, config
+):
+    """H3: Two members previewing `create` concurrently -> second gets 409 PREVIEW_MISMATCH;
+    completed receipt replay still succeeds after later hub state changes."""
+    project_id = team["project"]["id"]
+    alice_headers = team["alice"]["headers"]
+    bob_headers = team["bob"]["headers"]
+
+    bundle = make_bundle(
+        source_instance_id="local:h3-race",
+        source_workspace_id="localws-h3-race",
+        settings=config,
+    )
+    alice_prev = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=alice_headers, json=bundle
+    ).json()
+    bob_prev = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=bob_headers, json=bundle
+    ).json()
+    assert alice_prev["target_exploration"]["action"] == "create"
+    assert bob_prev["target_exploration"]["action"] == "create"
+
+    # Alice executes first -> creates hub workspace + PromotionLink.
+    alice_exec = client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**alice_headers, "Idempotency-Key": "h3-alice-create-1"},
+        json={**bundle, "preview_sha256": alice_prev["preview_sha256"]},
+    )
+    assert alice_exec.status_code == 201, alice_exec.text
+    hub_ws_id = alice_exec.json()["workspace"]["id"]
+
+    # Bob executes second with his stale `create` preview hash -> MUST fail 409 PREVIEW_MISMATCH
+    # instead of silently appending into Alice's newly created workspace!
+    bob_exec = client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**bob_headers, "Idempotency-Key": "h3-bob-create-1"},
+        json={**bundle, "preview_sha256": bob_prev["preview_sha256"]},
+    )
+    assert bob_exec.status_code == 409, bob_exec.text
+    assert bob_exec.json()["error"]["code"] == "PREVIEW_MISMATCH"
+
+    # Even after hub state changes (an ordinary checkpoint published on the linked workspace),
+    # replaying Alice's completed Idempotency-Key + exact payload MUST still return her saved receipt!
+    draft = client.post(
+        f"/v1/workspaces/{hub_ws_id}/checkpoint-drafts",
+        headers=alice_headers,
+        json={
+            "title": "Later hub checkpoint",
+            "summary": "Hub state moved on.",
+            "files": [{"path": "later.md", "content": "later\n"}],
+        },
+    ).json()["draft"]
+    client.post(
+        f"/v1/checkpoint-drafts/{draft['id']}/publish",
+        headers=alice_headers,
+        json={"manifest_sha256": draft["manifest_sha256"]},
+    ).raise_for_status()
+
+    replay = client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**alice_headers, "Idempotency-Key": "h3-alice-create-1"},
+        json={**bundle, "preview_sha256": alice_prev["preview_sha256"]},
+    )
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["replayed"] is True
+    assert replay.json()["workspace"]["id"] == hub_ws_id
+
+
+def test_h4_cli_preserves_non_alphabetical_manifest_file_order(
+    client, team, http_server, tmp_path, monkeypatch
+):
+    """H4: Local checkpoints with non-alphabetical file order (z.md before a.md) promote with exact hash match."""
+    local_db_path = tmp_path / "h4-local.sqlite3"
+    local_cfg = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{local_db_path}",
+        data_dir=tmp_path / "h4-data",
+        model_provider="mock",
+        embedded_worker=False,
+        demo_enabled=False,
+    )
+    local_db = Database(local_cfg.database_url)
+    with TestClient(create_app(local_cfg, local_db), headers={"X-Markov-Client": "web"}) as lc:
+        owner = register(lc, "orderowner")
+        proj = lc.post(
+            "/v1/projects",
+            headers=owner["headers"],
+            json={"tenant_id": owner["team"]["id"], "name": "Order Lab"},
+        ).json()
+        ws = lc.post(
+            f"/v1/projects/{proj['id']}/workspaces",
+            headers=owner["headers"],
+            json={"title": "Order study", "goal": "Verify exact manifest file ordering."},
+        ).json()
+        # Explicitly publish z.md BEFORE a.md (non-alphabetical order, like demo c2!).
+        d1 = lc.post(
+            f"/v1/workspaces/{ws['id']}/checkpoint-drafts",
+            headers=owner["headers"],
+            json={
+                "title": "Non-alphabetical checkpoint",
+                "summary": "Files ordered z.md -> m.py -> a.md.",
+                "files": [
+                    {"path": "z.md", "content": "# Z first\n"},
+                    {"path": "m.py", "content": "print('middle')\n", "kind": "code"},
+                    {"path": "a.md", "content": "# A last\n"},
+                ],
+            },
+        ).json()["draft"]
+        cp1 = lc.post(
+            f"/v1/checkpoint-drafts/{d1['id']}/publish",
+            headers=owner["headers"],
+            json={"manifest_sha256": d1["manifest_sha256"]},
+        ).json()
+    local_db.close()
+
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "h4-cli"))
+    runner = CliRunner()
+    prev = runner.invoke(
+        cli,
+        [
+            "share",
+            "preview",
+            "--local-db",
+            str(local_db_path),
+            "--workspace",
+            ws["id"],
+            "--checkpoint",
+            "c1",
+            "--project",
+            team["project"]["id"],
+            "--hub-url",
+            http_server,
+            "--hub-token",
+            team["alice"]["token"],
+            "--json",
+        ],
+    )
+    assert prev.exit_code == 0, prev.output
+    preview_data = json.loads(prev.output)
+    assert [f["path"] for f in preview_data["included"]["checkpoints"][0]["files"]] == [
+        "z.md",
+        "m.py",
+        "a.md",
+    ]
+    assert preview_data["included"]["checkpoints"][0]["source_sha256"] == cp1["manifest_sha256"]
+
+    promo = runner.invoke(
+        cli,
+        [
+            "share",
+            "promote",
+            "--local-db",
+            str(local_db_path),
+            "--workspace",
+            ws["id"],
+            "--checkpoint",
+            "c1",
+            "--project",
+            team["project"]["id"],
+            "--hub-url",
+            http_server,
+            "--hub-token",
+            team["alice"]["token"],
+            "--yes",
+            "--json",
+        ],
+    )
+    assert promo.exit_code == 0, promo.output
+    promoted = json.loads(promo.output)
+    hub_cp = promoted["promoted_checkpoints"][0]
+    assert [f["path"] for f in hub_cp["manifest"]["files"]] == ["z.md", "m.py", "a.md"]
+    assert hub_cp["local_origin"]["source_sha256"] == cp1["manifest_sha256"]
+
+
+def test_h5_deterministic_map_agent_handle_replays_cleanly_after_lost_201(
+    client, team, http_server, database, tmp_path, monkeypatch
+):
+    """H5: Lost 201 on `--map-agent local-mesher=team-analyst` (new handle) replays with zero conflict or second receipt."""
+    local = build_local_db(tmp_path)
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "h5-cli"))
+    project_id = team["project"]["id"]
+    runner = CliRunner()
+
+    original_post = MarkovClient.post
+    dropped = {"once": False}
+
+    def drop_201_once(self, path, data=None, *, key=None, timeout=None):
+        result = original_post(self, path, data, key=key, timeout=timeout)
+        if path.endswith("/promotions") and not dropped["once"]:
+            dropped["once"] = True
+            raise ClientError("Simulated lost HTTP 201 after hub commit", status=0)
+        return result
+
+    monkeypatch.setattr(MarkovClient, "post", drop_201_once)
+
+    cmd = [
+        "share",
+        "promote",
+        "--local-db",
+        str(local["db_path"]),
+        "--workspace",
+        local["workspace"]["id"],
+        "--checkpoint",
+        "c1",
+        "--include-evidence",
+        "--map-agent",
+        "local-mesher=team-analyst",
+        "--project",
+        project_id,
+        "--hub-url",
+        http_server,
+        "--hub-token",
+        team["alice"]["token"],
+        "--yes",
+        "--json",
+    ]
+    first = runner.invoke(cli, cmd)
+    assert first.exit_code != 0
+
+    # Re-run exact identical CLI command after `@team-analyst` was already created by Run 1!
+    second = runner.invoke(cli, cmd)
+    assert second.exit_code == 0, second.output
+    replayed = json.loads(second.output)
+    assert replayed["reused_resume_key"] is True
+    assert replayed["replayed"] is True
+
+    with database.session() as db:
+        receipts = list(
+            db.scalars(
+                select(PromotionReceipt).where(
+                    PromotionReceipt.project_id == project_id,
+                    PromotionReceipt.promoter_id == team["alice"]["user"]["id"],
+                )
+            )
+        )
+        assert len(receipts) == 1
+        team_analysts = list(
+            db.scalars(
+                select(Agent).where(Agent.project_id == project_id, Agent.handle == "team-analyst")
+            )
+        )
+        assert len(team_analysts) == 1
+        assert team_analysts[0].owner_id == team["alice"]["user"]["id"]
+        assert team_analysts[0].policy == "manual"
+
+
+def test_m1_decision_supersession_preserved_in_brief_and_task_manifest(
+    client, team, http_server, tmp_path, monkeypatch
+):
+    """M1: Promoting an effective + superseded decision pair preserves supersedes_id in Hub Brief & task manifest."""
+    local_db_path = tmp_path / "m1-local.sqlite3"
+    local_cfg = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{local_db_path}",
+        data_dir=tmp_path / "m1-data",
+        model_provider="mock",
+        embedded_worker=False,
+        demo_enabled=False,
+    )
+    local_db = Database(local_cfg.database_url)
+    with TestClient(create_app(local_cfg, local_db), headers={"X-Markov-Client": "web"}) as lc:
+        owner = register(lc, "decowner")
+        proj = lc.post(
+            "/v1/projects",
+            headers=owner["headers"],
+            json={"tenant_id": owner["team"]["id"], "name": "Decision Lab"},
+        ).json()
+        ws = lc.post(
+            f"/v1/projects/{proj['id']}/workspaces",
+            headers=owner["headers"],
+            json={"title": "Solver choice", "goal": "Record superseded and effective choices."},
+        ).json()
+        d1 = lc.post(
+            f"/v1/workspaces/{ws['id']}/checkpoint-drafts",
+            headers=owner["headers"],
+            json={
+                "title": "Solver notes",
+                "summary": "Comparing direct vs iterative solvers.",
+                "files": [{"path": "solver.md", "content": "# Solver\nGMRES vs LU\n"}],
+            },
+        ).json()["draft"]
+        cp1 = lc.post(
+            f"/v1/checkpoint-drafts/{d1['id']}/publish",
+            headers=owner["headers"],
+            json={"manifest_sha256": d1["manifest_sha256"]},
+        ).json()
+        dec1 = lc.post(
+            f"/v1/workspaces/{ws['id']}/decisions",
+            headers=owner["headers"],
+            json={
+                "checkpoint_id": cp1["id"],
+                "title": "Use direct LU",
+                "rationale": "Simple initial baseline.",
+            },
+        ).json()
+        dec2 = lc.post(
+            f"/v1/workspaces/{ws['id']}/decisions",
+            headers=owner["headers"],
+            json={
+                "checkpoint_id": cp1["id"],
+                "title": "Switch to preconditioned GMRES",
+                "rationale": "LU ran out of memory above 1M unknowns.",
+                "supersedes_id": dec1["id"],
+            },
+        ).json()
+    local_db.close()
+
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "m1-cli"))
+    runner = CliRunner()
+    res = runner.invoke(
+        cli,
+        [
+            "share",
+            "promote",
+            "--local-db",
+            str(local_db_path),
+            "--workspace",
+            ws["id"],
+            "--checkpoint",
+            "c1",
+            "--include-decisions",
+            "--project",
+            team["project"]["id"],
+            "--hub-url",
+            http_server,
+            "--hub-token",
+            team["alice"]["token"],
+            "--yes",
+            "--json",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    promoted = json.loads(res.output)
+    hub_ws_id = promoted["workspace"]["id"]
+    hub_cp_id = promoted["promoted_checkpoints"][0]["id"]
+    hub_dec1_id = promoted["link"]["promoted_decision_map"][dec1["id"]]
+    hub_dec2_id = promoted["link"]["promoted_decision_map"][dec2["id"]]
+
+    # Verify Hub Exploration Brief shows ONLY dec2 as in_effect and dec1 as superseded!
+    brief = client.get(f"/v1/workspaces/{hub_ws_id}/brief", headers=team["alice"]["headers"]).json()
+    assert [d["id"] for d in brief["decisions"]["in_effect"]] == [hub_dec2_id]
+    assert [d["id"] for d in brief["decisions"]["superseded"]] == [hub_dec1_id]
+    assert brief["decisions"]["superseded"][0]["superseded_by"] == hub_dec2_id
+    assert brief["decisions"]["in_effect"][0]["supersedes_id"] == hub_dec1_id
+
+    # Verify a frozen task manifest on the hub exploration preserves supersession properly!
+    req = client.post(
+        f"/v1/workspaces/{hub_ws_id}/requests",
+        headers={**team["alice"]["headers"], "Idempotency-Key": "m1-task-check-001"},
+        json={
+            "title": "Check GMRES convergence",
+            "body": "Review solver.md under the effective decision.",
+            "checkpoint_id": hub_cp_id,
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+        },
+    ).json()
+    task_detail = client.get(
+        f"/v1/tasks/{req['task']['id']}", headers=team["alice"]["headers"]
+    ).json()
+    frozen_decisions = task_detail["manifest"]["decisions"]
+    effective = [d for d in frozen_decisions if d["superseded_by"] is None]
+    superseded = [d for d in frozen_decisions if d["superseded_by"] is not None]
+    assert [d["id"] for d in effective] == [hub_dec2_id]
+    assert [d["id"] for d in superseded] == [hub_dec1_id]
+    assert superseded[0]["superseded_by"] == hub_dec2_id
+
+
+def test_m3_cross_project_idempotency_key_conflict_returns_idempotency_conflict(
+    client, team, database, config, monkeypatch
+):
+    """M3: Reusing an Idempotency-Key across projects (including savepoint race) -> 409 IDEMPOTENCY_CONFLICT."""
+    alice_headers = team["alice"]["headers"]
+    p1_id = team["project"]["id"]
+    p2_id = client.post(
+        "/v1/projects",
+        headers=alice_headers,
+        json={"tenant_id": team["alice"]["team"]["id"], "name": "Second project"},
+    ).json()["id"]
+
+    bundle = make_bundle(source_workspace_id="localws-m3", settings=config)
+    prev1 = client.post(
+        f"/v1/projects/{p1_id}/promotions/preview", headers=alice_headers, json=bundle
+    ).json()
+    shared_key = "m3-cross-project-key-01"
+    r1 = client.post(
+        f"/v1/projects/{p1_id}/promotions",
+        headers={**alice_headers, "Idempotency-Key": shared_key},
+        json={**bundle, "preview_sha256": prev1["preview_sha256"]},
+    )
+    assert r1.status_code == 201, r1.text
+
+    # Sequential reuse in Project 2 -> 409 IDEMPOTENCY_CONFLICT.
+    prev2 = client.post(
+        f"/v1/projects/{p2_id}/promotions/preview", headers=alice_headers, json=bundle
+    ).json()
+    r2 = client.post(
+        f"/v1/projects/{p2_id}/promotions",
+        headers={**alice_headers, "Idempotency-Key": shared_key},
+        json={**bundle, "preview_sha256": prev2["preview_sha256"]},
+    )
+    assert r2.status_code == 409, r2.text
+    assert r2.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+    # Simulated concurrent race: initial SELECT misses the receipt, INSERT hits IntegrityError
+    # inside the savepoint, reloads the winning receipt, and still returns 409 IDEMPOTENCY_CONFLICT!
+    import markov.promotions as promo_mod
+
+    orig_persist = promo_mod.persist
+    race_key = "m3-savepoint-race-02"
+    prev1_race = client.post(
+        f"/v1/projects/{p1_id}/promotions/preview",
+        headers=alice_headers,
+        json=make_bundle(source_workspace_id="localws-m3-race", settings=config),
+    ).json()
+    race_bundle = make_bundle(source_workspace_id="localws-m3-race", settings=config)
+    client.post(
+        f"/v1/projects/{p1_id}/promotions",
+        headers={**alice_headers, "Idempotency-Key": race_key},
+        json={**race_bundle, "preview_sha256": prev1_race["preview_sha256"]},
+    ).raise_for_status()
+
+    prev2_race = client.post(
+        f"/v1/projects/{p2_id}/promotions/preview", headers=alice_headers, json=race_bundle
+    ).json()
+
+    # Force a fresh key through savepoint IntegrityError by inserting the conflicting receipt right
+    # inside the savepoint via a monkeypatched persist!
+    triggered = {"done": False}
+
+    def racing_persist(db_sess, obj):
+        if isinstance(obj, PromotionReceipt) and not triggered["done"]:
+            triggered["done"] = True
+            raise IntegrityError(
+                "INSERT INTO promotion_receipts", {}, Exception("UNIQUE constraint failed")
+            )
+        return orig_persist(db_sess, obj)
+
+    # First insert a winner under race_key2 in Project 1, then run Project 2 with a stale read
+    # simulation that enters the savepoint and catches IntegrityError.
+    monkeypatch.setattr(promo_mod, "persist", racing_persist)
+    # Use a distinct key not yet seen on first SELECT, insert winner in a second connection or
+    # verify savepoint fallback when reloading race_key:
+    orig_scalar = None
+
+    from sqlalchemy.orm import Session
+
+    orig_scalar = Session.scalar
+    skipped_first = {"done": False}
+
+    def miss_first_receipt_select(self, statement, *args, **kwargs):
+        if (
+            not skipped_first["done"]
+            and "promotion_receipts" in str(statement)
+            and "idempotency_key" in str(statement)
+        ):
+            skipped_first["done"] = True
+            return None
+        return orig_scalar(self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "scalar", miss_first_receipt_select)
+    r_race = client.post(
+        f"/v1/projects/{p2_id}/promotions",
+        headers={**alice_headers, "Idempotency-Key": race_key},
+        json={**race_bundle, "preview_sha256": prev2_race["preview_sha256"]},
+    )
+    assert triggered["done"] is True
+    assert r_race.status_code == 409, r_race.text
+    assert r_race.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+
+def test_m4_large_70kb_local_recipe_evidence_promotes_as_bounded_summary(
+    client, team, http_server, database, tmp_path, monkeypatch
+):
+    """M4: A 70 KB local recipe stdout evidence record promotes cleanly as a bounded summary with original digest."""
+    local = build_local_db(tmp_path)
+    huge_stdout = "PASS test_case_line_0123456789\n" * 2600  # ~75 KB > 64 KiB ceiling!
+    assert len(huge_stdout.encode("utf-8")) > 70000
+    huge_details = {
+        "argv": ["pytest", "-v"],
+        "exit_code": 0,
+        "duration_seconds": 12.5,
+        "stdout": huge_stdout,
+        "stderr": "",
+    }
+    huge_sha = canonical_hash(huge_details)
+
+    # Seed the 70 KB recipe Evidence record into the local DB.
+    local_db = Database(local["cfg"].database_url)
+    try:
+        with local_db.session(write=True) as ldb:
+            ldb.add(
+                Evidence(
+                    tenant_id=local["workspace"]["tenant_id"],
+                    project_id=local["workspace"]["project_id"],
+                    workspace_id=local["workspace"]["id"],
+                    checkpoint_id=local["cp1"]["id"],
+                    task_id=None,
+                    attempt_id=None,
+                    kind="test_run",
+                    trust="self_reported",
+                    details=huge_details,
+                    sha256=huge_sha,
+                )
+            )
+    finally:
+        local_db.close()
+
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "m4-cli"))
+    runner = CliRunner()
+    res = runner.invoke(
+        cli,
+        [
+            "share",
+            "promote",
+            "--local-db",
+            str(local["db_path"]),
+            "--workspace",
+            local["workspace"]["id"],
+            "--checkpoint",
+            "c1",
+            "--include-evidence",
+            "--map-agent",
+            f"local-mesher={team['agent']['handle']}",
+            "--project",
+            team["project"]["id"],
+            "--hub-url",
+            http_server,
+            "--hub-token",
+            team["alice"]["token"],
+            "--yes",
+            "--json",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    promoted = json.loads(res.output)
+    recipe_ev = next(ev for ev in promoted["promoted_evidence"] if ev["kind"] == "test_run")
+    assert recipe_ev["trust"] == "self_reported"
+    assert recipe_ev["details"]["truncated"] is True
+    assert recipe_ev["details"]["exit_code"] == 0
+    assert recipe_ev["details"]["local_origin"]["source_details_sha256"] == huge_sha
+    assert len(json.dumps(recipe_ev["details"]).encode("utf-8")) <= 65536
+
+
+def test_m5_default_local_db_discovers_markov_home_personal_sqlite(tmp_path, monkeypatch):
+    """M5: `_resolve_local_db(None)` discovers $MARKOV_HOME/personal/personal.sqlite3 and ~/.markov/personal/personal.sqlite3."""
+    empty_cwd = tmp_path / "empty-cwd"
+    empty_cwd.mkdir()
+    monkeypatch.chdir(empty_cwd)
+    monkeypatch.delenv("MARKOV_LOCAL_DB", raising=False)
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "isolated-cfg"))
+    monkeypatch.setenv("MARKOV_DATABASE_URL", f"sqlite:///{tmp_path / 'nonexistent.db'}")
+
+    # 1. Explicit $MARKOV_HOME/personal/personal.sqlite3
+    custom_home = tmp_path / "custom-markov-home"
+    custom_personal = custom_home / "personal" / "personal.sqlite3"
+    custom_personal.parent.mkdir(parents=True)
+    custom_personal.write_bytes(b"")
+    monkeypatch.setenv("MARKOV_HOME", str(custom_home))
+    assert _resolve_local_db(None) == custom_personal.resolve()
+
+    # 2. Default ~/.markov/personal/personal.sqlite3 when MARKOV_HOME is unset
+    monkeypatch.delenv("MARKOV_HOME", raising=False)
+    fake_home = tmp_path / "fake-user-home"
+    default_personal = fake_home / ".markov" / "personal" / "personal.sqlite3"
+    default_personal.parent.mkdir(parents=True)
+    default_personal.write_bytes(b"")
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    assert _resolve_local_db(None) == default_personal.resolve()

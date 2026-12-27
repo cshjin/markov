@@ -180,17 +180,20 @@ phases:
 1. `POST /v1/projects/{id}/promotions/preview` (read-only) validates the bundle, rejects
    forbidden credential/private-session keys and raw tokens (`mk_…`, `Bearer …`), checks
    every checkpoint and file against safe path/size/UTF-8 rules and `source_sha256`
-   (`422 HASH_MISMATCH`), checks owner-only agent mappings, identifies already-promoted
-   items on any existing `PromotionLink`, runs secret scan warnings, and returns an exact
-   `preview_sha256`.
-2. `POST /v1/projects/{id}/promotions` requires `Idempotency-Key` (8–100 chars) and the
-   exact `preview_sha256` (`409 PREVIEW_MISMATCH` if altered). Replaying the same
-   `(promoter_id, idempotency_key)` with the same payload returns the completed receipt or
-   resumes an `in_progress` receipt from `PromotionLink.promoted_checkpoint_map` without
-   creating duplicates; reusing a key with a different payload returns
+   (`422 HASH_MISMATCH`), checks owner-only agent mappings, verifies immutable provenance
+   for any already-promoted items (`409 PROVENANCE_CONFLICT` on divergence), runs secret
+   scan warnings, and returns an exact execution-plan-bound `preview_sha256`.
+2. `POST /v1/projects/{id}/promotions` runs inside one atomic database transaction and
+   requires `Idempotency-Key` (8–100 chars) and the exact `preview_sha256`
+   (`409 PREVIEW_MISMATCH` if either the bundle or resolved hub plan changed before a
+   fresh execution). Replaying the same `(promoter_id, idempotency_key)` with the same
+   project and payload returns the saved completed receipt independently of later hub
+   state changes (or resumes an `in_progress` receipt from `PromotionLink` maps) without
+   creating duplicates; reusing a key with a different payload or project returns
    `409 IDEMPOTENCY_CONFLICT`. Subsequent promotions from the same
-   `(source_instance_id, source_workspace_id)` attach to the existing `PromotionLink` and
-   append only new checkpoints.
+   `(source_instance_id, source_workspace_id)` attach to the existing `PromotionLink`,
+   preserve decision supersession (`source_supersedes_id`), and append only new
+   checkpoints.
 
 Every promotion route requires a human credential and current `project_access` /
 `workspace_access` (`404` for outsiders or removed members; `409 WORKSPACE_ARCHIVED` for

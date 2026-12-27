@@ -12,7 +12,9 @@ leave your machine.
 ## Prerequisites
 
 1. A local Markov SQLite database containing an exploration with at least one published
-   checkpoint (for example `.markov/markov.db` or MarkovStudio's `personal.sqlite3`).
+   checkpoint (discovered automatically from `.markov/markov.db`,
+   `$MARKOV_HOME/personal/personal.sqlite3`, `~/.markov/personal/personal.sqlite3`, or
+   selected explicitly with `--local-db PATH`).
 2. Membership in a project on the target team hub and a signed-in human CLI session
    (`markov login --url https://hub.example.org`, or `--hub-url` + `MARKOV_TOKEN`).
 
@@ -39,7 +41,9 @@ markov share preview \
   --project HUB_PROJECT_ID
 ```
 
-The preview displays four sections plus an exact `preview_sha256`:
+The preview displays the effective hub destination (`create` vs `append` + exploration
+ID/title), the effective audience (`project` vs `restricted`), four sections, and an
+exact `preview_sha256` binding both the bundle and the resolved execution plan:
 
 - **Included**: checkpoints (with file counts, byte totals, and SHA-256 digests),
   decisions, and evidence summaries that will be published on the hub.
@@ -91,18 +95,27 @@ headers are always refused and cannot be acknowledged past.
 
 ## 3. Recover cleanly from network interruptions
 
-Before uploading, `markov share promote` saves its generated `Idempotency-Key` and
-`preview_sha256` to a private file (`share-resume.json` in your Markov CLI config
-directory). If the network drops mid-upload:
+Each `POST /v1/projects/{project_id}/promotions` call executes inside **one atomic
+database transaction**. Before uploading, `markov share promote` saves its generated
+`Idempotency-Key`, bundle digest, and `preview_sha256` to a private file
+(`share-resume.json` in your Markov CLI config directory).
 
-- Re-run the exact same `markov share promote …` command (or supply `--key KEY` from the
-  error message).
-- If the hub already committed the promotion, it returns the completed receipt
-  (`replayed: true`) with zero duplicate explorations, checkpoints, or artifacts.
-- If the receipt is still `in_progress`, the hub skips every checkpoint already recorded
-  on the `PromotionLink` and completes only the remaining items (`resumed: true`).
+- **If the server or database fails mid-request before commit:** the hub transaction rolls
+  back completely with zero partial rows, and re-running the exact same
+  `markov share promote …` command commits cleanly on retry.
+- **If the network drops after the hub commits (lost HTTP 201 response):** re-running the
+  exact same command (or supplying `--key KEY` from the error message) sends the identical
+  deterministic bundle and `Idempotency-Key`; the hub replays the saved `completed`
+  receipt (`replayed: true`) with zero duplicate explorations, checkpoints, agents, or
+  artifacts — even if hub state changed afterwards.
+- **Multi-step / `in_progress` resumption:** if an `in_progress` receipt exists for that
+  key and payload, the hub skips every item already recorded in `PromotionLink`'s maps
+  and completes only the remaining items (`resumed: true`).
 
-Reusing the same `--key` with a modified bundle is rejected with `409 IDEMPOTENCY_CONFLICT`.
+Reusing the same `--key` with a modified bundle or a different target project is rejected
+with `409 IDEMPOTENCY_CONFLICT`. If hub state (such as a concurrent promotion or agent
+creation) changes between preview and a fresh execution, the server rejects with
+`409 PREVIEW_MISMATCH` so you can re-preview the updated destination and plan.
 
 ## 4. Promote follow-up local work incrementally
 

@@ -23,17 +23,24 @@ Promotion follows the same preview-then-publish invariant as checkpoints:
 1. **Preview (`POST /v1/projects/{project_id}/promotions/preview`).** Runs inside a
    read-only transaction and writes nothing. The caller supplies a structured bundle
    naming `source_instance_id`, `source_workspace_id`, target exploration metadata,
-   explicitly selected checkpoints (with exact file contents and `source_sha256`),
-   optional selected decisions and evidence summaries, `agent_mappings`, and an
+   explicitly selected checkpoints (with exact file contents in the exact order recorded
+   in `manifest["files"]` and `source_sha256`), optional selected decisions (including
+   `source_supersedes_id`) and bounded evidence summaries, `agent_mappings`, and an
    `excluded_summary` confirming private sessions and credentials were left out. The
-   server validates every boundary, checks any existing `PromotionLink` for already
-   promoted items, and returns an exact `preview_sha256` alongside `included`,
-   `already_promoted`, `excluded`, `agent_plan`, and `warnings`.
+   server validates every boundary, verifies immutable provenance consistency against any
+   previously promoted records (`409 PROVENANCE_CONFLICT` if the same source ID arrives
+   with a different sequence, content, or digest), and returns an exact `preview_sha256`
+   that binds both the submitted bundle payload and the resolved execution plan (`mode`,
+   `target_workspace_id`, effective audience, included vs already-promoted IDs, and
+   `agent_plan`), alongside `included`, `already_promoted`, `excluded`, `agent_plan`, and
+   `warnings`.
 2. **Execute / Resume (`POST /v1/projects/{project_id}/promotions`).** Requires an
-   `Idempotency-Key` (8–100 characters) and the exact `preview_sha256` from preview
-   (`409 PREVIEW_MISMATCH` if any bundle field changed after preview). If secret scan
-   warnings are present, execution requires `acknowledge_warnings: true`
-   (`422 REVIEW_WARNINGS` otherwise).
+   `Idempotency-Key` (8–100 characters) and the exact `preview_sha256` from preview. On a
+   fresh execution (not a completed-receipt replay), the server recomputes the execution
+   plan under lock and rejects with `409 PREVIEW_MISMATCH` if either the bundle or the
+   effective hub destination, mode, audience, link state, or agent plan changed after
+   preview. If secret scan warnings are present, execution requires
+   `acknowledge_warnings: true` (`422 REVIEW_WARNINGS` otherwise).
 
 ### Authorization boundaries
 
@@ -91,9 +98,20 @@ its manifest:
   size limits) and checked against its declared `source_sha256` (`422 HASH_MISMATCH` on
   tamper).
 - Promoted `Decision` rows carry a provenance footer in their rationale naming the source
-  instance, exploration, checkpoint, and decision ID.
+  instance, exploration, checkpoint, and decision ID, and preserve local supersession
+  chains (`source_supersedes_id` resolved topologically through `promoted_decision_map`
+  onto `Decision.supersedes_id`) so hub briefs and frozen task manifests see only the
+  effective decision as in effect.
 - Promoted `Evidence` rows store `task_id=null` and `attempt_id=null` (no fabricated hub
-  tasks or attempts) and carry `local_origin` inside their hashed `details` JSON.
+  tasks or attempts) and carry `local_origin` inside their hashed `details` JSON. Large
+  local evidence records (such as verbose recipe outputs above the 64 KiB promotion limit)
+  are summarized by `markov share` with `truncated: true`, a verified summary
+  `source_sha256`, and the original full local digest preserved in
+  `local_origin.source_details_sha256`.
+- Whenever an already-promoted source checkpoint, decision, or evidence ID is resubmitted
+  on an existing `PromotionLink`, both preview and execution compare its immutable
+  provenance and digest against the hub record and reject any divergence with
+  `409 PROVENANCE_CONFLICT`.
 - Exploration views (`GET /v1/workspaces/{id}`) and full exports
   (`GET /v1/workspaces/{id}/export`) include the exploration's `promotion` link and every
   checkpoint's `local_origin`.
@@ -138,25 +156,39 @@ Two tables track promotion state:
   `project_id`, `link_id`, `workspace_id`, `payload_sha256`, `status`
   (`in_progress` | `completed`), and the resulting `summary`.
 
-Lock order is fixed: `project` → `promotion_receipt` → `promotion_link` → `workspace` →
-`event_seq` at commit.
+Lock order is fixed: `project` (`FOR NO KEY UPDATE` on PostgreSQL, serializing promotions
+and handle reservations without conflicting with `FOR KEY SHARE` foreign-key checks from
+concurrent ordinary checkpoint publications) → `promotion_receipt` → `promotion_link` →
+`workspace` (`FOR NO KEY UPDATE` with `populate_existing=True`, followed by immediate
+access and archive-status revalidation on the locked row) → `event_seq` at commit.
 
-- **Exact retry after network drop.** Replaying `(promoter_id, idempotency_key)` with the
-  same `payload_sha256` against a `completed` receipt returns the stored receipt and
-  current authorized exploration with `replayed: true` and zero new rows.
-- **Resuming an `in_progress` receipt.** Replaying the same key and payload against an
-  `in_progress` receipt skips every source ID already recorded in `PromotionLink`'s maps,
-  promotes only the remaining items, and marks the receipt `completed` (`resumed: true`).
-- **Key conflict.** Reusing an `Idempotency-Key` with a different payload or target
-  project returns `409 IDEMPOTENCY_CONFLICT`.
+- **Atomic single-request execution and crash rollback.** A single
+  `POST /v1/projects/{project_id}/promotions` request runs inside one atomic database
+  transaction. If the server or database fails mid-request before commit, the transaction
+  rolls back completely with zero partial rows; retrying the same `Idempotency-Key`
+  commits cleanly.
+- **Exact retry after lost HTTP response.** Replaying `(promoter_id, idempotency_key)`
+  with the same `project_id` and `payload_sha256` against a `completed` receipt returns
+  the saved receipt and current authorized exploration (`replayed: true`, zero new rows)
+  independently of later hub state changes.
+- **Multi-step / `in_progress` resumption.** When an `in_progress` receipt exists for
+  `(promoter_id, idempotency_key)` with matching `project_id` and `payload_sha256`,
+  replaying skips every source ID already recorded in `PromotionLink`'s maps, promotes
+  only the remaining items, and marks the receipt `completed` (`resumed: true`).
+- **Key conflict (including cross-project races).** `PromotionReceipt` insertion runs
+  inside a savepoint catching `IntegrityError` and reloading the winning row by
+  `(promoter_id, idempotency_key)`. Reusing an `Idempotency-Key` with a different payload
+  or target project always returns `409 IDEMPOTENCY_CONFLICT`.
 - **Incremental promotion.** Publishing further checkpoints locally and promoting again to
   the same project (with a fresh key) automatically reuses the existing `PromotionLink`,
-  skips already-promoted checkpoints, and appends only the newly selected checkpoints onto
-  the linked hub exploration.
-- **Client resume state.** `markov share promote` saves its generated `Idempotency-Key` and
-  `preview_sha256` to a private `0600` file (`share-resume.json` in `config_dir()`) before
-  uploading and clears it on confirmed success, so re-running after a disconnect resumes
-  with zero duplicates.
+  verifies already-promoted provenance, skips already-promoted checkpoints, and appends
+  only the newly selected checkpoints onto the linked hub exploration.
+- **Client resume state and deterministic agent mappings.** `markov share` emits
+  deterministic handle-based `agent_mappings` (without mutating handles into newly minted
+  IDs across retries) and saves `{idempotency_key, bundle_sha256, preview_sha256}` to a
+  private `0600` file (`share-resume.json` in `config_dir()`) before uploading, clearing
+  it on confirmed success so re-running the identical command after a lost HTTP 201
+  response replays cleanly with zero conflicts and zero duplicate receipts.
 
 ## Consequences
 

@@ -398,11 +398,25 @@ def fleet_workspace_access(db: Session, user_id: str, fleet: Fleet, workspace_id
     return workspace
 
 
+def lock_project_no_key_update(db: Session, project_id: str) -> Project | None:
+    """Lock a project row with PostgreSQL FOR NO KEY UPDATE.
+
+    Serializes handle reservations and promotion link creation without conflicting
+    with FOR KEY SHARE foreign-key checks taken by concurrent checkpoint/task inserts.
+    """
+    return db.scalar(
+        select(Project)
+        .where(Project.id == project_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+
+
 def project_handle_available(
     db: Session, project: Project, handle: str, *, joining_user_id: str | None = None
 ) -> None:
     """Serialize the shared person/agent/fleet namespace on the project row."""
-    db.refresh(project, with_for_update=True)
+    lock_project_no_key_update(db, project.id)
     person = (
         select(User.id)
         .join(ProjectMember, ProjectMember.user_id == User.id)

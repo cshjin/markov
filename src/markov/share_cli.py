@@ -43,6 +43,22 @@ console = Console(highlight=False)
 _HEX32 = re.compile(r"^[a-f0-9]{32}$")
 _SEQ_REF = re.compile(r"^c?([1-9][0-9]*)$", re.IGNORECASE)
 _RESUME_STATE_FILE = "share-resume.json"
+_BOUNDED_EVIDENCE_TARGET_BYTES = 48000
+_SCALAR_EVIDENCE_KEYS = (
+    "provider",
+    "model",
+    "duration_seconds",
+    "input_tokens",
+    "output_tokens",
+    "cost_usd",
+    "rounds",
+    "exit_code",
+    "operation",
+    "profile_name",
+    "profile_sha256",
+    "stop_reason",
+    "response_id",
+)
 
 
 def _emit_json(data: Any) -> None:
@@ -50,7 +66,7 @@ def _emit_json(data: Any) -> None:
 
 
 def _resolve_local_db(local_db: Path | None) -> Path:
-    """Locate the local SQLite database (explicit path, env, sidecar, or local .markov DB)."""
+    """Locate the local SQLite database (explicit path, env, MarkovStudio home, or .markov DB)."""
     candidates: list[Path] = []
     if local_db is not None:
         resolved = local_db.expanduser().resolve()
@@ -62,9 +78,15 @@ def _resolve_local_db(local_db: Path | None) -> Path:
     if env_db:
         candidates.append(Path(env_db).expanduser())
 
+    candidates.append(Path(".markov/markov.db"))
+
+    markov_home = (os.environ.get("MARKOV_HOME") or "").strip()
+    if markov_home:
+        candidates.append(Path(markov_home).expanduser() / "personal" / "personal.sqlite3")
+    candidates.append(Path.home() / ".markov" / "personal" / "personal.sqlite3")
+
     candidates.extend(
         [
-            Path(".markov/markov.db"),
             config_dir() / "personal" / "personal.sqlite3",
             user_data_path("markov", appauthor=False) / "personal" / "personal.sqlite3",
             user_data_path("markov", appauthor=False) / "personal.sqlite3",
@@ -120,6 +142,72 @@ def _parse_json_column(raw: Any, default: Any) -> Any:
         except ValueError:
             return default
     return default
+
+
+def _truncate_utf8(value: str, max_bytes: int) -> str:
+    encoded = value.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return value
+    suffix = "\n…[truncated]"
+    keep = max(0, max_bytes - len(suffix.encode("utf-8")))
+    prefix = encoded[:keep].decode("utf-8", errors="ignore")
+    return prefix + suffix
+
+
+def _bound_value(value: Any, *, key_name: str = "", depth: int = 0) -> Any:
+    if depth >= 6:
+        return "[truncated]"
+    if isinstance(value, str):
+        limit = 4096 if key_name in {"stdout", "stderr"} else 2048
+        return _truncate_utf8(value, limit)
+    if isinstance(value, list):
+        items = [_bound_value(item, depth=depth + 1) for item in value[:50]]
+        if len(value) > 50:
+            items.append(f"…[{len(value) - 50} item(s) omitted]")
+        return items
+    if isinstance(value, dict):
+        bounded: dict[str, Any] = {}
+        for idx, (k, v) in enumerate(value.items()):
+            if idx >= 60:
+                bounded["_omitted_keys"] = len(value) - 60
+                break
+            bounded[str(k)] = _bound_value(v, key_name=str(k), depth=depth + 1)
+        return bounded
+    return value
+
+
+def _bound_evidence_details(
+    raw_details: dict[str, Any], original_sha256: str
+) -> tuple[dict[str, Any], str, str | None]:
+    """Keep promoted evidence details below the 64 KiB hub ceiling while preserving the full digest."""
+    raw_bytes = len(json.dumps(raw_details, allow_nan=False, ensure_ascii=False).encode("utf-8"))
+    if raw_bytes <= _BOUNDED_EVIDENCE_TARGET_BYTES:
+        return raw_details, original_sha256, None
+
+    summary: dict[str, Any] = _bound_value(raw_details)
+    summary["truncated"] = True
+    summary["original_details_bytes"] = raw_bytes
+    summary["original_details_sha256"] = original_sha256
+
+    summary_bytes = len(json.dumps(summary, allow_nan=False, ensure_ascii=False).encode("utf-8"))
+    if summary_bytes > _BOUNDED_EVIDENCE_TARGET_BYTES:
+        compact: dict[str, Any] = {
+            key: raw_details[key]
+            for key in _SCALAR_EVIDENCE_KEYS
+            if key in raw_details
+            and (raw_details[key] is None or isinstance(raw_details[key], (bool, int, float, str)))
+        }
+        if isinstance(raw_details.get("argv"), list):
+            compact["argv"] = [_truncate_utf8(str(arg), 256) for arg in raw_details["argv"][:20]]
+        for stream in ("stdout", "stderr"):
+            if isinstance(raw_details.get(stream), str):
+                compact[stream] = _truncate_utf8(raw_details[stream], 2048)
+        compact["truncated"] = True
+        compact["original_details_bytes"] = raw_bytes
+        compact["original_details_sha256"] = original_sha256
+        summary = compact
+
+    return summary, canonical_hash(summary), original_sha256
 
 
 def _select_local_workspace(conn: sqlite3.Connection, workspace_id: str | None) -> sqlite3.Row:
@@ -200,6 +288,55 @@ def _parse_map_agent_flags(flags: list[str] | None) -> dict[str, str]:
     return mappings
 
 
+def _reconstruct_checkpoint_files(
+    cp: sqlite3.Row, manifest: dict[str, Any], artifact_rows: list[sqlite3.Row]
+) -> list[dict[str, Any]]:
+    """Emit checkpoint files in the exact order recorded in manifest['files'] (H4)."""
+    artifacts_by_path: dict[str, sqlite3.Row] = {}
+    for art in artifact_rows:
+        art_path = str(art["path"])
+        if art_path in artifacts_by_path:
+            raise ClientError(f"Duplicate local artifact path '{art_path}' in c{cp['sequence']}.")
+        artifacts_by_path[art_path] = art
+
+    manifest_files = manifest.get("files")
+    if not isinstance(manifest_files, list):
+        raise ClientError(f"Local checkpoint c{cp['sequence']} has an invalid manifest file list.")
+
+    manifest_paths = [str(descriptor["path"]) for descriptor in manifest_files]
+    if len(set(manifest_paths)) != len(manifest_paths) or set(manifest_paths) != set(
+        artifacts_by_path.keys()
+    ):
+        raise ClientError(
+            f"Local checkpoint c{cp['sequence']} manifest file list does not match stored artifacts."
+        )
+
+    files_payload: list[dict[str, Any]] = []
+    for descriptor in manifest_files:
+        path = str(descriptor["path"])
+        art = artifacts_by_path[path]
+        content = str(art["content"])
+        encoded = content.encode("utf-8")
+        actual_sha = sha256(encoded)
+        stored_sha = str(art["sha256"])
+        expected_sha = str(descriptor.get("sha256") or stored_sha)
+        expected_size = int(descriptor.get("size", len(encoded)))
+        if actual_sha != stored_sha or stored_sha != expected_sha or len(encoded) != expected_size:
+            raise ClientError(
+                f"Local artifact integrity check failed for {path} in c{cp['sequence']}."
+            )
+        files_payload.append(
+            {
+                "path": path,
+                "content": content,
+                "mode": str(descriptor.get("mode") or art["mode"]),
+                "kind": str(descriptor.get("kind") or art["kind"]),
+                "sha256": stored_sha,
+            }
+        )
+    return files_payload
+
+
 def build_promotion_bundle(
     db_path: Path,
     *,
@@ -209,13 +346,12 @@ def build_promotion_bundle(
     include_decisions: bool,
     include_evidence: bool,
     agent_map_flags: list[str] | None,
-    hub_agents: list[dict[str, Any]],
     title: str | None = None,
     goal: str | None = None,
     private: bool = False,
     source_instance_id_override: str | None = None,
 ) -> dict[str, Any]:
-    """Read ONLY allowlisted tables from a local SQLite DB and assemble a promotion bundle."""
+    """Read ONLY allowlisted tables from a local SQLite DB and assemble a deterministic bundle."""
     explicit_agent_map = _parse_map_agent_flags(agent_map_flags)
     conn = _open_readonly(db_path)
     try:
@@ -234,34 +370,17 @@ def build_promotion_bundle(
         selected_cp_ids = {str(r["id"]) for r in selected_cp_rows}
         unselected_count = len(all_cp_rows) - len(selected_cp_rows)
 
-        # Build checkpoint items with verified local artifact content hashes.
+        # Build checkpoint items preserving exact manifest['files'] order (H4).
         checkpoints_payload: list[dict[str, Any]] = []
         for cp in selected_cp_rows:
             cp_id = str(cp["id"])
             manifest = _parse_json_column(cp["manifest"], {})
             artifact_rows = conn.execute(
                 "SELECT path, kind, content, sha256, mode "
-                "FROM artifact_versions WHERE checkpoint_id = ? ORDER BY path ASC",
+                "FROM artifact_versions WHERE checkpoint_id = ?",
                 (cp_id,),
             ).fetchall()
-            files_payload: list[dict[str, Any]] = []
-            for art in artifact_rows:
-                content = str(art["content"])
-                actual_sha = sha256(content.encode("utf-8"))
-                stored_sha = str(art["sha256"])
-                if actual_sha != stored_sha:
-                    raise ClientError(
-                        f"Local artifact integrity check failed for {art['path']} in c{cp['sequence']}."
-                    )
-                files_payload.append(
-                    {
-                        "path": str(art["path"]),
-                        "content": content,
-                        "mode": str(art["mode"]),
-                        "kind": str(art["kind"]),
-                        "sha256": stored_sha,
-                    }
-                )
+            files_payload = _reconstruct_checkpoint_files(cp, manifest, artifact_rows)
             checkpoints_payload.append(
                 {
                     "source_checkpoint_id": cp_id,
@@ -281,7 +400,7 @@ def build_promotion_bundle(
                 }
             )
 
-        # Decisions (strictly opt-in via --include-decisions, scoped to selected checkpoints).
+        # Decisions (strictly opt-in via --include-decisions, preserving supersession links M1).
         decisions_payload: list[dict[str, Any]] = []
         total_decisions = int(
             conn.execute(
@@ -290,7 +409,8 @@ def build_promotion_bundle(
         )
         if include_decisions:
             dec_rows = conn.execute(
-                "SELECT id, checkpoint_id, title, rationale, accepts_checkpoint, created_at "
+                "SELECT id, checkpoint_id, title, rationale, accepts_checkpoint, "
+                "supersedes_id, created_at "
                 "FROM decisions WHERE workspace_id = ? ORDER BY created_at ASC, id ASC",
                 (ws_id,),
             ).fetchall()
@@ -304,11 +424,14 @@ def build_promotion_bundle(
                         "title": str(dec["title"]),
                         "rationale": str(dec["rationale"]),
                         "source_accepted_checkpoint": bool(dec["accepts_checkpoint"]),
+                        "source_supersedes_id": (
+                            str(dec["supersedes_id"]) if dec["supersedes_id"] else None
+                        ),
                         "source_created_at": float(dec["created_at"]),
                     }
                 )
 
-        # Evidence summaries (strictly opt-in via --include-evidence, never failure diagnostics).
+        # Evidence summaries (strictly opt-in via --include-evidence, bounded below 64 KiB M4).
         evidence_payload: list[dict[str, Any]] = []
         referenced_agent_ids: set[str] = set()
         total_evidence = int(
@@ -383,6 +506,9 @@ def build_promotion_bundle(
                     raise ClientError(
                         f"Local evidence integrity check failed for evidence '{ev['id']}'."
                     )
+                bounded_details, summary_sha, original_details_sha = _bound_evidence_details(
+                    details, stored_sha
+                )
                 task_id = str(ev["task_id"]) if ev["task_id"] else None
                 ev_title, agent_id, ev_summary = (
                     task_meta[task_id] if task_id and task_id in task_meta else (None, None, "")
@@ -403,8 +529,9 @@ def build_promotion_bundle(
                         "title": ev_title,
                         "summary": ev_summary,
                         "source_agent_handle": source_agent_handle,
-                        "details": details,
-                        "source_sha256": stored_sha,
+                        "details": bounded_details,
+                        "source_sha256": summary_sha,
+                        "source_details_sha256": original_details_sha,
                     }
                 )
 
@@ -415,8 +542,7 @@ def build_promotion_bundle(
             ).fetchone()[0]
         )
 
-        # Build explicit agent mappings for --map-agent flags + evidence-referenced agents.
-        hub_by_handle = {str(a["handle"]): a for a in hub_agents}
+        # Build deterministic agent mappings (H5: never depend on live hub agent list).
         agent_handles_to_map: list[str] = list(explicit_agent_map.keys())
         for aid in sorted(referenced_agent_ids):
             handle = local_agents_by_id[aid]["handle"]
@@ -442,13 +568,8 @@ def build_promotion_bundle(
                     target_handle = hub_target[4:].lstrip("@")
                     create_if_missing = True
                 else:
-                    clean_handle = hub_target.lstrip("@")
-                    if clean_handle in hub_by_handle:
-                        target_agent_id = str(hub_by_handle[clean_handle]["id"])
-                        create_if_missing = False
-                    else:
-                        target_handle = clean_handle
-                        create_if_missing = True
+                    target_handle = hub_target.lstrip("@")
+                    create_if_missing = True
             agent_mappings_payload.append(
                 {
                     "source_agent_id": info["id"],
@@ -512,33 +633,42 @@ def _resume_key_id(hub_url: str, project_id: str, bundle: dict[str, Any]) -> str
     return f"{hub_url}|{project_id}|{bundle['source_instance_id']}|{bundle['source_workspace_id']}"
 
 
-def _load_or_save_resume_key(
+def _bundle_digest(project_id: str, bundle: dict[str, Any]) -> str:
+    return canonical_hash({"schema_version": "1.0", "project_id": project_id, "bundle": bundle})
+
+
+def _load_saved_resume_entry(
+    hub_url: str, project_id: str, bundle: dict[str, Any]
+) -> dict[str, Any] | None:
+    path = _resume_state_path()
+    state = read_private_json(path)
+    saved = state.get(_resume_key_id(hub_url, project_id, bundle))
+    if (
+        isinstance(saved, dict)
+        and saved.get("bundle_sha256") == _bundle_digest(project_id, bundle)
+        and isinstance(saved.get("idempotency_key"), str)
+        and isinstance(saved.get("preview_sha256"), str)
+    ):
+        return saved
+    return None
+
+
+def _save_resume_entry(
     hub_url: str,
     project_id: str,
     bundle: dict[str, Any],
+    idempotency_key: str,
     preview_sha256: str,
-    explicit_key: str | None,
-) -> tuple[str, bool]:
-    if explicit_key:
-        return explicit_key, False
+) -> None:
     path = _resume_state_path()
     state = read_private_json(path)
-    state_id = _resume_key_id(hub_url, project_id, bundle)
-    saved = state.get(state_id)
-    if (
-        isinstance(saved, dict)
-        and saved.get("preview_sha256") == preview_sha256
-        and isinstance(saved.get("idempotency_key"), str)
-    ):
-        return saved["idempotency_key"], True
-    key = f"promo-{uuid.uuid4().hex}"
-    state[state_id] = {
-        "idempotency_key": key,
+    state[_resume_key_id(hub_url, project_id, bundle)] = {
+        "idempotency_key": idempotency_key,
+        "bundle_sha256": _bundle_digest(project_id, bundle),
         "preview_sha256": preview_sha256,
         "saved_at": time.time(),
     }
     write_private_json(path, state)
-    return key, False
 
 
 def _clear_resume_key(hub_url: str, project_id: str, bundle: dict[str, Any]) -> None:
@@ -555,11 +685,17 @@ def _clear_resume_key(hub_url: str, project_id: str, bundle: dict[str, Any]) -> 
 def _render_preview(data: dict[str, Any]) -> None:
     target = data["target_exploration"]
     action_label = (
-        f"Append to existing hub exploration {target['workspace_id']}"
+        f"Append to existing hub exploration {target['workspace_id']} ({target['title']})"
         if target["action"] == "append"
         else f"Create new hub exploration: {target['title']}"
     )
+    audience_label = (
+        "restricted (selected people)"
+        if target.get("visibility") == "restricted"
+        else "project (all project members)"
+    )
     console.print(f"\n[bold]Promotion preview[/bold] · {escape(action_label)}", markup=True)
+    console.print(f"Effective audience: [bold]{audience_label}[/bold]")
     console.print(f"Preview SHA-256: [bold]{data['preview_sha256']}[/bold]")
 
     inc = data["included"]
@@ -708,22 +844,20 @@ def share_preview(
 ) -> None:
     """Inspect exactly what will be promoted and excluded. Writes nothing to the hub."""
     db_path = _resolve_local_db(local_db)
+    bundle = build_promotion_bundle(
+        db_path,
+        workspace_id=workspace,
+        checkpoint_refs=checkpoint,
+        all_checkpoints=all_checkpoints,
+        include_decisions=include_decisions,
+        include_evidence=include_evidence,
+        agent_map_flags=map_agent,
+        title=title,
+        goal=goal,
+        private=private,
+        source_instance_id_override=source_instance_id,
+    )
     with MarkovClient(url=hub_url, token=hub_token) as client:
-        project_state = client.get(f"/projects/{quote(project, safe='')}")
-        bundle = build_promotion_bundle(
-            db_path,
-            workspace_id=workspace,
-            checkpoint_refs=checkpoint,
-            all_checkpoints=all_checkpoints,
-            include_decisions=include_decisions,
-            include_evidence=include_evidence,
-            agent_map_flags=map_agent,
-            hub_agents=project_state.get("agents", []),
-            title=title,
-            goal=goal,
-            private=private,
-            source_instance_id_override=source_instance_id,
-        )
         result = client.post(f"/projects/{quote(project, safe='')}/promotions/preview", bundle)
         if as_json:
             _emit_json(result)
@@ -822,41 +956,61 @@ def share_promote(
 ) -> None:
     """Preview, confirm, and idempotently promote selected local work to the team hub."""
     db_path = _resolve_local_db(local_db)
+    bundle = build_promotion_bundle(
+        db_path,
+        workspace_id=workspace,
+        checkpoint_refs=checkpoint,
+        all_checkpoints=all_checkpoints,
+        include_decisions=include_decisions,
+        include_evidence=include_evidence,
+        agent_map_flags=map_agent,
+        title=title,
+        goal=goal,
+        private=private,
+        source_instance_id_override=source_instance_id,
+    )
     with MarkovClient(url=hub_url, token=hub_token) as client:
-        project_state = client.get(f"/projects/{quote(project, safe='')}")
-        bundle = build_promotion_bundle(
-            db_path,
-            workspace_id=workspace,
-            checkpoint_refs=checkpoint,
-            all_checkpoints=all_checkpoints,
-            include_decisions=include_decisions,
-            include_evidence=include_evidence,
-            agent_map_flags=map_agent,
-            hub_agents=project_state.get("agents", []),
-            title=title,
-            goal=goal,
-            private=private,
-            source_instance_id_override=source_instance_id,
-        )
-        preview = client.post(f"/projects/{quote(project, safe='')}/promotions/preview", bundle)
-        preview_hash = str(preview["preview_sha256"])
-        if expected_preview and expected_preview != preview_hash:
-            raise ClientError(
-                "The promotion bundle changed since your earlier preview. Re-run `markov share preview`."
-            )
-        if not as_json:
-            _render_preview(preview)
-        if preview.get("warnings") and not acknowledge_warnings:
-            raise ClientError(
-                "Promotion paused due to potential secret warnings. Inspect the local files and "
-                "re-run with --acknowledge-warnings if sharing is intended."
-            )
-        if not yes and not typer.confirm("Promote this exact previewed bundle to the team hub?"):
-            raise typer.Exit()
+        saved = None if key else _load_saved_resume_entry(client.url, project, bundle)
+        reused_saved_key = saved is not None
 
-        request_key, reused_saved_key = _load_or_save_resume_key(
-            client.url, project, bundle, preview_hash, key
-        )
+        if saved is not None:
+            request_key = str(saved["idempotency_key"])
+            preview_hash = str(saved["preview_sha256"])
+            if expected_preview and expected_preview != preview_hash:
+                raise ClientError(
+                    "The saved resumable promotion hash does not match --preview-sha256. "
+                    "Re-run `markov share preview`."
+                )
+            if not as_json:
+                console.print(
+                    f"[bold]Resuming unconfirmed promotion[/bold] (Idempotency-Key: {request_key})"
+                )
+            if not yes and not typer.confirm("Resume this unconfirmed promotion to the team hub?"):
+                raise typer.Exit()
+        else:
+            preview = client.post(f"/projects/{quote(project, safe='')}/promotions/preview", bundle)
+            preview_hash = str(preview["preview_sha256"])
+            if expected_preview and expected_preview != preview_hash:
+                raise ClientError(
+                    "The promotion bundle or hub state changed since your earlier preview. "
+                    "Re-run `markov share preview`."
+                )
+            if not as_json:
+                _render_preview(preview)
+            if preview.get("warnings") and not acknowledge_warnings:
+                raise ClientError(
+                    "Promotion paused due to potential secret warnings. Inspect the local files and "
+                    "re-run with --acknowledge-warnings if sharing is intended."
+                )
+            if not yes and not typer.confirm(
+                "Promote this exact previewed bundle to the team hub?"
+            ):
+                raise typer.Exit()
+
+            request_key = key or f"promo-{uuid.uuid4().hex}"
+            if not key:
+                _save_resume_entry(client.url, project, bundle, request_key, preview_hash)
+
         payload = {
             **bundle,
             "preview_sha256": preview_hash,
@@ -869,6 +1023,8 @@ def share_promote(
                 key=request_key,
             )
         except ClientError as error:
+            if error.code == "PREVIEW_MISMATCH" and reused_saved_key:
+                _clear_resume_key(client.url, project, bundle)
             if error.status == 0 or error.status >= 500:
                 raise ClientError(
                     f"{error} Promotion delivery is unconfirmed. Re-run the unchanged command "
@@ -881,7 +1037,11 @@ def share_promote(
         _clear_resume_key(client.url, project, bundle)
         if as_json:
             _emit_json(
-                {"idempotency_key": request_key, "reused_resume_key": reused_saved_key, **result}
+                {
+                    "idempotency_key": request_key,
+                    "reused_resume_key": reused_saved_key,
+                    **result,
+                }
             )
         else:
             ws = result["workspace"]
