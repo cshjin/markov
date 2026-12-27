@@ -13,9 +13,19 @@ from markov.migration import upgrade_database
 from markov.seed import seed_demo
 
 
+def _e2e_port() -> int:
+    raw = os.environ.get("MARKOV_E2E_PORT", "").strip()
+    if not raw:
+        return 8765
+    port = int(raw)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"MARKOV_E2E_PORT must be between 1 and 65535 (got {raw!r})")
+    return port
+
+
 def main() -> None:
     base = Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else None
-    port = int(os.environ.get("MARKOV_E2E_PORT", "8765"))
+    port = _e2e_port()
     with tempfile.TemporaryDirectory(prefix="markov-e2e-", dir=base) as directory:
         settings = Settings(
             _env_file=None,

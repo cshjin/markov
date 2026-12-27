@@ -560,12 +560,13 @@ async def suggest_request(
         json.dumps(context, ensure_ascii=False),
         truncated=(
             "The model exhausted the output budget while drafting the handoff; "
-            "try a shorter selection or increase MARKOV_MODEL_MAX_TOKENS."
+            "increase MARKOV_MODEL_MAX_TOKENS."
         ),
-        empty=(
-            "The model returned no draft. Its reasoning may have exhausted the output "
-            "budget; increase MARKOV_MODEL_MAX_TOKENS."
+        empty_budget=(
+            "The model returned no draft because reasoning exhausted the output budget; "
+            "increase MARKOV_MODEL_MAX_TOKENS."
         ),
+        empty="The model returned no draft.",
         timeout="The model request timed out while drafting the handoff.",
         max_tokens=settings.model_max_tokens,
     )
@@ -602,7 +603,11 @@ async def summarize_brief(settings: Settings, brief: dict[str, Any]) -> dict[str
             "The model exhausted the output budget before finishing the summary; "
             "increase MARKOV_MODEL_MAX_TOKENS."
         ),
-        empty="The model returned no summary. Its reasoning may have exhausted the output budget; increase MARKOV_MODEL_MAX_TOKENS.",
+        empty_budget=(
+            "The model returned no summary because reasoning exhausted the output budget; "
+            "increase MARKOV_MODEL_MAX_TOKENS."
+        ),
+        empty="The model returned no summary.",
         timeout="The model request timed out while summarizing the exploration.",
         max_tokens=settings.model_max_tokens,
     )
@@ -662,7 +667,8 @@ async def _complete(
     truncated: str,
     empty: str,
     timeout: str,
-    max_tokens: int = 1024,
+    empty_budget: str | None = None,
+    max_tokens: int | None = None,
 ) -> str:
     """One bounded chat completion against the configured OpenAI-compatible endpoint."""
     headers = {"Content-Type": "application/json"}
@@ -674,7 +680,7 @@ async def _complete(
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        "max_tokens": max_tokens,
+        "max_tokens": settings.model_max_tokens if max_tokens is None else max_tokens,
         "temperature": 0.2,
     }
     try:
@@ -696,11 +702,15 @@ async def _complete(
             )
         body = response.json()
         choice = body["choices"][0]
-        if choice.get("finish_reason") == "length":
-            raise ModelError(truncated)
         content = choice["message"].get("content")
-        if not isinstance(content, str) or not content.strip():
+        has_content = isinstance(content, str) and bool(content.strip())
+        if choice.get("finish_reason") == "length":
+            if not has_content:
+                raise ModelError(empty_budget or truncated)
+            raise ModelError(truncated)
+        if not has_content:
             raise ModelError(empty)
+        assert isinstance(content, str)
     except httpx.TimeoutException as error:
         raise ModelError(timeout) from error
     except httpx.HTTPError as error:

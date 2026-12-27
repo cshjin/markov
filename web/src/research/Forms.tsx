@@ -4,6 +4,7 @@ import { api, idempotency, post } from '../api'
 import { Button, Dialog, Field, Form } from '../components'
 import { useAction } from '../hooks'
 import { useApp } from '../context'
+import { RESEARCH_KEY_PATTERN } from '../patterns'
 import type { WorkspaceState } from '../types'
 import type { Campaign, Pairing, Preview, Publication, ResearchRun, WorkingCopy } from './types'
 
@@ -186,7 +187,7 @@ export function DefinitionForm({
           <Field label="Version family key">
             <input
               required
-              pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,99}"
+              pattern={RESEARCH_KEY_PATTERN}
               disabled={!!initial}
               value={key}
               onChange={(e) => setKey(e.target.value)}
@@ -599,7 +600,7 @@ export function FigureForm({
             <Field label="Figure key">
               <input
                 required
-                pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,99}"
+                pattern={RESEARCH_KEY_PATTERN}
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
               />
@@ -811,7 +812,7 @@ export function CheckpointForm({
             <Field label="Research checkpoint key">
               <input
                 required
-                pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,99}"
+                pattern={RESEARCH_KEY_PATTERN}
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
               />

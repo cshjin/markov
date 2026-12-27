@@ -48,7 +48,7 @@ from markov.policy import (
     visible_workspaces,
     workspace_access,
 )
-from markov.providers import suggest_request
+from markov.providers import ModelError, suggest_request
 from markov.realtime import broker
 from markov.schemas import (
     DecisionCreate,
@@ -294,7 +294,7 @@ async def request_draft(
         raise Problem(422, "EMPTY_DISCUSSION", "There is no discussion to draft from yet.")
     try:
         suggestion = await suggest_request(config, transcript, goal=goal, checkpoint_label=label)
-    except Exception as error:  # noqa: BLE001 - surface the adapter failure verbatim
+    except ModelError as error:
         raise Problem(503, "DRAFT_UNAVAILABLE", str(error)) from error
     allowed_kinds = {"analysis", "experiment", "clarification", "review", "decision"}
     kind = suggestion.get("kind") if suggestion.get("kind") in allowed_kinds else "analysis"

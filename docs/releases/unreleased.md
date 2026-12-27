@@ -98,3 +98,9 @@ without changing the frozen-input, human-acceptance model.
 - **Draft a handoff from the discussion**: one click turns the visible thread into a
   suggested title, body, acceptance criteria and target. It creates nothing; the
   human edits and submits through the normal request path.
+- Default `MARKOV_MODEL_MAX_TOKENS` moved from `4096` to `8192`, and discussion
+  request drafts now use `MARKOV_MODEL_MAX_TOKENS` instead of a fixed `1024` limit
+  so reasoning models do not exhaust their budget before emitting a draft. Existing
+  `.env` files created by `markov init` or `markov up` keep their saved
+  `MARKOV_MODEL_MAX_TOKENS=4096` until updated; deployments targeting strict
+  small-context servers can keep or lower it to preserve prompt headroom.

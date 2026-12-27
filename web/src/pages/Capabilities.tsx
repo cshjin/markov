@@ -16,6 +16,7 @@ import {
 } from '../components'
 import { useApp } from '../context'
 import { useAction } from '../hooks'
+import { CAPABILITY_KEY_PATTERN } from '../patterns'
 import type { Capability, CapabilityCatalog, CapabilityCategory } from '../types'
 
 const CATEGORIES: [CapabilityCategory | 'all', string][] = [
@@ -249,7 +250,7 @@ function CapabilityModal({ existing, onClose }: { existing?: Capability; onClose
             <input
               required
               disabled={!!existing}
-              pattern="[a-z][a-z0-9_\-]{1,79}"
+              pattern={CAPABILITY_KEY_PATTERN}
               value={key}
               onChange={(e) => setKey(e.target.value.toLowerCase())}
             />

@@ -11,6 +11,7 @@ import {
 } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useWait } from './useWait'
+import { HANDLE_PATTERN } from './patterns'
 import {
   Activity,
   ArrowRight,
@@ -223,7 +224,7 @@ function AuthScreen() {
                     <span>@</span>
                     <input
                       required
-                      pattern="[a-z][a-z0-9_\-]{1,31}"
+                      pattern={HANDLE_PATTERN}
                       autoComplete="username"
                       placeholder="hongwei"
                       value={handle}

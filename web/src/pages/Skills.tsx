@@ -5,9 +5,10 @@ import { api, fullDate, personName, post, put } from '../api'
 import { Badge, Button, Dialog, Empty, ErrorState, Field, Form, Loading } from '../components'
 import { useApp } from '../context'
 import { useAction } from '../hooks'
+import { SKILL_HANDLE_PATTERN } from '../patterns'
 import type { Agent, FrozenSkill, Skill, SkillBinding, SkillProvenance, Task } from '../types'
 
-const HANDLE = '[a-z][a-z0-9\\-]{1,39}'
+const HANDLE = SKILL_HANDLE_PATTERN
 
 function provenanceLabel(provenance: SkillProvenance): string {
   switch (provenance.kind) {

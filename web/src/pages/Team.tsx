@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { HANDLE_PATTERN } from '../patterns'
 import {
   ArrowRight,
   BookOpen,
@@ -445,7 +446,7 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
             <input
               required
               disabled={!!existing}
-              pattern="[a-z][a-z0-9_\-]{1,31}"
+              pattern={HANDLE_PATTERN}
               value={handle}
               onChange={(e) => setHandle(e.target.value.toLowerCase())}
             />

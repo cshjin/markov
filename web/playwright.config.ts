@@ -3,7 +3,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const port = process.env.MARKOV_E2E_PORT || '8765'
+const rawPort = (process.env.MARKOV_E2E_PORT ?? '').trim()
+const port = rawPort === '' ? 8765 : Number(rawPort)
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error(
+    `MARKOV_E2E_PORT must be an integer between 1 and 65535 (got ${JSON.stringify(rawPort)})`,
+  )
+}
 const defaultUrl = `http://127.0.0.1:${port}`
 export default defineConfig({
   testDir: './e2e',
