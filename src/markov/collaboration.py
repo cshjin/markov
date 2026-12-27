@@ -181,6 +181,7 @@ def submit_request(
     fleet: Fleet | None = None,
     notify_request: bool = True,
     payload_digest_override: str | None = None,
+    inherited_continuation: bool = False,
 ) -> WorkRequest:
     workspace = workspace_access(db, user_id, workspace_id)
     if data.source_comment_id:
@@ -234,6 +235,7 @@ def submit_request(
             requested_checkpoint_id=data.checkpoint_id,
             requested_source_task_id=data.source_task_id,
             target_kind=data.target_kind,
+            inherited_continuation=inherited_continuation,
         )
     roundtable = data.roundtable_agent_ids
     if len({item.lower() for item in roundtable}) != len(roundtable):
@@ -335,6 +337,7 @@ def submit_request(
             requested_checkpoint_id=data.checkpoint_id,
             requested_source_task_id=data.source_task_id,
             target_kind=data.target_kind,
+            inherited_continuation=inherited_continuation,
         )
     try:
         with db.begin_nested():
@@ -378,7 +381,15 @@ def submit_request(
             if resolved_source_task_id != data.source_task_id
             else data
         )
-        make_task(db, workspace, request, task_data, settings, fleet=fleet)
+        make_task(
+            db,
+            workspace,
+            request,
+            task_data,
+            settings,
+            fleet=fleet,
+            inherited_continuation=inherited_continuation,
+        )
     provenance: dict[str, Any] = {"client": client_source}
     if fleet:
         provenance["fleet_id"] = fleet.id
@@ -510,6 +521,7 @@ def resolve_request_with_notice(
     outcome: str,
     settings: Settings | None = None,
     continue_agent: bool = True,
+    client_source: str = "web",
 ) -> tuple[WorkRequest, str | None]:
     request = db.scalar(select(WorkRequest).where(WorkRequest.id == request_id).with_for_update())
     if not request:
@@ -639,6 +651,10 @@ def resolve_request_with_notice(
                     if ref["id"] not in annotation_figure_ids
                 ]
 
+                prior_comment_id = (prior.manifest.get("source_comment") or {}).get("id")
+                if prior_comment_id:
+                    require_comment_mutation_client(client_source)
+
                 def _build_continuation() -> RequestCreate:
                     return RequestCreate(
                         title=f"Continue: {prior.title}"[:180],
@@ -652,7 +668,7 @@ def resolve_request_with_notice(
                         source_task_id=prior.id,
                         research_publication_ids=research_publication_ids,
                         source_annotation_id=source_annotation_id,
-                        source_comment_id=(prior.manifest.get("source_comment") or {}).get("id"),
+                        source_comment_id=prior_comment_id,
                         acceptance_criteria=[
                             criterion["description"]
                             for criterion in prior.manifest.get("acceptance_criteria", [])
@@ -675,6 +691,8 @@ def resolve_request_with_notice(
                                 _build_continuation(),
                                 f"human-reply:{request.id}",
                                 settings,
+                                client_source=client_source,
+                                inherited_continuation=bool(prior_comment_id),
                             )
                     except (Problem, ValidationError) as error:
                         follow_up = None
@@ -692,6 +710,8 @@ def resolve_request_with_notice(
                         _build_continuation(),
                         f"human-reply:{request.id}",
                         settings,
+                        client_source=client_source,
+                        inherited_continuation=bool(prior_comment_id),
                     )
                 if follow_up is not None:
                     emit(
@@ -732,8 +752,16 @@ def resolve_request(
     outcome: str,
     settings: Settings | None = None,
     continue_agent: bool = True,
+    client_source: str = "web",
 ) -> WorkRequest:
     request, _ = resolve_request_with_notice(
-        db, user_id, request_id, response, outcome, settings, continue_agent
+        db,
+        user_id,
+        request_id,
+        response,
+        outcome,
+        settings,
+        continue_agent,
+        client_source=client_source,
     )
     return request

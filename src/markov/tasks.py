@@ -287,6 +287,7 @@ def make_task(
     *,
     fleet: Fleet | None = None,
     parent: Task | None = None,
+    inherited_continuation: bool = False,
 ) -> Task:
     if workspace.status == "archived":
         raise conflict("Reopen this exploration before requesting new work.")
@@ -569,6 +570,7 @@ def make_task(
             requested_checkpoint_id=checkpoint.id,
             requested_source_task_id=data.source_task_id,
             target_kind="agent",
+            inherited_continuation=inherited_continuation,
         )
         source_comment_meta = source_comment_snapshot(source_comment, source_artifact)
     watched_sources = set(source_task_ids)

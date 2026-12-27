@@ -38,7 +38,7 @@ _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SINGLE_LINE_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 LINE_BREAK = re.compile(r"\r\n|\r|\n")
-_TRAILING_LINE_BREAK = re.compile(r"(?:\r\n|\r|\n)$")
+_TRAILING_LINE_BREAK = re.compile(r"(?:\r\n|\r|\n)\Z")
 
 
 def split_artifact_lines(content: str) -> list[str]:

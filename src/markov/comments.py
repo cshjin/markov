@@ -119,6 +119,7 @@ def resolve_source_comment(
     requested_checkpoint_id: str | None = None,
     requested_source_task_id: str | None = None,
     target_kind: str = "agent",
+    inherited_continuation: bool = False,
 ) -> tuple[ArtifactComment, ArtifactVersion, str, str | None]:
     """Authorize, integrity-check, and resolve checkpoint/source-task provenance for a comment.
 
@@ -190,7 +191,7 @@ def resolve_source_comment(
     if target_kind == "agent" and origin_task_id is not None:
         if resolved_source_task_id is None:
             resolved_source_task_id = origin_task_id
-        elif resolved_source_task_id != origin_task_id:
+        elif resolved_source_task_id != origin_task_id and not inherited_continuation:
             raise Problem(
                 422,
                 "INVALID_REQUEST",

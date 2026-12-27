@@ -1647,3 +1647,202 @@ def test_strict_int_line_numbers_js_consistent_line_splitting_and_required_idemp
     )
     assert line3.status_code == 422
     assert line3.json()["error"]["code"] == "INVALID_LINE_RANGE"
+
+
+def test_clarification_continuation_propagates_client_source_and_refuses_mcp(
+    client, team, database
+):
+    """High #1 re-review: /requests/{id}/resolve propagates client_source and refuses MCP on comment continuations."""
+    from markov.models import Message
+
+    artifact = team["checkpoint"]["artifacts"][0]
+    comment = _add_comment(
+        client, team["alice"]["headers"], artifact["id"], "Clarify fencing scope", line_start=2
+    ).json()
+
+    promoted = client.post(
+        f"/v1/artifact-comments/{comment['id']}/promote",
+        headers={**team["alice"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Audit fencing scope",
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+        },
+    ).json()
+    t1 = promoted["task"]
+
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    assert work["task"]["id"] == t1["id"]
+
+    # Agent asks Alice a clarification question during T1, then finishes T1.
+    asked = client.post(
+        f"/v1/tasks/{t1['id']}/attempts/{work['attempt']['id']}/messages",
+        headers=runner["headers"],
+        json={
+            "epoch": work["attempt"]["epoch"],
+            "body": "Should reconciliation apply to read-only tasks too?",
+            "to": {"kind": "human", "id": team["alice"]["user"]["id"]},
+            "kind": "clarification",
+        },
+    )
+    assert asked.status_code == 201, asked.text
+    clarification_id = asked.json()["request"]["id"]
+    client.post(
+        f"/v1/tasks/{t1['id']}/attempts/{work['attempt']['id']}/result",
+        headers=runner["headers"],
+        json=result_payload(work),
+    ).raise_for_status()
+
+    # Answering via MCP with continue_agent=True is refused (403) and creates ZERO continuation task!
+    mcp_answer = client.post(
+        f"/v1/requests/{clarification_id}/resolve",
+        headers={**team["alice"]["headers"], "X-Markov-Client": "mcp"},
+        json={
+            "response": "Yes, apply to all tasks.",
+            "outcome": "answered",
+            "continue_agent": True,
+        },
+    )
+    assert mcp_answer.status_code == 403, mcp_answer.text
+    with database.session() as db:
+        assert len(list(db.scalars(select(Task)))) == 1
+
+    # Answering via CLI succeeds and attributes the continuation message to "cli" (not false "web")!
+    cli_answer = client.post(
+        f"/v1/requests/{clarification_id}/resolve",
+        headers={**team["alice"]["headers"], "X-Markov-Client": "CLI"},
+        json={
+            "response": "Yes, apply to all tasks.",
+            "outcome": "answered",
+            "continue_agent": True,
+        },
+    )
+    assert cli_answer.status_code == 200, cli_answer.text
+
+    with database.session() as db:
+        tasks = list(db.scalars(select(Task).order_by(Task.created_at, Task.id)))
+        assert len(tasks) == 2
+        t2 = tasks[1]
+        assert t2.manifest["source_comment"]["id"] == comment["id"]
+        cont_msg = db.scalar(select(Message).where(Message.task_id == t2.id))
+        assert cont_msg is not None
+        assert cont_msg.provenance.get("client") == "cli"
+
+
+def test_clarification_continuation_on_result_comment_promoted_task_preserves_source_comment(
+    client, team, database
+):
+    """High #6 re-review: Continuation after clarification on a task-result-comment task succeeds."""
+    # T0 produces a result artifact A0.
+    t0 = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/requests",
+        headers={**team["alice"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Initial proposal audit",
+            "body": "Produce initial findings.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+        },
+    ).json()["task"]
+    runner = enroll(client, team)
+    w0 = claim(client, runner)
+    client.post(
+        f"/v1/tasks/{t0['id']}/attempts/{w0['attempt']['id']}/result",
+        headers=runner["headers"],
+        json=result_payload(w0),
+    ).raise_for_status()
+    t0_detail = client.get(f"/v1/tasks/{t0['id']}", headers=team["alice"]["headers"]).json()
+    result_artifact = t0_detail["artifacts"][0]
+
+    # Comment C on A0, then promote C -> T1 (source_task_id=T0, source_comment=C).
+    comment = _add_comment(
+        client,
+        team["alice"]["headers"],
+        result_artifact["id"],
+        "Verify finding line 1",
+        line_start=1,
+    ).json()
+    t1 = client.post(
+        f"/v1/artifact-comments/{comment['id']}/promote",
+        headers={**team["alice"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Follow up on T0 finding",
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+        },
+    ).json()["task"]
+    assert t1["manifest"]["source_task_id"] == t0["id"]
+    assert t1["manifest"]["source_comment"]["id"] == comment["id"]
+
+    # T1 asks Alice a clarification question and completes.
+    w1 = claim(client, runner)
+    assert w1["task"]["id"] == t1["id"]
+    asked = client.post(
+        f"/v1/tasks/{t1['id']}/attempts/{w1['attempt']['id']}/messages",
+        headers=runner["headers"],
+        json={
+            "epoch": w1["attempt"]["epoch"],
+            "body": "Confirm timeout budget?",
+            "to": {"kind": "human", "id": team["alice"]["user"]["id"]},
+            "kind": "clarification",
+        },
+    )
+    assert asked.status_code == 201, asked.text
+    clarification_id = asked.json()["request"]["id"]
+    client.post(
+        f"/v1/tasks/{t1['id']}/attempts/{w1['attempt']['id']}/result",
+        headers=runner["headers"],
+        json=result_payload(w1),
+    ).raise_for_status()
+
+    # Alice answers -> continuation T2 keeps source_task_id=T1 AND preserves source_comment=C!
+    answered = client.post(
+        f"/v1/requests/{clarification_id}/resolve",
+        headers=team["alice"]["headers"],
+        json={"response": "30 seconds.", "outcome": "answered", "continue_agent": True},
+    )
+    assert answered.status_code == 200, answered.text
+
+    # Runner claims T2 cleanly (proving context_package & verify_frozen_source_comment pass!)
+    w2 = claim(client, runner)
+    assert w2 is not None
+    assert w2["context"]["manifest"]["source_task_id"] == t1["id"]
+    assert w2["context"]["manifest"]["source_comment"]["id"] == comment["id"]
+
+
+def test_split_artifact_lines_preserves_blank_trailing_line(client, team):
+    """Low #10 re-review: split_artifact_lines strips at most ONE trailing newline (matching JS)."""
+    from markov.snapshots import split_artifact_lines
+
+    assert split_artifact_lines("") == []
+    assert split_artifact_lines("\n") == [""]
+    assert split_artifact_lines("a\n") == ["a"]
+    assert split_artifact_lines("a\n\n") == ["a", ""]
+    assert split_artifact_lines("a\r\n\r\n") == ["a", ""]
+
+    cp = _publish(
+        client,
+        team["alice"]["headers"],
+        team["workspace"]["id"],
+        "Trailing blank line fixture",
+        [{"path": "blank.txt", "kind": "document", "content": "a\n\n"}],
+    )
+    artifact_id = cp["artifacts"][0]["id"]
+
+    # Line 2 (the blank line before the single trailing newline) is valid!
+    ok = _add_comment(
+        client, team["alice"]["headers"], artifact_id, "Trailing blank line comment", line_start=2
+    )
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["line_start"] == 2
+    assert ok.json()["line_end"] == 2
+
+    # Line 3 exceeds the 2-line file -> 422 INVALID_LINE_RANGE.
+    past = _add_comment(client, team["alice"]["headers"], artifact_id, "Past EOF", line_start=3)
+    assert past.status_code == 422
+    assert past.json()["error"]["code"] == "INVALID_LINE_RANGE"

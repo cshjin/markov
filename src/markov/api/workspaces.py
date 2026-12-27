@@ -354,10 +354,22 @@ async def request_draft(
 
 @router.post("/requests/{request_id}/resolve")
 def answer_request(
-    request_id: str, data: RequestResolve, user: Human, db: DB, config: Config
+    request_id: str,
+    data: RequestResolve,
+    user: Human,
+    db: DB,
+    config: Config,
+    http_request: Request,
 ) -> dict:
     resolved, notice = resolve_request_with_notice(
-        db, user.id, request_id, data.response, data.outcome, config, data.continue_agent
+        db,
+        user.id,
+        request_id,
+        data.response,
+        data.outcome,
+        config,
+        data.continue_agent,
+        client_source=client_source(http_request),
     )
     view = record(resolved)
     if notice:
