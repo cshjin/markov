@@ -604,24 +604,35 @@ request made now would receive.
 | `response_added` | Yes | A human answer completed on the frozen checkpoint after freezing. Decision answers appear as decisions, and a task's own question does not count |
 | `source_review_changed` | Only when changes are requested | A frozen prior or pool result received a different human review (one hop only) |
 | `objection_disputed` | Yes | An objection on a frozen source result (or a carried open objection) received a new human disagreement after freezing |
+| `research_publication_superseded` | Yes | A frozen research publication reference (`manifest.research_refs`) received a newer immutable version with the same `(kind, key)` in the same exploration after freezing (`frozen_version` -> `current_version`, `current_id`, `title`, `summary`) |
+| `research_annotation_added` | Yes | A frozen figure publication (or figure referenced by a frozen annotation) received one or more new `FigureAnnotation` records after freezing (`annotations`, `latest_annotation_id`, `event_id`, `summary`; annotation bodies are never copied into drift items or summaries) |
 | `input_removed` | Yes | A checkpoint published after freezing explicitly deleted a frozen input (`deleted_in_sequence`), and no later one restored it |
 | `input_changed` | Yes | The current content of a frozen input differs from what the task used and from what was current when it was frozen |
 | `input_not_selected` | No | A newer checkpoint left a frozen input out without deleting it |
 | `checkpoint_advanced` | No | Checkpoints were published after freezing. `inputs_affected` says whether any frozen file differs; `added_paths` lists current files the task never saw |
 
 Material items come first. Lists hold at most 50 items (`omitted_items` counts the
-rest) and 20 added paths; `counts` covers everything. Manifests frozen before this
+rest) and 20 added paths; `counts` covers everything. Tasks that freeze research
+publications also record `manifest.research_baselines` (each referenced `kind:key`'s
+highest version at freeze time) so deliberately freezing an older version only drifts on
+later publications, and tasks that freeze figure references record
+`manifest.annotation_cursor` (committed `research.figure.annotated` event sequence) so
+pre-freeze annotations are never reported as drift; legacy manifests lacking either field
+fall back to publication/annotation timestamps while still excluding frozen annotation IDs
+and uncommitted events. Manifests frozen before this
 release lack the fields used above, so drift falls back to publication and answer
 times. The legacy `stale` flag only says that the frozen checkpoint is no longer the
 current one.
 
-Runner credentials receive a summary without titles or paths: `material`, `counts`,
+Runner credentials receive a summary without titles, keys, notes or paths: `material`, `counts`,
 `basis_sequence` and `current_sequence`. This applies to claims, results, failures,
 cancellations, delegations and lease renewals. `ack` and `heartbeat` also return a
 `drift_cursor`, which belongs to that attempt: `ack` always computes drift and does not
 accept a cursor. Send the latest cursor with each heartbeat; while no event that can
-change drift has been recorded since, `input_drift` is `null` and the previous
-observation still holds.
+change drift (`checkpoint.published`, `decision.recorded`, `request.answered`,
+`result.reviewed`, `objection.disputed`, `research.dependency.possibly_stale`,
+`research.decision.published`, `research.figure.annotated`) has been recorded since,
+`input_drift` is `null` and the previous observation still holds.
 
 A runner may stop with `POST /failure` and `"reason": "inputs_drifted"`. The task then
 fails, its detail reports `failure_reason: "inputs_drifted"`, its `task.failed` event

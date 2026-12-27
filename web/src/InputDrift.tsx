@@ -125,6 +125,41 @@ function DriftItem({
           {item.status ? ` on its ${item.status} disposition` : ''} after this task was frozen.
         </>
       )
+    case 'research_publication_superseded':
+      return (
+        <>
+          Research {item.kind?.replaceAll('_', ' ') ?? 'publication'}{' '}
+          {item.current_id ? (
+            <Link to={`/explorations/${workspaceId}?tab=research&research=${item.current_id}`}>
+              “{item.title || item.key}”
+            </Link>
+          ) : (
+            <>“{item.title || item.key}”</>
+          )}
+          {item.key ? (
+            <>
+              {' '}
+              (<code>{item.key}</code>)
+            </>
+          ) : null}{' '}
+          advanced from v{item.frozen_version} to v{item.current_version}.
+        </>
+      )
+    case 'research_annotation_added':
+      return (
+        <>
+          Figure{' '}
+          {item.figure_id ? (
+            <Link to={`/explorations/${workspaceId}?tab=research&research=${item.figure_id}`}>
+              “{item.title || item.key || item.figure_id.slice(0, 8)}”
+            </Link>
+          ) : (
+            <>“{item.title || item.key}”</>
+          )}
+          {item.version != null ? ` (v${item.version})` : ''} received{' '}
+          {plural(item.annotations ?? 1, 'new annotation')} after this task was frozen.
+        </>
+      )
   }
 }
 
