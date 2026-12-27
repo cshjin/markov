@@ -383,11 +383,36 @@ def visible_workspaces(db: Session, user_id: str, project_id: str) -> list[Works
     ]
 
 
+def active_project_member_ids(db: Session, project: Project) -> set[str]:
+    """Users with active account, team membership, and project membership in `project`."""
+    return set(
+        db.scalars(
+            select(ProjectMember.user_id)
+            .join(
+                Membership,
+                (Membership.tenant_id == ProjectMember.tenant_id)
+                & (Membership.user_id == ProjectMember.user_id),
+            )
+            .join(User, User.id == ProjectMember.user_id)
+            .where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.tenant_id == project.tenant_id,
+                ProjectMember.active.is_(True),
+                Membership.active.is_(True),
+                User.active.is_(True),
+            )
+        )
+    )
+
+
 def agent_access(db: Session, user_id: str, agent_id: str, *, owner: bool = False) -> Agent:
     agent = db.get(Agent, agent_id)
     if not agent:
         raise not_found()
     project_access(db, user_id, agent.project_id)
+    owner_user = db.get(User, agent.owner_id)
+    if not owner_user or not owner_user.active:
+        raise not_found()
     project_access(db, agent.owner_id, agent.project_id)
     if owner and agent.owner_id != user_id:
         raise Problem(403, "FORBIDDEN", "Only this agent's owner can authorize or manage it.")

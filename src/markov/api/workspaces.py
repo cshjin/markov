@@ -1,6 +1,6 @@
 import json
 import time
-from typing import Any
+from typing import Any, Literal
 
 import anyio
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile
@@ -28,6 +28,7 @@ from markov.collaboration import (
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
+from markov.insights import inbox_digest
 from markov.models import (
     Agent,
     ArtifactComment,
@@ -537,6 +538,26 @@ def accessible_inbox(user_id: str, db: DB) -> list[InboxItem]:
 @router.get("/inbox")
 def inbox(user: Human, db: DB) -> list[dict]:
     return [record(item) for item in accessible_inbox(user.id, db)[:300]]
+
+
+@router.get("/inbox/digest")
+def get_inbox_digest(
+    user: Human,
+    db: DB,
+    project_id: str | None = None,
+    bucket: Literal["needs_approval", "needs_decision", "awaiting_review", "fyi"] | None = None,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=25, ge=1, le=100),
+) -> dict:
+    """Grouped 'Today'-style digest of open authorized inbox items."""
+    return inbox_digest(
+        db,
+        user.id,
+        project_id=project_id,
+        bucket=bucket,
+        offset=offset,
+        limit=limit,
+    )
 
 
 @router.post("/inbox/read-all")

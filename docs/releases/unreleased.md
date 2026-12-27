@@ -111,6 +111,28 @@ without changing the frozen-input, human-acceptance model.
   also routes quit-time service stops to MarkovStudio's own engine registration.
   `scripts/versions.py --upstream` now separates the `v2.6.0+` Rust/Rune desktop rewrite
   as an explicit architectural migration rather than an Electron pin bump.
+- **Workbench insights: persistent onboarding visibility, grouped inbox digest, agent audit,
+  and project outcomes** ([#81](https://github.com/cshjin/markov/issues/81), refs
+  [#51](https://github.com/cshjin/markov/issues/51),
+  [#55](https://github.com/cshjin/markov/issues/55),
+  [#56](https://github.com/cshjin/markov/issues/56)):
+  - **Persistent onboarding dismiss**: `users.preferences` (migration `0019`),
+    `onboarding_hidden` in `GET /v1/projects/{id}/onboarding`, and
+    `PUT /v1/projects/{id}/onboarding/visibility` (`{"hidden": bool}`) replace volatile
+    browser `localStorage` so hiding or restoring the setup card persists across restarts.
+  - **Grouped "Today" inbox digest**: `GET /v1/inbox/digest` buckets open authorized items into
+    `needs_approval`, `needs_decision`, `awaiting_review`, and `fyi` (while keeping
+    `GET /v1/inbox` unchanged), with reviewing a task resolving its open result notice; the
+    browser Inbox view renders the grouped digest with counts and filter tabs.
+  - **Per-agent audit timeline**: `GET /v1/agents/{id}/audit` (`agent_access` + strict
+    visible-exploration SQL filtering and opaque authorized cursor pagination so restricted
+    explorations never leak entries, counts, or sequence numbers, and runner credentials are
+    never returned), `markov agent audit`, and an **Audit** drawer (`useInfiniteQuery`) on
+    every agent card.
+  - **Per-project outcomes ledger**: `GET /v1/projects/{id}/outcomes` reports outcomes before
+    volume (`tasks`, `attempts_per_task`, `median_time_to_decision_seconds`, 11 canonical
+    `failure_classes`, per-agent breakdown, and honest `usage` with `incomplete_usage` / `≥`
+    labeling that never invents `$0` cost), `markov project outcomes`, and an **Outcomes** page.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -142,6 +164,8 @@ without changing the frozen-input, human-acceptance model.
 - Migration `0018` adds `artifact_comments` (scoped immutable-artifact comments with line
   anchors, redacted excerpts, status, and idempotency) and nullable
   `work_requests.source_comment_id` for explicit comment-to-work-request provenance.
+- Migration `0019` adds `users.preferences` (non-null JSON, server default `'{}'`) for per-user
+  UI preferences such as per-project hidden onboarding cards.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import {
   Activity,
   ArrowRight,
@@ -8,7 +8,7 @@ import {
   Bot,
   CheckCheck,
   CheckCircle2,
-  CircleDot,
+  ClipboardCheck,
   FlaskConical,
   GitCommitHorizontal,
   Inbox,
@@ -17,6 +17,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  Sun,
 } from 'lucide-react'
 import { api, personName, post, timeAgo } from '../api'
 import {
@@ -33,16 +34,18 @@ import {
 import { useAction } from '../hooks'
 import { useWait } from '../useWait'
 import { useApp } from '../context'
-import { nextStep, useOnboarding } from '../setup'
-import type { Event, InboxItem, Workspace } from '../types'
+import { nextStep, useOnboarding, useSetOnboardingVisibility } from '../setup'
+import type { Event, InboxDigest, InboxItem, Workspace } from '../types'
 
 export function Dashboard() {
   const { me, project, projectId, inbox, openNewExploration, openNewProject } = useApp()
   const navigate = useNavigate()
-  const [setupHidden, setSetupHidden] = useState(
-    () => localStorage.getItem(`markov.setup.hidden.${me.user.id}`) === '1',
-  )
-  const setup = useOnboarding({ enabled: !setupHidden, interval: 30000 }).data
+  const setup = useOnboarding({
+    enabled: !!projectId,
+    interval: 30000,
+    stopWhenHidden: true,
+  }).data
+  const setSetupVisibility = useSetOnboardingVisibility()
   const events = useQuery({
     queryKey: ['activity', projectId],
     queryFn: () => api<Event[]>(`/activity?project_id=${projectId}&limit=6`),
@@ -90,7 +93,7 @@ export function Dashboard() {
           <p>{summary}</p>
         </div>
       </div>
-      {setup && setup.done < setup.total && !setupHidden && (
+      {setup && setup.done < setup.total && !setup.onboarding_hidden && (
         <section className="setup-card" aria-label="Setup progress">
           <div className="setup-meter" aria-hidden="true">
             {Array.from({ length: setup.total }, (_, i) => (
@@ -109,10 +112,8 @@ export function Dashboard() {
           </Button>
           <button
             className="setup-hide"
-            onClick={() => {
-              localStorage.setItem(`markov.setup.hidden.${me.user.id}`, '1')
-              setSetupHidden(true)
-            }}
+            disabled={setSetupVisibility.isPending}
+            onClick={() => setSetupVisibility.mutate(true)}
           >
             Hide
           </button>
@@ -548,33 +549,165 @@ function inboxDestination(item: InboxItem) {
   return `/explorations/${item.workspace_id}?${query}`
 }
 
+type DigestBucketKey = 'needs_approval' | 'needs_decision' | 'awaiting_review' | 'fyi'
+type InboxFilter = 'today' | DigestBucketKey | 'unread' | 'agents' | 'all'
+
+const DIGEST_SECTIONS: {
+  key: DigestBucketKey
+  title: string
+  description: string
+  emptyText: string
+  tone: string
+  icon: typeof ShieldCheck
+}[] = [
+  {
+    key: 'needs_approval',
+    title: 'Needs approval',
+    description: 'Pending exact manifest approvals waiting on your authorization.',
+    emptyText: 'No pending approvals.',
+    tone: 'amber',
+    icon: ShieldCheck,
+  },
+  {
+    key: 'needs_decision',
+    title: 'Needs your decision',
+    description: 'Clarifications, reviews, decisions, and uncertain outcomes addressed to you.',
+    emptyText: 'No open decisions or questions addressed to you.',
+    tone: 'amber',
+    icon: MessageSquare,
+  },
+  {
+    key: 'awaiting_review',
+    title: 'Awaiting review',
+    description: 'Completed agent results waiting for human acceptance or feedback.',
+    emptyText: 'No completed results awaiting review.',
+    tone: 'blue',
+    icon: ClipboardCheck,
+  },
+  {
+    key: 'fyi',
+    title: 'FYI',
+    description: 'Mentions, replies, standing request notices, and other open updates.',
+    emptyText: 'No other open updates.',
+    tone: 'neutral',
+    icon: Inbox,
+  },
+]
+
+function InboxRow({
+  item,
+  tone,
+  onOpen,
+}: {
+  item: InboxItem
+  tone: string
+  onOpen: (item: InboxItem) => void
+}) {
+  const { me, project } = useApp()
+  const Icon =
+    item.kind === 'approval'
+      ? ShieldCheck
+      : item.kind === 'human_request'
+        ? MessageSquare
+        : item.kind === 'result' || item.kind === 'result_review'
+          ? CheckCircle2
+          : item.recipient_kind === 'agent'
+            ? Bot
+            : Inbox
+  const workspaceLabel =
+    item.workspace_title ??
+    project?.workspaces.find((w) => w.id === item.workspace_id)?.title ??
+    'Project update'
+  return (
+    <button className={`inbox-row ${!item.read_at ? 'unread' : ''}`} onClick={() => onOpen(item)}>
+      <span className={`inbox-kind-icon inbox-kind-${item.kind}`} aria-hidden="true">
+        <Icon size={20} />
+      </span>
+      <div className="inbox-row-main">
+        <div>
+          <Badge tone={tone}>{item.kind.replaceAll('_', ' ')}</Badge>
+          <time dateTime={new Date(item.created_at * 1000).toISOString()}>
+            {timeAgo(item.created_at)}
+          </time>
+        </div>
+        <h3>{item.title}</h3>
+        <p>
+          {workspaceLabel}
+          <span aria-hidden="true">·</span>
+          {item.recipient_kind === 'agent' ? 'To your agent' : `To ${me.user.name.split(' ')[0]}`}
+          {item.resolved_at && (
+            <>
+              <span aria-hidden="true">·</span>Handled
+            </>
+          )}
+        </p>
+      </div>
+      <ArrowUpRight size={17} aria-hidden="true" />
+    </button>
+  )
+}
+
 export function InboxPage() {
-  const { inbox, me, project } = useApp()
-  const [filter, setFilter] = useState('attention')
+  const { inbox } = useApp()
+  const [filter, setFilter] = useState<InboxFilter>('today')
   const navigate = useNavigate()
+  const selectedSection = DIGEST_SECTIONS.find((section) => section.key === filter)
+  const digest = useQuery({
+    queryKey: ['inbox-digest'],
+    queryFn: () => api<InboxDigest>('/inbox/digest?limit=25'),
+    refetchInterval: 30000,
+  })
+  const bucketPages = useInfiniteQuery({
+    queryKey: ['inbox-digest-bucket', selectedSection?.key ?? ''],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      api<InboxDigest>(`/inbox/digest?bucket=${selectedSection!.key}&offset=${pageParam}&limit=25`),
+    getNextPageParam: (lastPage) =>
+      selectedSection ? (lastPage[selectedSection.key].next_offset ?? undefined) : undefined,
+    enabled: !!selectedSection,
+    refetchInterval: 30000,
+  })
   const readAll = useAction(() => post('/inbox/read-all'), undefined, 'Inbox marked as read.')
   const markRead = useAction((item: InboxItem) => post(`/inbox/${item.id}/read`))
+  const openItem = (item: InboxItem) => {
+    markRead.mutate(item)
+    navigate(inboxDestination(item))
+  }
   const attention = (item: InboxItem) =>
     !item.resolved_at && ['approval', 'human_request', 'blocked'].includes(item.kind)
-  const items = inbox.filter(
+  const flatItems = inbox.filter(
     (item) =>
-      filter === 'all' ||
-      (filter === 'attention'
-        ? attention(item)
-        : filter === 'agents'
-          ? item.recipient_kind === 'agent'
-          : !item.read_at),
+      filter === 'all' || (filter === 'agents' ? item.recipient_kind === 'agent' : !item.read_at),
   )
-  const counts = {
-    attention: inbox.filter(attention).length,
-    unread: inbox.filter((item) => !item.read_at).length,
+  const unreadCount = inbox.filter((item) => !item.read_at).length
+  const bucketData = digest.data
+  const pagedBucketItems: InboxItem[] = []
+  if (selectedSection && bucketPages.data) {
+    const seenIds = new Set<string>()
+    for (const page of bucketPages.data.pages) {
+      for (const item of page[selectedSection.key].items) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id)
+          pagedBucketItems.push(item)
+        }
+      }
+    }
   }
+  const pagedBucketTotal = selectedSection
+    ? (bucketPages.data?.pages[0]?.[selectedSection.key].count ??
+      bucketData?.[selectedSection.key].count ??
+      0)
+    : 0
+
   return (
     <div className="page inbox-page">
       <div className="page-heading">
         <div>
           <h1>Inbox</h1>
-          <p>Questions, reviews and approvals addressed to you or your agents.</p>
+          <p>
+            Today&apos;s grouped digest of approvals, decisions, results awaiting review, and
+            updates addressed to you or your agents.
+          </p>
         </div>
         <Button
           variant="secondary"
@@ -586,110 +719,230 @@ export function InboxPage() {
         </Button>
       </div>
       <div className="inbox-layout">
-        <aside className="inbox-filters">
+        <aside className="inbox-filters" aria-label="Inbox views">
           {[
             {
-              id: 'attention',
-              icon: CircleDot,
-              label: 'Needs your input',
-              count: counts.attention,
+              id: 'today' as const,
+              icon: Sun,
+              label: 'Today',
+              count: bucketData?.totals.actionable ?? 0,
             },
-            { id: 'unread', icon: Inbox, label: 'Unread', count: counts.unread },
-            { id: 'agents', icon: Bot, label: 'Your agents' },
-            { id: 'all', icon: Layers3, label: 'All updates' },
+            {
+              id: 'needs_approval' as const,
+              icon: ShieldCheck,
+              label: 'Needs approval',
+              count: bucketData?.needs_approval.count ?? 0,
+            },
+            {
+              id: 'needs_decision' as const,
+              icon: MessageSquare,
+              label: 'Needs your decision',
+              count: bucketData?.needs_decision.count ?? 0,
+            },
+            {
+              id: 'awaiting_review' as const,
+              icon: ClipboardCheck,
+              label: 'Awaiting review',
+              count: bucketData?.awaiting_review.count ?? 0,
+            },
+            {
+              id: 'fyi' as const,
+              icon: Inbox,
+              label: 'FYI',
+              count: bucketData?.fyi.count ?? 0,
+            },
+            { id: 'unread' as const, icon: Inbox, label: 'Unread', count: unreadCount },
+            { id: 'agents' as const, icon: Bot, label: 'Your agents' },
+            { id: 'all' as const, icon: Layers3, label: 'All updates' },
           ].map((item) => (
             <button
               key={item.id}
+              type="button"
               className={filter === item.id ? 'active' : ''}
+              aria-pressed={filter === item.id}
               onClick={() => setFilter(item.id)}
             >
-              <item.icon size={17} />
+              <item.icon size={17} aria-hidden="true" />
               <span>{item.label}</span>
               {item.count ? <b>{item.count}</b> : null}
             </button>
           ))}
           <div className="inbox-note">
-            <ShieldCheck size={20} />
+            <ShieldCheck size={20} aria-hidden="true" />
             <p>
               Delivered is not accepted, and approved is not verified. Each step is recorded on its
               own.
             </p>
           </div>
         </aside>
-        <section className="panel inbox-list">
-          <SectionHeading
-            title={
-              filter === 'attention'
-                ? 'Needs your input'
-                : filter === 'agents'
-                  ? 'Work addressed to your agents'
-                  : filter === 'unread'
-                    ? 'Unread updates'
-                    : 'All updates'
-            }
-            count={items.length}
-          />
-          {items.length ? (
-            items.map((item) => {
-              const Icon =
-                item.kind === 'approval'
-                  ? ShieldCheck
-                  : item.kind === 'human_request'
-                    ? MessageSquare
-                    : item.kind === 'result'
-                      ? CheckCircle2
-                      : item.recipient_kind === 'agent'
-                        ? Bot
-                        : Inbox
-              return (
-                <button
-                  className={`inbox-row ${!item.read_at ? 'unread' : ''}`}
-                  key={item.id}
-                  onClick={() => {
-                    markRead.mutate(item)
-                    navigate(inboxDestination(item))
-                  }}
-                >
-                  <span className={`inbox-kind-icon inbox-kind-${item.kind}`}>
-                    <Icon size={20} />
-                  </span>
-                  <div className="inbox-row-main">
-                    <div>
-                      <Badge tone={attention(item) ? 'amber' : 'neutral'}>
-                        {item.kind.replaceAll('_', ' ')}
-                      </Badge>
-                      <time>{timeAgo(item.created_at)}</time>
-                    </div>
-                    <h3>{item.title}</h3>
-                    <p>
-                      {project?.workspaces.find((w) => w.id === item.workspace_id)?.title ??
-                        'Project update'}
-                      <span>·</span>
-                      {item.recipient_kind === 'agent'
-                        ? 'To your agent'
-                        : `To ${me.user.name.split(' ')[0]}`}
-                      {item.resolved_at && (
+        <div className="inbox-content">
+          {filter === 'today' ? (
+            digest.isPending ? (
+              <section className="panel inbox-list">
+                <Loading text="Building today’s digest…" />
+              </section>
+            ) : digest.error ? (
+              <section className="panel inbox-list">
+                <ErrorState error={digest.error} retry={() => void digest.refetch()} />
+              </section>
+            ) : bucketData ? (
+              <div className="inbox-digest">
+                <div className="inbox-digest-summary" aria-label="Digest counts">
+                  {DIGEST_SECTIONS.map((section) => {
+                    const count = bucketData[section.key].count
+                    return (
+                      <button
+                        key={section.key}
+                        type="button"
+                        className={`panel inbox-digest-stat ${count > 0 && section.tone !== 'neutral' ? `inbox-digest-stat-${section.tone}` : ''}`}
+                        onClick={() => setFilter(section.key)}
+                      >
+                        <span className="inbox-digest-stat-label">
+                          <section.icon size={15} aria-hidden="true" />
+                          {section.title}
+                        </span>
+                        <strong>{count}</strong>
+                      </button>
+                    )
+                  })}
+                </div>
+                {DIGEST_SECTIONS.map((section) => {
+                  const bucket = bucketData[section.key]
+                  const headingId = `inbox-digest-${section.key}`
+                  return (
+                    <section
+                      key={section.key}
+                      className="panel inbox-list inbox-digest-group"
+                      aria-labelledby={headingId}
+                    >
+                      <div className="inbox-digest-group-header">
+                        <div>
+                          <h2 id={headingId}>
+                            {section.title}
+                            <span className="heading-count">{bucket.count}</span>
+                          </h2>
+                          <p>{section.description}</p>
+                        </div>
+                        {bucket.truncated && (
+                          <Badge tone="neutral">
+                            Showing {bucket.items.length} of {bucket.count}
+                          </Badge>
+                        )}
+                      </div>
+                      {bucket.items.length ? (
                         <>
-                          <span>·</span>Handled
+                          {bucket.items.map((item) => (
+                            <InboxRow
+                              key={item.id}
+                              item={item}
+                              tone={section.tone}
+                              onOpen={openItem}
+                            />
+                          ))}
+                          {bucket.has_more && (
+                            <div className="inbox-digest-more">
+                              <span>
+                                Showing {bucket.items.length} of {bucket.count} open items
+                              </span>
+                              <Button variant="secondary" onClick={() => setFilter(section.key)}>
+                                View all ({bucket.count})
+                              </Button>
+                            </div>
+                          )}
                         </>
+                      ) : (
+                        <p className="inbox-digest-empty">
+                          <CheckCircle2 size={15} aria-hidden="true" />
+                          {section.emptyText}
+                        </p>
                       )}
-                    </p>
-                  </div>
-                  <ArrowUpRight size={17} />
-                </button>
-              )
-            })
+                    </section>
+                  )
+                })}
+              </div>
+            ) : null
+          ) : selectedSection ? (
+            <section className="panel inbox-list">
+              {bucketPages.isPending ? (
+                <Loading text="Loading items…" />
+              ) : bucketPages.isError || bucketPages.error ? (
+                <ErrorState error={bucketPages.error} retry={() => void bucketPages.refetch()} />
+              ) : bucketPages.data ? (
+                <>
+                  <SectionHeading
+                    title={selectedSection.title}
+                    count={pagedBucketTotal}
+                    action={
+                      bucketPages.hasNextPage ? (
+                        <Badge tone="neutral">
+                          Showing {pagedBucketItems.length} of {pagedBucketTotal}
+                        </Badge>
+                      ) : undefined
+                    }
+                  />
+                  <p className="inbox-section-desc">{selectedSection.description}</p>
+                  {pagedBucketItems.length ? (
+                    <>
+                      {pagedBucketItems.map((item) => (
+                        <InboxRow
+                          key={item.id}
+                          item={item}
+                          tone={selectedSection.tone}
+                          onOpen={openItem}
+                        />
+                      ))}
+                      {bucketPages.hasNextPage && (
+                        <div className="inbox-digest-more">
+                          <span>
+                            Showing {pagedBucketItems.length} of {pagedBucketTotal} open items
+                          </span>
+                          <Button
+                            variant="secondary"
+                            loading={bucketPages.isFetchingNextPage}
+                            onClick={() => void bucketPages.fetchNextPage()}
+                          >
+                            Load more
+                          </Button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <Empty icon={CheckCircle2} title={selectedSection.emptyText}>
+                      {selectedSection.description}
+                    </Empty>
+                  )}
+                </>
+              ) : null}
+            </section>
           ) : (
-            <Empty
-              icon={CheckCircle2}
-              title={filter === 'attention' ? 'Nothing needs your input.' : 'You’re all caught up.'}
-            >
-              {filter === 'attention'
-                ? 'When someone needs your judgment, you’ll find a specific request here — with the context attached.'
-                : 'New mentions, results, and requests will show up here.'}
-            </Empty>
+            <section className="panel inbox-list">
+              <SectionHeading
+                title={
+                  filter === 'agents'
+                    ? 'Work addressed to your agents'
+                    : filter === 'unread'
+                      ? 'Unread updates'
+                      : 'All updates'
+                }
+                count={flatItems.length}
+              />
+              {flatItems.length ? (
+                flatItems.map((item) => (
+                  <InboxRow
+                    key={item.id}
+                    item={item}
+                    tone={attention(item) ? 'amber' : 'neutral'}
+                    onOpen={openItem}
+                  />
+                ))
+              ) : (
+                <Empty icon={CheckCircle2} title="You’re all caught up.">
+                  New mentions, results, and requests will show up here.
+                </Empty>
+              )}
+            </section>
           )}
-        </section>
+        </div>
       </div>
     </div>
   )

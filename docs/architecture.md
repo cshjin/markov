@@ -79,10 +79,17 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | Read artifact comments | Authorized exploration participant |
 | Create or promote an artifact comment | Authorized exploration participant (refuses runners and MCP) |
 | Resolve an artifact comment | Comment author or exploration owner (refuses runners and MCP) |
+| Persist onboarding card visibility | Active project member (`project_access`) for their own account |
+| Read grouped inbox digest | Authenticated person; every item re-checked via `project_access` and `can_see_workspace` |
+| Read an agent's audit timeline | Active project member (`agent_access`); exploration records strictly filtered by `can_see_workspace` |
+| Read project outcomes ledger | Active project member (`project_access`); all counts aggregated over `visible_workspaces` only |
 
 Mention resolution is restricted to the exploration audience. It cannot add people
 to that audience. Removed members cannot replay consumed invitation links to regain
-access. Search, downloads, exports, and inbox views use the same current checks.
+access. Search, downloads, exports, inbox digests, agent audit timelines, and
+project outcome ledgers use the same current checks. Restricted explorations the
+caller cannot open never appear in counts, timelines, or cursors, and unreported
+token/cost metrics are marked incomplete (`≥`) rather than fabricated as zero.
 
 CLI/MCP messages are attributed to the authenticated person's **delegated client**
 and labeled `via CLI` or `via MCP`. Native runner/model responses have the actual

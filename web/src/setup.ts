@@ -1,7 +1,8 @@
-import { useQuery } from '@tanstack/react-query'
-import { api } from './api'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api, put } from './api'
 import { canAnalyze } from './agents'
 import { useApp } from './context'
+import { useToast } from './hooks'
 import type { Agent, Runner } from './types'
 
 /** Setup progress computed by the server from recorded state (GET /projects/{id}/onboarding). */
@@ -20,6 +21,7 @@ export interface Onboarding {
   }
   done: number
   total: number
+  onboarding_hidden: boolean
 }
 
 export const nextStep = (progress: Onboarding) =>
@@ -31,15 +33,51 @@ export const nextStep = (progress: Onboarding) =>
         ? 'Ask an agent about the evidence'
         : 'Work with a colleague'
 
-/** Polls only while something is left to do; Home asks less often than Get started. */
-export function useOnboarding({ enabled = true, interval = 5000 } = {}) {
+/** Polls only while something is left to do; Home stops when hidden, /start keeps polling. */
+export function useOnboarding({ enabled = true, interval = 5000, stopWhenHidden = false } = {}) {
   const { me, projectId } = useApp()
   return useQuery({
     queryKey: ['onboarding', me.user.id, projectId],
     queryFn: () => api<Onboarding>(`/projects/${projectId}/onboarding`),
     enabled: enabled && !!projectId,
     refetchInterval: (query) =>
-      query.state.data && query.state.data.done === query.state.data.total ? false : interval,
+      query.state.data &&
+      (query.state.data.done === query.state.data.total ||
+        (stopWhenHidden && query.state.data.onboarding_hidden))
+        ? false
+        : interval,
+  })
+}
+
+/** Persist hiding/showing the setup card on the server so it survives reloads and restarts. */
+export function useSetOnboardingVisibility() {
+  const { me, projectId } = useApp()
+  const queryClient = useQueryClient()
+  const toast = useToast()
+  const key = ['onboarding', me.user.id, projectId] as const
+  return useMutation({
+    mutationFn: (hidden: boolean) =>
+      put<{ project_id: string; hidden: boolean; onboarding_hidden: boolean }>(
+        `/projects/${projectId}/onboarding/visibility`,
+        { hidden },
+      ),
+    networkMode: 'always',
+    retry: false,
+    onMutate: async (hidden) => {
+      await queryClient.cancelQueries({ queryKey: key })
+      const previous = queryClient.getQueryData<Onboarding>(key)
+      if (previous) {
+        queryClient.setQueryData<Onboarding>(key, { ...previous, onboarding_hidden: hidden })
+      }
+      return { previous }
+    },
+    onError: (error, _hidden, context) => {
+      if (context?.previous) queryClient.setQueryData<Onboarding>(key, context.previous)
+      toast(error instanceof Error ? error.message : 'Unable to save setup card visibility.', true)
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: key })
+    },
   })
 }
 

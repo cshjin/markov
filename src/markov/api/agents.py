@@ -1,7 +1,7 @@
 import secrets
 import time
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from sqlalchemy import select
 
 from markov.acp_contract import acp_profile_canonical, acp_profile_hash
@@ -9,6 +9,7 @@ from markov.api.dependencies import DB, Config, Human
 from markov.db import persist
 from markov.errors import Problem, not_found
 from markov.events import emit
+from markov.insights import agent_audit
 from markov.models import Agent, Credential, Enrollment, Project, Runner
 from markov.policy import agent_access, project_access, project_handle_available
 from markov.schemas import AgentCreate, AgentUpdate, RunnerEnroll
@@ -43,19 +44,43 @@ def create_agent(data: AgentCreate, user: Human, db: DB, config: Config) -> dict
 def update_agent(agent_id: str, data: AgentUpdate, user: Human, db: DB, config: Config) -> dict:
     agent = agent_access(db, user.id, agent_id, owner=True)
     db.refresh(agent, with_for_update=True)
-    for key, value in data.model_dump(exclude_none=True).items():
+    was_paused = agent.paused
+    changes = data.model_dump(exclude_none=True)
+    for key, value in changes.items():
         setattr(agent, key, value)
     project = db.get(Project, agent.project_id)
     assert project is not None
+    if "paused" in changes and agent.paused != was_paused:
+        summary = f"{'Paused' if agent.paused else 'Resumed'} @{agent.handle}"
+    else:
+        summary = f"Updated @{agent.handle}'s delegation"
     emit(
         db,
         project,
         "agent.updated",
-        f"Updated @{agent.handle}'s delegation",
+        summary,
         user.id,
-        refs={"agent_id": agent.id},
+        refs={
+            "agent_id": agent.id,
+            "changed": sorted(changes),
+            "paused": agent.paused,
+            "policy": agent.policy,
+        },
     )
     return agent_view(db, agent, user.id, config)
+
+
+@router.get("/agents/{agent_id}/audit")
+def get_agent_audit(
+    agent_id: str,
+    user: Human,
+    db: DB,
+    config: Config,
+    limit: int = Query(default=50, ge=1, le=200),
+    cursor: str | None = Query(default=None, min_length=1, max_length=128),
+) -> dict:
+    """Authorized audit timeline for one agent identity, filtered to visible explorations."""
+    return agent_audit(db, user.id, agent_id, config, limit=limit, cursor=cursor)
 
 
 @router.post("/agents/{agent_id}/enrollments", status_code=201)
@@ -231,6 +256,6 @@ def revoke_runner(runner_id: str, user: Human, db: DB) -> dict:
         "runner.revoked",
         f"Revoked {runner.name}",
         user.id,
-        refs={"runner_id": runner.id},
+        refs={"runner_id": runner.id, "agent_id": runner.agent_id},
     )
     return {"ok": True}

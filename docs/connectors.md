@@ -62,12 +62,20 @@ markov ask @hongwei-agent "Review compatibility and challenge the assumptions." 
 markov request "Who should own reconciliation after a disconnect?" \
   --to @maya --kind decision --workspace WORKSPACE_ID
 markov inbox
+markov inbox --digest
+markov agent audit @hongwei-agent --project PROJECT_ID --limit 50
+markov project outcomes --project PROJECT_ID --days 30
 markov task status TASK_ID
 ```
 
 `say` mentions only notify. `ask` creates a bounded shared-analysis task. Work is
 bound to the checkpoint ID resolved at submission, even if a new checkpoint later
-appears. Approval and result review are separate operations.
+appears. Approval and result review are separate operations. `inbox --digest` groups
+open items into `needs_approval`, `needs_decision`, `awaiting_review`, and `fyi`.
+`agent audit` shows an agent identity's authorized lifecycle and visible-exploration
+timeline (`--json` for machine output), and `project outcomes` summarizes accepted
+results, review turnaround, canonical failure classes, and honest reported usage
+(prefixed with `≥` whenever any completed or failed task lacks token or cost data).
 
 `--acceptance` is repeatable on `ask` and agent `request` commands. Each condition
 is frozen with the task inputs; in the browser, assess every condition as met before
