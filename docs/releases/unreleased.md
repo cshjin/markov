@@ -161,6 +161,23 @@ without changing the frozen-input, human-acceptance model.
   check requester ownership at creation, claim, and mid-flight; ACP agents still start on
   `manual`). Adds `markov agent update`, `--model-profile` / `--policy` CLI flags,
   `markov doctor` profile output, and Team/Discussion/TaskDrawer UI support.
+- **Instant audited agent suspension and project emergency kill switch**
+  ([#92](https://github.com/cshjin/markov/issues/92), refs
+  [#55](https://github.com/cshjin/markov/issues/55); no schema migration required):
+  - `POST /v1/agents/{id}/suspend` (agent owner, project owner, or team owner) atomically
+    pauses the agent, revokes active external runners/credentials and pending enrollments,
+    cancels `queued` and `approval_required` tasks (resolving pending approvals), marks
+    `running` tasks `cancellation_requested` without deleting attempts, pauses every active
+    standing request naming that agent (target, challenger, gap-finder, or roundtable),
+    redacts secrets from `reason`, and records a project-scoped `agent.suspended` audit event.
+  - `POST /v1/projects/{id}/kill-switch` (project owner or team owner only) atomically halts
+    all project agents, revokes external runners, stops active tasks while preserving
+    reconciliation state, pauses all active standing requests and active working-copy
+    pairings, and records `project.kill_switch_activated`.
+  - Both routes check read access first (`404` for outsiders/removed members) and refuse
+    runner credentials and MCP clients (`403`). Adds `markov agent suspend` and
+    `markov project emergency-stop`, confirmation + receipt dialogs on **People & agents**,
+    and governance event rendering in `AgentAuditDialog`.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)

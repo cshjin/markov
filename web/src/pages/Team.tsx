@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { HANDLE_PATTERN } from '../patterns'
 import {
+  AlertTriangle,
   ArrowRight,
   BarChart3,
   BookOpen,
@@ -22,6 +23,7 @@ import {
   Play,
   Plus,
   Settings2,
+  ShieldAlert,
   ShieldCheck,
   Terminal,
   Trash2,
@@ -55,6 +57,8 @@ import type {
   AgentAudit,
   AgentAuditEntry,
   AgentPolicy,
+  AgentSuspendReceipt,
+  ProjectKillSwitchReceipt,
   PublicConfig,
   Runner,
 } from '../types'
@@ -68,6 +72,8 @@ export function TeamPage() {
   const [connecting, setConnecting] = useState<Agent | undefined>()
   const [skillsFor, setSkillsFor] = useState<Agent | undefined>()
   const [auditFor, setAuditFor] = useState<Agent | undefined>()
+  const [suspending, setSuspending] = useState<Agent | undefined>()
+  const [killSwitchOpen, setKillSwitchOpen] = useState(false)
   const pause = useAction(
     (agent: Agent) => patch(`/agents/${agent.id}`, { paused: !agent.paused }),
     undefined,
@@ -93,7 +99,9 @@ export function TeamPage() {
       </Empty>
     )
   if (!project) return <Loading />
-  const isOwner = project.project.owner_id === me.user.id
+  const myMembership = project.members.find((m) => m.id === me.user.id)
+  const isOwner = project.project.owner_id === me.user.id || myMembership?.role === 'owner'
+  const isProjectOrTeamOwner = isOwner || project.team.owner_id === me.user.id
   return (
     <div className="page team-page">
       <div className="page-heading">
@@ -111,6 +119,11 @@ export function TeamPage() {
           {isOwner && (
             <Button icon={UserPlus} onClick={() => setInvite(true)}>
               Invite a teammate
+            </Button>
+          )}
+          {isProjectOrTeamOwner && (
+            <Button variant="danger" icon={ShieldAlert} onClick={() => setKillSwitchOpen(true)}>
+              Emergency stop
             </Button>
           )}
         </div>
@@ -153,6 +166,7 @@ export function TeamPage() {
         <div className="agent-grid">
           {project.agents.map((agent) => {
             const owned = agent.owner_id === me.user.id
+            const canSuspend = owned || isProjectOrTeamOwner
             const onlineRunners = agent.runners.filter((r) => r.online)
             const onlineAcpProfiles =
               agent.execution_mode === 'acp'
@@ -326,6 +340,15 @@ export function TeamPage() {
                       </Button>
                     </>
                   )}
+                  {canSuspend && (
+                    <Button
+                      variant="danger"
+                      icon={AlertTriangle}
+                      onClick={() => setSuspending(agent)}
+                    >
+                      Suspend
+                    </Button>
+                  )}
                 </div>
               </article>
             )
@@ -369,11 +392,31 @@ export function TeamPage() {
       )}
       {skillsFor && <AgentSkillsDialog agent={skillsFor} onClose={() => setSkillsFor(undefined)} />}
       {auditFor && <AgentAuditDialog agent={auditFor} onClose={() => setAuditFor(undefined)} />}
+      {suspending && (
+        <SuspendAgentDialog
+          agent={suspending}
+          onClose={() => setSuspending(undefined)}
+          onOpenAudit={(target) => {
+            setSuspending(undefined)
+            setAuditFor(target)
+          }}
+        />
+      )}
+      {killSwitchOpen && (
+        <ProjectKillSwitchDialog
+          projectId={project.project.id}
+          projectName={project.project.name}
+          onClose={() => setKillSwitchOpen(false)}
+        />
+      )}
     </div>
   )
 }
 
 function auditKindTone(kind: string): string {
+  if (kind === 'agent.suspended' || kind === 'project.kill_switch_activated') {
+    return 'red'
+  }
   if (kind.includes('failed') || kind.includes('revoked') || kind.includes('reconcil')) {
     return 'amber'
   }
@@ -384,6 +427,391 @@ function auditKindTone(kind: string): string {
     return 'blue'
   }
   return 'neutral'
+}
+
+const GOVERNANCE_DETAIL_LABELS: readonly [string, string][] = [
+  ['paused_agents', 'Agents paused'],
+  ['revoked_runners', 'Runners revoked'],
+  ['cancelled_tasks', 'Tasks cancelled'],
+  ['cancellation_requested_tasks', 'Running stops requested'],
+  ['paused_standing_requests', 'Standing requests paused'],
+  ['paused_pairings', 'Pairings paused'],
+]
+
+function GovernanceAuditDetails({ entry }: { entry: AgentAuditEntry }) {
+  const details = entry.details ?? {}
+  const reason = typeof details.reason === 'string' && details.reason ? details.reason : null
+  const counts = GOVERNANCE_DETAIL_LABELS.filter(([key]) => typeof details[key] === 'number').map(
+    ([key, label]) => ({ key, label, value: details[key] as number }),
+  )
+  return (
+    <div className="audit-governance-box">
+      <div className="audit-governance-title">
+        <ShieldAlert size={14} aria-hidden="true" />
+        <span>
+          {entry.kind === 'project.kill_switch_activated'
+            ? 'Project emergency kill switch activated'
+            : 'Instant agent suspension'}
+        </span>
+      </div>
+      {reason && (
+        <p className="audit-governance-reason">
+          <strong>Reason:</strong> {reason}
+        </p>
+      )}
+      {counts.length > 0 && (
+        <ul className="audit-governance-counts">
+          {counts.map((item) => (
+            <li key={item.key}>
+              <span>{item.label}:</span> <strong>{item.value}</strong>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function SuspendAgentDialog({
+  agent,
+  onClose,
+  onOpenAudit,
+}: {
+  agent: Agent
+  onClose: () => void
+  onOpenAudit: (agent: Agent) => void
+}) {
+  const [reason, setReason] = useState('')
+  const [revokeRunners, setRevokeRunners] = useState(true)
+  const [cancelActiveTasks, setCancelActiveTasks] = useState(true)
+  const [pauseStandingRequests, setPauseStandingRequests] = useState(true)
+  const suspend = useAction(
+    () =>
+      post<AgentSuspendReceipt>(`/agents/${agent.id}/suspend`, {
+        reason: reason.trim(),
+        revoke_runners: revokeRunners,
+        cancel_active_tasks: cancelActiveTasks,
+        pause_standing_requests: pauseStandingRequests,
+      }),
+    undefined,
+    `Suspended @${agent.handle}.`,
+  )
+  const receipt = suspend.data
+
+  return (
+    <Dialog
+      title={receipt ? `Suspended ${agent.name}` : `Suspend ${agent.name}`}
+      description={`@${agent.handle} · Instant audited agent suspension.`}
+      onClose={onClose}
+    >
+      {receipt ? (
+        <div className="kill-switch-receipt" role="status">
+          <div className="danger-callout">
+            <ShieldAlert size={20} aria-hidden="true" />
+            <div>
+              <strong>@{agent.handle} is now paused and audited.</strong>
+              <p>Reason recorded: {receipt.reason}</p>
+            </div>
+          </div>
+          <dl className="kill-switch-receipt-grid" aria-label="Agent suspension receipt">
+            <div>
+              <dt>Runners revoked</dt>
+              <dd>{receipt.revoked_runners}</dd>
+            </div>
+            <div>
+              <dt>Tasks cancelled</dt>
+              <dd>{receipt.cancelled_tasks}</dd>
+            </div>
+            <div>
+              <dt>Running stops requested</dt>
+              <dd>{receipt.cancellation_requested_tasks}</dd>
+            </div>
+            <div>
+              <dt>Standing requests paused</dt>
+              <dd>{receipt.paused_standing_requests}</dd>
+            </div>
+          </dl>
+          <p className="field-hint">
+            Audit event <code className="mono">{receipt.event_id}</code> recorded in the project
+            history. Running attempts keep their lease state until acknowledged or reconciled.
+          </p>
+          <div className="dialog-actions">
+            <Button
+              variant="secondary"
+              icon={ClipboardList}
+              onClick={() => onOpenAudit(receipt.agent)}
+            >
+              View audit timeline
+            </Button>
+            <Button onClick={onClose}>Done</Button>
+          </div>
+        </div>
+      ) : (
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!reason.trim()) return
+            suspend.mutate()
+          }}
+        >
+          <div className="danger-callout">
+            <AlertTriangle size={20} aria-hidden="true" />
+            <div>
+              <strong>This immediately stops @{agent.handle} in one audited transaction:</strong>
+              <ul>
+                <li>Pauses @{agent.handle} so it cannot accept or claim new work.</li>
+                <li>
+                  Revokes active enrolled runner credentials and invalidates pending enrollment
+                  tokens.
+                </li>
+                <li>
+                  Immediately cancels queued and awaiting-approval tasks (resolving pending
+                  approvals), and requests cancellation on running tasks without deleting attempts.
+                </li>
+                <li>
+                  Pauses active standing requests in this project that name @{agent.handle} (as
+                  target, challenger, gap-finder, or roundtable).
+                </li>
+              </ul>
+            </div>
+          </div>
+          <fieldset className="kill-switch-options">
+            <legend>Actions to perform</legend>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={revokeRunners}
+                onChange={(e) => setRevokeRunners(e.target.checked)}
+              />
+              <span>Revoke active runner credentials and pending enrollments</span>
+            </label>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={cancelActiveTasks}
+                onChange={(e) => setCancelActiveTasks(e.target.checked)}
+              />
+              <span>Cancel queued / awaiting-approval tasks and request stop on running work</span>
+            </label>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={pauseStandingRequests}
+                onChange={(e) => setPauseStandingRequests(e.target.checked)}
+              />
+              <span>Pause active standing requests naming @{agent.handle}</span>
+            </label>
+          </fieldset>
+          <Field
+            label="Audit reason"
+            hint="Required (1–500 characters). Recorded in the agent's audit timeline; secrets are redacted."
+          >
+            <textarea
+              autoFocus
+              required
+              rows={3}
+              maxLength={500}
+              placeholder="Explain why this agent is being suspended…"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </Field>
+          <div className="dialog-actions">
+            <Button variant="secondary" type="button" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              type="submit"
+              icon={AlertTriangle}
+              loading={suspend.isPending}
+              disabled={!reason.trim()}
+            >
+              Suspend agent
+            </Button>
+          </div>
+        </Form>
+      )}
+    </Dialog>
+  )
+}
+
+function ProjectKillSwitchDialog({
+  projectId,
+  projectName,
+  onClose,
+}: {
+  projectId: string
+  projectName: string
+  onClose: () => void
+}) {
+  const [reason, setReason] = useState('')
+  const [revokeRunners, setRevokeRunners] = useState(true)
+  const [cancelActiveTasks, setCancelActiveTasks] = useState(true)
+  const [pauseStandingRequests, setPauseStandingRequests] = useState(true)
+  const [pausePairings, setPausePairings] = useState(true)
+  const activate = useAction(
+    () =>
+      post<ProjectKillSwitchReceipt>(`/projects/${projectId}/kill-switch`, {
+        reason: reason.trim(),
+        revoke_runners: revokeRunners,
+        cancel_active_tasks: cancelActiveTasks,
+        pause_standing_requests: pauseStandingRequests,
+        pause_pairings: pausePairings,
+      }),
+    undefined,
+    'Project emergency stop activated.',
+  )
+  const receipt = activate.data
+
+  return (
+    <Dialog
+      title={receipt ? 'Emergency stop activated' : 'Project emergency stop'}
+      description={`${projectName} · Project-wide audited kill switch.`}
+      onClose={onClose}
+    >
+      {receipt ? (
+        <div className="kill-switch-receipt" role="status">
+          <div className="danger-callout">
+            <ShieldAlert size={20} aria-hidden="true" />
+            <div>
+              <strong>All selected automation in {projectName} has been halted.</strong>
+              <p>Reason recorded: {receipt.reason}</p>
+            </div>
+          </div>
+          <dl className="kill-switch-receipt-grid" aria-label="Emergency stop receipt">
+            <div>
+              <dt>Agents paused</dt>
+              <dd>{receipt.paused_agents}</dd>
+            </div>
+            <div>
+              <dt>Runners revoked</dt>
+              <dd>{receipt.revoked_runners}</dd>
+            </div>
+            <div>
+              <dt>Tasks cancelled</dt>
+              <dd>{receipt.cancelled_tasks}</dd>
+            </div>
+            <div>
+              <dt>Running stops requested</dt>
+              <dd>{receipt.cancellation_requested_tasks}</dd>
+            </div>
+            <div>
+              <dt>Standing requests paused</dt>
+              <dd>{receipt.paused_standing_requests}</dd>
+            </div>
+            <div>
+              <dt>Pairings paused</dt>
+              <dd>{receipt.paused_pairings}</dd>
+            </div>
+          </dl>
+          <p className="field-hint">
+            Audit event <code className="mono">{receipt.event_id}</code> recorded for the project.
+            Owners must explicitly resume agents, re-enroll runners, or resume standing requests and
+            pairings when ready.
+          </p>
+          <div className="dialog-actions">
+            <Button onClick={onClose}>Done</Button>
+          </div>
+        </div>
+      ) : (
+        <Form
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!reason.trim()) return
+            activate.mutate()
+          }}
+        >
+          <div className="danger-callout">
+            <ShieldAlert size={20} aria-hidden="true" />
+            <div>
+              <strong>
+                This immediately halts every agent and active automation in {projectName}:
+              </strong>
+              <ul>
+                <li>Pauses every agent identity in this project.</li>
+                <li>
+                  Revokes all active enrolled runner credentials and invalidates pending
+                  enrollments.
+                </li>
+                <li>
+                  Cancels queued and awaiting-approval tasks (resolving pending approvals), and
+                  requests cancellation on running tasks without deleting attempts.
+                </li>
+                <li>
+                  Pauses all active standing requests across every exploration in the project.
+                </li>
+                <li>Pauses all active MarkovStudio working-copy pairings in this project.</li>
+              </ul>
+            </div>
+          </div>
+          <fieldset className="kill-switch-options">
+            <legend>Emergency stop scope</legend>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={revokeRunners}
+                onChange={(e) => setRevokeRunners(e.target.checked)}
+              />
+              <span>Revoke all active runner credentials and pending enrollments</span>
+            </label>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={cancelActiveTasks}
+                onChange={(e) => setCancelActiveTasks(e.target.checked)}
+              />
+              <span>Cancel queued / awaiting-approval tasks and request stop on running work</span>
+            </label>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={pauseStandingRequests}
+                onChange={(e) => setPauseStandingRequests(e.target.checked)}
+              />
+              <span>Pause all active standing requests in this project</span>
+            </label>
+            <label className="checkbox-line">
+              <input
+                type="checkbox"
+                checked={pausePairings}
+                onChange={(e) => setPausePairings(e.target.checked)}
+              />
+              <span>Pause all active working-copy pairings in this project</span>
+            </label>
+          </fieldset>
+          <Field
+            label="Audit reason"
+            hint="Required (1–500 characters). Recorded in the project audit trail; secrets are redacted."
+          >
+            <textarea
+              autoFocus
+              required
+              rows={3}
+              maxLength={500}
+              placeholder="Explain why the project emergency stop is being activated…"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </Field>
+          <div className="dialog-actions">
+            <Button variant="secondary" type="button" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              type="submit"
+              icon={ShieldAlert}
+              loading={activate.isPending}
+              disabled={!reason.trim()}
+            >
+              Activate emergency stop
+            </Button>
+          </div>
+        </Form>
+      )}
+    </Dialog>
+  )
 }
 
 export function AgentAuditDialog({
@@ -471,8 +899,13 @@ export function AgentAuditDialog({
             <ol className="audit-timeline">
               {uniqueEntries.map((entry) => {
                 const hasDetails = Object.keys(entry.details ?? {}).length > 0
+                const isGovernance =
+                  entry.kind === 'agent.suspended' || entry.kind === 'project.kill_switch_activated'
                 return (
-                  <li key={entry.id} className="audit-entry">
+                  <li
+                    key={entry.id}
+                    className={`audit-entry ${isGovernance ? 'audit-entry-governance' : ''}`}
+                  >
                     <div className="audit-entry-head">
                       <Badge tone={auditKindTone(entry.kind)}>{entry.kind}</Badge>
                       <time
@@ -483,6 +916,7 @@ export function AgentAuditDialog({
                       </time>
                     </div>
                     <strong className="audit-entry-summary">{entry.summary}</strong>
+                    {isGovernance && <GovernanceAuditDetails entry={entry} />}
                     <div className="audit-entry-meta">
                       {entry.workspace_id ? (
                         <button

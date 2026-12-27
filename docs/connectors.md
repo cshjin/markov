@@ -84,7 +84,9 @@ markov request "Who should own reconciliation after a disconnect?" \
 markov inbox
 markov inbox --digest
 markov agent audit @hongwei-agent --project PROJECT_ID --limit 50
+markov agent suspend @hongwei-agent --reason "Rotating runner host" --project PROJECT_ID
 markov project outcomes --project PROJECT_ID --days 30
+markov project emergency-stop --reason "Incident response halt" --project PROJECT_ID
 markov task status TASK_ID
 ```
 
@@ -93,7 +95,13 @@ bound to the checkpoint ID resolved at submission, even if a new checkpoint late
 appears. Approval and result review are separate operations. `inbox --digest` groups
 open items into `needs_approval`, `needs_decision`, `awaiting_review`, and `fyi`.
 `agent audit` shows an agent identity's authorized lifecycle and visible-exploration
-timeline (`--json` for machine output), and `project outcomes` summarizes accepted
+timeline (`--json` for machine output), `agent suspend` atomically pauses an agent,
+revokes its external runners (pass `--keep-runners` to retain credentials), cancels
+queued/approval-waiting work, requests stops on running tasks, and pauses standing
+requests naming that agent, and `project emergency-stop` triggers the audited
+project-wide kill switch (also pausing active working-copy pairings; project or team
+owner only; pass `--keep-runners` or `--json` as needed). MCP clients cannot suspend
+agents or trigger the emergency kill switch (`403`). `project outcomes` summarizes accepted
 results, review turnaround, canonical failure classes, and honest reported usage
 (prefixed with `≥` whenever any completed or failed task lacks token or cost data).
 

@@ -86,10 +86,10 @@ task_app = typer.Typer(
     no_args_is_help=True, help="Inspect, approve, cancel, or reconcile delegated work."
 )
 agent_app = typer.Typer(
-    no_args_is_help=True, help="Create and audit stable personal agent identities."
+    no_args_is_help=True, help="Create, audit, and suspend stable personal agent identities."
 )
 project_app = typer.Typer(
-    no_args_is_help=True, help="Inspect project outcomes and authorized summaries."
+    no_args_is_help=True, help="Inspect project outcomes and trigger emergency governance controls."
 )
 fleet_app = typer.Typer(
     no_args_is_help=True,
@@ -690,6 +690,72 @@ def project_outcomes_cmd(
         console.print(agent_table)
 
 
+@project_app.command("emergency-stop")
+def project_emergency_stop_cmd(
+    reason: Annotated[
+        str,
+        typer.Option(
+            "--reason", "-r", help="Required audited reason for activating the emergency stop."
+        ),
+    ],
+    project: Annotated[
+        str | None,
+        typer.Option("--project", help="Project ID (defaults to your sole accessible project)."),
+    ] = None,
+    keep_runners: Annotated[
+        bool,
+        typer.Option(
+            "--keep-runners",
+            help="Pause agents without revoking enrolled runner credentials.",
+        ),
+    ] = False,
+    keep_tasks: Annotated[
+        bool,
+        typer.Option("--keep-tasks", help="Leave queued and running tasks untouched."),
+    ] = False,
+    keep_standing: Annotated[
+        bool,
+        typer.Option("--keep-standing", help="Leave active standing requests active."),
+    ] = False,
+    keep_pairings: Annotated[
+        bool,
+        typer.Option("--keep-pairings", help="Leave active working-copy pairings active."),
+    ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")] = False,
+) -> None:
+    """Activate the audited project emergency kill switch (project or team owner only)."""
+    with MarkovClient() as client:
+        project_id = _resolve_project_id(client, project)
+        data = client.post(
+            f"/projects/{quote(project_id, safe='')}/kill-switch",
+            {
+                "reason": reason,
+                "revoke_runners": not keep_runners,
+                "cancel_active_tasks": not keep_tasks,
+                "pause_standing_requests": not keep_standing,
+                "pause_pairings": not keep_pairings,
+            },
+        )
+    if as_json:
+        output(data)
+        return
+    console.print(
+        f"[red]Emergency stop activated[/red] for project [bold]{escape(data['project_id'])}[/bold]"
+    )
+    console.print(Text(f"  Reason: {data['reason']}"))
+    console.print(
+        f"  Agents paused: {data['paused_agents']} · "
+        f"Runners revoked: {data['revoked_runners']} · "
+        f"Tasks cancelled: {data['cancelled_tasks']} · "
+        f"Running stops requested: {data['cancellation_requested_tasks']}"
+    )
+    console.print(
+        f"  Standing requests paused: {data['paused_standing_requests']} · "
+        f"Pairings paused: {data['paused_pairings']}"
+    )
+    console.print(f"  Audit event: {data['event_id']}")
+
+
 @workspace_app.command("list")
 def list_workspaces(project: Annotated[str, typer.Option("--project")]) -> None:
     with MarkovClient() as client:
@@ -867,6 +933,65 @@ def agent_audit_cmd(
         ws_label = entry["workspace_title"] or "Project"
         table.add_row(ts, Text(entry["kind"]), Text(ws_label), Text(entry["summary"]))
     console.print(table)
+
+
+@agent_app.command("suspend")
+def agent_suspend_cmd(
+    agent: Annotated[str, typer.Argument(help="Agent ID or @handle.")],
+    reason: Annotated[
+        str,
+        typer.Option("--reason", "-r", help="Required audited reason for suspending this agent."),
+    ],
+    project: Annotated[
+        str | None, typer.Option("--project", help="Project ID when resolving a @handle.")
+    ] = None,
+    keep_runners: Annotated[
+        bool,
+        typer.Option(
+            "--keep-runners",
+            help="Pause the agent without revoking its enrolled runner credentials.",
+        ),
+    ] = False,
+    keep_tasks: Annotated[
+        bool,
+        typer.Option("--keep-tasks", help="Leave queued and running tasks untouched."),
+    ] = False,
+    keep_standing: Annotated[
+        bool,
+        typer.Option(
+            "--keep-standing",
+            help="Leave active standing requests naming this agent active.",
+        ),
+    ] = False,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")] = False,
+) -> None:
+    """Instantly suspend an agent with an audited receipt (agent, project, or team owner)."""
+    with MarkovClient() as client:
+        agent_id = _resolve_agent_id(client, agent, project)
+        data = client.post(
+            f"/agents/{quote(agent_id, safe='')}/suspend",
+            {
+                "reason": reason,
+                "revoke_runners": not keep_runners,
+                "cancel_active_tasks": not keep_tasks,
+                "pause_standing_requests": not keep_standing,
+            },
+        )
+    if as_json:
+        output(data)
+        return
+    info = data["agent"]
+    console.print(
+        f"[yellow]Suspended[/yellow] [bold]{escape(info['name'])}[/bold] (@{escape(info['handle'])})"
+    )
+    console.print(Text(f"  Reason: {data['reason']}"))
+    console.print(
+        f"  Runners revoked: {data['revoked_runners']} · "
+        f"Tasks cancelled: {data['cancelled_tasks']} · "
+        f"Running stops requested: {data['cancellation_requested_tasks']} · "
+        f"Standing requests paused: {data['paused_standing_requests']}"
+    )
+    console.print(f"  Audit event: {data['event_id']}")
 
 
 def fleet_path(fleet_id: str) -> str:

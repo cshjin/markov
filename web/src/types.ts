@@ -1163,7 +1163,7 @@ export interface AgentAudit {
     name: string
     handle: string
     execution_mode: 'hosted' | 'connector' | 'opencode' | 'acp'
-    policy: 'auto' | 'manual'
+    policy: AgentPolicy
     paused: boolean
     runners: AgentAuditRunner[]
   }
@@ -1182,6 +1182,26 @@ export interface AgentAudit {
   entries: AgentAuditEntry[]
   has_more: boolean
   next_cursor: string | null
+}
+export interface AgentSuspendReceipt {
+  agent: Agent
+  reason: string
+  revoked_runners: number
+  cancelled_tasks: number
+  cancellation_requested_tasks: number
+  paused_standing_requests: number
+  event_id: string
+}
+export interface ProjectKillSwitchReceipt {
+  project_id: string
+  reason: string
+  paused_agents: number
+  revoked_runners: number
+  cancelled_tasks: number
+  cancellation_requested_tasks: number
+  paused_standing_requests: number
+  paused_pairings: number
+  event_id: string
 }
 export interface Me {
   user: User

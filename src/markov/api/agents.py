@@ -10,10 +10,17 @@ from markov.api.dependencies import DB, Config, Human
 from markov.db import persist
 from markov.errors import Problem, not_found
 from markov.events import emit
+from markov.governance import suspend_agent
 from markov.insights import agent_audit
 from markov.models import Agent, Credential, Enrollment, Project, Runner
 from markov.policy import agent_access, project_access, project_handle_available
-from markov.schemas import AgentCreate, AgentUpdate, RunnerEnroll
+from markov.schemas import (
+    AgentCreate,
+    AgentSuspendReceipt,
+    AgentSuspendRequest,
+    AgentUpdate,
+    RunnerEnroll,
+)
 from markov.security import canonical_hash, issue_credential, sha256
 from markov.views import agent_view, runner_view
 
@@ -106,6 +113,26 @@ def get_agent_audit(
 ) -> dict:
     """Authorized audit timeline for one agent identity, filtered to visible explorations."""
     return agent_audit(db, user.id, agent_id, config, limit=limit, cursor=cursor)
+
+
+@router.post("/agents/{agent_id}/suspend", response_model=AgentSuspendReceipt)
+def suspend_agent_route(
+    agent_id: str,
+    data: AgentSuspendRequest,
+    user: Human,
+    db: DB,
+    config: Config,
+    request: Request,
+) -> dict:
+    """Instant audited agent suspension: pause, revoke runners, stop active tasks, pause rules."""
+    return suspend_agent(
+        db,
+        user.id,
+        agent_id,
+        data,
+        config,
+        client_header=request.headers.get("x-markov-client"),
+    )
 
 
 @router.post("/agents/{agent_id}/enrollments", status_code=201)

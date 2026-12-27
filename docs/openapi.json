@@ -772,6 +772,59 @@
         }
       }
     },
+    "/v1/projects/{project_id}/kill-switch": {
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Project Kill Switch Route",
+        "description": "Emergency project-wide kill switch: halt all agents, runners, tasks, rules, and pairings.",
+        "operationId": "project_kill_switch_route_v1_projects__project_id__kill_switch_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectKillSwitchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectKillSwitchReceipt"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/projects/{project_id}/invitations": {
       "post": {
         "tags": [
@@ -3188,6 +3241,59 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Get Agent Audit V1 Agents  Agent Id  Audit Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/{agent_id}/suspend": {
+      "post": {
+        "tags": [
+          "agents and runners"
+        ],
+        "summary": "Suspend Agent Route",
+        "description": "Instant audited agent suspension: pause, revoke runners, stop active tasks, pause rules.",
+        "operationId": "suspend_agent_route_v1_agents__agent_id__suspend_post",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentSuspendRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSuspendReceipt"
                 }
               }
             }
@@ -9216,6 +9322,81 @@
         "type": "object",
         "title": "AgentSkillsUpdate"
       },
+      "AgentSuspendReceipt": {
+        "properties": {
+          "agent": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Agent"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "revoked_runners": {
+            "type": "integer",
+            "title": "Revoked Runners"
+          },
+          "cancelled_tasks": {
+            "type": "integer",
+            "title": "Cancelled Tasks"
+          },
+          "cancellation_requested_tasks": {
+            "type": "integer",
+            "title": "Cancellation Requested Tasks"
+          },
+          "paused_standing_requests": {
+            "type": "integer",
+            "title": "Paused Standing Requests"
+          },
+          "event_id": {
+            "type": "string",
+            "title": "Event Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent",
+          "reason",
+          "revoked_runners",
+          "cancelled_tasks",
+          "cancellation_requested_tasks",
+          "paused_standing_requests",
+          "event_id"
+        ],
+        "title": "AgentSuspendReceipt"
+      },
+      "AgentSuspendRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason"
+          },
+          "revoke_runners": {
+            "type": "boolean",
+            "title": "Revoke Runners",
+            "default": true
+          },
+          "cancel_active_tasks": {
+            "type": "boolean",
+            "title": "Cancel Active Tasks",
+            "default": true
+          },
+          "pause_standing_requests": {
+            "type": "boolean",
+            "title": "Pause Standing Requests",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "AgentSuspendRequest"
+      },
       "AgentUpdate": {
         "properties": {
           "name": {
@@ -11840,6 +12021,95 @@
           "name"
         ],
         "title": "ProjectCreate"
+      },
+      "ProjectKillSwitchReceipt": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "paused_agents": {
+            "type": "integer",
+            "title": "Paused Agents"
+          },
+          "revoked_runners": {
+            "type": "integer",
+            "title": "Revoked Runners"
+          },
+          "cancelled_tasks": {
+            "type": "integer",
+            "title": "Cancelled Tasks"
+          },
+          "cancellation_requested_tasks": {
+            "type": "integer",
+            "title": "Cancellation Requested Tasks"
+          },
+          "paused_standing_requests": {
+            "type": "integer",
+            "title": "Paused Standing Requests"
+          },
+          "paused_pairings": {
+            "type": "integer",
+            "title": "Paused Pairings"
+          },
+          "event_id": {
+            "type": "string",
+            "title": "Event Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "reason",
+          "paused_agents",
+          "revoked_runners",
+          "cancelled_tasks",
+          "cancellation_requested_tasks",
+          "paused_standing_requests",
+          "paused_pairings",
+          "event_id"
+        ],
+        "title": "ProjectKillSwitchReceipt"
+      },
+      "ProjectKillSwitchRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason"
+          },
+          "revoke_runners": {
+            "type": "boolean",
+            "title": "Revoke Runners",
+            "default": true
+          },
+          "cancel_active_tasks": {
+            "type": "boolean",
+            "title": "Cancel Active Tasks",
+            "default": true
+          },
+          "pause_standing_requests": {
+            "type": "boolean",
+            "title": "Pause Standing Requests",
+            "default": true
+          },
+          "pause_pairings": {
+            "type": "boolean",
+            "title": "Pause Pairings",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "ProjectKillSwitchRequest"
       },
       "PromotionAgentMapping": {
         "properties": {

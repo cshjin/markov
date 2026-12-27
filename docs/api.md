@@ -41,7 +41,9 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `GET /v1/projects/{id}/onboarding` | Caller's setup progress and `onboarding_hidden` flag |
 | `PUT /v1/projects/{id}/onboarding/visibility` | Persist hiding or showing the setup card (`{"hidden": bool}`) |
 | `GET /v1/projects/{id}/outcomes` | Outcomes ledger, failure classes, and honest usage over visible explorations |
+| `POST /v1/projects/{id}/kill-switch` | Project-wide audited emergency stop (project/team owner only; browser/CLI/API) |
 | `GET /v1/agents/{id}/audit` | Authorized per-agent audit timeline across visible explorations |
+| `POST /v1/agents/{id}/suspend` | Instant audited agent suspension (agent, project, or team owner; browser/CLI/API) |
 | `GET /v1/inbox/digest` | Grouped "Today" digest (`needs_approval`, `needs_decision`, `awaiting_review`, `fyi`) |
 | `GET /v1/projects/{id}/capabilities` | Member-visible built-in and registered capability catalog |
 | `POST /v1/projects/{id}/capabilities` | Owner publishes a new immutable application descriptor version |
@@ -730,6 +732,44 @@ does not include unrelated explorations or fleet task histories.
   reported token counts or cost, `incomplete_usage` is `true` (rendered with a downward-floored
   `≥` lower bound), and missing cost or tokens are returned as `null` rather than invented as
   zero.
+
+## Agent suspension and project emergency kill switch
+
+Both governance mutations run in one atomic transaction, require a human credential, check
+current read access first (`404` for outsiders and removed members so resource existence is
+never leaked via `403`), and refuse runner credentials and MCP clients (`X-Markov-Client: mcp`,
+`403`). Both require a trimmed, non-blank `reason` (1–500 characters; blank strings return
+`422`), and redact detected credentials from `reason` before persisting or emitting audit
+records.
+
+- **`POST /v1/agents/{id}/suspend`** — authorized for the agent's owner, a project owner
+  (`project.owner_id` or `ProjectMember.role == "owner"`), or the team owner (`team.owner_id`);
+  other project members receive `403`. Body:
+  `{"reason": "…", "revoke_runners": true, "cancel_active_tasks": true, "pause_standing_requests": true}`.
+  In one transaction it sets `agent.paused = true`, revokes active non-hosted runners, their
+  credentials, and unused enrollment tokens (hosted agents stop via `paused = true` so their
+  internal hosted runtime can be resumed later), immediately cancels `queued` and
+  `approval_required` tasks (cancelling pending `Approval` rows and closing inbox items),
+  marks `running` tasks `cancellation_requested` without deleting attempts or bypassing lease
+  reconciliation, pauses every `active` standing request in the project whose current version
+  names the agent as target, challenger (`peer_agent_id`), gap-finder, or roundtable peer
+  (`paused_reason: "Agent @<handle> suspended: <reason>"`), and emits a project-scoped
+  `agent.suspended` event. Returns an `AgentSuspendReceipt`:
+  `{agent, reason, revoked_runners, cancelled_tasks, cancellation_requested_tasks, paused_standing_requests, event_id}`.
+- **`POST /v1/projects/{id}/kill-switch`** — authorized only for a project owner or the team
+  owner (`403` for ordinary project members). Body:
+  `{"reason": "…", "revoke_runners": true, "cancel_active_tasks": true, "pause_standing_requests": true, "pause_pairings": true}`.
+  In one transaction it pauses every agent in the project, revokes active external runners
+  and unused enrollments, cancels `queued`/`approval_required` tasks and marks `running` tasks
+  `cancellation_requested`, pauses all active standing requests
+  (`paused_reason: "Project emergency stop: <reason>"`), pauses all active working-copy
+  `Pairing`s (`status = "paused"`, incrementing `version` and recording `stop_requested_at`),
+  and emits a project-scoped `project.kill_switch_activated` event. Returns a
+  `ProjectKillSwitchReceipt`:
+  `{project_id, reason, paused_agents, revoked_runners, cancelled_tasks, cancellation_requested_tasks, paused_standing_requests, paused_pairings, event_id}`.
+
+Both `agent.suspended` and `project.kill_switch_activated` appear in
+`GET /v1/agents/{id}/audit` with sanitized counts and secret-redacted reasons.
 
 ## History and interpretation
 

@@ -82,6 +82,8 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | Persist onboarding card visibility | Active project member (`project_access`) for their own account |
 | Read grouped inbox digest | Authenticated person; every item re-checked via `project_access` and `can_see_workspace` |
 | Read an agent's audit timeline | Active project member (`agent_access`); exploration records strictly filtered by `can_see_workspace` |
+| Suspend an agent (instant audited stop) | Agent owner, project owner, or team owner (`agent_suspend_access`); refuses runners and MCP (`404` for outsiders) |
+| Activate project emergency kill switch | Project owner or team owner (`project_kill_switch_access`); refuses runners and MCP (`404` for outsiders) |
 | Read project outcomes ledger | Active project member (`project_access`); all counts aggregated over `visible_workspaces` only |
 | Preview, execute, or inspect local-to-group promotions | Active project member (and exploration access for incremental/workspace reads); refuses runners and MCP |
 
@@ -207,6 +209,28 @@ explicit request
 Cancellation of queued work is immediate. Cancellation of running work remains
 `cancellation_requested` until the runner acknowledges a stop; loss of the lease
 leads to `reconciling`. Uncertain work is not automatically repeated.
+
+Instant governance stops follow the same durability and reconciliation guarantees in one
+atomic database transaction (`src/markov/governance.py`):
+
+- **Agent suspension** (`POST /v1/agents/{id}/suspend`) is available to the agent's owner,
+  a project owner, or the team owner (checking read access first so outsiders always get `404`,
+  and refusing runner credentials and MCP clients with `403`). It pauses the agent, revokes
+  non-hosted active runners and unused enrollment tokens (unless `revoke_runners=false`),
+  cancels `queued` and `approval_required` tasks while resolving pending approvals cleanly,
+  marks `running` tasks `cancellation_requested` without deleting attempts, pauses every
+  active standing request naming that agent (target, challenger, gap-finder, or roundtable),
+  and emits an audited `agent.suspended` event with secret-redacted `reason`.
+- **Project emergency kill switch** (`POST /v1/projects/{id}/kill-switch`) is restricted to
+  a project owner or the team owner (refusing runners and MCP). It pauses all project agents,
+  revokes active external runners and pending enrollments, stops active tasks while preserving
+  reconciliation state, pauses all active standing requests and active working-copy pairings,
+  and emits an audited `project.kill_switch_activated` event visible in agent audit timelines.
+- **Lock ordering** is strictly acyclic across all writers: `StandingRequest` (by ID) →
+  `Pairing` (by ID) → `Agent` (by ID) → `Runner` (by ID) → `Credential`/`Enrollment` →
+  `Task` (by ID) → `Approval` → `EventSeq` at commit, never locking `StandingRequestQuota`
+  or `ProjectStandingCounter`, so suspension never deadlocks against `StandingEvaluator`,
+  `claim_task`, `approve_task`, or research execution.
 
 Each attempt has an incrementing epoch, expiring lease, and maximum runtime. A
 runner cannot claim two active tasks for the same identity. Recipe work is also

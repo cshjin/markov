@@ -28,6 +28,7 @@ from markov.models import (
     SkillVersion,
     StandingRequest,
     StandingRequestVersion,
+    Team,
     User,
     WorkingCopy,
     Workspace,
@@ -732,3 +733,78 @@ def promotion_agent_access(db: Session, user_id: str, project: Project, agent_id
     if (agent.project_id, agent.tenant_id) != (project.id, project.tenant_id):
         raise not_found()
     return agent
+
+
+def require_governance_mutation_client(client_header: str | None) -> None:
+    """MCP clients cannot suspend agents or activate the project emergency kill switch."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients cannot suspend agents or activate the project emergency kill switch.",
+        )
+
+
+def _is_project_or_team_owner(db: Session, user_id: str, project: Project) -> bool:
+    """Whether an already project-authorized caller is a project owner or the team owner."""
+    if project.owner_id == user_id:
+        return True
+    role = db.scalar(
+        select(ProjectMember.role).where(
+            ProjectMember.project_id == project.id,
+            ProjectMember.tenant_id == project.tenant_id,
+            ProjectMember.user_id == user_id,
+            ProjectMember.active.is_(True),
+        )
+    )
+    if role == "owner":
+        return True
+    team = db.get(Team, project.tenant_id)
+    return bool(team and team.owner_id == user_id)
+
+
+def agent_suspend_access(
+    db: Session,
+    user_id: str,
+    agent_id: str,
+    *,
+    client_header: str | None = None,
+) -> tuple[Agent, Project]:
+    """Authorize instant agent suspension: agent owner, project owner, or team owner.
+
+    Read access is checked first so outsiders and removed members always receive 404.
+    """
+    agent = agent_access(db, user_id, agent_id)
+    project = project_access(db, user_id, agent.project_id)
+    if agent.tenant_id != project.tenant_id:
+        raise not_found()
+    require_governance_mutation_client(client_header)
+    if agent.owner_id != user_id and not _is_project_or_team_owner(db, user_id, project):
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "Only this agent's owner, a project owner, or the team owner can suspend it.",
+        )
+    return agent, project
+
+
+def project_kill_switch_access(
+    db: Session,
+    user_id: str,
+    project_id: str,
+    *,
+    client_header: str | None = None,
+) -> Project:
+    """Authorize the project emergency kill switch: project owner or team owner.
+
+    Read access is checked first so outsiders and removed members always receive 404.
+    """
+    project = project_access(db, user_id, project_id)
+    require_governance_mutation_client(client_header)
+    if not _is_project_or_team_owner(db, user_id, project):
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "Only a project owner or the team owner can activate the emergency kill switch.",
+        )
+    return project
