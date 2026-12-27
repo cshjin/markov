@@ -233,7 +233,8 @@ authoritative sources retain explicit extensions for Node contract tests.
 MarkovStudio follows the newest compatible stable OpenCode V2 release on the Electron line
 (below `v2.6.0`). OpenCode `v2.6.0` replaced the Electron/SolidJS desktop and
 `@opencode/plugin/gui` SDK with a Rust/Rune rewrite, so moving to the Rune line — like
-moving to a new major version — is a separate architectural migration (tracked in
+moving to a new major version — is a separate architectural migration (evaluated in
+[ADR 0012](adr/0012-opencode-rune-migration.md) and tracked in
 [#76](https://github.com/cshjin/markov/issues/76)) rather than a pin bump. Check the pin
 before desktop work or a release:
 
