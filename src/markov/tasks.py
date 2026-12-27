@@ -1263,12 +1263,13 @@ def check_lease(
     allow_completed: bool = False,
     allow_failed: bool = False,
     allow_cancelled: bool = False,
+    allow_paused: bool = False,
     lock: bool = True,
 ) -> tuple[Task, Attempt, Workspace]:
     if lock:
-        lock_runner_identity(db, runner)
+        lock_runner_identity(db, runner, allow_paused=allow_paused)
     else:
-        active_runner(db, runner.owner_id, runner.id)
+        active_runner(db, runner.owner_id, runner.id, allow_paused=allow_paused)
     query = select(Task).where(Task.id == task_id).execution_options(populate_existing=True)
     task = db.scalar(query.with_for_update() if lock else query)
     attempt = db.get(Attempt, attempt_id)
@@ -1693,6 +1694,7 @@ def fail_attempt(
         epoch,
         allow_failed=not cancelled,
         allow_cancelled=cancelled,
+        allow_paused=cancelled,
     )
     if not cancelled and attempt.status == "failed":
         if attempt.failure_sha256 == failure_hash:

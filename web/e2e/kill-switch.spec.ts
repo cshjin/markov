@@ -245,7 +245,12 @@ test('suspend agent and project emergency stop dialogs, receipts, audit renderin
   await expect(
     suspendDialog.getByRole('heading', { name: `Suspend Alpha Agent ${suffix}`, exact: true }),
   ).toBeVisible()
-  await expect(suspendDialog.getByText(/Revokes active enrolled runner credentials/i)).toBeVisible()
+  await expect(
+    suspendDialog.getByText(/Revokes all non-revoked external runner credentials/i),
+  ).toBeVisible()
+  await expect(
+    suspendDialog.getByText(/external HPC\/facility jobs \(such as Slurm jobs\)/i),
+  ).toBeVisible()
   await expect(suspendDialog.getByRole('button', { name: 'Suspend agent' })).toBeDisabled()
   await expectNoSeriousA11yViolations(page, '.dialog')
 
@@ -286,8 +291,9 @@ test('suspend agent and project emergency stop dialogs, receipts, audit renderin
   await expect(suspendedEntry).toBeVisible()
   await expect(suspendedEntry).toContainText(suspendReason)
   await expect(suspendedEntry).toContainText('Runners revoked: 1')
-  await expect(suspendedEntry).toContainText('Tasks cancelled: 1')
-  await expect(suspendedEntry).toContainText('Standing requests paused: 1')
+  // Project-scoped event carries only project-level refs; workspace-scoped task.cancelled appears separately
+  await expect(suspendedEntry).not.toContainText('Tasks cancelled')
+  await expect(auditDialog.locator('.audit-timeline')).toContainText('task.cancelled')
   await expectNoSeriousA11yViolations(page, '.dialog')
   await auditDialog.getByRole('button', { name: 'Close dialog' }).click()
   await expect(auditDialog).toBeHidden()
@@ -304,6 +310,9 @@ test('suspend agent and project emergency stop dialogs, receipts, audit renderin
   ).toBeVisible()
   await expect(
     killDialog.getByText(/Pauses all active MarkovStudio working-copy pairings/i),
+  ).toBeVisible()
+  await expect(
+    killDialog.getByText(/external HPC\/facility jobs \(such as Slurm jobs\)/i),
   ).toBeVisible()
   await expect(killDialog.getByRole('button', { name: 'Activate emergency stop' })).toBeDisabled()
   await expectNoSeriousA11yViolations(page, '.dialog')
@@ -345,7 +354,8 @@ test('suspend agent and project emergency stop dialogs, receipts, audit renderin
   await expect(ksEntry).toBeVisible()
   await expect(ksEntry).toContainText(killReason)
   await expect(ksEntry).toContainText('Agents paused: 1')
-  await expect(ksEntry).toContainText('Pairings paused: 1')
+  await expect(ksEntry).toContainText('Runners revoked: 1')
+  await expect(ksEntry).not.toContainText('Pairings paused')
   await expectNoSeriousA11yViolations(page, '.dialog')
   await betaAudit.getByRole('button', { name: 'Close dialog' }).click()
 

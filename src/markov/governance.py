@@ -1,16 +1,26 @@
 """Instant audited agent suspension and project emergency kill switch.
 
 Every governance mutation runs in one atomic database transaction and follows the
-globally acyclic lock order across all Markov writers:
+globally acyclic lock order across all Markov writers (including PostgreSQL
+implicit FOR KEY SHARE foreign-key locks on child inserts):
 
-    StandingRequest (by id) -> Pairing (by id) -> Agent (by id) ->
-    Runner (by id) -> Credential / Enrollment (by id) ->
-    Task (by id) -> Approval -> EventSeq (assigned at commit)
+    Project (FOR NO KEY UPDATE) ->
+    StandingRequest (by id) -> Campaign (by id) -> Pairing (by id) ->
+    Agent (by id) -> Runner (by id) -> Credential / Enrollment (by id) ->
+    Task (by id) -> Approval -> Workspace (FK) -> EventSeq (at commit)
 
 This order never acquires StandingRequestQuota or ProjectStandingCounter and never
 inverts locks with StandingEvaluator (Quota -> StandingRequest -> Fleet -> Agent),
-claim_task / lock_runner_identity (Fleet -> Agent -> Runner -> Task), approve_task
-(Task -> Approval), or research_execution (Campaign -> Pairing -> Runner -> Run).
+create/resume_standing_request (Project -> ProjectCounter -> StandingRequest),
+enroll_runner (Agent -> Enrollment), create_pairing (Agent -> Runner -> Workspace),
+create_campaign (Pairing -> Workspace), claim_task / lock_runner_identity
+(Fleet -> Agent -> Runner -> Task -> Workspace), approve_task (Task -> Approval),
+or research_execution / facility_jobs (Campaign -> Pairing -> Runner -> Run).
+
+Enforcement is always project-wide (including restricted explorations), while
+receipts report caller-visible counts for workspace-scoped effects, omit agent
+historical task stats, and project-scoped audit events carry strictly
+project-level refs so restricted explorations never leak.
 """
 
 from __future__ import annotations
@@ -22,10 +32,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from markov.config import Settings
+from markov.errors import Problem
 from markov.events import emit
 from markov.models import (
     Agent,
     Approval,
+    Campaign,
     Credential,
     Enrollment,
     Pairing,
@@ -37,17 +49,34 @@ from markov.models import (
     WorkRequest,
     Workspace,
 )
+from markov.objections import secondary_agent_ids
 from markov.policy import (
     active_project_member_ids,
     active_workspace_member,
     agent_suspend_access,
+    can_see_workspace,
+    lock_project_no_key_update,
     project_kill_switch_access,
     standing_named_agent_ids,
 )
 from markov.schemas import AgentSuspendRequest, ProjectKillSwitchRequest
-from markov.snapshots import redact_secrets
+from markov.snapshots import redact_diagnostic_text
 from markov.tasks import close_inbox, standing_event_refs
 from markov.views import agent_view
+
+
+def _sanitize_reason(raw: str) -> str:
+    """Strip credentials, auth headers, PEM blocks, ANSI escapes, and control characters."""
+    cleaned = redact_diagnostic_text(raw, single_line=True)[:500]
+    if not cleaned:
+        raise Problem(422, "INVALID_REASON", "Provide a non-empty plain-text audit reason.")
+    return cleaned
+
+
+def _caller_can_see(db: Session, user_id: str, workspace_id: str, cache: dict[str, bool]) -> bool:
+    if workspace_id not in cache:
+        cache[workspace_id] = can_see_workspace(db, user_id, workspace_id)
+    return cache[workspace_id]
 
 
 def _lock_active_standing_requests(db: Session, project: Project) -> list[StandingRequest]:
@@ -60,6 +89,22 @@ def _lock_active_standing_requests(db: Session, project: Project) -> list[Standi
                 StandingRequest.status == "active",
             )
             .order_by(StandingRequest.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    )
+
+
+def _lock_active_campaigns(db: Session, project: Project) -> list[Campaign]:
+    return list(
+        db.scalars(
+            select(Campaign)
+            .where(
+                Campaign.project_id == project.id,
+                Campaign.tenant_id == project.tenant_id,
+                Campaign.status == "active",
+            )
+            .order_by(Campaign.id)
             .with_for_update()
             .execution_options(populate_existing=True)
         )
@@ -89,6 +134,7 @@ def _revoke_runners(
     agent_id: str | None,
     now: float,
 ) -> int:
+    """Revoke every non-revoked external runner (active or paused), its credentials, and unused enrollments."""
     runner_query = select(Runner).where(
         Runner.project_id == project.id,
         Runner.tenant_id == project.tenant_id,
@@ -142,27 +188,37 @@ def _stop_active_tasks(
     clean_reason: str,
     cancel_note: str,
     now: float,
+    visible_ws: dict[str, bool],
 ) -> tuple[int, int]:
-    task_query = select(Task).where(
-        Task.project_id == project.id,
-        Task.tenant_id == project.tenant_id,
-        Task.status.in_(["queued", "approval_required", "running"]),
-    )
-    if agent_id is not None:
-        task_query = task_query.where(Task.agent_id == agent_id)
+    """Stop active tasks project-wide (lead or secondary seat); return caller-visible counts."""
     tasks = list(
         db.scalars(
-            task_query.order_by(Task.id).with_for_update().execution_options(populate_existing=True)
+            select(Task)
+            .where(
+                Task.project_id == project.id,
+                Task.tenant_id == project.tenant_id,
+                Task.status.in_(["queued", "approval_required", "running"]),
+            )
+            .order_by(Task.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
     )
-    cancelled_tasks = 0
-    cancellation_requested_tasks = 0
+    visible_cancelled = 0
+    visible_cancellation_requested = 0
     workspaces: dict[str, Workspace | None] = {}
 
     for task in tasks:
+        if (
+            agent_id is not None
+            and task.agent_id != agent_id
+            and agent_id not in secondary_agent_ids(task)
+        ):
+            continue
         if task.workspace_id not in workspaces:
             workspaces[task.workspace_id] = db.get(Workspace, task.workspace_id)
         workspace = workspaces[task.workspace_id]
+        caller_visible = _caller_can_see(db, user_id, task.workspace_id, visible_ws)
 
         if task.status in {"queued", "approval_required"}:
             approval = db.scalar(
@@ -197,7 +253,8 @@ def _stop_active_tasks(
                         **standing_event_refs(task),
                     },
                 )
-            cancelled_tasks += 1
+            if caller_visible:
+                visible_cancelled += 1
         elif task.status == "running":
             # Preserve running attempts and reconciliation invariants: never silently delete
             # attempts or invent a terminal outcome while a runner lease is still live.
@@ -216,9 +273,10 @@ def _stop_active_tasks(
                         **standing_event_refs(task),
                     },
                 )
-            cancellation_requested_tasks += 1
+            if caller_visible:
+                visible_cancellation_requested += 1
 
-    return cancelled_tasks, cancellation_requested_tasks
+    return visible_cancelled, visible_cancellation_requested
 
 
 def _pause_standing_requests(
@@ -228,9 +286,11 @@ def _pause_standing_requests(
     *,
     paused_reason: str,
     now: float,
+    visible_ws: dict[str, bool],
     named_agent_id: str | None = None,
 ) -> int:
-    paused = 0
+    """Pause matching active standing requests project-wide; return caller-visible count."""
+    visible_paused = 0
     workspaces: dict[str, Workspace | None] = {}
     for rule in rules:
         if rule.status != "active":
@@ -269,20 +329,26 @@ def _pause_standing_requests(
                 notify=notify,
                 inbox_kind="update",
             )
-        paused += 1
-    return paused
+        if _caller_can_see(db, user_id, rule.workspace_id, visible_ws):
+            visible_paused += 1
+    return visible_paused
 
 
-def _pause_pairings(
+def _pause_pairings_and_campaigns(
     db: Session,
+    campaigns: list[Campaign],
     pairings: list[Pairing],
     user_id: str,
     *,
     clean_reason: str,
     now: float,
+    visible_ws: dict[str, bool],
 ) -> int:
-    paused = 0
+    """Pause all active pairings and any active campaigns bound to them; return caller-visible pairing count."""
+    visible_paused_pairings = 0
+    paused_pairing_ids: set[str] = set()
     workspaces: dict[str, Workspace | None] = {}
+
     for pairing in pairings:
         if pairing.status != "active":
             continue
@@ -290,6 +356,7 @@ def _pause_pairings(
         pairing.version += 1
         pairing.stop_requested_at = now
         pairing.stop_acknowledged_at = None
+        paused_pairing_ids.add(pairing.id)
         if pairing.workspace_id not in workspaces:
             workspaces[pairing.workspace_id] = db.get(Workspace, pairing.workspace_id)
         workspace = workspaces[pairing.workspace_id]
@@ -302,8 +369,33 @@ def _pause_pairings(
                 user_id,
                 refs={"pairing_id": pairing.id, "version": pairing.version, "reason": clean_reason},
             )
-        paused += 1
-    return paused
+        if _caller_can_see(db, user_id, pairing.workspace_id, visible_ws):
+            visible_paused_pairings += 1
+
+    if paused_pairing_ids:
+        for campaign in campaigns:
+            if campaign.status != "active" or campaign.pairing_id not in paused_pairing_ids:
+                continue
+            campaign.status = "paused"
+            campaign.version += 1
+            if campaign.workspace_id not in workspaces:
+                workspaces[campaign.workspace_id] = db.get(Workspace, campaign.workspace_id)
+            workspace = workspaces[campaign.workspace_id]
+            if workspace is not None:
+                emit(
+                    db,
+                    workspace,
+                    "research.campaign.paused",
+                    f"Campaign paused (project emergency stop): {campaign.title}",
+                    user_id,
+                    refs={
+                        "campaign_id": campaign.id,
+                        "running_jobs_cancelled": False,
+                        "reason": clean_reason,
+                    },
+                )
+
+    return visible_paused_pairings
 
 
 def suspend_agent(
@@ -317,7 +409,8 @@ def suspend_agent(
 ) -> dict[str, Any]:
     """Atomically suspend one agent, revoke runners, stop active tasks, and pause standing rules."""
     agent, project = agent_suspend_access(db, user_id, agent_id, client_header=client_header)
-    clean_reason = redact_secrets(data.reason)[:500]
+    clean_reason = _sanitize_reason(data.reason)
+    visible_ws: dict[str, bool] = {}
 
     # 1. Lock active standing requests BEFORE Agent so we never invert StandingEvaluator's lock order.
     locked_rules = (
@@ -335,14 +428,14 @@ def suspend_agent(
     now = time.time()
     locked_agent.paused = True
 
-    # 3. Lock & revoke non-hosted runners, credentials, and unused enrollment tokens.
+    # 3. Lock & revoke non-hosted runners (active or paused), credentials, and unused enrollments.
     revoked_runners = (
         _revoke_runners(db, project, agent_id=locked_agent.id, now=now)
         if data.revoke_runners
         else 0
     )
 
-    # 4. Lock & stop active tasks (queued/approval_required cancelled; running marked cancellation_requested).
+    # 4. Lock & stop active tasks where this agent is lead OR a secondary collaboration seat.
     stop_note = f"Agent @{locked_agent.handle} suspended: {clean_reason}"
     cancelled_tasks, cancellation_requested_tasks = (
         _stop_active_tasks(
@@ -354,6 +447,7 @@ def suspend_agent(
             clean_reason=clean_reason,
             cancel_note=stop_note,
             now=now,
+            visible_ws=visible_ws,
         )
         if data.cancel_active_tasks
         else (0, 0)
@@ -367,13 +461,14 @@ def suspend_agent(
             user_id,
             paused_reason=stop_note,
             now=now,
+            visible_ws=visible_ws,
             named_agent_id=locked_agent.id,
         )
         if data.pause_standing_requests
         else 0
     )
 
-    # 6. Emit project-scoped audited event (EventSeq is acquired last at before_commit).
+    # 6. Emit project-scoped audited event with strictly project-level refs (zero workspace leakage).
     notify = (
         [("human", locked_agent.owner_id)]
         if locked_agent.owner_id != user_id
@@ -390,16 +485,13 @@ def suspend_agent(
             "agent_id": locked_agent.id,
             "reason": clean_reason,
             "revoked_runners": revoked_runners,
-            "cancelled_tasks": cancelled_tasks,
-            "cancellation_requested_tasks": cancellation_requested_tasks,
-            "paused_standing_requests": paused_standing_requests,
         },
         notify=notify,
         inbox_kind="update",
     )
 
     return {
-        "agent": agent_view(db, locked_agent, user_id, settings),
+        "agent": agent_view(db, locked_agent, user_id, settings, stats=False),
         "reason": clean_reason,
         "revoked_runners": revoked_runners,
         "cancelled_tasks": cancelled_tasks,
@@ -417,19 +509,25 @@ def activate_project_kill_switch(
     *,
     client_header: str | None = None,
 ) -> dict[str, Any]:
-    """Atomically halt all agents, runners, active tasks, standing requests, and pairings in a project."""
+    """Atomically halt all agents, runners, active tasks, standing requests, pairings, and campaigns."""
     project = project_kill_switch_access(db, user_id, project_id, client_header=client_header)
-    clean_reason = redact_secrets(data.reason)[:500]
+    clean_reason = _sanitize_reason(data.reason)
+    visible_ws: dict[str, bool] = {}
 
-    # 1. Lock active standing requests BEFORE Agent.
+    # 1. Serialize against concurrent agent/standing-request creation without blocking FK checks.
+    lock_project_no_key_update(db, project.id)
+
+    # 2. Lock active standing requests BEFORE Campaign/Pairing/Agent.
     locked_rules = (
         _lock_active_standing_requests(db, project) if data.pause_standing_requests else []
     )
 
-    # 2. Lock active pairings BEFORE Runner (matches research_execution's Pairing -> Runner order).
+    # 3. Lock active campaigns BEFORE pairings, and pairings BEFORE runners
+    #    (matches research_execution's Campaign -> Pairing -> Runner lock order).
+    locked_campaigns = _lock_active_campaigns(db, project) if data.pause_pairings else []
     locked_pairings = _lock_active_pairings(db, project) if data.pause_pairings else []
 
-    # 3. Lock all agents in deterministic ID order.
+    # 4. Lock all agents in deterministic ID order.
     agents = list(
         db.scalars(
             select(Agent)
@@ -446,12 +544,12 @@ def activate_project_kill_switch(
             agent.paused = True
             paused_agents += 1
 
-    # 4. Lock & revoke all non-hosted runners, credentials, and unused enrollments in the project.
+    # 5. Lock & revoke all non-hosted, non-revoked runners, credentials, and unused enrollments.
     revoked_runners = (
         _revoke_runners(db, project, agent_id=None, now=now) if data.revoke_runners else 0
     )
 
-    # 5. Lock & stop all active tasks in the project.
+    # 6. Lock & stop all active tasks in the project.
     stop_note = f"Project emergency stop: {clean_reason}"
     cancelled_tasks, cancellation_requested_tasks = (
         _stop_active_tasks(
@@ -463,12 +561,13 @@ def activate_project_kill_switch(
             clean_reason=clean_reason,
             cancel_note=stop_note,
             now=now,
+            visible_ws=visible_ws,
         )
         if data.cancel_active_tasks
         else (0, 0)
     )
 
-    # 6. Pause all active standing requests and pairings.
+    # 7. Pause all active standing requests, active pairings, and campaigns bound to paused pairings.
     paused_standing_requests = (
         _pause_standing_requests(
             db,
@@ -476,17 +575,26 @@ def activate_project_kill_switch(
             user_id,
             paused_reason=stop_note,
             now=now,
+            visible_ws=visible_ws,
         )
         if data.pause_standing_requests
         else 0
     )
     paused_pairings = (
-        _pause_pairings(db, locked_pairings, user_id, clean_reason=clean_reason, now=now)
+        _pause_pairings_and_campaigns(
+            db,
+            locked_campaigns,
+            locked_pairings,
+            user_id,
+            clean_reason=clean_reason,
+            now=now,
+            visible_ws=visible_ws,
+        )
         if data.pause_pairings
         else 0
     )
 
-    # 7. Emit project-scoped audited event (EventSeq is acquired last at before_commit).
+    # 8. Emit project-scoped audited event with strictly project-level refs (zero workspace leakage).
     notify = [
         ("human", member_id)
         for member_id in sorted(active_project_member_ids(db, project) - {user_id})
@@ -502,10 +610,6 @@ def activate_project_kill_switch(
             "reason": clean_reason,
             "paused_agents": paused_agents,
             "revoked_runners": revoked_runners,
-            "cancelled_tasks": cancelled_tasks,
-            "cancellation_requested_tasks": cancellation_requested_tasks,
-            "paused_standing_requests": paused_standing_requests,
-            "paused_pairings": paused_pairings,
         },
         notify=notify,
         inbox_kind="update",

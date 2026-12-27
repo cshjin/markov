@@ -432,10 +432,6 @@ function auditKindTone(kind: string): string {
 const GOVERNANCE_DETAIL_LABELS: readonly [string, string][] = [
   ['paused_agents', 'Agents paused'],
   ['revoked_runners', 'Runners revoked'],
-  ['cancelled_tasks', 'Tasks cancelled'],
-  ['cancellation_requested_tasks', 'Running stops requested'],
-  ['paused_standing_requests', 'Standing requests paused'],
-  ['paused_pairings', 'Pairings paused'],
 ]
 
 function GovernanceAuditDetails({ entry }: { entry: AgentAuditEntry }) {
@@ -533,7 +529,10 @@ function SuspendAgentDialog({
           </dl>
           <p className="field-hint">
             Audit event <code className="mono">{receipt.event_id}</code> recorded in the project
-            history. Running attempts keep their lease state until acknowledged or reconciled.
+            history. Task and standing-request counts reflect explorations you can open. Running
+            attempts keep their lease state until acknowledged or reconciled, and any
+            already-submitted external HPC/facility jobs (such as Slurm) may keep running on the
+            external scheduler until cancelled there or reconciled by their owner.
           </p>
           <div className="dialog-actions">
             <Button
@@ -561,16 +560,22 @@ function SuspendAgentDialog({
               <ul>
                 <li>Pauses @{agent.handle} so it cannot accept or claim new work.</li>
                 <li>
-                  Revokes active enrolled runner credentials and invalidates pending enrollment
-                  tokens.
+                  Revokes all non-revoked external runner credentials (active or paused) and
+                  invalidates pending enrollment tokens.
                 </li>
                 <li>
-                  Immediately cancels queued and awaiting-approval tasks (resolving pending
-                  approvals), and requests cancellation on running tasks without deleting attempts.
+                  Immediately cancels queued and awaiting-approval tasks naming @{agent.handle} (as
+                  lead or collaboration seat, resolving pending approvals), and requests
+                  cancellation on running tasks without deleting attempts.
                 </li>
                 <li>
                   Pauses active standing requests in this project that name @{agent.handle} (as
                   target, challenger, gap-finder, or roundtable).
+                </li>
+                <li>
+                  Already-submitted external HPC/facility jobs (such as Slurm jobs) may continue
+                  running on the external scheduler and require facility-side cancellation or manual
+                  owner reconciliation.
                 </li>
               </ul>
             </div>
@@ -707,8 +712,10 @@ function ProjectKillSwitchDialog({
           </dl>
           <p className="field-hint">
             Audit event <code className="mono">{receipt.event_id}</code> recorded for the project.
-            Owners must explicitly resume agents, re-enroll runners, or resume standing requests and
-            pairings when ready.
+            Exploration counts reflect explorations you can open. Owners must explicitly resume
+            agents, re-enroll runners, or resume standing requests and pairings when ready, and
+            already-submitted external HPC/facility jobs (such as Slurm) may continue running on the
+            external scheduler until cancelled there or manually reconciled.
           </p>
           <div className="dialog-actions">
             <Button onClick={onClose}>Done</Button>
@@ -731,8 +738,8 @@ function ProjectKillSwitchDialog({
               <ul>
                 <li>Pauses every agent identity in this project.</li>
                 <li>
-                  Revokes all active enrolled runner credentials and invalidates pending
-                  enrollments.
+                  Revokes all non-revoked external runner credentials (active or paused) and
+                  invalidates pending enrollments.
                 </li>
                 <li>
                   Cancels queued and awaiting-approval tasks (resolving pending approvals), and
@@ -741,7 +748,15 @@ function ProjectKillSwitchDialog({
                 <li>
                   Pauses all active standing requests across every exploration in the project.
                 </li>
-                <li>Pauses all active MarkovStudio working-copy pairings in this project.</li>
+                <li>
+                  Pauses all active MarkovStudio working-copy pairings and any active campaigns
+                  bound to them.
+                </li>
+                <li>
+                  Already-submitted external HPC/facility jobs (such as Slurm jobs) may continue
+                  running on the external scheduler and require facility-side cancellation or manual
+                  owner reconciliation.
+                </li>
               </ul>
             </div>
           </div>

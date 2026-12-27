@@ -216,21 +216,39 @@ atomic database transaction (`src/markov/governance.py`):
 - **Agent suspension** (`POST /v1/agents/{id}/suspend`) is available to the agent's owner,
   a project owner, or the team owner (checking read access first so outsiders always get `404`,
   and refusing runner credentials and MCP clients with `403`). It pauses the agent, revokes
-  non-hosted active runners and unused enrollment tokens (unless `revoke_runners=false`),
-  cancels `queued` and `approval_required` tasks while resolving pending approvals cleanly,
-  marks `running` tasks `cancellation_requested` without deleting attempts, pauses every
-  active standing request naming that agent (target, challenger, gap-finder, or roundtable),
-  and emits an audited `agent.suspended` event with secret-redacted `reason`.
+  all non-revoked external runners (active and paused) and unused enrollment tokens (unless
+  `revoke_runners=false`), cancels `queued` and `approval_required` tasks naming the agent as
+  lead or secondary collaboration seat (challenger, gap-finder, roundtable) while resolving
+  pending approvals cleanly, marks matching `running` tasks `cancellation_requested` without
+  deleting attempts, pauses every active standing request naming that agent, and emits a
+  project-scoped `agent.suspended` event with sanitized `reason`.
 - **Project emergency kill switch** (`POST /v1/projects/{id}/kill-switch`) is restricted to
   a project owner or the team owner (refusing runners and MCP). It pauses all project agents,
-  revokes active external runners and pending enrollments, stops active tasks while preserving
-  reconciliation state, pauses all active standing requests and active working-copy pairings,
-  and emits an audited `project.kill_switch_activated` event visible in agent audit timelines.
-- **Lock ordering** is strictly acyclic across all writers: `StandingRequest` (by ID) →
-  `Pairing` (by ID) → `Agent` (by ID) → `Runner` (by ID) → `Credential`/`Enrollment` →
-  `Task` (by ID) → `Approval` → `EventSeq` at commit, never locking `StandingRequestQuota`
-  or `ProjectStandingCounter`, so suspension never deadlocks against `StandingEvaluator`,
-  `claim_task`, `approve_task`, or research execution.
+  revokes all non-revoked external runners and pending enrollments, stops active tasks while
+  preserving reconciliation state, pauses all active standing requests, pauses all active
+  working-copy pairings and any active campaigns bound to them, and emits a project-scoped
+  `project.kill_switch_activated` event visible in agent audit timelines.
+- **Zero restricted-exploration leakage**: enforcement is project-wide across all explorations,
+  but suspension receipts omit `agent.stats`, filter workspace-scoped receipt counts strictly
+  through `can_see_workspace`, and store only project-level fields (`agent_id`/`project_id`,
+  `reason`, `paused_agents`, `revoked_runners`) in project-scoped event `refs` (each stopped
+  task, standing request, pairing, or campaign records its own workspace-scoped event).
+- **Graceful stops and facility recovery**: non-revoked runners bound to a paused agent can
+  still call the narrowly scoped stop-acknowledgement routes
+  (`POST /v1/tasks/{id}/attempts/{attempt}/cancelled` and
+  `POST /v1/runner/pairings/{id}/stopped`) while all claim/heartbeat/result routes remain
+  blocked with `409 AGENT_PAUSED`. Already-submitted external facility jobs (e.g. Slurm) may
+  continue running on the external scheduler; if their monitoring runner was revoked, the job
+  owner can reconcile active (`submitted`, `queued`, `running`, `held`) jobs explicitly while
+  preserving honest unknown-usage budget settlement.
+- **Lock ordering** is strictly acyclic across all writers (including PostgreSQL implicit
+  `FOR KEY SHARE` foreign-key checks): `Project` (`FOR NO KEY UPDATE`, serializing concurrent
+  agent and standing-request creation against emergency stops) → `ProjectStandingCounter` /
+  `StandingRequestQuota` → `StandingRequest` (by ID) → `Campaign` (by ID) → `Pairing` (by ID)
+  → `Fleet` → `Agent` (by ID) → `Runner` (by ID) → `Credential`/`Enrollment` (by ID) →
+  `Task` (by ID) → `Approval` → `Workspace` (`FOR NO KEY UPDATE` / FK `FOR KEY SHARE`) →
+  `ResearchRun`/`RunAttempt`/`FacilityJob` → `EventSeq` at commit. Governance never acquires
+  `StandingRequestQuota` or `ProjectStandingCounter`.
 
 Each attempt has an incrementing epoch, expiring lease, and maximum runtime. A
 runner cannot claim two active tasks for the same identity. Recipe work is also

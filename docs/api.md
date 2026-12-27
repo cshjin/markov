@@ -738,38 +738,59 @@ does not include unrelated explorations or fleet task histories.
 Both governance mutations run in one atomic transaction, require a human credential, check
 current read access first (`404` for outsiders and removed members so resource existence is
 never leaked via `403`), and refuse runner credentials and MCP clients (`X-Markov-Client: mcp`,
-`403`). Both require a trimmed, non-blank `reason` (1–500 characters; blank strings return
-`422`), and redact detected credentials from `reason` before persisting or emitting audit
-records.
+`403`). Both require a trimmed, non-blank `reason` (1–500 characters; blank or ANSI-only
+strings return `422`), sanitized with `redact_diagnostic_text` (stripping tokens, PEM blocks,
+`Authorization:`/`api_key` assignments, ANSI escape codes, and control characters) before
+persisting or emitting audit records.
+
+Enforcement is always project-wide (including restricted explorations), while zero
+restricted-exploration data is leaked: suspension receipts return `agent` without historical
+`stats`, filter workspace-scoped receipt counts (`cancelled_tasks`,
+`cancellation_requested_tasks`, `paused_standing_requests`, `paused_pairings`) strictly to
+explorations the caller can read (`can_see_workspace`), and project-scoped audit events store
+only project-level `refs` (`agent_id`/`project_id`, `reason`, `paused_agents`,
+`revoked_runners`); each affected task, standing request, pairing, or campaign records its own
+workspace-scoped event.
 
 - **`POST /v1/agents/{id}/suspend`** — authorized for the agent's owner, a project owner
   (`project.owner_id` or `ProjectMember.role == "owner"`), or the team owner (`team.owner_id`);
   other project members receive `403`. Body:
   `{"reason": "…", "revoke_runners": true, "cancel_active_tasks": true, "pause_standing_requests": true}`.
-  In one transaction it sets `agent.paused = true`, revokes active non-hosted runners, their
-  credentials, and unused enrollment tokens (hosted agents stop via `paused = true` so their
-  internal hosted runtime can be resumed later), immediately cancels `queued` and
-  `approval_required` tasks (cancelling pending `Approval` rows and closing inbox items),
-  marks `running` tasks `cancellation_requested` without deleting attempts or bypassing lease
-  reconciliation, pauses every `active` standing request in the project whose current version
-  names the agent as target, challenger (`peer_agent_id`), gap-finder, or roundtable peer
+  In one transaction it sets `agent.paused = true`, when `revoke_runners=true` revokes **all
+  non-revoked external runners (both `active` and `paused`)** so paused runners cannot later be
+  resumed with old credentials, revokes their credentials, and invalidates unused enrollment
+  tokens (hosted agents stop via `paused = true` so their internal hosted runtime can be resumed
+  later), immediately cancels `queued` and `approval_required` tasks naming the agent as lead
+  or secondary collaboration seat (`peer_agent_id`, `gap_finder`, `roundtable`, cancelling
+  pending `Approval` rows and closing inbox items), marks matching `running` tasks
+  `cancellation_requested` without deleting attempts or bypassing lease reconciliation, pauses
+  every `active` standing request in the project whose current version names the agent as
+  target, challenger (`peer_agent_id`), gap-finder, or roundtable peer
   (`paused_reason: "Agent @<handle> suspended: <reason>"`), and emits a project-scoped
   `agent.suspended` event. Returns an `AgentSuspendReceipt`:
   `{agent, reason, revoked_runners, cancelled_tasks, cancellation_requested_tasks, paused_standing_requests, event_id}`.
 - **`POST /v1/projects/{id}/kill-switch`** — authorized only for a project owner or the team
   owner (`403` for ordinary project members). Body:
   `{"reason": "…", "revoke_runners": true, "cancel_active_tasks": true, "pause_standing_requests": true, "pause_pairings": true}`.
-  In one transaction it pauses every agent in the project, revokes active external runners
-  and unused enrollments, cancels `queued`/`approval_required` tasks and marks `running` tasks
-  `cancellation_requested`, pauses all active standing requests
+  In one transaction it serializes against concurrent agent and standing-request creation via
+  `Project FOR NO KEY UPDATE`, pauses every agent in the project, revokes all non-revoked
+  external runners (active and paused) and unused enrollments, cancels `queued`/`approval_required`
+  tasks and marks `running` tasks `cancellation_requested`, pauses all active standing requests
   (`paused_reason: "Project emergency stop: <reason>"`), pauses all active working-copy
-  `Pairing`s (`status = "paused"`, incrementing `version` and recording `stop_requested_at`),
-  and emits a project-scoped `project.kill_switch_activated` event. Returns a
-  `ProjectKillSwitchReceipt`:
+  `Pairing`s (`status = "paused"`, incrementing `version` and recording `stop_requested_at`)
+  along with any active `Campaign`s bound to those paused pairings, and emits a project-scoped
+  `project.kill_switch_activated` event. Returns a `ProjectKillSwitchReceipt`:
   `{project_id, reason, paused_agents, revoked_runners, cancelled_tasks, cancellation_requested_tasks, paused_standing_requests, paused_pairings, event_id}`.
 
-Both `agent.suspended` and `project.kill_switch_activated` appear in
-`GET /v1/agents/{id}/audit` with sanitized counts and secret-redacted reasons.
+When `revoke_runners=false`, a non-revoked runner bound to a paused agent can still call the
+narrowly scoped stop-acknowledgement routes (`POST /v1/tasks/{id}/attempts/{attempt}/cancelled`
+and `POST /v1/runner/pairings/{id}/stopped`) while claims, heartbeats, and result submissions
+remain blocked with `409 AGENT_PAUSED`. Already-submitted external facility jobs (such as Slurm
+jobs) may continue running on the external scheduler; if their monitoring runner was revoked,
+the job owner can reconcile active (`submitted`, `queued`, `running`, `held`) jobs via
+`POST /v1/research/facility-jobs/{id}/reconcile` while preserving unknown-usage budget
+settlement. Both `agent.suspended` and `project.kill_switch_activated` appear in
+`GET /v1/agents/{id}/audit` with sanitized project-level details and redacted reasons.
 
 ## History and interpretation
 

@@ -3,7 +3,7 @@
 Evaluation runs off the ASGI event loop in every server process, never inside the
 triggering transaction. Lock order is fixed everywhere:
   evaluator: creator quota -> rule (SKIP LOCKED) -> fleet -> agent -> workspace -> event_seq
-  create/resume: project rule counter -> rule -> event_seq
+  create/resume: project (NO KEY UPDATE) -> project rule counter -> rule -> event_seq
 """
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ from markov.policy import (
     active_workspace_member,
     agent_auto_accepts,
     fleet_access,
+    lock_project_no_key_update,
     skill_access,
     standing_agents_access,
     standing_named_agent_ids,
@@ -717,7 +718,9 @@ def create_standing_request(
             )
         expires_at = now + days * 86400
 
-    # Lock order for create: project rule-count row first; evaluator never locks it.
+    # Lock order for create: project (NO KEY UPDATE) -> project rule-count row;
+    # serializes against project kill-switch without blocking evaluator FK checks.
+    lock_project_no_key_update(db, workspace.project_id)
     _lock_project_counter(db, workspace.project_id)
     _check_active_caps(db, workspace, settings, now=now)
 
@@ -902,8 +905,9 @@ def pause_standing_request(
 def resume_standing_request(
     db: Session, user_id: str, rule_id: str, settings: Settings
 ) -> tuple[StandingRequest, Workspace]:
-    # Pre-check authorization without locking the rule so we acquire project counter FIRST.
+    # Pre-check authorization without locking the rule so we acquire Project -> project counter FIRST.
     preview, workspace = standing_request_access(db, user_id, rule_id, action="resume", lock=False)
+    lock_project_no_key_update(db, workspace.project_id)
     _lock_project_counter(db, workspace.project_id)
     rule, workspace = standing_request_access(db, user_id, preview.id, action="resume", lock=True)
     db.refresh(workspace)

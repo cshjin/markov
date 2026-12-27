@@ -14,6 +14,7 @@ from markov.events import emit
 from markov.models import (
     BudgetReservation,
     Campaign,
+    Pairing,
     ResearchRun,
     RunAttempt,
     Runner,
@@ -94,16 +95,16 @@ def expire_run_leases(db: Session) -> None:
         )
 
 
-def claim_research_run(db: Session, runner: Runner, config: Settings) -> dict[str, Any]:
-    if runner.adapter != "science":
-        raise Problem(
-            422, "CAPABILITY_UNAVAILABLE", "This endpoint requires an enrolled science runner."
-        )
-    # One campaign per claim transaction avoids holding a runner lock while moving
-    # to another campaign (and deadlocking an opposing claim).
-    campaign_ids = list(
-        db.scalars(
-            select(Campaign.id)
+def _select_research_campaign_id(db: Session, runner: Runner) -> str | None:
+    """Pick one active campaign for this runner, skipping stale pairings when a valid one exists."""
+    rows = list(
+        db.execute(
+            select(
+                Campaign.id,
+                Campaign.pairing_id,
+                Campaign.manifest,
+                Campaign.created_at,
+            )
             .join(BudgetReservation, BudgetReservation.campaign_id == Campaign.id)
             .join(ResearchRun, ResearchRun.id == BudgetReservation.run_id)
             .where(
@@ -113,9 +114,42 @@ def claim_research_run(db: Session, runner: Runner, config: Settings) -> dict[st
                 ResearchRun.status == "ready",
             )
             .order_by(Campaign.created_at, Campaign.id)
-            .limit(1)
+            .limit(100)
         )
     )
+    if not rows:
+        return None
+    seen: set[str] = set()
+    first_id: str | None = None
+    now = time.time()
+    for row in rows:
+        if row.id in seen:
+            continue
+        seen.add(row.id)
+        if first_id is None:
+            first_id = str(row.id)
+        pairing = db.get(Pairing, row.pairing_id)
+        manifest = row.manifest if isinstance(row.manifest, dict) else {}
+        if (
+            pairing is not None
+            and pairing.status == "active"
+            and pairing.expires_at > now
+            and pairing.version == manifest.get("pairing_version")
+            and pairing.manifest_sha256 == manifest.get("pairing_sha256")
+        ):
+            return str(row.id)
+    return first_id
+
+
+def claim_research_run(db: Session, runner: Runner, config: Settings) -> dict[str, Any]:
+    if runner.adapter != "science":
+        raise Problem(
+            422, "CAPABILITY_UNAVAILABLE", "This endpoint requires an enrolled science runner."
+        )
+    # One campaign per claim transaction avoids holding a runner lock while moving
+    # to another campaign (and deadlocking an opposing claim).
+    selected = _select_research_campaign_id(db, runner)
+    campaign_ids = [selected] if selected else []
     for campaign_id in campaign_ids:
         campaign = campaign_access(db, runner.owner_id, campaign_id, lock=True)
         if campaign.manifest["runner_id"] != runner.id:

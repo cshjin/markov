@@ -9,6 +9,8 @@ import uuid
 from conftest import register
 from sqlalchemy import select
 from test_execution import claim, enroll
+from test_studio_campaigns import campaign as create_science_campaign
+from test_studio_facilities import facility_plan, prepared_job
 from test_studio_pairings import paired
 from typer.testing import CliRunner
 
@@ -16,19 +18,24 @@ from markov.cli import app as cli_app
 from markov.models import (
     Approval,
     Attempt,
+    BudgetReservation,
+    Campaign,
     Credential,
     Enrollment,
     Event,
+    FacilityJob,
     InboxItem,
     Pairing,
     Project,
     ProjectMember,
+    ResearchRun,
     Runner,
     StandingRequest,
     Task,
     WorkRequest,
 )
-from markov.tasks import expire_leases
+from markov.standing import evaluate_standing_requests
+from markov.tasks import claim_task, expire_leases
 
 
 def _create_agent(
@@ -226,6 +233,7 @@ def test_agent_suspend_stops_runners_tasks_approvals_standing_rules_and_audits(
 
     assert receipt["agent"]["id"] == agent_id
     assert receipt["agent"]["paused"] is True
+    assert "stats" not in receipt["agent"]  # never leaks historical counts across restricted spaces
     assert receipt["revoked_runners"] == 1
     assert receipt["cancelled_tasks"] == 2  # queued + approval_required
     assert receipt["cancellation_requested_tasks"] == 1  # running
@@ -332,7 +340,7 @@ def test_agent_suspend_stops_runners_tasks_approvals_standing_rules_and_audits(
         t_running = db.get(Task, running_task_id)
         assert t_running is not None and t_running.status == "reconciling"
 
-    # Audited event appears in GET /v1/agents/{id}/audit with redacted reason & safe counts
+    # Audited event appears in GET /v1/agents/{id}/audit with redacted reason & project-level refs only
     audit = client.get(f"/v1/agents/{agent_id}/audit", headers=alice)
     assert audit.status_code == 200, audit.text
     audit_body = audit.json()
@@ -342,11 +350,14 @@ def test_agent_suspend_stops_runners_tasks_approvals_standing_rules_and_audits(
     entry = suspended_entries[0]
     assert entry["id"] == receipt["event_id"]
     assert leaked_secret not in entry["summary"]
-    assert entry["details"]["reason"] == receipt["reason"]
-    assert entry["details"]["revoked_runners"] == 1
-    assert entry["details"]["cancelled_tasks"] == 2
-    assert entry["details"]["cancellation_requested_tasks"] == 1
-    assert entry["details"]["paused_standing_requests"] == 1
+    assert entry["details"] == {
+        "agent_id": agent_id,
+        "reason": receipt["reason"],
+        "revoked_runners": 1,
+    }
+    # Workspace-scoped task events appear separately for callers who can open that exploration
+    assert any(e["kind"] == "task.cancelled" for e in audit_body["entries"])
+    assert any(e["kind"] == "task.cancellation_requested" for e in audit_body["entries"])
 
 
 def test_agent_suspend_pauses_standing_requests_in_all_seats(client, team, database):
@@ -737,7 +748,8 @@ def test_project_member_co_owner_and_hosted_agent_and_restricted_audit_isolation
         db.flush()
         hosted_runner_id = hosted_runner.id
 
-    # Create a restricted workspace invisible to Bob and file a queued task on hosted-guard
+    # Create a restricted workspace invisible to Bob with queued task, active standing request,
+    # and active pairing on a connector agent so we prove enforcement with ZERO leakage to Bob!
     secret_ws = client.post(
         f"/v1/projects/{project_id}/workspaces",
         headers=alice,
@@ -751,6 +763,41 @@ def test_project_member_co_owner_and_hosted_agent_and_restricted_audit_isolation
     secret_req = _file_task(
         client, alice, secret_ws["id"], secret_cp["id"], hosted["id"], "Secret queued task"
     )
+    secret_rule = _create_standing_rule(
+        client, alice, secret_ws["id"], target_id=hosted["id"], title="Secret standing rule"
+    )
+    alice_runner = enroll(client, team, name="Restricted pairing runner")
+    secret_copy = client.post(
+        "/v1/working-copies",
+        headers=alice,
+        json={
+            "runner_id": alice_runner["runner"]["id"],
+            "opaque_ref": "secret-copy-01",
+            "label": "Restricted copy",
+        },
+    ).json()
+    secret_pairing_data = {
+        "workspace_id": secret_ws["id"],
+        "working_copy_id": secret_copy["id"],
+        "actions": ["analyze"],
+        "expires_at": time.time() + 3600,
+    }
+    secret_pairing_prev = client.post(
+        "/v1/pairings/preview", headers=alice, json=secret_pairing_data
+    ).json()
+    secret_pairing = client.post(
+        "/v1/pairings",
+        headers=alice,
+        json={**secret_pairing_data, "manifest_sha256": secret_pairing_prev["manifest_sha256"]},
+    ).json()
+    secret_conn_req = _file_task(
+        client,
+        alice,
+        secret_ws["id"],
+        secret_cp["id"],
+        team["agent"]["id"],
+        "Secret connector queued task",
+    )
 
     # Promote Bob to co-owner via ProjectMember.role == "owner" (while project.owner_id and team.owner_id stay Alice)
     with database.session(write=True) as db:
@@ -763,7 +810,8 @@ def test_project_member_co_owner_and_hosted_agent_and_restricted_audit_isolation
         assert bob_pm is not None
         bob_pm.role = "owner"
 
-    # Co-owner Bob can suspend Alice's hosted agent!
+    # Co-owner Bob suspends Alice's hosted agent: enforcement stops restricted work,
+    # yet Bob's receipt & project event report ZERO restricted-exploration counts and NO stats!
     res = client.post(
         f"/v1/agents/{hosted['id']}/suspend",
         headers=bob,
@@ -772,29 +820,62 @@ def test_project_member_co_owner_and_hosted_agent_and_restricted_audit_isolation
     assert res.status_code == 200, res.text
     receipt = res.json()
     assert receipt["agent"]["paused"] is True
+    assert "stats" not in receipt["agent"]
     assert receipt["revoked_runners"] == 0  # internal hosted runner is NOT permanently revoked
-    assert receipt["cancelled_tasks"] == 1
+    assert receipt["cancelled_tasks"] == 0  # restricted workspace task MUST NOT be counted for Bob
+    assert receipt["cancellation_requested_tasks"] == 0
+    assert receipt["paused_standing_requests"] == 0  # restricted rule MUST NOT be counted for Bob
 
     with database.session() as db:
         db_hosted_runner = db.get(Runner, hosted_runner_id)
         assert db_hosted_runner is not None and db_hosted_runner.status == "active"
         db_task = db.get(Task, secret_req["task"]["id"])
         assert db_task is not None and db_task.status == "cancelled"
+        db_rule = db.get(StandingRequest, secret_rule["id"])
+        assert db_rule is not None and db_rule.status == "paused"
+        ev = db.get(Event, receipt["event_id"])
+        assert ev is not None
+        assert set(ev.refs.keys()) == {"agent_id", "reason", "revoked_runners"}
 
-    # Bob's audit view includes project-level agent.suspended, NEVER the restricted exploration!
+    # Bob's audit view and inbox include ZERO restricted exploration data or counts!
     bob_audit = client.get(f"/v1/agents/{hosted['id']}/audit", headers=bob).json()
     assert any(e["kind"] == "agent.suspended" for e in bob_audit["entries"])
     assert all(e["workspace_id"] != secret_ws["id"] for e in bob_audit["entries"])
     assert "Top Secret Containment" not in json.dumps(bob_audit)
     assert "Secret queued task" not in json.dumps(bob_audit)
+    bob_inbox = client.get("/v1/inbox", headers=bob).json()
+    assert "Top Secret Containment" not in json.dumps(bob_inbox)
+    assert "Secret" not in json.dumps(bob_inbox)
 
-    # Co-owner Bob can also activate the project emergency kill switch
+    # Co-owner Bob activates project kill switch: stops restricted task & pairing in DB,
+    # yet returns ZERO restricted counts in Bob's receipt, event refs, audit, and inbox!
     ks = client.post(
         f"/v1/projects/{project_id}/kill-switch",
         headers=bob,
         json={"reason": "Co-owner emergency halt"},
     )
     assert ks.status_code == 200, ks.text
+    ks_receipt = ks.json()
+    assert ks_receipt["paused_agents"] == 1  # alice-agent (hosted-guard was already paused)
+    assert ks_receipt["revoked_runners"] == 1  # alice_runner
+    assert ks_receipt["cancelled_tasks"] == 0
+    assert ks_receipt["cancellation_requested_tasks"] == 0
+    assert ks_receipt["paused_standing_requests"] == 0
+    assert ks_receipt["paused_pairings"] == 0
+
+    with database.session() as db:
+        db_conn_task = db.get(Task, secret_conn_req["task"]["id"])
+        assert db_conn_task is not None and db_conn_task.status == "cancelled"
+        db_pairing = db.get(Pairing, secret_pairing["id"])
+        assert db_pairing is not None and db_pairing.status == "paused"
+        ks_ev = db.get(Event, ks_receipt["event_id"])
+        assert ks_ev is not None
+        assert set(ks_ev.refs.keys()) == {
+            "project_id",
+            "reason",
+            "paused_agents",
+            "revoked_runners",
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -977,47 +1058,551 @@ def test_project_kill_switch_halts_everything_atomically_and_audits(client, team
     ks_entries = [e for e in p2["entries"] if e["id"] == receipt["event_id"]]
     assert len(ks_entries) == 1
     ks_entry = ks_entries[0]
-    assert ks_entry["details"]["paused_agents"] == 3
-    assert ks_entry["details"]["revoked_runners"] == 2
-    assert ks_entry["details"]["cancelled_tasks"] == 2
-    assert ks_entry["details"]["cancellation_requested_tasks"] == 1
-    assert ks_entry["details"]["paused_standing_requests"] == 2
-    assert ks_entry["details"]["paused_pairings"] == 1
+    assert ks_entry["details"] == {
+        "project_id": project_id,
+        "reason": receipt["reason"],
+        "paused_agents": 3,
+        "revoked_runners": 2,
+    }
     assert secret not in ks_entry["details"]["reason"]
     # Restricted workspace title never leaks in Bob's audit timeline
     assert all(e["workspace_id"] != restricted_ws["id"] for e in p2["entries"])
 
 
-def test_project_kill_switch_keep_runners_allows_pairing_stop_ack(client, team):
-    """When revoke_runners=False and pause_pairings=True, runner can still acknowledge pairing stop."""
+def test_paused_runner_can_acknowledge_task_and_pairing_stop_only(client, team, database):
+    """With revoke_runners=False, a non-revoked runner on a paused agent can ack task/pairing stops only."""
     alice = team["alice"]["headers"]
     project_id = team["project"]["id"]
-    runner, pairing = paired(client, team)
+    ws_id = team["workspace"]["id"]
+    cp_id = team["checkpoint"]["id"]
+    agent_id = team["agent"]["id"]
 
+    runner, pairing = paired(client, team)
+    req = _file_task(client, alice, ws_id, cp_id, agent_id, "Graceful stop task")
+    claimed = claim(client, runner)
+    task_id = claimed["task"]["id"]
+    attempt_id = claimed["attempt"]["id"]
+    epoch = claimed["attempt"]["epoch"]
+    assert task_id == req["task"]["id"]
+
+    # Activate kill switch keeping runners alive (agent paused, task cancellation_requested, pairing paused)
     res = client.post(
         f"/v1/projects/{project_id}/kill-switch",
         headers=alice,
-        json={"reason": "Pause pairings gracefully", "revoke_runners": False},
+        json={"reason": "Graceful containment", "revoke_runners": False},
     )
     assert res.status_code == 200, res.text
     receipt = res.json()
     assert receipt["revoked_runners"] == 0
+    assert receipt["cancellation_requested_tasks"] == 1
     assert receipt["paused_pairings"] == 1
 
-    # Resume agent so runner endpoint can acknowledge stop on the paused pairing
+    # While agent STAYS paused: claim, heartbeat, result, and failure remain blocked with 409 AGENT_PAUSED!
+    assert (
+        client.post(
+            f"/v1/runners/{runner['runner']['id']}/heartbeat", headers=runner["headers"]
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            f"/v1/runners/{runner['runner']['id']}/claim", headers=runner["headers"]
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            f"/v1/tasks/{task_id}/attempts/{attempt_id}/result",
+            headers=runner["headers"],
+            json={
+                "epoch": epoch,
+                "input_manifest_sha256": claimed["task"]["manifest_sha256"],
+                "result": {
+                    "summary": "Late result",
+                    "citations": ["checkpoint"],
+                    "unknowns": [],
+                    "evidence": {"provider": "openai", "model": "m"},
+                },
+            },
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            f"/v1/tasks/{task_id}/attempts/{attempt_id}/failure",
+            headers=runner["headers"],
+            json={"epoch": epoch, "error": "Late failure"},
+        ).status_code
+        == 409
+    )
+
+    # Narrowly scoped stop acknowledgements SUCCEED without unpausing the agent!
+    task_ack = client.post(
+        f"/v1/tasks/{task_id}/attempts/{attempt_id}/cancelled",
+        headers=runner["headers"],
+        json={"epoch": epoch},
+    )
+    assert task_ack.status_code == 200, task_ack.text
+    assert task_ack.json()["status"] == "cancelled"
+
+    pairing_ack = client.post(
+        f"/v1/runner/pairings/{pairing['id']}/stopped",
+        headers={**runner["headers"], "If-Match": str(pairing["version"] + 1)},
+    )
+    assert pairing_ack.status_code == 200, pairing_ack.text
+    assert pairing_ack.json()["status"] == "paused"
+    assert pairing_ack.json()["stop_acknowledged_at"] is not None
+
+    # Once the runner IS revoked, even stop acknowledgements are rejected (401/403)!
+    revoke_res = client.post(
+        f"/v1/agents/{agent_id}/suspend",
+        headers=alice,
+        json={"reason": "Now revoke runner", "revoke_runners": True},
+    )
+    assert revoke_res.status_code == 200
+    assert client.post(
+        f"/v1/tasks/{task_id}/attempts/{attempt_id}/cancelled",
+        headers=runner["headers"],
+        json={"epoch": epoch},
+    ).status_code in {401, 403}
+    assert client.post(
+        f"/v1/runner/pairings/{pairing['id']}/stopped",
+        headers={**runner["headers"], "If-Match": str(pairing["version"] + 1)},
+    ).status_code in {401, 403}
+
+
+def test_agent_suspend_stops_secondary_seat_tasks(client, team, config, database):
+    """Suspending an agent stops queued/approval_required/running tasks where it is a secondary seat."""
+    alice = team["alice"]["headers"]
+    project_id = team["project"]["id"]
+    ws_id = team["workspace"]["id"]
+    cp_id = team["checkpoint"]["id"]
+
+    lead = _create_agent(client, alice, project_id, "sec-lead", execution_mode="hosted")
+    target = _create_agent(client, alice, project_id, "sec-target", execution_mode="hosted")
+    extra = _create_agent(client, alice, project_id, "sec-extra", execution_mode="hosted")
+
+    def _file_collab(title: str, **extra_fields) -> dict:
+        resp = client.post(
+            f"/v1/workspaces/{ws_id}/requests",
+            headers={**alice, "Idempotency-Key": uuid.uuid4().hex},
+            json={
+                "title": title,
+                "body": f"Collaborative analysis: {title}",
+                "checkpoint_id": cp_id,
+                "target_kind": "agent",
+                "target_id": lead["id"],
+                "kind": "analysis",
+                **extra_fields,
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        return resp.json()["task"]
+
+    # 1) Running task with target as challenger (claimed by lead's internal hosted runner)
+    t_running = _file_collab("Running challenger task", peer_agent_id=target["id"])
+    with database.session(write=True) as db:
+        hosted_runner = Runner(
+            tenant_id=team["project"]["tenant_id"],
+            project_id=project_id,
+            agent_id=lead["id"],
+            owner_id=team["alice"]["user"]["id"],
+            name="Lead hosted runtime",
+            platform="Linux",
+            adapter="hosted",
+            capabilities=["analyze"],
+        )
+        db.add(hosted_runner)
+        db.flush()
+        claimed = claim_task(db, hosted_runner, config)
+        assert claimed is not None and claimed[0].id == t_running["id"]
+        running_attempt_id = claimed[1].id
+
+    # 2) Queued task with target as challenger
+    t_challenger = _file_collab("Queued challenger task", peer_agent_id=target["id"])
+    # 3) Queued task with target as gap-finder
+    t_gap = _file_collab("Queued gap-finder task", gap_finder_agent_id=target["id"])
+    # 4) Queued task with target in roundtable
+    t_roundtable = _file_collab(
+        "Queued roundtable task", roundtable_agent_ids=[extra["id"], target["id"]]
+    )
+    # 5) Unrelated queued task (only lead + extra) -> must remain queued!
+    t_unrelated = _file_collab("Unrelated task", peer_agent_id=extra["id"])
+
+    resp = client.post(
+        f"/v1/agents/{target['id']}/suspend",
+        headers=alice,
+        json={"reason": "Secondary seat containment"},
+    )
+    assert resp.status_code == 200, resp.text
+    receipt = resp.json()
+    assert receipt["cancelled_tasks"] == 3
+    assert receipt["cancellation_requested_tasks"] == 1
+
+    with database.session() as db:
+        for tid in (t_challenger["id"], t_gap["id"], t_roundtable["id"]):
+            t = db.get(Task, tid)
+            assert t is not None and t.status == "cancelled"
+        running_db = db.get(Task, t_running["id"])
+        assert running_db is not None and running_db.status == "cancellation_requested"
+        assert db.get(Attempt, running_attempt_id) is not None
+        unrelated_db = db.get(Task, t_unrelated["id"])
+        assert unrelated_db is not None and unrelated_db.status == "queued"
+
+
+def test_kill_switch_pauses_bound_campaigns_and_claim_skips_stale_campaign(client, team, database):
+    """Pausing pairings also pauses bound active campaigns; claim skips stale campaigns for valid ones."""
+    alice = team["alice"]["headers"]
+    project_id = team["project"]["id"]
+    ws_id = team["workspace"]["id"]
+
+    items, runner, pairing, old_plan = create_science_campaign(client, team, count=1, approve=True)
+    assert old_plan["status"] == "active"
+
+    # Trigger kill switch keeping runners alive so we can verify pause + stale-campaign claim skip
+    res = client.post(
+        f"/v1/projects/{project_id}/kill-switch",
+        headers=alice,
+        json={"reason": "Halt campaign execution", "revoke_runners": False},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["paused_pairings"] == 1
+
+    with database.session() as db:
+        db_pairing = db.get(Pairing, pairing["id"])
+        assert db_pairing is not None and db_pairing.status == "paused"
+        db_plan = db.get(Campaign, old_plan["id"])
+        assert db_plan is not None and db_plan.status == "paused"
+
+    # Unpause agent, resume pairing (bumping pairing.version to 3), and resume old_plan (now stale v1!)
     assert (
         client.patch(
             f"/v1/agents/{team['agent']['id']}", headers=alice, json={"paused": False}
         ).status_code
         == 200
     )
-    ack = client.post(
-        f"/v1/runner/pairings/{pairing['id']}/stopped",
-        headers={**runner["headers"], "If-Match": str(pairing["version"] + 1)},
+    resumed_pairing = client.post(
+        f"/v1/pairings/{pairing['id']}/resume",
+        headers={**alice, "If-Match": str(pairing["version"] + 1)},
     )
-    assert ack.status_code == 200, ack.text
-    assert ack.json()["status"] == "paused"
-    assert ack.json()["stop_acknowledged_at"] is not None
+    assert resumed_pairing.status_code == 200, resumed_pairing.text
+    resumed_old = client.post(
+        f"/v1/research/campaigns/{old_plan['id']}/resume",
+        headers={**alice, "If-Match": str(old_plan["version"] + 1)},
+    )
+    assert resumed_old.status_code == 200, resumed_old.text
+
+    # Propose & approve a NEW valid campaign bound to the resumed pairing version (v3)
+    new_plan_res = client.post(
+        f"/v1/workspaces/{ws_id}/research/campaigns",
+        headers=alice,
+        json={
+            "title": "Fresh valid comparison",
+            "pairing_id": pairing["id"],
+            "runs": [{"spec_id": items["spec"]["id"], "estimates": {"cpu_seconds": 1}}],
+            "budget_limits": {"cpu_seconds": 1},
+            "expires_at": time.time() + 1800,
+        },
+    )
+    assert new_plan_res.status_code == 201, new_plan_res.text
+    new_plan = new_plan_res.json()
+    approved_new = client.post(
+        f"/v1/research/campaigns/{new_plan['id']}/approve",
+        headers=alice,
+        json={"manifest_sha256": new_plan["manifest_sha256"]},
+    )
+    assert approved_new.status_code == 200, approved_new.text
+    new_run_id = approved_new.json()["runs"][0]["id"]
+
+    # Runner claim MUST skip the stale old_plan and claim the newer valid campaign's run!
+    claimed = client.post("/v1/runner/research/claim", headers=runner["headers"])
+    assert claimed.status_code == 200, claimed.text
+    assert claimed.json()["run"] is not None
+    assert claimed.json()["run"]["id"] == new_run_id
+
+
+def test_facility_job_reconciliation_after_kill_switch_revokes_monitor(
+    client, team, tmp_path, database
+):
+    """Owner can reconcile a running Slurm facility job after kill-switch revokes its monitoring runner."""
+    alice = team["alice"]["headers"]
+    bob = team["bob"]["headers"]
+    project_id = team["project"]["id"]
+
+    _, runner, plan, _ = facility_plan(client, team, tmp_path)
+    work = prepared_job(client, runner)
+    job = work["job"]
+    route = f"/v1/runner/facility/jobs/{job['id']}"
+
+    assert client.post(
+        route + "/begin-submission",
+        headers=runner["headers"],
+        json={"manifest_sha256": job["manifest_sha256"]},
+    ).json()["may_submit"]
+    observed = client.post(
+        route + "/observations",
+        headers=runner["headers"],
+        json={
+            "operation_id": job["operation_id"],
+            "scheduler_id": "998877",
+            "raw_state": "RUNNING",
+            "observed_at": time.time(),
+        },
+    )
+    assert observed.status_code == 200, observed.text
+    running_job = observed.json()
+    assert running_job["status"] == "running"
+
+    # While monitor runner is still active, reconciling a running job is refused (409)
+    premature = client.post(
+        f"/v1/research/facility-jobs/{job['id']}/reconcile",
+        headers={**alice, "If-Match": str(running_job["version"])},
+        json={"outcome": "cancelled", "note": "Should fail while monitor is active"},
+    )
+    assert premature.status_code == 409
+
+    # Project kill switch revokes the Slurm monitoring runner and pauses pairing + campaign
+    ks = client.post(
+        f"/v1/projects/{project_id}/kill-switch",
+        headers=alice,
+        json={"reason": "Emergency HPC containment"},
+    )
+    assert ks.status_code == 200, ks.text
+    assert ks.json()["revoked_runners"] == 1
+
+    # Revoked runner can no longer report observations
+    assert (
+        client.post(
+            route + "/observations",
+            headers=runner["headers"],
+            json={
+                "operation_id": job["operation_id"],
+                "scheduler_id": "998877",
+                "raw_state": "CANCELLED",
+                "observed_at": time.time() + 1,
+            },
+        ).status_code
+        == 401
+    )
+
+    # Non-owner Bob cannot reconcile Alice's facility job (403)
+    assert (
+        client.post(
+            f"/v1/research/facility-jobs/{job['id']}/reconcile",
+            headers={**bob, "If-Match": str(running_job["version"])},
+            json={"outcome": "cancelled", "note": "Bob unauthorized"},
+        ).status_code
+        == 403
+    )
+
+    # Owner Alice CAN reconcile the running facility job cleanly, keeping budget usage honest ("unknown")
+    reconciled = client.post(
+        f"/v1/research/facility-jobs/{job['id']}/reconcile",
+        headers={**alice, "If-Match": str(running_job["version"])},
+        json={"outcome": "cancelled", "note": "Confirmed cancelled via scancel on cluster"},
+    )
+    assert reconciled.status_code == 200, reconciled.text
+    body = reconciled.json()
+    assert body["status"] == "cancelled"
+    assert body["raw_state"] == "OWNER_RECONCILED_CANCELLED"
+    assert body["collection_status"] == "not_collected"
+
+    with database.session() as db:
+        db_job = db.get(FacilityJob, job["id"])
+        assert db_job is not None and db_job.status == "cancelled"
+        db_run = db.get(ResearchRun, db_job.run_id)
+        assert db_run is not None and db_run.status == "cancelled"
+        reservation = db.scalar(
+            select(BudgetReservation).where(BudgetReservation.run_id == db_run.id)
+        )
+        assert reservation is not None and reservation.status == "unknown"
+        db_plan = db.get(Campaign, plan["id"])
+        assert db_plan is not None and db_plan.status == "paused"
+
+
+def test_reason_sanitization_strips_headers_pem_api_keys_and_ansi(client, team, database):
+    """Governance reasons strip Authorization headers, api_key assignments, PEM blocks, and ANSI escapes."""
+    alice = team["alice"]["headers"]
+    project_id = team["project"]["id"]
+    ws_id = team["workspace"]["id"]
+    cp_id = team["checkpoint"]["id"]
+    agent_id = team["agent"]["id"]
+
+    # ANSI-only reason becomes empty after sanitization -> rejected with 422!
+    assert (
+        client.post(
+            f"/v1/agents/{agent_id}/suspend",
+            headers=alice,
+            json={"reason": "\x1b[31m   \x1b[0m"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/v1/projects/{project_id}/kill-switch",
+            headers=alice,
+            json={"reason": "\x1b[31m\x1b[0m"},
+        ).status_code
+        == 422
+    )
+
+    assert (
+        client.patch(f"/v1/agents/{agent_id}", headers=alice, json={"policy": "manual"}).status_code
+        == 200
+    )
+    approval_req = _file_task(client, alice, ws_id, cp_id, agent_id, "Sanitized task")
+    rule = _create_standing_rule(client, alice, ws_id, target_id=agent_id, title="Sanitized rule")
+
+    dirty = (
+        "\x1b[31mIncident:\x1b[0m Authorization: Bearer superSecretBearer999 "
+        "api_key=my_secret_value_12345 "
+        "-----BEGIN PRIVATE KEY-----\nTOPSECRETPEMBODY\n-----END PRIVATE KEY-----"
+    )
+    res = client.post(
+        f"/v1/agents/{agent_id}/suspend",
+        headers=alice,
+        json={"reason": dirty},
+    )
+    assert res.status_code == 200, res.text
+    receipt = res.json()
+
+    forbidden_substrings = (
+        "\x1b",
+        "superSecretBearer999",
+        "my_secret_value_12345",
+        "TOPSECRETPEMBODY",
+    )
+    with database.session() as db:
+        ev = db.get(Event, receipt["event_id"])
+        t = db.get(Task, approval_req["task"]["id"])
+        a = db.get(Approval, approval_req["task"]["approval"]["id"])
+        r = db.get(StandingRequest, rule["id"])
+        assert ev and t and a and r
+        haystacks = [
+            receipt["reason"],
+            ev.summary,
+            json.dumps(ev.refs),
+            t.error or "",
+            a.note,
+            r.paused_reason or "",
+        ]
+        for text in haystacks:
+            for needle in forbidden_substrings:
+                assert needle not in text, f"Found {needle!r} in {text!r}"
+        assert "Incident:" in receipt["reason"]
+
+
+def test_opt_out_flags_paused_runner_revocation_and_task_provenance(client, team, config, database):
+    """Covers opt-out flags, paused external runner revocation, delegated parent_task_id, and standing provenance."""
+    alice = team["alice"]["headers"]
+    project_id = team["project"]["id"]
+    ws_id = team["workspace"]["id"]
+    cp_id = team["checkpoint"]["id"]
+    agent_id = team["agent"]["id"]
+
+    # 1) Pre-existing PAUSED external runner MUST be revoked when revoke_runners=True
+    paused_runner = enroll(client, team, name="Paused external runner")
+    with database.session(write=True) as db:
+        db_r = db.get(Runner, paused_runner["runner"]["id"])
+        assert db_r is not None
+        db_r.status = "paused"
+
+    # 2) Opt-out flags on suspend_agent: cancel_active_tasks=False, pause_standing_requests=False
+    queued_req = _file_task(client, alice, ws_id, cp_id, agent_id, "Keep queued")
+    rule = _create_standing_rule(client, alice, ws_id, target_id=agent_id, title="Keep standing")
+
+    res_opt = client.post(
+        f"/v1/agents/{agent_id}/suspend",
+        headers=alice,
+        json={
+            "reason": "Revoke paused runner only",
+            "revoke_runners": True,
+            "cancel_active_tasks": False,
+            "pause_standing_requests": False,
+        },
+    )
+    assert res_opt.status_code == 200, res_opt.text
+    opt_receipt = res_opt.json()
+    assert opt_receipt["revoked_runners"] == 1
+    assert opt_receipt["cancelled_tasks"] == 0
+    assert opt_receipt["paused_standing_requests"] == 0
+
+    with database.session() as db:
+        assert db.get(Runner, paused_runner["runner"]["id"]).status == "revoked"
+        assert db.get(Task, queued_req["task"]["id"]).status == "queued"
+        assert db.get(StandingRequest, rule["id"]).status == "active"
+
+    # 3) Opt-out flags on project kill-switch: pause_pairings=False, cancel_active_tasks=False, pause_standing_requests=False
+    assert (
+        client.patch(f"/v1/agents/{agent_id}", headers=alice, json={"paused": False}).status_code
+        == 200
+    )
+    _, _, pairing, plan = create_science_campaign(client, team, count=1, approve=True)
+    ks_opt = client.post(
+        f"/v1/projects/{project_id}/kill-switch",
+        headers=alice,
+        json={
+            "reason": "Pause agents only",
+            "revoke_runners": False,
+            "cancel_active_tasks": False,
+            "pause_standing_requests": False,
+            "pause_pairings": False,
+        },
+    )
+    assert ks_opt.status_code == 200, ks_opt.text
+    assert ks_opt.json()["paused_pairings"] == 0
+    with database.session() as db:
+        assert db.get(Pairing, pairing["id"]).status == "active"
+        assert db.get(Campaign, plan["id"]).status == "active"
+        assert db.get(Task, queued_req["task"]["id"]).status == "queued"
+        assert db.get(StandingRequest, rule["id"]).status == "active"
+
+    # 4) Standing-generated task AND delegated child task preserve provenance refs on task.cancelled!
+    assert (
+        client.patch(f"/v1/agents/{agent_id}", headers=alice, json={"paused": False}).status_code
+        == 200
+    )
+    # Trigger the standing rule by publishing a new checkpoint and evaluating standing requests
+    _publish_checkpoint(client, alice, ws_id, "Trigger standing checkpoint")
+    assert evaluate_standing_requests(database, config) >= 1
+
+    # Also attach a synthetic delegated child task (parent_task_id = queued_req) via DB to verify parent_task_id ref
+    child_req = _file_task(client, alice, ws_id, cp_id, agent_id, "Delegated child task")
+    with database.session(write=True) as db:
+        standing_task = db.scalar(
+            select(Task)
+            .join(WorkRequest, WorkRequest.id == Task.request_id)
+            .where(WorkRequest.standing_request_id == rule["id"])
+        )
+        assert standing_task is not None and standing_task.status == "queued"
+        standing_task_id = standing_task.id
+        standing_ver_id = standing_task.manifest["standing_request"]["version_id"]
+
+        child_task = db.get(Task, child_req["task"]["id"])
+        assert child_task is not None
+        child_task.parent_task_id = queued_req["task"]["id"]
+        child_task_id = child_task.id
+
+    cancel_res = client.post(
+        f"/v1/agents/{agent_id}/suspend",
+        headers=alice,
+        json={"reason": "Verify provenance preservation"},
+    )
+    assert cancel_res.status_code == 200, cancel_res.text
+
+    with database.session() as db:
+        cancelled_events = list(
+            db.scalars(
+                select(Event).where(Event.workspace_id == ws_id, Event.kind == "task.cancelled")
+            )
+        )
+        by_task = {ev.refs.get("task_id"): ev for ev in cancelled_events}
+        assert standing_task_id in by_task
+        assert by_task[standing_task_id].refs["standing_request_id"] == rule["id"]
+        assert by_task[standing_task_id].refs["standing_request_version_id"] == standing_ver_id
+
+        assert child_task_id in by_task
+        assert by_task[child_task_id].refs["parent_task_id"] == queued_req["task"]["id"]
 
 
 # ---------------------------------------------------------------------------

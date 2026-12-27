@@ -14,6 +14,7 @@ from markov.facility_jobs import (
     job_view,
     lock_job,
     observe,
+    reconcile_facility_job,
 )
 from markov.models import BudgetReservation, FacilityJob, ResearchRun, RunAttempt
 from markov.policy import can_see_workspace, facility_job_access, workspace_access
@@ -196,33 +197,4 @@ def collect(job_id: str, data: PairedRunOutput, runner: Endpoint, db: DB) -> dic
 
 @router.post("/research/facility-jobs/{job_id}/reconcile")
 def reconcile(job_id: str, data: RunReconcile, user: Human, db: DB, version: Version) -> dict:
-    job = lock_job(db, user.id, job_id)
-    if job.version != version or job.status not in {"prepared", "submitting", "unknown"}:
-        raise conflict(
-            "Only an uncertain submission can be closed by explicit human reconciliation."
-        )
-    job.status = data.outcome
-    job.raw_state = "OWNER_RECONCILED_" + data.outcome.upper()
-    job.monitoring_error = data.note
-    job.version += 1
-    job.collection_status = "not_collected"
-    run = db.get(ResearchRun, job.run_id)
-    attempt = db.get(RunAttempt, job.attempt_id)
-    assert run and attempt
-    run.status = data.outcome
-    run.version += 1
-    attempt.execution_status = data.outcome
-    attempt.finished_at = time.time()
-    attempt.lease_expires_at = None
-    reservation = db.scalar(select(BudgetReservation).where(BudgetReservation.run_id == run.id))
-    if reservation:
-        reservation.status = "unknown"
-    emit(
-        db,
-        workspace_access(db, user.id, job.workspace_id),
-        "facility.job.reconciled",
-        "Owner recorded a facility outcome; usage remains unknown",
-        user.id,
-        refs={"job_id": job.id, "outcome": data.outcome, "note": data.note},
-    )
-    return job_view(job)
+    return job_view(reconcile_facility_job(db, user.id, job_id, data, version))
