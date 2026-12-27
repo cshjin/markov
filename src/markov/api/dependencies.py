@@ -74,11 +74,18 @@ def client_source(request: Request) -> str:
 def idempotency_key(
     value: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=100)],
 ) -> str:
-    if value.casefold().startswith("standing:"):
+    lowered = value.casefold()
+    if lowered.startswith("standing:"):
         raise Problem(
             422,
             "RESERVED_IDEMPOTENCY_KEY",
             "Idempotency keys starting with 'standing:' are reserved for standing requests.",
+        )
+    if lowered.startswith("slack:"):
+        raise Problem(
+            422,
+            "RESERVED_IDEMPOTENCY_KEY",
+            "Idempotency keys starting with 'slack:' are reserved for Slack deliveries.",
         )
     return value
 

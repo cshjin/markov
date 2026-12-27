@@ -2,6 +2,7 @@ import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useWait } from '../useWait'
+import { SLACK_CHANNEL_ID_PATTERN, SLACK_TEAM_ID_PATTERN } from '../patterns'
 import {
   Activity,
   ArrowLeft,
@@ -18,6 +19,7 @@ import {
   FileText,
   FlaskConical,
   GitCommitHorizontal,
+  Hash,
   Laptop,
   Link2,
   ListChecks,
@@ -28,9 +30,10 @@ import {
   SearchCheck,
   Settings2,
   ShieldCheck,
+  Trash2,
   Users,
 } from 'lucide-react'
-import { api, bytes, fullDate, patch, personName, splitArtifactLines, timeAgo } from '../api'
+import { api, bytes, fullDate, patch, personName, post, splitArtifactLines, timeAgo } from '../api'
 import {
   Avatar,
   Badge,
@@ -59,7 +62,15 @@ import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
 import { EventList } from './Dashboard'
 import { ArtifactComments } from '../ArtifactComments'
 import { DiffViewer } from '../DiffViewer'
-import type { Artifact, ArtifactComment, Checkpoint, Message, Task, WorkspaceState } from '../types'
+import type {
+  Artifact,
+  ArtifactComment,
+  Checkpoint,
+  Message,
+  SlackChannelBinding,
+  Task,
+  WorkspaceState,
+} from '../types'
 
 const ResearchStudio = lazy(() =>
   import('../research/Studio').then((m) => ({ default: m.ResearchStudio })),
@@ -81,13 +92,14 @@ const tabs = [
 
 export function WorkspacePage() {
   const { workspaceId } = useParams()
-  const { me, projectId, setProjectId } = useApp()
+  const { me, project, projectId, setProjectId } = useApp()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const [newCheckpoint, setNewCheckpoint] = useState(false)
   const [newRequest, setNewRequest] = useState(false)
   const [newDecision, setNewDecision] = useState(false)
   const [settings, setSettings] = useState(false)
+  const [slackOpen, setSlackOpen] = useState(false)
   const [standingOpen, setStandingOpen] = useState(false)
   const [standingRuleId, setStandingRuleId] = useState<string | undefined>()
   const [sourceTask, setSourceTask] = useState<Task | undefined>()
@@ -105,10 +117,17 @@ export function WorkspacePage() {
     enabled: !!workspaceId,
     refetchInterval: 30000,
   })
+  const slackBindings = useQuery({
+    queryKey: ['slack-bindings', workspaceId],
+    queryFn: () => api<SlackChannelBinding[]>(`/workspaces/${workspaceId}/slack-bindings`),
+    enabled: !!workspaceId,
+    refetchInterval: 30000,
+  })
   useWait(
     workspaceId ? `/workspaces/${workspaceId}/wait` : '',
     [
       ['workspace', workspaceId],
+      ['slack-bindings', workspaceId],
       ['artifact-comments'],
       ['standing-requests', workspaceId],
       ['standing-request'],
@@ -162,6 +181,8 @@ export function WorkspacePage() {
   const accepted = state.checkpoints.find((cp) => cp.id === workspace.accepted_checkpoint_id)
   const humanRequest = state.requests.find((request) => request.id === params.get('request'))
   const isOwner = me.user.id === workspace.owner_id
+  const canManageSlack = isOwner || project?.project.owner_id === me.user.id
+  const boundChannels = slackBindings.data ?? []
   const activeTasks = state.tasks.filter(
     (task) => !['succeeded', 'failed', 'cancelled'].includes(task.status),
   )
@@ -206,6 +227,12 @@ export function WorkspacePage() {
                 Promoted from local
               </Badge>
             )}
+            {boundChannels.map((binding) => (
+              <Badge key={binding.id} tone="sage">
+                <Hash size={11} />
+                {binding.channel_name || binding.slack_channel_id}
+              </Badge>
+            ))}
           </div>
           <h1>{workspace.title}</h1>
           <p>{workspace.goal}</p>
@@ -312,6 +339,13 @@ export function WorkspacePage() {
           >
             <Download size={17} />
           </a>
+          {canManageSlack && (
+            <IconButton
+              label="Slack channel bindings"
+              icon={Hash}
+              onClick={() => setSlackOpen(true)}
+            />
+          )}
           {isOwner && (
             <IconButton
               label="Exploration settings"
@@ -1023,6 +1057,16 @@ export function WorkspacePage() {
         />
       )}
       {settings && <WorkspaceSettings state={state} onClose={() => setSettings(false)} />}
+      {slackOpen && (
+        <SlackBindingsDialog
+          workspace={workspace}
+          bindings={boundChannels}
+          isPending={slackBindings.isPending}
+          error={slackBindings.error}
+          onRetry={() => void slackBindings.refetch()}
+          onClose={() => setSlackOpen(false)}
+        />
+      )}
       {(standingOpen || !!standingParam) && (
         <StandingRequestsDialog
           state={state}
@@ -1695,6 +1739,138 @@ function WorkspaceSettings({ state, onClose }: { state: WorkspaceState; onClose:
           </Button>
         </div>
       </Form>
+    </Dialog>
+  )
+}
+
+function SlackBindingsDialog({
+  workspace,
+  bindings,
+  isPending,
+  error,
+  onRetry,
+  onClose,
+}: {
+  workspace: WorkspaceState['workspace']
+  bindings: SlackChannelBinding[]
+  isPending: boolean
+  error: unknown
+  onRetry: () => void
+  onClose: () => void
+}) {
+  const [teamId, setTeamId] = useState('')
+  const [channelId, setChannelId] = useState('')
+  const [channelName, setChannelName] = useState('')
+  const archived = workspace.status === 'archived'
+  const bind = useAction(
+    () =>
+      post<SlackChannelBinding>(`/workspaces/${workspace.id}/slack-bindings`, {
+        slack_team_id: teamId.trim().toUpperCase(),
+        slack_channel_id: channelId.trim().toUpperCase(),
+        channel_name: channelName.trim().replace(/^#/, ''),
+      }),
+    () => {
+      setTeamId('')
+      setChannelId('')
+      setChannelName('')
+    },
+    'Slack channel bound to this exploration.',
+  )
+  const unbind = useAction(
+    (bindingId: string) => api(`/slack-bindings/${bindingId}`, { method: 'DELETE' }),
+    undefined,
+    'Slack channel unbound.',
+  )
+
+  return (
+    <Dialog
+      title="Slack channel bindings"
+      description="Bind a Slack channel to this exploration. Access still follows each linked member’s current Markov audience."
+      onClose={onClose}
+    >
+      <div className="slack-bindings-section">
+        {isPending ? (
+          <Loading text="Loading Slack channel bindings…" />
+        ) : error ? (
+          <ErrorState error={error} retry={onRetry} />
+        ) : bindings.length > 0 ? (
+          <ul className="slack-binding-list" aria-label="Bound Slack channels">
+            {bindings.map((binding) => (
+              <li key={binding.id} className="slack-binding-row">
+                <div>
+                  <strong>#{binding.channel_name || binding.slack_channel_id}</strong>
+                  <small>
+                    Team <code>{binding.slack_team_id}</code> · Channel{' '}
+                    <code>{binding.slack_channel_id}</code>
+                  </small>
+                </div>
+                <Button
+                  variant="ghost"
+                  icon={Trash2}
+                  loading={unbind.isPending}
+                  onClick={() => unbind.mutate(binding.id)}
+                >
+                  Unbind
+                </Button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <Empty icon={Hash} title="No Slack channel bound yet.">
+            Bind one Slack channel to run <code>/markov status</code>, <code>/markov ask</code>, and
+            receive threaded summaries with hub links.
+          </Empty>
+        )}
+        {archived ? (
+          <div className="warning-callout" role="note">
+            <p>Reopen this exploration before binding a new Slack channel.</p>
+          </div>
+        ) : (
+          <Form
+            onSubmit={(e) => {
+              e.preventDefault()
+              bind.mutate()
+            }}
+          >
+            <div className="form-row">
+              <Field label="Slack team ID" hint="Starts with T or E (for example T01234ABCDE).">
+                <input
+                  required
+                  pattern={SLACK_TEAM_ID_PATTERN}
+                  placeholder="T01234ABCDE"
+                  value={teamId}
+                  onChange={(e) => setTeamId(e.target.value.toUpperCase())}
+                />
+              </Field>
+              <Field label="Slack channel ID" hint="Starts with C or G (for example C01234ABCDE).">
+                <input
+                  required
+                  pattern={SLACK_CHANNEL_ID_PATTERN}
+                  placeholder="C01234ABCDE"
+                  value={channelId}
+                  onChange={(e) => setChannelId(e.target.value.toUpperCase())}
+                />
+              </Field>
+            </div>
+            <Field label="Channel label (optional)" hint="Display name only, such as #scheduler.">
+              <input
+                maxLength={128}
+                placeholder="#scheduler-redesign"
+                value={channelName}
+                onChange={(e) => setChannelName(e.target.value)}
+              />
+            </Field>
+            <div className="dialog-actions">
+              <Button variant="secondary" type="button" onClick={onClose}>
+                Done
+              </Button>
+              <Button type="submit" icon={Hash} loading={bind.isPending}>
+                Bind Slack channel
+              </Button>
+            </div>
+          </Form>
+        )}
+      </div>
     </Dialog>
   )
 }

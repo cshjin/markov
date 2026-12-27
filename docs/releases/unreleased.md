@@ -185,6 +185,21 @@ without changing the frozen-input, human-acceptance model.
     against current `main` (exploration **Brief**, collaboration patterns and objection
     ledger, project skills, standing requests, grouped inbox digest, ACP runners, hosted
     model profiles, OpenCode `v2.5.1`, and `markov --version` `0.2.0a5`).
+- **Slack app v1** ([#91](https://github.com/cshjin/markov/issues/91), refs
+  [#55](https://github.com/cshjin/markov/issues/55),
+  [ADR 0014](../adr/0014-slack-app-integration.md)): single workspace-level `@Markov` Slack App
+  keeping Markov as sole system of record. Adds short-lived (15 min) one-use SHA-256-hashed
+  identity link codes (`POST /v1/slack/link-codes`, `/markov link <code>`), per-user identity
+  unlinking (`DELETE /v1/slack/identities/{id}`), owner/project-owner channel bindings
+  (`GET/POST /v1/workspaces/{id}/slack-bindings`, `DELETE /v1/slack-bindings/{id}`),
+  constant-time HMAC-SHA256 webhook verification with a 300 s replay window, durable retry
+  deduplication (`slack_deliveries`), off-loop inbound DB execution (`anyio.to_thread.run_sync`),
+  explicit `/markov` commands (`help`, `link`, `status`, `checkpoint`, `ask`, `run`) routed
+  through `submit_request` (while plain `@mentions` record discussion only and never create
+  tasks), version-bound Block Kit approval buttons (`approval_id` + `manifest_sha256` checked
+  by exact named agent owner), threaded summary/result notifications (`SlackNotifier`),
+  outbound Socket Mode (`markov slack socket`, `markov slack manifest`), and Web UI controls
+  on Team/Settings and Workspace headers. See [Slack app guide](../slack.md).
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -225,6 +240,9 @@ without changing the frozen-input, human-acceptance model.
 - Migration `0021` adds nullable `agents.model_profile` (`String(64)`) for server-configured
   hosted model profile bindings; downgrading to `0020` tightens any `owner_only` agent
   policies to `manual` before dropping the column.
+- Migration `0022` adds `slack_link_codes`, `slack_identities`, `slack_channel_bindings`,
+  `slack_deliveries`, and `slack_thread_links` for Slack app v1 identity linking, channel
+  bindings, durable retry deduplication, and threaded task updates.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

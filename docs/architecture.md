@@ -84,6 +84,10 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | Read an agent's audit timeline | Active project member (`agent_access`); exploration records strictly filtered by `can_see_workspace` |
 | Read project outcomes ledger | Active project member (`project_access`); all counts aggregated over `visible_workspaces` only |
 | Preview, execute, or inspect local-to-group promotions | Active project member (and exploration access for incremental/workspace reads); refuses runners and MCP |
+| Generate Slack link codes / unlink own Slack identity | Authenticated person (refuses runners and MCP) |
+| List exploration Slack channel bindings | Authorized exploration participant (`workspace_access`) |
+| Bind or unbind a Slack channel on an exploration | Exploration owner or active project owner (`404` outsider, `403` non-owner, `409` archived on bind; refuses runners and MCP) |
+| Execute `/markov` commands, record Slack discussion, or click approval buttons | Constant-time HMAC-SHA256 webhook signature (or Socket Mode app token) + linked active Markov account + current `workspace_access` (and exact named agent owner + `manifest_sha256` for approvals) |
 
 Mention resolution is restricted to the exploration audience. It cannot add people
 to that audience. Removed members cannot replay consumed invitation links to regain
@@ -493,3 +497,18 @@ promoted evidence preserves its bounded trust label, and credentials, runner tok
 private sessions are excluded on both client and server. See
 [Start local, share with your group](local-to-group.md) and
 [ADR 0013](adr/0013-local-to-group-promotion.md).
+
+## Slack app integration
+
+One thin, workspace-level Slack App (`@Markov`) connects Slack channels to Markov explorations
+while keeping Markov as the sole system of record. Slack workspace membership alone grants zero
+access: each participant links their Slack user via a 15-minute, one-use link code stored only
+as a SHA-256 hash (`slack_link_codes`), and every command, event, or button click re-checks
+current membership and exploration audience in `policy.py`. Plain Slack `@mentions` and channel
+messages only record discussion via `send_message` and never create work requests or tasks.
+Explicit `/markov ask` and `/markov run` commands route through `submit_request` with
+deterministic `slack:` idempotency keys, version-bound approval buttons (`approval_id` +
+`manifest_sha256`), constant-time HMAC-SHA256 webhook verification (300 s replay window),
+durable retry deduplication (`slack_deliveries`), off-loop database execution, and outbound
+Socket Mode (`markov slack socket`) for firewalled or HPC deployments. See the
+[Slack app guide](slack.md) and [ADR 0014](adr/0014-slack-app-integration.md).

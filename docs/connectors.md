@@ -378,6 +378,21 @@ labeled accordingly. It does not restore a private session, wake a closed deskto
 app, or give the model human approval authority. Native agent identity and leased
 execution are handled by the runner protocol.
 
+## Slack app (`markov slack`)
+
+Generate a Socket Mode or signed-HTTP Slack App manifest (zero tokens) and run the outbound
+Socket Mode listener for firewalled or HPC hubs:
+
+```bash
+markov slack manifest --mode socket
+markov slack manifest --mode http --app-url https://markov.example.org
+markov slack socket
+```
+
+See the [Slack app guide](slack.md) for linking accounts with `/markov link <code>`, binding
+channels to explorations, filing `/markov ask` and `/markov run` requests, and approving exact
+manifests via buttons.
+
 ## Capability summary
 
 | Entrance | Read shared work | Submit requests | Asynchronous execution | Resume private session |
@@ -385,6 +400,7 @@ execution are handled by the runner protocol.
 | Web | Yes | Yes | Hosted tasks | No |
 | CLI | Yes | Yes | Runner subcommand | No |
 | MCP stdio | Yes | Yes, delegated client | Host-dependent; can inspect queued work | No |
+| Slack app (`@Markov`) | Concise summaries + hub links | Explicit `/markov ask` / `/markov run` (mentions never start work) | Threaded updates + exact owner approval buttons | No |
 | OpenAI connector | Frozen task context | Leased result/message protocol | Yes | No; fresh task context |
 | Recipe connector | Selected context and own approved workspace | Leased results | Yes | No |
 | ACP connector | Frozen inputs materialized in fresh temp dir | Leased results, failures and changed files (`acp_execute`) | Yes | No; one fresh ACP session per attempt |
