@@ -52,7 +52,8 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/projects/{id}/capabilities` | Owner publishes a new immutable application descriptor version |
 | `GET /v1/capabilities/{id}` | Read an exact descriptor under current project membership |
 | `POST /v1/projects/{id}/workspaces` | Create an exploration |
-| `GET /v1/workspaces/{id}` | Shared state with bounded recent history |
+| `GET /v1/workspaces/{id}` | Shared state with bounded recent history and `workspace.git_binding` |
+| `PATCH /v1/workspaces/{id}/git-binding` | Bind, update, or clear (`{"clear": true}`) a credential-free Git/GitHub repository reference (exploration or project owner; refuses archived, runners, and MCP) |
 | `GET /v1/search?project_id=…&q=…` | Literal, case-insensitive search of authorized shared work |
 | `GET /v1/messages/{id}` | Read a specific shared message, including older history |
 | `POST /v1/workspaces/{id}/checkpoint-drafts` | Author-only preview |
@@ -65,9 +66,9 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/artifact-comments/{id}/resolve` | Resolve a comment (author or exploration owner; browser/CLI/API only) |
 | `POST /v1/artifact-comments/{id}/promote` | Explicitly turn a comment into a bounded work request (browser/CLI/API only) |
 | `GET /v1/checkpoints/{id}/download.zip` | Stream a version-bound archive of metadata and selected files |
-| `POST /v1/workspaces/{id}/messages` | Message; mentions only notify |
+| `POST /v1/workspaces/{id}/messages` | Message (optional `parent_message_id` for replies); mentions only notify |
 | `POST /v1/workspaces/{id}/request-draft` | Suggest a handoff from the visible discussion; creates nothing |
-| `POST /v1/workspaces/{id}/requests` | Human request or agent work |
+| `POST /v1/workspaces/{id}/requests` | Human request or agent work (optional `parent_message_id` to nest inside a thread) |
 | `POST /v1/requests/{id}/resolve` | Addressed person's response |
 | `GET /v1/tasks/{id}` | Frozen criteria/inputs, readiness, attempts, evidence and latest review |
 | `GET /v1/tasks/{id}/attempts/{attempt}/inputs/{artifact_id}?epoch=…` | Runner fetches one frozen manifest input artifact in full (unaffected by `context_max_chars`) |
@@ -103,6 +104,36 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/slack/commands` | HMAC-signed Slack `/markov` slash command webhook (off-loop DB, durable retry dedup) |
 | `POST /v1/slack/events` | HMAC-signed Slack Events API webhook (discussion-only `@mentions`; never creates tasks) |
 | `POST /v1/slack/interactions` | HMAC-signed Slack interactive actions webhook (version-bound Approve/Decline buttons) |
+
+## Exploration Git and GitHub bindings
+
+Explorations can store a credential-free Git repository reference (`workspaces.git_binding`,
+exposed on `GET /v1/workspaces/{id}`, project workspace lists, and
+`GET /v1/workspaces/{id}/export`) to produce deterministic branch, commit, and line-level
+references without writing to GitHub or storing any Git credentials.
+
+- `PATCH /v1/workspaces/{id}/git-binding` accepts `{repo_url, branch?, commit?, subdir?}` or
+  `{"clear": true}` and requires `If-Match: VERSION` (`428 VERSION_REQUIRED` when missing,
+  `422 INVALID_VERSION` when malformed, `409 VERSION_CONFLICT` on stale updates).
+  Authorization checks `workspace_access` first (`404` for outsiders, removed members, or
+  hidden restricted explorations), refuses runner credentials and MCP clients (`403`),
+  requires the exploration owner or an active project owner (`403`), and rejects archived
+  explorations (`409 WORKSPACE_ARCHIVED`).
+- Repository URLs accept `https://`, `ssh://`, and SCP-style `git@host:path` remotes and
+  auto-detect `provider` (`github`, `gitlab`, or `generic`). Embedded credentials
+  (`https://user:token@...`), query strings, fragments, whitespace, control characters, and
+  unsafe schemes (`javascript:`, `file:`, `http:`, etc.) are rejected with
+  `422 INVALID_GIT_URL`. Safe Git branch names (`422 INVALID_GIT_BRANCH`), 7–64 hex commit
+  SHAs (`422 INVALID_GIT_COMMIT`, supporting both SHA-1 and SHA-256 Git object IDs), and safe
+  relative POSIX subdirectories (`422 INVALID_GIT_SUBDIR`) are validated server-side.
+- Updates emit an audited `workspace.git_binding_updated` event carrying sanitized non-secret
+  references only (`action`, `provider`, `owner_repo`, `branch`, `commit`, `subdir`).
+- Checkpoint snapshots (`POST /v1/workspaces/{id}/checkpoint-drafts` and
+  `markov checkpoint preview`) also accept optional `git_branch`, `git_subdir`, and
+  `git_dirty` metadata alongside `repository` and `base_commit` (omitted from legacy
+  manifests and promotion receipts when unset so earlier hashes stay unchanged). When
+  `git_dirty` is `true` (including after browser file edits or server-applied section edits),
+  the UI and CLI disclose that snapshot files may differ from the remote commit.
 
 ## Anchored artifact comments
 
@@ -376,6 +407,35 @@ that has seen `cursor` never later receives an event below it. Each pass checks 
 credential and access again: a caller who loses access while waiting gets `401` or
 `404`, not the events that follow. An activity wait's events and `cursor` leave out
 restricted explorations the caller cannot open.
+
+## Threaded discussions
+
+`POST /v1/workspaces/{id}/messages` and `POST /v1/workspaces/{id}/requests` accept an
+optional `parent_message_id` naming an existing message in the exact same
+`(tenant_id, project_id, workspace_id)` (`404 NOT_FOUND` if missing or outside that
+exploration; `409` if a corrupted chain contains a cycle). Omitting `parent_message_id`
+omits the field from the idempotency payload hash so existing retry keys remain valid;
+supplying it binds the retry key to that parent. Legacy `reply_to` on `MessageCreate`
+still works and populates `parent_message_id` (passing both with conflicting IDs returns
+`422`).
+
+Task-emitted messages — hosted peer-review requests and critiques (`peer_review_requested`,
+`peer_review_submitted`), independent roundtable answers (`roundtable_answer`), task
+results (`result`), hosted/runner clarification messages, and fleet child delegations —
+automatically set `parent_message_id` to their originating request message. Resolving a
+human request (`POST /v1/requests/{id}/resolve`) links the `human_response` message to the
+request's originating message, and an enabled agent continuation nests under that human
+answer.
+
+Every message view (`GET /v1/workspaces/{id}`, `GET /v1/workspaces/{id}/messages`,
+`GET /v1/messages/{id}`, and `GET /v1/workspaces/{id}/export`) includes
+`parent_message_id` and `reply_count` (direct reply count in that exploration).
+`GET /v1/workspaces/{id}/messages` supports tie-safe keyset pagination via optional
+`before` (`created_at`) and `before_id` (message `id`, which requires `before`): pass the
+oldest returned item's `created_at` and `id` as `before` and `before_id` to page cleanly
+across equal timestamps without skipping or duplicating messages. Paginated message windows
+preserve `parent_message_id` verbatim; the browser renders replies whose parent precedes the
+loaded window at top level with a link to inspect the earlier message.
 
 ## Message attachments
 

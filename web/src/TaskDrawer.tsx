@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useWait } from './useWait'
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Check,
@@ -38,6 +39,9 @@ import {
   Status,
 } from './components'
 import { DiffViewer } from './DiffViewer'
+import { GitFileLinkBar } from './GitBinding'
+import { resolveEffectiveGitContext } from './gitRefs'
+import type { ResolvedGitContext } from './gitRefs'
 import { useAction, useToast } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
@@ -65,6 +69,7 @@ function isResultSummaryInput(input: { path: string; source_task_id?: string | n
 export function TaskDrawer({
   taskId,
   workspaceId,
+  workspaceState,
   onClose,
   onPublish,
   onPreviewDraft,
@@ -74,6 +79,7 @@ export function TaskDrawer({
 }: {
   taskId: string
   workspaceId?: string
+  workspaceState?: WorkspaceState
   onClose: () => void
   onPublish: (task: Task) => void
   onPreviewDraft?: (preview: ProposedEditDraftPreview, task: Task) => void
@@ -181,6 +187,17 @@ export function TaskDrawer({
   }
   const canManage = isOwner || task?.requester_id === me.user.id
   const foreignWorkspace = Boolean(workspaceId && task && task.workspace_id !== workspaceId)
+  const taskWorkspaceBinding =
+    workspaceState && task && workspaceState.workspace.id === task.workspace_id
+      ? workspaceState.workspace.git_binding
+      : project?.workspaces.find((w) => w.id === task?.workspace_id)?.git_binding
+  const taskCheckpoint =
+    (workspaceState && task && workspaceState.workspace.id === task.workspace_id
+      ? workspaceState.checkpoints.find((c) => c.id === task.checkpoint_id)
+      : undefined) ??
+    task?.checkpoint_git ??
+    null
+  const taskGit = resolveEffectiveGitContext(taskWorkspaceBinding, taskCheckpoint)
   const failureDiagnostic =
     task?.status === 'failed'
       ? task.evidence?.find((item) => item.kind === 'failure_diagnostic')
@@ -279,6 +296,18 @@ export function TaskDrawer({
                 <GitCommitHorizontal size={12} />c{task.checkpoint_sequence}
               </Badge>
             </div>
+            {taskGit?.gitDirty && (
+              <div className="git-dirty-callout" role="note">
+                <Badge tone="amber">
+                  <AlertTriangle size={11} aria-hidden="true" />
+                  Snapshot files may differ from remote commit
+                </Badge>
+                <span className="muted text-small">
+                  Checkpoint c{task.checkpoint_sequence} was captured with local modifications or
+                  untracked files relative to its recorded Git commit.
+                </span>
+              </div>
+            )}
             <DriftPanel
               task={task}
               onArtifact={onArtifact}
@@ -305,6 +334,17 @@ export function TaskDrawer({
               const sourceComment = task.manifest?.source_comment ?? task.source_comment
               if (!sourceComment) return null
               const range = formatCommentLines(sourceComment)
+              const sourceCommentIsCheckpointBacked =
+                task.source_comment_checkpoint_backed ??
+                Boolean(
+                  workspaceState?.checkpoints.some((cp) =>
+                    cp.artifacts.some((a) => a.id === sourceComment.artifact_id),
+                  ) ||
+                  task.manifest?.inputs.some(
+                    (input) =>
+                      input.artifact_id === sourceComment.artifact_id && !input.source_task_id,
+                  ),
+                )
               return (
                 <section
                   className="task-source-comment"
@@ -322,6 +362,17 @@ export function TaskDrawer({
                       <ArrowRight size={13} />
                     </button>
                   </div>
+                  {sourceCommentIsCheckpointBacked && (
+                    <GitFileLinkBar
+                      gitContext={taskGit}
+                      path={sourceComment.path}
+                      lineStart={sourceComment.line_start}
+                      lineEnd={sourceComment.line_end}
+                      compact
+                      showDirtyNote
+                      linkStyle={sourceComment.line_start != null ? 'comment' : 'file'}
+                    />
+                  )}
                   {sourceComment.quote && (
                     <blockquote className="artifact-comment-quote">
                       <pre>{sourceComment.quote}</pre>
@@ -354,6 +405,15 @@ export function TaskDrawer({
                       <ArrowRight size={13} />
                     </button>
                   </div>
+                  <GitFileLinkBar
+                    gitContext={taskGit}
+                    path={sectionTarget.path}
+                    lineStart={sectionTarget.line_start}
+                    lineEnd={sectionTarget.line_end}
+                    compact
+                    showDirtyNote
+                    linkStyle="comment"
+                  />
                   {sectionTarget.base_excerpt && (
                     <blockquote className="artifact-comment-quote">
                       <pre>{sectionTarget.base_excerpt}</pre>
@@ -934,6 +994,7 @@ export function TaskDrawer({
                   <ProposedEditPanel
                     task={task}
                     proposedEdit={task.result.proposed_edit}
+                    gitContext={taskGit}
                     foreignWorkspace={foreignWorkspace}
                     onArtifact={onArtifact}
                     onPreviewDraft={onPreviewDraft}
@@ -1228,12 +1289,14 @@ export function TaskDrawer({
 function ProposedEditPanel({
   task,
   proposedEdit,
+  gitContext,
   foreignWorkspace,
   onArtifact,
   onPreviewDraft,
 }: {
   task: Task
   proposedEdit: ProposedEdit
+  gitContext: ResolvedGitContext | null
   foreignWorkspace: boolean
   onArtifact: (id: string) => void
   onPreviewDraft?: (preview: ProposedEditDraftPreview, task: Task) => void
@@ -1300,6 +1363,15 @@ function ProposedEditPanel({
         <Badge tone="blue">{rangeLabel}</Badge>
         <code className="muted">{proposedEdit.base_sha256.slice(0, 8)}</code>
       </div>
+      <GitFileLinkBar
+        gitContext={gitContext}
+        path={proposedEdit.path}
+        lineStart={proposedEdit.line_start}
+        lineEnd={proposedEdit.line_end}
+        compact
+        showDirtyNote
+        linkStyle="comment"
+      />
       {proposedEdit.rationale && (
         <p className="proposed-edit-rationale">{proposedEdit.rationale}</p>
       )}

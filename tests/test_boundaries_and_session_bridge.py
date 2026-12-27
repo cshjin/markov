@@ -1127,35 +1127,39 @@ def test_session_cli_list_opencode_and_connect_once(
         opencode_srv.server_close()
 
 
-def test_migration_0023_upgrade_downgrade_roundtrip(tmp_path: Any) -> None:
-    db_path = tmp_path / "mig0023.db"
+def test_migration_0025_upgrade_downgrade_roundtrip(tmp_path: Any) -> None:
+    from alembic.script import ScriptDirectory
+
+    db_path = tmp_path / "mig0025.db"
     db_url = f"sqlite:///{db_path}"
     database = Database(db_url)
     try:
         cfg = migration_config()
+        assert ScriptDirectory.from_config(cfg).get_heads() == ["0025"]
+
         with database.engine.connect() as conn:
             cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "0022")
+            command.upgrade(cfg, "0024")
 
-        insp_22 = inspect(database.engine)
-        assert "boundaries" not in {c["name"] for c in insp_22.get_columns("agents")}
-        assert "context_sharing" not in {c["name"] for c in insp_22.get_columns("approvals")}
-        assert "session_bridges" not in set(insp_22.get_table_names())
+        insp_24 = inspect(database.engine)
+        assert "boundaries" not in {c["name"] for c in insp_24.get_columns("agents")}
+        assert "context_sharing" not in {c["name"] for c in insp_24.get_columns("approvals")}
+        assert "session_bridges" not in set(insp_24.get_table_names())
 
-        # Upgrade to 0023.
+        # Upgrade to 0025.
         with database.engine.connect() as conn:
             cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "0023")
-        insp_23 = inspect(database.engine)
-        assert "boundaries" in {c["name"] for c in insp_23.get_columns("agents")}
-        approval_cols = {c["name"] for c in insp_23.get_columns("approvals")}
+            command.upgrade(cfg, "0025")
+        insp_25 = inspect(database.engine)
+        assert "boundaries" in {c["name"] for c in insp_25.get_columns("agents")}
+        approval_cols = {c["name"] for c in insp_25.get_columns("approvals")}
         assert {"context_sharing", "approved_context_excerpt"}.issubset(approval_cols)
-        assert "session_bridges" in set(insp_23.get_table_names())
+        assert "session_bridges" in set(insp_25.get_table_names())
 
-        # Downgrade back to 0022.
+        # Downgrade back to 0024.
         with database.engine.connect() as conn:
             cfg.attributes["connection"] = conn
-            command.downgrade(cfg, "0022")
+            command.downgrade(cfg, "0024")
         insp_down = inspect(database.engine)
         assert "boundaries" not in {c["name"] for c in insp_down.get_columns("agents")}
         assert "context_sharing" not in {c["name"] for c in insp_down.get_columns("approvals")}

@@ -265,7 +265,20 @@ test('agent boundaries UI, guided Connect existing session / runner dialog, sess
     expect(mateReq.ok(), await mateReq.text()).toBeTruthy()
     const taskId = (await mateReq.json()).task.id as string
 
-    // 5. Owner opens TaskDrawer and approves with explicit owner-approved context excerpt.
+    // 5. Owner opens exploration & checks WorkspaceOrg popover boundaries + live session indicator,
+    //    then opens TaskDrawer and approves with explicit owner-approved context excerpt.
+    await page.goto(`/explorations/${ws.id}`)
+    const orgSection = page.locator('.workspace-org')
+    await expect(orgSection).toBeVisible()
+    await orgSection.getByRole('button', { name: new RegExp(`@${agentHandle}`) }).click()
+    const orgPopover = orgSection.locator('.org-agent-popover')
+    await expect(orgPopover).toBeVisible()
+    await expect(
+      orgPopover.getByText('Live session connected · owner approval required'),
+    ).toBeVisible()
+    await expect(orgPopover.getByText('Analysis only')).toBeVisible()
+    await expect(orgPopover.getByText('Review architecture docs only.')).toBeVisible()
+
     await page.goto(`/explorations/${ws.id}?task=${taskId}`)
     const drawer = page.getByRole('dialog')
     await expect(

@@ -272,6 +272,28 @@ export interface FleetDelegation {
 export interface FleetDelegationResult {
   delegations: { request: WorkRequest; task: Task }[]
 }
+export type GitProvider = 'github' | 'gitlab' | 'generic'
+export interface GitBinding {
+  repo_url: string
+  provider: GitProvider
+  owner_repo: string | null
+  branch: string | null
+  commit: string | null
+  subdir: string | null
+  updated_by: string | null
+  updated_at: number | null
+  web_base_url?: string | null
+  display_name?: string | null
+  branch_url?: string | null
+  commit_url?: string | null
+}
+export interface CheckpointGitSummary {
+  repository: string
+  base_commit: string
+  git_branch?: string | null
+  git_subdir?: string | null
+  git_dirty?: boolean | null
+}
 export interface Workspace extends RecordBase {
   project_id: string
   title: string
@@ -285,6 +307,7 @@ export interface Workspace extends RecordBase {
   checkpoint_seq: number
   current_checkpoint_id: string | null
   accepted_checkpoint_id: string | null
+  git_binding?: GitBinding | null
   updated_at: number
 }
 export interface Artifact extends RecordBase {
@@ -350,6 +373,9 @@ export interface Snapshot {
   risks: string[]
   repository: string
   base_commit: string
+  git_branch?: string | null
+  git_subdir?: string | null
+  git_dirty?: boolean | null
   coverage: 'selected_files' | 'document_only'
   deleted_paths: string[]
   source_task_id?: string | null
@@ -392,6 +418,9 @@ export interface Checkpoint extends RecordBase {
     risks: string[]
     repository: string
     base_commit: string
+    git_branch?: string | null
+    git_subdir?: string | null
+    git_dirty?: boolean | null
     coverage: string
     total_bytes: number
     deleted_paths: string[]
@@ -567,6 +596,8 @@ export interface Message extends RecordBase {
   task_id: string | null
   request_id: string | null
   reply_to: string | null
+  parent_message_id?: string | null
+  reply_count?: number
   provenance: Provenance
   attachment_ids?: string[]
   attachments?: MessageAttachment[]
@@ -911,6 +942,8 @@ export interface Task extends RecordBase {
   attempts?: Attempt[]
   evidence?: Evidence[]
   artifacts?: Artifact[]
+  checkpoint_git?: CheckpointGitSummary | null
+  source_comment_checkpoint_backed?: boolean
 }
 export interface Attempt extends RecordBase {
   task_id: string
@@ -1345,6 +1378,7 @@ export interface RequestInput {
   source_task_id?: string
   source_comment_id?: string
   section_target?: SectionTargetInput
+  parent_message_id?: string
   research_publication_ids?: string[]
   source_annotation_id?: string
   acceptance_criteria?: string[]

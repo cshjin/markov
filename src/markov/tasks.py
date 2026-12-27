@@ -297,6 +297,50 @@ def scope_fields(workspace: Workspace) -> dict[str, str]:
     }
 
 
+def task_origin_message_id(db: Session, task: Task) -> str | None:
+    """Return the originating request message ID for a task in the same exploration."""
+    return db.scalar(
+        select(Message.id)
+        .where(
+            Message.request_id == task.request_id,
+            Message.workspace_id == task.workspace_id,
+            Message.project_id == task.project_id,
+            Message.tenant_id == task.tenant_id,
+            Message.intent != "human_response",
+        )
+        .order_by(Message.created_at.asc(), Message.id.asc())
+        .limit(1)
+    )
+
+
+def request_origin_message_id(db: Session, request: WorkRequest) -> str | None:
+    """Return the originating message ID for a work request (or its parent task's request message)."""
+    msg_id = db.scalar(
+        select(Message.id)
+        .where(
+            Message.request_id == request.id,
+            Message.workspace_id == request.workspace_id,
+            Message.project_id == request.project_id,
+            Message.tenant_id == request.tenant_id,
+            Message.intent != "human_response",
+        )
+        .order_by(Message.created_at.asc(), Message.id.asc())
+        .limit(1)
+    )
+    if msg_id:
+        return msg_id
+    if request.task_id:
+        task = db.get(Task, request.task_id)
+        if (
+            task
+            and task.workspace_id == request.workspace_id
+            and task.project_id == request.project_id
+            and task.tenant_id == request.tenant_id
+        ):
+            return task_origin_message_id(db, task)
+    return None
+
+
 def standing_event_refs(task: Task) -> dict[str, Any]:
     """Provenance references carried on every event for a task filed by a standing request."""
     meta = (task.manifest or {}).get("standing_request")
@@ -1829,6 +1873,7 @@ def submit_result(
             size=len(artifact_content.encode()),
         ),
     )
+    parent_message_id = task_origin_message_id(db, task)
     message = persist(
         db,
         Message(
@@ -1841,6 +1886,7 @@ def submit_result(
             recipients=[{"kind": "human", "id": task.requester_id}],
             checkpoint_id=task.checkpoint_id,
             task_id=task.id,
+            parent_message_id=parent_message_id,
             provenance={
                 "trust": trust,
                 "rerun": task.operation == "recipe",

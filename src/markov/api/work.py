@@ -57,6 +57,7 @@ from markov.tasks import (
     scope_fields,
     standing_event_refs,
     submit_result,
+    task_origin_message_id,
 )
 from markov.views import message_view, record, runner_task_view, task_view
 
@@ -544,6 +545,7 @@ def agent_message(
                 payload_sha256=canonical_hash(data.model_dump()),
             ),
         )
+    origin_message_id = task_origin_message_id(db, task)
     message = persist(
         db,
         Message(
@@ -557,6 +559,7 @@ def agent_message(
             task_id=task.id,
             checkpoint_id=task.checkpoint_id,
             request_id=request.id if request else None,
+            parent_message_id=origin_message_id,
         ),
     )
     emit(
