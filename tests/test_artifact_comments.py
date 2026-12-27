@@ -1061,3 +1061,589 @@ def test_migration_0018_upgrade_and_downgrade(tmp_path):
             assert "source_comment_id" in {col["name"] for col in insp.get_columns("work_requests")}
     finally:
         db.close()
+
+
+def test_mcp_annotation_request_with_source_comment_is_refused(client, team, database):
+    """High #1: MCP clients cannot bypass comment promotion via /research/annotations/{id}/requests."""
+    from test_studio_catalog import catalog
+    from test_studio_figures import figure
+    from test_studio_runs import imported
+
+    items = catalog(client, team)
+    result, _ = imported(client, team, items)
+    plot = figure(client, team, items, [result["result"]["id"]])
+    annotation = client.post(
+        f"/v1/research/figures/{plot['id']}/annotations",
+        headers={**team["bob"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "body": "Check convergence",
+            "selection": {"kind": "points", "result_ids": [result["result"]["id"]]},
+        },
+    ).json()
+    artifact = team["checkpoint"]["artifacts"][0]
+    comment = _add_comment(
+        client, team["alice"]["headers"], artifact["id"], "Anchored note", line_start=1
+    ).json()
+    outsider = register(client, "outsider_ann_mcp")
+
+    # Authorized caller with MCP header (both lower and upper case) -> 403 and zero work created!
+    for client_tag in ("mcp", "MCP"):
+        resp = client.post(
+            f"/v1/research/annotations/{annotation['id']}/requests",
+            headers={
+                **team["alice"]["headers"],
+                "X-Markov-Client": client_tag,
+                "Idempotency-Key": uuid.uuid4().hex,
+            },
+            json={
+                "title": "MCP bypass via annotation request",
+                "body": "Attempt to attach source_comment_id via MCP.",
+                "checkpoint_id": team["checkpoint"]["id"],
+                "target_kind": "agent",
+                "target_id": team["agent"]["id"],
+                "kind": "analysis",
+                "source_comment_id": comment["id"],
+            },
+        )
+        assert resp.status_code == 403, resp.text
+
+    # Outsider with MCP header still gets 404 (never leaks annotation/comment existence via 403!)
+    outsider_resp = client.post(
+        f"/v1/research/annotations/{annotation['id']}/requests",
+        headers={
+            **outsider["headers"],
+            "X-Markov-Client": "mcp",
+            "Idempotency-Key": uuid.uuid4().hex,
+        },
+        json={
+            "title": "Outsider MCP attempt",
+            "body": "Should 404.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+            "source_comment_id": comment["id"],
+        },
+    )
+    assert outsider_resp.status_code == 404
+
+    with database.session() as db:
+        assert db.scalars(select(WorkRequest)).all() == []
+        assert db.scalars(select(Task)).all() == []
+
+
+def test_multiline_pem_secret_and_500_char_boundary_redaction_preserves_line_numbers(client, team):
+    """High #3: Multiline PEM interior lines & boundary-crossing secrets are redacted without shifting lines."""
+    pem_secret = "MIIEowIBAAKCAQEAsupersecretkeymaterial9876543210"
+    boundary_secret = "sk-" + "z" * 44
+    cp = _publish(
+        client,
+        team["alice"]["headers"],
+        team["workspace"]["id"],
+        "Secret redaction boundary fixture",
+        [
+            {
+                "path": "keys.txt",
+                "kind": "document",
+                "content": (
+                    "-----BEGIN RSA PRIVATE KEY-----\n"
+                    f"{pem_secret}\n"
+                    "-----END RSA PRIVATE KEY-----\n"
+                    "safe line four\n"
+                    f"{'A' * 489} {boundary_secret}\n"
+                ),
+            }
+        ],
+        acknowledge_warnings=True,
+    )
+    artifact_id = cp["artifacts"][0]["id"]
+
+    # Comment directly on line 2 (interior line of the 3-line PEM block!)
+    interior = _add_comment(
+        client,
+        team["alice"]["headers"],
+        artifact_id,
+        "Remove private key block.",
+        line_start=2,
+        line_end=2,
+    )
+    assert interior.status_code == 201, interior.text
+    interior_data = interior.json()
+    assert interior_data["quote"] == "[REDACTED CREDENTIAL]"
+    assert pem_secret not in (interior_data["quote"] or "")
+
+    # Promote the interior-line comment and confirm frozen manifest quote is also redacted!
+    promoted = client.post(
+        f"/v1/artifact-comments/{interior_data['id']}/promote",
+        headers={**team["alice"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Audit secret removal",
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+        },
+    )
+    assert promoted.status_code == 201, promoted.text
+    manifest_quote = promoted.json()["task"]["manifest"]["source_comment"]["quote"]
+    assert manifest_quote == "[REDACTED CREDENTIAL]"
+    assert pem_secret not in manifest_quote
+
+    # Line 4 after the 3-line PEM block STILL anchors cleanly at line 4 (zero line-number drift!)
+    line4 = _add_comment(
+        client,
+        team["alice"]["headers"],
+        artifact_id,
+        "Line four check",
+        line_start=4,
+        line_end=4,
+    )
+    assert line4.status_code == 201, line4.text
+    assert line4.json()["quote"] == "safe line four"
+
+    # Line 5 has a secret crossing the 500-char quote clipping boundary -> zero secret chars survive!
+    line5 = _add_comment(
+        client,
+        team["alice"]["headers"],
+        artifact_id,
+        "Boundary secret check",
+        line_start=5,
+        line_end=5,
+    )
+    assert line5.status_code == 201, line5.text
+    q5 = line5.json()["quote"]
+    assert len(q5) <= 500
+    assert "sk-" not in q5
+    assert "zzzz" not in q5
+    assert "[REDACTED" in q5
+
+
+def test_savepoint_idempotency_replay_on_concurrent_unique_collision(
+    client, team, database, config, monkeypatch
+):
+    """Medium #4: Concurrent IntegrityError on (author/requester, idempotency_key) replays cleanly."""
+    import markov.comments as comments_mod
+    from markov.collaboration import submit_request
+    from markov.schemas import ArtifactCommentCreate, RequestCreate
+
+    artifact = team["checkpoint"]["artifacts"][0]
+    key = "concurrent-comment-key-1"
+
+    # First insert the comment normally.
+    first = _add_comment(
+        client, team["alice"]["headers"], artifact["id"], "Race body", line_start=1, key=key
+    )
+    assert first.status_code == 201, first.text
+    first_id = first.json()["id"]
+
+    # Simulate a concurrent writer that missed the initial fast-path lookup and hit IntegrityError.
+    orig_lookup = comments_mod._lookup_idempotent_comment
+    calls = {"count": 0}
+
+    def miss_once(db, user_id, idem_key):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return None
+        return orig_lookup(db, user_id, idem_key)
+
+    monkeypatch.setattr(comments_mod, "_lookup_idempotent_comment", miss_once)
+    with database.session(write=True) as db:
+        replayed = comments_mod.create_comment(
+            db,
+            team["alice"]["user"]["id"],
+            artifact["id"],
+            ArtifactCommentCreate(body="Race body", line_start=1),
+            key,
+        )
+        assert replayed.id == first_id
+
+    # Same concurrent collision with a DIFFERENT payload raises 409 STALE_VERSION cleanly.
+    calls["count"] = 0
+    from markov.errors import Problem
+
+    with database.session(write=True) as db:
+        try:
+            comments_mod.create_comment(
+                db,
+                team["alice"]["user"]["id"],
+                artifact["id"],
+                ArtifactCommentCreate(body="Different race body", line_start=1),
+                key,
+            )
+            raise AssertionError("Expected 409 conflict")
+        except Problem as error:
+            assert error.status == 409
+            assert error.code == "STALE_VERSION"
+
+    # Verify submit_request also replays on concurrent IntegrityError (savepoint recovery).
+    monkeypatch.setattr(comments_mod, "_lookup_idempotent_comment", orig_lookup)
+    req_key = "concurrent-promote-key-1"
+    req_data = RequestCreate(
+        title="Concurrent promote",
+        body="Race promote body",
+        checkpoint_id=team["checkpoint"]["id"],
+        target_kind="agent",
+        target_id=team["agent"]["id"],
+        kind="analysis",
+        source_comment_id=first_id,
+    )
+    with database.session(write=True) as db:
+        created = submit_request(
+            db, team["alice"]["user"]["id"], team["workspace"]["id"], req_data, req_key, config
+        )
+        created_id = created.id
+
+    with database.session(write=True) as db:
+        orig_scalar = db.scalar
+        skipped = {"done": False}
+
+        def miss_precheck(stmt, *args, **kwargs):
+            if not skipped["done"] and "work_requests" in str(stmt):
+                skipped["done"] = True
+                return None
+            return orig_scalar(stmt, *args, **kwargs)
+
+        monkeypatch.setattr(db, "scalar", miss_precheck)
+        replayed_req = submit_request(
+            db, team["alice"]["user"]["id"], team["workspace"]["id"], req_data, req_key, config
+        )
+        assert replayed_req.id == created_id
+
+
+def test_research_artifact_promotion_retry_stays_stable_after_new_checkpoint(
+    client, team, database
+):
+    """Medium #5: Promoting a comment on an unlinked research artifact replays 201 after c2 is published."""
+    from markov.models import ArtifactVersion
+    from markov.security import sha256
+
+    ws = team["workspace"]
+    raw_content = "step,loss\n1,0.42\n2,0.19\n"
+    with database.session(write=True) as db:
+        research_art = ArtifactVersion(
+            tenant_id=ws["tenant_id"],
+            project_id=ws["project_id"],
+            workspace_id=ws["id"],
+            checkpoint_id=None,
+            task_id=None,
+            path="runs/run-1/raw.csv",
+            kind="data",
+            content=raw_content,
+            sha256=sha256(raw_content),
+            size=len(raw_content.encode("utf-8")),
+        )
+        db.add(research_art)
+        db.flush()
+        research_art_id = research_art.id
+
+    comment = _add_comment(
+        client, team["alice"]["headers"], research_art_id, "Check loss drop on line 3", line_start=3
+    ).json()
+    assert comment["checkpoint_id"] is None
+
+    promo_key = "research-artifact-retry-key"
+    payload = {
+        "title": "Investigate step 2 loss drop",
+        "target_kind": "agent",
+        "target_id": team["agent"]["id"],
+        "kind": "analysis",
+    }
+    first = client.post(
+        f"/v1/artifact-comments/{comment['id']}/promote",
+        headers={**team["alice"]["headers"], "Idempotency-Key": promo_key},
+        json=payload,
+    )
+    assert first.status_code == 201, first.text
+    first_data = first.json()
+    assert first_data["request"]["checkpoint_id"] == team["checkpoint"]["id"]
+
+    # Publish a newer checkpoint c2!
+    _publish(
+        client,
+        team["alice"]["headers"],
+        ws["id"],
+        "Newer checkpoint c2",
+        [{"path": "proposal.md", "content": "# Proposal c2\nNewer text."}],
+    )
+
+    # Exact retry with the SAME idempotency key must replay 201 (anchored to c1), NOT 409!
+    retry = client.post(
+        f"/v1/artifact-comments/{comment['id']}/promote",
+        headers={**team["alice"]["headers"], "Idempotency-Key": promo_key},
+        json=payload,
+    )
+    assert retry.status_code == 201, retry.text
+    assert retry.json()["request"]["id"] == first_data["request"]["id"]
+    assert retry.json()["request"]["checkpoint_id"] == team["checkpoint"]["id"]
+    assert retry.json()["task"]["id"] == first_data["task"]["id"]
+
+    # Different payload with the same key still returns 409!
+    changed = client.post(
+        f"/v1/artifact-comments/{comment['id']}/promote",
+        headers={**team["alice"]["headers"], "Idempotency-Key": promo_key},
+        json={**payload, "title": "Changed title on retry"},
+    )
+    assert changed.status_code == 409
+
+
+def test_unified_source_comment_resolution_on_direct_requests_and_checkpoint_tamper(
+    client, team, database
+):
+    """Medium #6: Direct /requests auto-attaches result source_task_id & tampered checkpoint_id -> 409."""
+    from markov.models import ArtifactComment
+
+    # Create and complete an agent task so we have a task result artifact.
+    req = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/requests",
+        headers={**team["alice"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Initial analysis",
+            "body": "Analyze proposal.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+        },
+    ).json()
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    client.post(
+        f"/v1/tasks/{req['task']['id']}/attempts/{work['attempt']['id']}/result",
+        headers=runner["headers"],
+        json=result_payload(work),
+    ).raise_for_status()
+    task_detail = client.get(
+        f"/v1/tasks/{req['task']['id']}", headers=team["alice"]["headers"]
+    ).json()
+    res_artifact = task_detail["artifacts"][0]
+
+    res_comment = _add_comment(
+        client, team["alice"]["headers"], res_artifact["id"], "Follow up directly via /requests"
+    ).json()
+
+    # Promote via DIRECT POST /workspaces/{id}/requests with source_comment_id (omitting source_task_id):
+    # unified resolve_source_comment must automatically freeze the originating source_task_id and result artifact!
+    direct = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/requests",
+        headers={**team["alice"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Direct follow-up on result comment",
+            "body": "Check the summary.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+            "source_comment_id": res_comment["id"],
+        },
+    )
+    assert direct.status_code == 201, direct.text
+    direct_task = direct.json()["task"]
+    assert direct_task["manifest"]["source_task_id"] == req["task"]["id"]
+    assert any(
+        inp["artifact_id"] == res_artifact["id"] for inp in direct_task["manifest"]["inputs"]
+    )
+
+    # Tamper comment.checkpoint_id so it disagrees with its artifact's checkpoint -> 409 INPUT_INTEGRITY_ERROR!
+    cp2 = _publish(
+        client,
+        team["alice"]["headers"],
+        team["workspace"]["id"],
+        "Checkpoint two",
+        [{"path": "proposal.md", "content": "# Proposal v2\nUpdated."}],
+    )
+    cp1_artifact = team["checkpoint"]["artifacts"][0]
+    tampered = _add_comment(
+        client, team["alice"]["headers"], cp1_artifact["id"], "Will be tampered", line_start=1
+    ).json()
+    with database.session(write=True) as db:
+        row = db.get(ArtifactComment, tampered["id"])
+        assert row is not None
+        row.checkpoint_id = cp2["id"]
+
+    tampered_promote = client.post(
+        f"/v1/artifact-comments/{tampered['id']}/promote",
+        headers={**team["alice"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Should fail integrity",
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+        },
+    )
+    assert tampered_promote.status_code == 409
+    assert tampered_promote.json()["error"]["code"] == "INPUT_INTEGRITY_ERROR"
+
+
+def test_brief_summary_citations_validate_artifact_comments(client, team, monkeypatch):
+    """Medium #7: Valid [comment:ID] citations are kept with artifact_id; foreign/unknown ones are removed."""
+    import markov.api.brief as brief_api
+
+    artifact = team["checkpoint"]["artifacts"][0]
+    local_comment = _add_comment(
+        client, team["alice"]["headers"], artifact["id"], "Lease timeout needs proof.", line_start=2
+    ).json()
+
+    # Create a comment in a DIFFERENT exploration
+    other_ws = client.post(
+        f"/v1/projects/{team['project']['id']}/workspaces",
+        headers=team["alice"]["headers"],
+        json={"title": "Other workspace", "goal": "Separate."},
+    ).json()
+    other_cp = _publish(
+        client,
+        team["alice"]["headers"],
+        other_ws["id"],
+        "Other c1",
+        [{"path": "other.md", "content": "Line one\n"}],
+    )
+    foreign_comment = _add_comment(
+        client,
+        team["alice"]["headers"],
+        other_cp["artifacts"][0]["id"],
+        "Foreign comment",
+        line_start=1,
+    ).json()
+
+    fake_id = "f" * 32
+
+    async def fake_summary(_settings, _brief):
+        return {
+            "summary": (
+                f"Open comment [comment:{local_comment['id']}] highlights lease proof; "
+                f"foreign [comment:{foreign_comment['id']}] and missing [comment:{fake_id}] must drop."
+            )
+        }
+
+    monkeypatch.setattr(brief_api, "summarize_brief", fake_summary)
+    resp = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/brief/summary",
+        headers=team["alice"]["headers"],
+        json={},
+    )
+    assert resp.status_code == 200, resp.text
+    summary = resp.json()
+    assert f"[comment:{local_comment['id']}]" in summary["text"]
+    assert foreign_comment["id"] not in summary["text"]
+    assert fake_id not in summary["text"]
+    assert "[citation removed]" in summary["text"]
+
+    kept = {c["ref"]: c for c in summary["citations"]}
+    assert f"comment:{local_comment['id']}" in kept
+    assert kept[f"comment:{local_comment['id']}"]["kind"] == "comment"
+    assert kept[f"comment:{local_comment['id']}"]["artifact_id"] == artifact["id"]
+    assert "proposal.md (L2)" in kept[f"comment:{local_comment['id']}"]["label"]
+
+    rejected = {c["ref"]: c["reason"] for c in summary["rejected_citations"]}
+    assert rejected[f"comment:{foreign_comment['id']}"] == "not_in_exploration"
+    assert rejected[f"comment:{fake_id}"] == "not_in_exploration"
+
+
+def test_server_side_status_filtering_and_pagination_with_many_resolved_comments(
+    client, team, http_server, monkeypatch, tmp_path
+):
+    """Medium #8: 60+ resolved comments never hide a newer open comment; offset/limit paginate cleanly."""
+    artifact_id = team["checkpoint"]["artifacts"][0]["id"]
+    resolved_ids = []
+    for index in range(60):
+        created = _add_comment(
+            client, team["alice"]["headers"], artifact_id, f"Resolved note {index}"
+        ).json()
+        client.post(
+            f"/v1/artifact-comments/{created['id']}/resolve",
+            headers=team["alice"]["headers"],
+        ).raise_for_status()
+        resolved_ids.append(created["id"])
+
+    newest_open = _add_comment(
+        client, team["bob"]["headers"], artifact_id, "Newest open comment after 60 resolved"
+    ).json()
+
+    # Default page (limit=50, no status filter) returns first 50 resolved; server-side ?status=open
+    # returns the newest open comment immediately on page 1!
+    open_page = client.get(
+        f"/v1/artifacts/{artifact_id}/comments?status=open&limit=50&offset=0",
+        headers=team["alice"]["headers"],
+    ).json()
+    assert [c["id"] for c in open_page] == [newest_open["id"]]
+
+    # Resolved pagination: page 1 has 50, page 2 has remaining 10.
+    page1 = client.get(
+        f"/v1/artifacts/{artifact_id}/comments?status=resolved&limit=50&offset=0",
+        headers=team["alice"]["headers"],
+    ).json()
+    page2 = client.get(
+        f"/v1/artifacts/{artifact_id}/comments?status=resolved&limit=50&offset=50",
+        headers=team["alice"]["headers"],
+    ).json()
+    assert len(page1) == 50
+    assert len(page2) == 10
+    assert [c["id"] for c in page1 + page2] == resolved_ids
+
+    # CLI --status, --limit, --offset flags match!
+    monkeypatch.setenv("MARKOV_URL", http_server)
+    monkeypatch.setenv("MARKOV_TOKEN", team["alice"]["token"])
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "cli-page"))
+    cli_runner = CliRunner()
+    cli_open = cli_runner.invoke(
+        cli, ["comment", "list", artifact_id, "--status", "open", "--limit", "50", "--offset", "0"]
+    )
+    assert cli_open.exit_code == 0, cli_open.output
+    assert [c["id"] for c in json.loads(cli_open.output)] == [newest_open["id"]]
+    cli_p2 = cli_runner.invoke(
+        cli,
+        ["comment", "list", artifact_id, "--status", "resolved", "--limit", "10", "--offset", "50"],
+    )
+    assert cli_p2.exit_code == 0, cli_p2.output
+    assert [c["id"] for c in json.loads(cli_p2.output)] == resolved_ids[50:]
+
+
+def test_strict_int_line_numbers_js_consistent_line_splitting_and_required_idempotency_key(
+    client, team
+):
+    """Low #10 & #11: Reject boolean line numbers, split only CR/LF/CRLF, require Idempotency-Key."""
+    cp = _publish(
+        client,
+        team["alice"]["headers"],
+        team["workspace"]["id"],
+        "Control char line split fixture",
+        [
+            {
+                "path": "formfeed.txt",
+                "kind": "document",
+                "content": "before\x0cafter\u2028same line\nsecond line\n",
+            }
+        ],
+    )
+    artifact_id = cp["artifacts"][0]["id"]
+
+    # Missing Idempotency-Key header -> 422
+    no_key = client.post(
+        f"/v1/artifacts/{artifact_id}/comments",
+        headers=team["alice"]["headers"],
+        json={"body": "Missing key"},
+    )
+    assert no_key.status_code == 422
+
+    # Boolean line_start / line_end rejected by StrictInt -> 422 (NOT coerced to 1/0!)
+    for bool_payload in (
+        {"body": "bool start", "line_start": True},
+        {"body": "bool end", "line_start": 1, "line_end": False},
+    ):
+        resp = client.post(
+            f"/v1/artifacts/{artifact_id}/comments",
+            headers={**team["alice"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+            json=bool_payload,
+        )
+        assert resp.status_code == 422, (bool_payload, resp.text)
+
+    # \x0c and \u2028 do NOT split lines (strictly 2 lines matching browser JS!)
+    line2 = _add_comment(
+        client, team["alice"]["headers"], artifact_id, "Check line 2", line_start=2
+    )
+    assert line2.status_code == 201, line2.text
+    assert line2.json()["quote"] == "second line"
+
+    line3 = _add_comment(
+        client, team["alice"]["headers"], artifact_id, "Line 3 does not exist", line_start=3
+    )
+    assert line3.status_code == 422
+    assert line3.json()["error"]["code"] == "INVALID_LINE_RANGE"

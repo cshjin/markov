@@ -1,7 +1,15 @@
 import { useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery } from '@tanstack/react-query'
 import { ArrowRight, Check, MessageSquare } from 'lucide-react'
-import { api, formatCommentLines, idempotency, personName, post, timeAgo } from './api'
+import {
+  api,
+  formatCommentLines,
+  idempotency,
+  personName,
+  post,
+  splitArtifactLines,
+  timeAgo,
+} from './api'
 import {
   Avatar,
   Badge,
@@ -17,11 +25,7 @@ import { useApp } from './context'
 import { useAction } from './hooks'
 import type { Artifact, ArtifactComment, WorkspaceState } from './types'
 
-function countArtifactLines(content: string | undefined): number {
-  if (!content) return 0
-  const normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
-  return (normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized).split('\n').length
-}
+const PAGE_SIZE = 50
 
 export function ArtifactComments({
   artifact,
@@ -43,12 +47,22 @@ export function ArtifactComments({
   const [body, setBody] = useState('')
   const submitKey = useRef(idempotency())
 
-  const query = useQuery({
-    queryKey: ['artifact-comments', artifact.id],
-    queryFn: () => api<ArtifactComment[]>(`/artifacts/${artifact.id}/comments`),
+  const query = useInfiniteQuery({
+    queryKey: ['artifact-comments', artifact.id, filter],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({
+        limit: String(PAGE_SIZE + 1),
+        offset: String(pageParam),
+      })
+      if (filter !== 'all') params.set('status', filter)
+      return api<ArtifactComment[]>(`/artifacts/${artifact.id}/comments?${params.toString()}`)
+    },
+    getNextPageParam: (lastPage, _allPages, lastPageParam) =>
+      lastPage.length > PAGE_SIZE ? lastPageParam + PAGE_SIZE : undefined,
   })
 
-  const totalLines = countArtifactLines(artifact.content)
+  const totalLines = splitArtifactLines(artifact.content).length
   const isArchived = state.workspace.status === 'archived'
   const canPromoteCheckpoint = Boolean(
     artifact.checkpoint_id ?? state.workspace.current_checkpoint_id,
@@ -78,22 +92,20 @@ export function ArtifactComments({
     'Comment resolved.',
   )
 
-  const comments = query.data ?? []
-  const openCount = comments.filter((item) => item.status === 'open').length
-  const visible = filter === 'all' ? comments : comments.filter((item) => item.status === filter)
+  const visible = (query.data?.pages ?? []).flatMap((page) => page.slice(0, PAGE_SIZE))
 
   return (
     <section className="artifact-comments" aria-label="Artifact comments">
       <SectionHeading
         title="Anchored comments"
-        count={openCount}
+        count={visible.length}
         action={
           <div className="segmented" role="group" aria-label="Filter artifact comments">
             {(
               [
-                ['all', `All (${comments.length})`],
-                ['open', `Open (${openCount})`],
-                ['resolved', `Resolved (${comments.length - openCount})`],
+                ['all', 'All'],
+                ['open', 'Open'],
+                ['resolved', 'Resolved'],
               ] as const
             ).map(([value, label]) => (
               <button
@@ -115,98 +127,113 @@ export function ArtifactComments({
       ) : query.error ? (
         <ErrorState error={query.error} retry={() => void query.refetch()} />
       ) : visible.length ? (
-        <ul className="artifact-comment-list">
-          {visible.map((comment) => {
-            const range = formatCommentLines(comment)
-            const canResolve =
-              comment.status === 'open' &&
-              !isArchived &&
-              (comment.can_resolve ??
-                (comment.author_id === me.user.id || state.workspace.owner_id === me.user.id))
-            const promoted = comment.promoted_requests ?? []
-            return (
-              <li
-                key={comment.id}
-                className={`artifact-comment-card ${comment.status === 'resolved' ? 'resolved' : ''}`}
-              >
-                <div className="artifact-comment-head">
-                  <Avatar name={personName(comment.author_id, state.principals)} size="small" />
-                  <strong>{personName(comment.author_id, state.principals)}</strong>
-                  <span className="muted text-small">{timeAgo(comment.created_at)}</span>
-                  {range && <Badge tone="blue">{range}</Badge>}
-                  <Badge tone={comment.status === 'resolved' ? 'sage' : 'neutral'}>
-                    {comment.status === 'resolved' ? 'Resolved' : 'Open'}
-                  </Badge>
-                </div>
-
-                {comment.quote && (
-                  <blockquote className="artifact-comment-quote">
-                    <pre>{comment.quote}</pre>
-                  </blockquote>
-                )}
-
-                <div className="artifact-comment-body">
-                  <Markdown>{comment.body}</Markdown>
-                </div>
-
-                {comment.status === 'resolved' && comment.resolved_by && (
-                  <p className="artifact-comment-resolved muted text-small">
-                    Resolved by {personName(comment.resolved_by, state.principals)}
-                    {comment.resolved_at ? ` · ${timeAgo(comment.resolved_at)}` : ''}
-                  </p>
-                )}
-
-                {promoted.length > 0 && (
-                  <div className="artifact-comment-promoted">
-                    <span className="muted text-small">Promoted work:</span>
-                    {promoted.map((item) => (
-                      <button
-                        key={item.request_id}
-                        type="button"
-                        className="artifact-comment-link"
-                        onClick={() =>
-                          item.task_id ? onOpenTask(item.task_id) : onOpenRequest(item.request_id)
-                        }
-                      >
-                        {item.task_id ? 'Task' : 'Request'}: {item.title}
-                        <ArrowRight size={12} />
-                      </button>
-                    ))}
+        <>
+          <ul className="artifact-comment-list">
+            {visible.map((comment) => {
+              const range = formatCommentLines(comment)
+              const canResolve =
+                comment.status === 'open' &&
+                !isArchived &&
+                (comment.can_resolve ??
+                  (comment.author_id === me.user.id || state.workspace.owner_id === me.user.id))
+              const promoted = comment.promoted_requests ?? []
+              return (
+                <li
+                  key={comment.id}
+                  className={`artifact-comment-card ${comment.status === 'resolved' ? 'resolved' : ''}`}
+                >
+                  <div className="artifact-comment-head">
+                    <Avatar name={personName(comment.author_id, state.principals)} size="small" />
+                    <strong>{personName(comment.author_id, state.principals)}</strong>
+                    <span className="muted text-small">{timeAgo(comment.created_at)}</span>
+                    {range && <Badge tone="blue">{range}</Badge>}
+                    <Badge tone={comment.status === 'resolved' ? 'sage' : 'neutral'}>
+                      {comment.status === 'resolved' ? 'Resolved' : 'Open'}
+                    </Badge>
                   </div>
-                )}
 
-                <div className="artifact-comment-actions">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="button-small"
-                    icon={ArrowRight}
-                    disabled={isArchived || !canPromoteCheckpoint}
-                    onClick={() => onPromote(comment)}
-                  >
-                    Turn into work request…
-                  </Button>
-                  {canResolve && (
+                  {comment.quote && (
+                    <blockquote className="artifact-comment-quote">
+                      <pre>{comment.quote}</pre>
+                    </blockquote>
+                  )}
+
+                  <div className="artifact-comment-body">
+                    <Markdown>{comment.body}</Markdown>
+                  </div>
+
+                  {comment.status === 'resolved' && comment.resolved_by && (
+                    <p className="artifact-comment-resolved muted text-small">
+                      Resolved by {personName(comment.resolved_by, state.principals)}
+                      {comment.resolved_at ? ` · ${timeAgo(comment.resolved_at)}` : ''}
+                    </p>
+                  )}
+
+                  {promoted.length > 0 && (
+                    <div className="artifact-comment-promoted">
+                      <span className="muted text-small">Promoted work:</span>
+                      {promoted.map((item) => (
+                        <button
+                          key={item.request_id}
+                          type="button"
+                          className="artifact-comment-link"
+                          onClick={() =>
+                            item.task_id ? onOpenTask(item.task_id) : onOpenRequest(item.request_id)
+                          }
+                        >
+                          {item.task_id ? 'Task' : 'Request'}: {item.title}
+                          <ArrowRight size={12} />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="artifact-comment-actions">
                     <Button
                       type="button"
-                      variant="ghost"
+                      variant="secondary"
                       className="button-small"
-                      icon={Check}
-                      loading={resolve.isPending && resolve.variables === comment.id}
-                      onClick={() => resolve.mutate(comment.id)}
+                      icon={ArrowRight}
+                      disabled={isArchived || !canPromoteCheckpoint}
+                      onClick={() => onPromote(comment)}
                     >
-                      Resolve
+                      Turn into work request…
                     </Button>
-                  )}
-                </div>
-              </li>
-            )
-          })}
-        </ul>
+                    {canResolve && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="button-small"
+                        icon={Check}
+                        loading={resolve.isPending && resolve.variables === comment.id}
+                        onClick={() => resolve.mutate(comment.id)}
+                      >
+                        Resolve
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+          {query.hasNextPage && (
+            <div className="artifact-comment-more">
+              <Button
+                type="button"
+                variant="secondary"
+                className="button-small"
+                loading={query.isFetchingNextPage}
+                onClick={() => void query.fetchNextPage()}
+              >
+                Load more comments
+              </Button>
+            </div>
+          )}
+        </>
       ) : (
         <p className="muted text-small artifact-comment-empty">
-          {comments.length
-            ? 'No comments match this filter.'
+          {filter !== 'all'
+            ? `No ${filter} comments on this artifact version.`
             : 'No comments on this artifact version yet. Comments notify collaborators and never start work unless explicitly turned into a work request.'}
         </p>
       )}

@@ -68,6 +68,7 @@ CITABLE: dict[str, Any] = {
     "task": Task,
     "message": Message,
     "standing": StandingRequest,
+    "comment": ArtifactComment,
 }
 # Event references that name a record a reader may want to open.
 REFERENCES = (
@@ -752,7 +753,7 @@ def _fit(material: dict[str, Any], budget: int) -> dict[str, Any]:
     return material
 
 
-KINDS = "checkpoint|decision|request|task|message|standing_request|standing"
+KINDS = "checkpoint|decision|request|task|message|standing_request|standing|comment"
 # A bracket holding at least one `kind:token` is a citation group, whatever else it says.
 # Outside brackets, only a `kind:` followed by an ID-shaped token counts, so prose such as
 # "task: draft the summary" is left alone.
@@ -801,6 +802,7 @@ def check_citations(db: Session, workspace: Workspace, text: str) -> dict[str, A
         for kind, identifier in refs:
             wanted[kind].add(identifier)
     labels: dict[tuple[str, str], str] = {}
+    comment_artifacts: dict[str, str] = {}
     for kind, identifiers in wanted.items():
         model = CITABLE[kind]
         rows: list[Any] = list(
@@ -815,6 +817,8 @@ def check_citations(db: Session, workspace: Workspace, text: str) -> dict[str, A
         )
         for row in rows:
             labels[(kind, row.id)] = _citation_label(db, kind, row)
+            if kind == "comment":
+                comment_artifacts[row.id] = row.artifact_id
     citations: dict[str, dict[str, Any]] = {}
     rejected: dict[str, dict[str, Any]] = {}
     pieces: list[str] = []
@@ -824,15 +828,15 @@ def check_citations(db: Session, workspace: Workspace, text: str) -> dict[str, A
         for kind, identifier in refs:
             ref = f"{kind}:{identifier}"
             if (kind, identifier) in labels:
-                citations.setdefault(
-                    ref,
-                    {
-                        "ref": ref,
-                        "kind": kind,
-                        "id": identifier,
-                        "label": labels[(kind, identifier)],
-                    },
-                )
+                entry: dict[str, Any] = {
+                    "ref": ref,
+                    "kind": kind,
+                    "id": identifier,
+                    "label": labels[(kind, identifier)],
+                }
+                if kind == "comment" and identifier in comment_artifacts:
+                    entry["artifact_id"] = comment_artifacts[identifier]
+                citations.setdefault(ref, entry)
                 kept.append(f"[{ref}]")
             else:
                 rejected.setdefault(ref, {"ref": ref, "reason": "not_in_exploration"})
@@ -857,6 +861,15 @@ def _citation_label(db: Session, kind: str, row: Any) -> str:
         from markov.standing import describe_rule
 
         return _clip(describe_rule(db, row), 80)
+    if kind == "comment":
+        from markov.comments import format_line_anchor
+
+        artifact = db.get(ArtifactVersion, row.artifact_id)
+        path = artifact.path if artifact else "artifact"
+        anchor = format_line_anchor(row.line_start, row.line_end)
+        prefix = f"{path} ({anchor})" if anchor else path
+        line = next((part.strip() for part in (row.body or "").splitlines() if part.strip()), "")
+        return _clip(f"{prefix}: {line}" if line else f"Comment on {prefix}", 80)
     return str(row.title)
 
 

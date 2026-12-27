@@ -4,9 +4,11 @@ from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from markov.attachments import staged_attachments
+from markov.comments import resolve_source_comment, source_comment_snapshot
 from markov.config import Settings
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
@@ -26,7 +28,7 @@ from markov.models import (
     WorkRequest,
     Workspace,
 )
-from markov.policy import artifact_comment_access, recipient_access, workspace_access
+from markov.policy import recipient_access, require_comment_mutation_client, workspace_access
 from markov.schemas import MessageCreate, RequestCreate
 from markov.security import canonical_hash
 from markov.tasks import make_task, scope_fields
@@ -178,35 +180,41 @@ def submit_request(
     standing_request_sequence: int | None = None,
     fleet: Fleet | None = None,
     notify_request: bool = True,
+    payload_digest_override: str | None = None,
 ) -> WorkRequest:
     workspace = workspace_access(db, user_id, workspace_id)
+    if data.source_comment_id:
+        require_comment_mutation_client(client_source)
     if workspace.status == "archived":
         raise conflict("Reopen this exploration before requesting new work.")
-    payload = data.model_dump()
-    if not data.acceptance_criteria:
-        # Preserve retry hashes for requests created before criteria were introduced.
-        payload.pop("acceptance_criteria")
-    if not payload.get("roundtable_agent_ids"):
-        # Preserve retry hashes for requests created before roundtables existed.
-        payload.pop("roundtable_agent_ids", None)
-    if not data.gap_finder_agent_id:
-        payload.pop("gap_finder_agent_id")
-    # Optional v0.2 references must not change retry identity for existing work.
-    if not data.research_publication_ids:
-        payload.pop("research_publication_ids")
-    if not data.source_annotation_id:
-        payload.pop("source_annotation_id")
-    if not data.source_comment_id:
-        payload.pop("source_comment_id", None)
-    if not data.skill_ids:
-        payload.pop("skill_ids")
-    if not data.acp_profile:
-        payload.pop("acp_profile", None)
-    digest = canonical_hash({"workspace_id": workspace_id, **payload})
+    if payload_digest_override is not None:
+        digest = payload_digest_override
+    else:
+        payload = data.model_dump()
+        if not data.acceptance_criteria:
+            # Preserve retry hashes for requests created before criteria were introduced.
+            payload.pop("acceptance_criteria")
+        if not payload.get("roundtable_agent_ids"):
+            # Preserve retry hashes for requests created before roundtables existed.
+            payload.pop("roundtable_agent_ids", None)
+        if not data.gap_finder_agent_id:
+            payload.pop("gap_finder_agent_id")
+        # Optional v0.2 references must not change retry identity for existing work.
+        if not data.research_publication_ids:
+            payload.pop("research_publication_ids")
+        if not data.source_annotation_id:
+            payload.pop("source_annotation_id")
+        if not data.source_comment_id:
+            payload.pop("source_comment_id", None)
+        if not data.skill_ids:
+            payload.pop("skill_ids")
+        if not data.acp_profile:
+            payload.pop("acp_profile", None)
+        digest = canonical_hash({"workspace_id": workspace_id, **payload})
     previous = db.scalar(
-        select(WorkRequest).where(
-            WorkRequest.requester_id == user_id, WorkRequest.idempotency_key == idempotency_key
-        )
+        select(WorkRequest)
+        .where(WorkRequest.requester_id == user_id, WorkRequest.idempotency_key == idempotency_key)
+        .execution_options(populate_existing=True)
     )
     if previous:
         if previous.payload_sha256 != digest:
@@ -216,18 +224,17 @@ def submit_request(
     recipient_access(db, workspace, data.target_kind, data.target_id)
     source_comment = None
     source_artifact = None
+    resolved_source_task_id = data.source_task_id
     if data.source_comment_id:
-        source_comment, source_artifact, comment_ws = artifact_comment_access(
-            db, user_id, data.source_comment_id
+        source_comment, source_artifact, _, resolved_source_task_id = resolve_source_comment(
+            db,
+            user_id,
+            workspace,
+            data.source_comment_id,
+            requested_checkpoint_id=data.checkpoint_id,
+            requested_source_task_id=data.source_task_id,
+            target_kind=data.target_kind,
         )
-        if comment_ws.id != workspace.id:
-            raise not_found()
-        if source_comment.checkpoint_id and data.checkpoint_id != source_comment.checkpoint_id:
-            raise Problem(
-                422,
-                "INVALID_REQUEST",
-                "A work request promoted from a comment must stay anchored to the comment's checkpoint.",
-            )
     roundtable = data.roundtable_agent_ids
     if len({item.lower() for item in roundtable}) != len(roundtable):
         raise Problem(422, "INVALID_REQUEST", "Roundtable peers must be distinct agents.")
@@ -320,39 +327,58 @@ def submit_request(
         if seat_id != data.target_id:
             recipient_access(db, workspace, "agent", seat_id)
     if data.source_comment_id:
-        source_comment, source_artifact, comment_ws = artifact_comment_access(
-            db, user_id, data.source_comment_id
-        )
-        if comment_ws.id != workspace.id:
-            raise not_found()
-        if source_comment.checkpoint_id and data.checkpoint_id != source_comment.checkpoint_id:
-            raise Problem(
-                422,
-                "INVALID_REQUEST",
-                "A work request promoted from a comment must stay anchored to the comment's checkpoint.",
-            )
-    request = persist(
-        db,
-        WorkRequest(
-            **scope_fields(workspace),
-            checkpoint_id=data.checkpoint_id,
-            requester_id=user_id,
-            actor_id=user_id,
+        source_comment, source_artifact, _, resolved_source_task_id = resolve_source_comment(
+            db,
+            user_id,
+            workspace,
+            data.source_comment_id,
+            requested_checkpoint_id=data.checkpoint_id,
+            requested_source_task_id=data.source_task_id,
             target_kind=data.target_kind,
-            target_id=data.target_id,
-            kind=data.kind,
-            title=data.title,
-            body=data.body,
-            fleet_id=fleet.id if fleet else None,
-            standing_request_id=standing_request_id,
-            standing_request_version_id=standing_request_version_id,
-            source_comment_id=source_comment.id if source_comment else None,
-            idempotency_key=idempotency_key,
-            payload_sha256=digest,
-        ),
-    )
+        )
+    try:
+        with db.begin_nested():
+            request = persist(
+                db,
+                WorkRequest(
+                    **scope_fields(workspace),
+                    checkpoint_id=data.checkpoint_id,
+                    requester_id=user_id,
+                    actor_id=user_id,
+                    target_kind=data.target_kind,
+                    target_id=data.target_id,
+                    kind=data.kind,
+                    title=data.title,
+                    body=data.body,
+                    fleet_id=fleet.id if fleet else None,
+                    standing_request_id=standing_request_id,
+                    standing_request_version_id=standing_request_version_id,
+                    source_comment_id=source_comment.id if source_comment else None,
+                    idempotency_key=idempotency_key,
+                    payload_sha256=digest,
+                ),
+            )
+    except IntegrityError:
+        existing = db.scalar(
+            select(WorkRequest)
+            .where(
+                WorkRequest.requester_id == user_id,
+                WorkRequest.idempotency_key == idempotency_key,
+            )
+            .execution_options(populate_existing=True)
+        )
+        if existing is None:
+            raise
+        if existing.payload_sha256 != digest:
+            raise conflict("An idempotency key cannot be reused for different work.") from None
+        return existing
     if data.target_kind == "agent":
-        make_task(db, workspace, request, data, settings, fleet=fleet)
+        task_data = (
+            data.model_copy(update={"source_task_id": resolved_source_task_id})
+            if resolved_source_task_id != data.source_task_id
+            else data
+        )
+        make_task(db, workspace, request, task_data, settings, fleet=fleet)
     provenance: dict[str, Any] = {"client": client_source}
     if fleet:
         provenance["fleet_id"] = fleet.id
@@ -363,16 +389,7 @@ def submit_request(
             "sequence": standing_request_sequence,
         }
     if source_comment and source_artifact:
-        provenance["source_comment"] = {
-            "id": source_comment.id,
-            "artifact_id": source_artifact.id,
-            "path": source_artifact.path,
-            "sha256": source_artifact.sha256,
-            "line_start": source_comment.line_start,
-            "line_end": source_comment.line_end,
-            "quote": source_comment.quote,
-            "author_id": source_comment.author_id,
-        }
+        provenance["source_comment"] = source_comment_snapshot(source_comment, source_artifact)
     message = persist(
         db,
         Message(

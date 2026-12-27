@@ -8,7 +8,15 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, literal, or_, select
 from starlette.background import BackgroundTask
 
-from markov.api.dependencies import DB, BriefAuth, Config, Human, IdempotencyKey, request_token
+from markov.api.dependencies import (
+    DB,
+    BriefAuth,
+    Config,
+    Human,
+    IdempotencyKey,
+    client_source,
+    request_token,
+)
 from markov.archives import archive_chunks, checkpoint_archive
 from markov.attachments import stage_upload
 from markov.collaboration import (
@@ -225,10 +233,10 @@ def post_request(
     key: IdempotencyKey,
     http_request: Request,
 ) -> dict:
-    source = http_request.headers.get("x-markov-client", "api")
+    source = client_source(http_request)
     if data.source_comment_id:
         workspace_access(db, user.id, workspace_id)
-        require_comment_mutation_client(source)
+        require_comment_mutation_client(http_request.headers.get("x-markov-client"))
     request = submit_request(
         db,
         user.id,
@@ -236,7 +244,7 @@ def post_request(
         data,
         key,
         config,
-        source if source in {"web", "cli", "mcp", "opencode"} else "api",
+        source,
     )
     task = db.get(Task, request.task_id) if request.task_id else None
     return {"request": record(request), "task": task_view(db, task, detail=True) if task else None}

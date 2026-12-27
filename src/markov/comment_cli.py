@@ -66,11 +66,20 @@ def list_comments(
     status: Annotated[
         str | None, typer.Option("--status", help="Filter by status: open or resolved.")
     ] = None,
+    limit: Annotated[
+        int, typer.Option("--limit", min=1, max=500, help="Maximum comments per page (1–500).")
+    ] = 50,
+    offset: Annotated[
+        int, typer.Option("--offset", min=0, help="Pagination offset (0-based).")
+    ] = 0,
 ) -> None:
     """List anchored comments on an artifact version."""
     if status is not None and status not in {"open", "resolved"}:
         raise ClientError("Status must be 'open' or 'resolved'.")
-    query = f"?{urlencode({'status': status})}" if status else ""
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    if status is not None:
+        params["status"] = status
+    query = f"?{urlencode(params)}"
     with MarkovClient() as client:
         output(client.get(f"/artifacts/{quote(artifact_id, safe='')}/comments{query}"))
 

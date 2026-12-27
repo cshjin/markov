@@ -29,7 +29,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react'
-import { api, bytes, fullDate, patch, personName, timeAgo } from '../api'
+import { api, bytes, fullDate, patch, personName, splitArtifactLines, timeAgo } from '../api'
 import {
   Avatar,
   Badge,
@@ -395,6 +395,14 @@ export function WorkspacePage() {
                 task: openTask,
                 message: (id) => selectParams({ message: id }),
                 standing: openStanding,
+                comment: (id, artifactId) => {
+                  if (artifactId) openArtifact(artifactId)
+                  else
+                    void api<ArtifactComment>(`/artifact-comments/${id}`).then(
+                      (comment) => openArtifact(comment.artifact_id),
+                      () => undefined,
+                    )
+                },
               }}
             />
           </Suspense>
@@ -1360,12 +1368,10 @@ function ArtifactDialog({
     queryFn: () => api<Artifact>(`/artifacts/${earlier!.id}`),
     enabled: view === 'compare' && !!earlier,
   })
-  const sourceLines = (() => {
-    const raw = artifact.data?.content ?? ''
-    if (!raw) return []
-    const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
-    return (normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized).split('\n')
-  })()
+  const sourceLines = splitArtifactLines(artifact.data?.content)
+  const wrongExploration = Boolean(
+    artifact.data && artifact.data.workspace_id !== state.workspace.id,
+  )
   return (
     <Dialog
       title={artifact.data?.path ?? 'Shared source'}
@@ -1473,13 +1479,28 @@ function ArtifactDialog({
               <code>{artifact.data.sha256}</code>
               <CopyButton value={artifact.data.sha256} />
             </div>
-            <ArtifactComments
-              artifact={artifact.data}
-              state={state}
-              onPromote={onPromote}
-              onOpenTask={onOpenTask}
-              onOpenRequest={onOpenRequest}
-            />
+            {wrongExploration ? (
+              <div className="info-callout" role="note">
+                <FileText size={18} />
+                <p>
+                  This artifact belongs to a different exploration.{' '}
+                  <Link
+                    to={`/explorations/${artifact.data.workspace_id}?artifact=${artifact.data.id}`}
+                  >
+                    Open its own exploration
+                  </Link>{' '}
+                  to view, add, resolve, or promote comments.
+                </p>
+              </div>
+            ) : (
+              <ArtifactComments
+                artifact={artifact.data}
+                state={state}
+                onPromote={onPromote}
+                onOpenTask={onOpenTask}
+                onOpenRequest={onOpenRequest}
+              />
+            )}
           </>
         )
       )}

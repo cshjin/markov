@@ -92,7 +92,7 @@ brief with `read_exploration_brief`.
 ## Anchored artifact comments
 
 ```bash
-markov comment list ARTIFACT_ID
+markov comment list ARTIFACT_ID --status open --limit 50 --offset 0
 markov comment add ARTIFACT_ID --body "Verify lease fencing on retry." --lines 10-15
 markov comment promote COMMENT_ID --to @hongwei-agent \
   --title "Audit lease fencing" --body "Check stale epoch rejection."

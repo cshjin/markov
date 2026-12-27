@@ -980,16 +980,11 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 100,
               "title": "Idempotency-Key"
             }
           }
@@ -1167,16 +1162,11 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 100,
               "title": "Idempotency-Key"
             }
           }
@@ -2263,7 +2253,7 @@
               "type": "integer",
               "maximum": 500,
               "minimum": 1,
-              "default": 200,
+              "default": 50,
               "title": "Limit"
             }
           },
@@ -2326,16 +2316,11 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 100,
               "title": "Idempotency-Key"
             }
           }
@@ -2453,7 +2438,7 @@
               "type": "integer",
               "maximum": 500,
               "minimum": 1,
-              "default": 200,
+              "default": 50,
               "title": "Limit"
             }
           },
@@ -2606,16 +2591,11 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 100,
               "title": "Idempotency-Key"
             }
           }
@@ -3536,16 +3516,11 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 100,
               "title": "Idempotency-Key"
             }
           }
@@ -3615,16 +3590,11 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 100,
               "title": "Idempotency-Key"
             }
           }
@@ -5382,16 +5352,11 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 100,
               "title": "Idempotency-Key"
             }
           }
@@ -6106,16 +6071,11 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 100,
               "title": "Idempotency-Key"
             }
           }
@@ -6324,16 +6284,11 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 100,
               "title": "Idempotency-Key"
             }
           }

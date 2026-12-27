@@ -6,6 +6,7 @@ from pydantic import (
     ConfigDict,
     EmailStr,
     Field,
+    StrictInt,
     StringConstraints,
     field_validator,
     model_validator,
@@ -309,8 +310,8 @@ class MessageCreate(Input):
 
 class ArtifactCommentCreate(Input):
     body: Body
-    line_start: int | None = None
-    line_end: int | None = None
+    line_start: StrictInt | None = None
+    line_end: StrictInt | None = None
 
 
 class CommentPromote(AcceptanceCriteriaInput):

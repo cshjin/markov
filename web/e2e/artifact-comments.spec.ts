@@ -111,10 +111,52 @@ test('line-anchored artifact comment never starts work until explicitly promoted
   })
   await expect(promotedCard).toContainText('Task: Verify lease expiry boundary on src/lease.py')
 
-  // Resolve the comment and verify status updates to Resolved.
+  // Resolve the comment and verify server-side Open/Resolved filters work cleanly.
   await promotedCard.getByRole('button', { name: 'Resolve' }).click()
   await expect(promotedCard).toContainText('Resolved')
   await expect(promotedCard.getByRole('button', { name: 'Resolve' })).toHaveCount(0)
+  await expectAccessible(page, 'dialog[open]')
+
+  const filterGroup = artifactDialog.getByRole('group', { name: 'Filter artifact comments' })
+  await filterGroup.getByRole('button', { name: 'Open', exact: true }).click()
+  await expect(artifactDialog.getByText('No open comments on this artifact version.')).toBeVisible()
+  await filterGroup.getByRole('button', { name: 'Resolved', exact: true }).click()
+  await expect(promotedCard).toBeVisible()
+
+  // Cross-exploration deep link guard: opening another exploration's artifact here stays read-only.
+  const projResp = await page.request.get('/v1/projects')
+  expect(projResp.ok()).toBeTruthy()
+  const projectId = (await projResp.json())[0].id as string
+  const otherWsResp = await page.request.post(`/v1/projects/${projectId}/workspaces`, {
+    headers: { 'X-Markov-Client': 'web' },
+    data: { title: 'Separate exploration', goal: 'Test cross-exploration deep link guard.' },
+  })
+  expect(otherWsResp.ok()).toBeTruthy()
+  const otherWsId = (await otherWsResp.json()).id as string
+  const draftResp = await page.request.post(`/v1/workspaces/${otherWsId}/checkpoint-drafts`, {
+    headers: { 'X-Markov-Client': 'web' },
+    data: {
+      title: 'Other c1',
+      summary: 'Separate artifact.',
+      files: [{ path: 'separate.md', content: '# Separate\nLine two\n' }],
+    },
+  })
+  expect(draftResp.ok()).toBeTruthy()
+  const draft = (await draftResp.json()).draft
+  const pubResp = await page.request.post(`/v1/checkpoint-drafts/${draft.id}/publish`, {
+    headers: { 'X-Markov-Client': 'web' },
+    data: { manifest_sha256: draft.manifest_sha256 },
+  })
+  expect(pubResp.ok()).toBeTruthy()
+  const otherArtifactId = (await pubResp.json()).artifacts[0].id as string
+
+  await page.goto(`/explorations/${workspaceId}?artifact=${otherArtifactId}`)
+  const foreignDialog = page.getByRole('dialog', { name: 'separate.md' })
+  await expect(foreignDialog).toBeVisible()
+  await expect(
+    foreignDialog.getByText(/This artifact belongs to a different exploration\./),
+  ).toBeVisible()
+  await expect(foreignDialog.getByRole('button', { name: 'Post comment' })).toHaveCount(0)
   await expectAccessible(page, 'dialog[open]')
 
   expect(errors).toEqual([])

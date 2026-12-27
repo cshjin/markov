@@ -11,9 +11,9 @@ from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from markov.collaboration import MENTION, principals, submit_request
 from markov.config import Settings
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
@@ -33,8 +33,12 @@ from markov.policy import (
     workspace_access,
 )
 from markov.schemas import ArtifactCommentCreate, CommentPromote, RequestCreate
-from markov.security import canonical_hash
-from markov.snapshots import redact_secrets
+from markov.security import canonical_hash, sha256
+from markov.snapshots import (
+    redact_secrets,
+    redact_secrets_preserving_lines,
+    split_artifact_lines,
+)
 from markov.tasks import scope_fields
 from markov.views import record
 
@@ -52,7 +56,12 @@ def format_line_anchor(line_start: int | None, line_end: int | None) -> str:
 def extract_anchor(
     content: str, line_start: int | None, line_end: int | None
 ) -> tuple[int | None, int | None, str | None]:
-    """Validate optional 1-based line bounds and capture a bounded redacted quote."""
+    """Validate optional 1-based line bounds and capture a bounded redacted quote.
+
+    Multiline secrets (such as PEM private keys) are redacted across the complete
+    artifact content before slicing lines or clipping to 500 characters, while keeping
+    exact CR/LF/CRLF line numbering intact.
+    """
     if line_start is None and line_end is None:
         return None, None, None
     if line_start is None:
@@ -66,8 +75,8 @@ def extract_anchor(
             "INVALID_LINE_RANGE",
             "line_end must be greater than or equal to line_start.",
         )
-    lines = content.splitlines()
-    total_lines = len(lines)
+    raw_lines = split_artifact_lines(content)
+    total_lines = len(raw_lines)
     if total_lines == 0:
         raise Problem(
             422,
@@ -80,7 +89,8 @@ def extract_anchor(
             "INVALID_LINE_RANGE",
             f"Line range {format_line_anchor(line_start, end)} exceeds this artifact's {total_lines} line(s).",
         )
-    excerpt = redact_secrets("\n".join(lines[line_start - 1 : end]))
+    redacted_lines = split_artifact_lines(redact_secrets_preserving_lines(content))
+    excerpt = "\n".join(redacted_lines[line_start - 1 : end])
     if len(excerpt) > MAX_QUOTE_CHARS:
         excerpt = excerpt[: MAX_QUOTE_CHARS - 1].rstrip() + "…"
     return line_start, end, excerpt or None
@@ -98,6 +108,136 @@ def source_comment_snapshot(comment: ArtifactComment, artifact: ArtifactVersion)
         "quote": comment.quote,
         "author_id": comment.author_id,
     }
+
+
+def resolve_source_comment(
+    db: Session,
+    user_id: str,
+    workspace: Workspace,
+    comment_id: str,
+    *,
+    requested_checkpoint_id: str | None = None,
+    requested_source_task_id: str | None = None,
+    target_kind: str = "agent",
+) -> tuple[ArtifactComment, ArtifactVersion, str, str | None]:
+    """Authorize, integrity-check, and resolve checkpoint/source-task provenance for a comment.
+
+    Shared by `/promote`, `/requests` (with `source_comment_id`), `make_task`, and
+    `context_package` so comment-to-request rules never diverge across entry points.
+    """
+    comment, artifact, comment_ws = artifact_comment_access(db, user_id, comment_id)
+    if comment_ws.id != workspace.id:
+        raise not_found()
+    origin_task_id: str | None = None
+    if artifact.checkpoint_id is not None:
+        cp = db.get(Checkpoint, artifact.checkpoint_id)
+        if not cp or cp.workspace_id != workspace.id:
+            raise Problem(
+                409,
+                "INPUT_INTEGRITY_ERROR",
+                "The commented artifact's checkpoint is missing or out of scope.",
+            )
+        if comment.checkpoint_id != artifact.checkpoint_id:
+            raise Problem(
+                409,
+                "INPUT_INTEGRITY_ERROR",
+                "The comment's checkpoint does not match its artifact's checkpoint.",
+            )
+        effective_checkpoint_id = artifact.checkpoint_id
+    elif artifact.task_id is not None:
+        origin = db.get(Task, artifact.task_id)
+        if not origin or origin.workspace_id != workspace.id:
+            raise Problem(
+                409,
+                "INPUT_INTEGRITY_ERROR",
+                "The commented result artifact's originating task is missing.",
+            )
+        if comment.checkpoint_id != origin.checkpoint_id:
+            raise Problem(
+                409,
+                "INPUT_INTEGRITY_ERROR",
+                "The comment's checkpoint does not match its originating task's checkpoint.",
+            )
+        effective_checkpoint_id = origin.checkpoint_id
+        if origin.status == "succeeded":
+            origin_task_id = origin.id
+    elif comment.checkpoint_id is not None:
+        cp = db.get(Checkpoint, comment.checkpoint_id)
+        if not cp or cp.workspace_id != workspace.id:
+            raise Problem(
+                409,
+                "INPUT_INTEGRITY_ERROR",
+                "The comment references an invalid checkpoint.",
+            )
+        effective_checkpoint_id = comment.checkpoint_id
+    else:
+        effective_checkpoint_id = requested_checkpoint_id or workspace.current_checkpoint_id or ""
+        if not effective_checkpoint_id:
+            raise Problem(
+                422,
+                "INVALID_REQUEST",
+                "Publish a checkpoint before promoting this comment to a work request.",
+            )
+
+    if requested_checkpoint_id is not None and requested_checkpoint_id != effective_checkpoint_id:
+        raise Problem(
+            422,
+            "INVALID_REQUEST",
+            "A work request promoted from a comment must stay anchored to the comment's checkpoint.",
+        )
+
+    resolved_source_task_id = requested_source_task_id
+    if target_kind == "agent" and origin_task_id is not None:
+        if resolved_source_task_id is None:
+            resolved_source_task_id = origin_task_id
+        elif resolved_source_task_id != origin_task_id:
+            raise Problem(
+                422,
+                "INVALID_REQUEST",
+                "A work request promoted from a task result comment must keep that result's originating source task.",
+            )
+
+    return comment, artifact, effective_checkpoint_id, resolved_source_task_id
+
+
+def verify_frozen_source_comment(db: Session, user_id: str, task: Task) -> None:
+    """Verify the frozen `source_comment` entry in `task.manifest` before delivering context."""
+    frozen = (task.manifest or {}).get("source_comment")
+    if not isinstance(frozen, dict) or not frozen.get("id"):
+        return
+    workspace = workspace_access(db, user_id, task.workspace_id)
+    try:
+        comment, artifact, effective_cp, _ = resolve_source_comment(
+            db,
+            user_id,
+            workspace,
+            str(frozen["id"]),
+            requested_checkpoint_id=task.checkpoint_id,
+            target_kind="human",
+        )
+    except Problem as error:
+        if error.status in {404, 422}:
+            raise Problem(
+                409,
+                "INPUT_INTEGRITY_ERROR",
+                "The frozen source comment reference is missing or changed.",
+            ) from error
+        raise
+    if (
+        effective_cp != task.checkpoint_id
+        or artifact.id != frozen.get("artifact_id")
+        or artifact.path != frozen.get("path")
+        or sha256(artifact.content) != frozen.get("sha256")
+        or comment.line_start != frozen.get("line_start")
+        or comment.line_end != frozen.get("line_end")
+        or comment.quote != frozen.get("quote")
+        or comment.author_id != frozen.get("author_id")
+    ):
+        raise Problem(
+            409,
+            "INPUT_INTEGRITY_ERROR",
+            "The frozen source comment reference is missing or changed.",
+        )
 
 
 def comment_views(
@@ -200,7 +340,7 @@ def list_artifact_comments(
     artifact_id: str,
     *,
     status: str | None = None,
-    limit: int = 200,
+    limit: int = 50,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
     artifact, workspace = artifact_access(db, user_id, artifact_id)
@@ -230,7 +370,7 @@ def list_workspace_comments(
     checkpoint_id: str | None = None,
     artifact_id: str | None = None,
     status: str | None = None,
-    limit: int = 200,
+    limit: int = 50,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
     workspace = workspace_access(db, user_id, workspace_id)
@@ -255,6 +395,19 @@ def list_workspace_comments(
     return comment_views(db, rows, user_id=user_id, workspace=workspace)
 
 
+def _lookup_idempotent_comment(
+    db: Session, user_id: str, idempotency_key: str
+) -> ArtifactComment | None:
+    return db.scalar(
+        select(ArtifactComment)
+        .where(
+            ArtifactComment.author_id == user_id,
+            ArtifactComment.idempotency_key == idempotency_key,
+        )
+        .execution_options(populate_existing=True)
+    )
+
+
 def create_comment(
     db: Session,
     user_id: str,
@@ -262,16 +415,13 @@ def create_comment(
     data: ArtifactCommentCreate,
     idempotency_key: str,
 ) -> ArtifactComment:
+    from markov.collaboration import MENTION, principals
+
     artifact, workspace = artifact_access(db, user_id, artifact_id)
     if workspace.status == "archived":
         raise conflict("Reopen this exploration before commenting on artifacts.")
     digest = canonical_hash({"artifact_id": artifact.id, **data.model_dump()})
-    previous = db.scalar(
-        select(ArtifactComment).where(
-            ArtifactComment.author_id == user_id,
-            ArtifactComment.idempotency_key == idempotency_key,
-        )
-    )
+    previous = _lookup_idempotent_comment(db, user_id, idempotency_key)
     if previous:
         if previous.payload_sha256 != digest:
             raise conflict("An idempotency key cannot be reused for a different comment.")
@@ -311,22 +461,31 @@ def create_comment(
         raise conflict("Reopen this exploration before commenting on artifacts.")
     for kind, recipient_id in recipients:
         recipient_access(db, workspace, kind, recipient_id)
-    comment = persist(
-        db,
-        ArtifactComment(
-            **scope_fields(workspace),
-            checkpoint_id=checkpoint_id,
-            artifact_id=artifact.id,
-            author_id=user_id,
-            line_start=line_start,
-            line_end=line_end,
-            quote=quote,
-            body=clean_body,
-            status="open",
-            idempotency_key=idempotency_key,
-            payload_sha256=digest,
-        ),
-    )
+    try:
+        with db.begin_nested():
+            comment = persist(
+                db,
+                ArtifactComment(
+                    **scope_fields(workspace),
+                    checkpoint_id=checkpoint_id,
+                    artifact_id=artifact.id,
+                    author_id=user_id,
+                    line_start=line_start,
+                    line_end=line_end,
+                    quote=quote,
+                    body=clean_body,
+                    status="open",
+                    idempotency_key=idempotency_key,
+                    payload_sha256=digest,
+                ),
+            )
+    except IntegrityError:
+        existing = _lookup_idempotent_comment(db, user_id, idempotency_key)
+        if existing is None:
+            raise
+        if existing.payload_sha256 != digest:
+            raise conflict("An idempotency key cannot be reused for a different comment.") from None
+        return existing
     workspace.updated_at = time.time()
     anchor = format_line_anchor(line_start, line_end)
     refs: dict[str, Any] = {
@@ -352,9 +511,9 @@ def create_comment(
 
 
 def resolve_comment(db: Session, user_id: str, comment_id: str) -> ArtifactComment:
-    comment, artifact, workspace = artifact_comment_access(
-        db, user_id, comment_id, resolve=True, lock=True
-    )
+    # Authorize read/resolve initially without taking locks, then lock in canonical
+    # Workspace -> ArtifactComment order to avoid AB-BA deadlocks with promotion writes.
+    _, _, workspace = artifact_comment_access(db, user_id, comment_id, resolve=True, lock=False)
     locked_workspace = db.scalar(
         select(Workspace)
         .where(Workspace.id == workspace.id)
@@ -364,12 +523,11 @@ def resolve_comment(db: Session, user_id: str, comment_id: str) -> ArtifactComme
     if not locked_workspace:
         raise not_found()
     workspace = workspace_access(db, user_id, locked_workspace.id)
-    if comment.author_id != user_id and workspace.owner_id != user_id:
-        raise Problem(
-            403,
-            "FORBIDDEN",
-            "Only the comment author or the exploration owner can resolve this comment.",
-        )
+    comment, artifact, comment_ws = artifact_comment_access(
+        db, user_id, comment_id, resolve=True, lock=True
+    )
+    if comment_ws.id != workspace.id:
+        raise not_found()
     if workspace.status == "archived":
         raise conflict("Reopen this exploration before resolving comments.")
     if comment.status == "resolved":
@@ -404,35 +562,40 @@ def promote_comment(
     settings: Settings,
     client_source: str = "web",
 ) -> tuple[WorkRequest, Task | None, ArtifactComment]:
+    from markov.collaboration import submit_request
+
     comment, artifact, workspace = artifact_comment_access(db, user_id, comment_id)
     if workspace.status == "archived":
         raise conflict("Reopen this exploration before promoting a comment to a work request.")
-    if comment.checkpoint_id:
-        if data.checkpoint_id and data.checkpoint_id != comment.checkpoint_id:
-            raise Problem(
-                422,
-                "INVALID_REQUEST",
-                "A work request promoted from a comment must stay anchored to the comment's checkpoint.",
-            )
-        checkpoint_id = comment.checkpoint_id
-    else:
-        checkpoint_id = data.checkpoint_id or workspace.current_checkpoint_id or ""
-        if not checkpoint_id:
-            raise Problem(
-                422,
-                "INVALID_REQUEST",
-                "Publish a checkpoint before promoting this comment to a work request.",
-            )
-    source_task_id = data.source_task_id
-    if (
-        data.target_kind == "agent"
-        and source_task_id is None
+
+    # When a comment on an unlinked research artifact omits checkpoint_id, hash the
+    # client's submitted fields before defaulting to workspace.current_checkpoint_id so
+    # an identical retry after a newer checkpoint is published still replays 201 cleanly.
+    unlinked_default_cp = (
+        comment.checkpoint_id is None
         and artifact.checkpoint_id is None
-        and artifact.task_id
-    ):
-        origin = db.get(Task, artifact.task_id)
-        if origin and origin.workspace_id == workspace.id and origin.status == "succeeded":
-            source_task_id = origin.id
+        and artifact.task_id is None
+        and data.checkpoint_id is None
+    )
+    payload_digest_override: str | None = None
+    if unlinked_default_cp:
+        payload_digest_override = canonical_hash(
+            {
+                "workspace_id": workspace.id,
+                "promote_comment_id": comment.id,
+                **data.model_dump(),
+            }
+        )
+
+    comment, artifact, checkpoint_id, source_task_id = resolve_source_comment(
+        db,
+        user_id,
+        workspace,
+        comment.id,
+        requested_checkpoint_id=data.checkpoint_id,
+        requested_source_task_id=data.source_task_id,
+        target_kind=data.target_kind,
+    )
     request_data = RequestCreate(
         title=data.title,
         body=data.body if data.body is not None else comment.body,
@@ -461,6 +624,7 @@ def promote_comment(
         idempotency_key,
         settings,
         client_source,
+        payload_digest_override=payload_digest_override,
     )
     task = db.get(Task, work.task_id) if work.task_id else None
     return work, task, comment

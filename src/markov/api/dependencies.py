@@ -66,13 +66,14 @@ def runner(request: Request, db: DB) -> Runner:
 Endpoint = Annotated[Runner, Depends(runner)]
 
 
-def idempotency_key(value: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> str:
-    if not value or not 8 <= len(value) <= 100:
-        raise Problem(
-            422,
-            "IDEMPOTENCY_KEY_REQUIRED",
-            "Supply an Idempotency-Key of 8–100 characters for this operation.",
-        )
+def client_source(request: Request) -> str:
+    raw = (request.headers.get("x-markov-client") or "api").strip().casefold()
+    return raw if raw in {"web", "cli", "mcp", "opencode"} else "api"
+
+
+def idempotency_key(
+    value: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=100)],
+) -> str:
     if value.casefold().startswith("standing:"):
         raise Problem(
             422,

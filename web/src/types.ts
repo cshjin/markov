@@ -919,11 +919,12 @@ export interface ExplorationBrief {
   } | null
   principals: Principal[]
 }
-export type CitationKind = 'checkpoint' | 'decision' | 'request' | 'task' | 'message' | 'standing'
+export type CitationKind =
+  'checkpoint' | 'decision' | 'request' | 'task' | 'message' | 'standing' | 'comment'
 export interface BriefSummary {
   label: string
   text: string
-  citations: { ref: string; kind: CitationKind; id: string; label: string }[]
+  citations: { ref: string; kind: CitationKind; id: string; label: string; artifact_id?: string }[]
   rejected_citations: { ref: string; reason: string }[]
   cursor: number
   since: number | null

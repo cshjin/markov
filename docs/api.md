@@ -47,9 +47,9 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/workspaces/{id}/checkpoint-drafts` | Author-only preview |
 | `POST /v1/checkpoint-drafts/{id}/publish` | Publish exact manifest hash |
 | `GET /v1/artifacts/{id}` | Authorized immutable contents and hash |
-| `GET /v1/artifacts/{id}/comments` | List anchored comments on an artifact version (`?status=open\|resolved`) |
+| `GET /v1/artifacts/{id}/comments` | List anchored comments on an artifact version (`?status=open\|resolved&limit=50&offset=0`) |
 | `POST /v1/artifacts/{id}/comments` | Post an anchored comment (browser/CLI/API only; never starts work) |
-| `GET /v1/workspaces/{id}/comments` | List artifact comments across an exploration (`?checkpoint_id=&artifact_id=&status=`) |
+| `GET /v1/workspaces/{id}/comments` | List artifact comments across an exploration (`?checkpoint_id=&artifact_id=&status=&limit=50&offset=0`) |
 | `GET /v1/artifact-comments/{id}` | Read one anchored artifact comment and its promoted request IDs |
 | `POST /v1/artifact-comments/{id}/resolve` | Resolve a comment (author or exploration owner; browser/CLI/API only) |
 | `POST /v1/artifact-comments/{id}/promote` | Explicitly turn a comment into a bounded work request (browser/CLI/API only) |
@@ -147,7 +147,7 @@ activity first). With a `since` window, the model is told the window (`after`, `
 `counts`) and leads with what changed in it. It returns `{label, text, citations, rejected_citations, cursor,
 since, omitted, model}`, where `omitted` counts what was left out of the model's
 input. Citations are written into `text` as
-`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]`, `[message:ID]` or `[standing:ID]`;
+`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]`, `[message:ID]`, `[standing:ID]` or `[comment:ID]`;
 every other way a model writes a reference is checked too: other capitalisation or
 spacing, several references or extra words in one bracket, and a bare `kind:ID` in
 prose or parentheses. Kept ones are rewritten canonically. Each kept one names a record in this exploration and has a

@@ -69,9 +69,17 @@ def read_artifact(artifact_id: str) -> dict[str, Any]:
 
 
 @server.tool(annotations=READ)
-def list_artifact_comments(artifact_id: str, status: str | None = None) -> list[dict[str, Any]]:
+def list_artifact_comments(
+    artifact_id: str,
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
     """List anchored comments on an authorized immutable artifact (read-only; MCP clients cannot create, resolve, or promote comments)."""
-    query = f"?{urlencode({'status': status})}" if status else ""
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    if status is not None:
+        params["status"] = status
+    query = f"?{urlencode(params)}"
     with MarkovClient(source="mcp") as client:
         return client.get(f"/artifacts/{quote(artifact_id, safe='')}/comments{query}")
 

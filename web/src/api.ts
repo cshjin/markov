@@ -93,3 +93,8 @@ export function formatCommentLines(
   }
   return `L${comment.line_start}–L${comment.line_end}`
 }
+
+export function splitArtifactLines(content: string | undefined): string[] {
+  if (!content) return []
+  return content.replace(/(?:\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/)
+}

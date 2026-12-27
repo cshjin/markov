@@ -37,6 +37,55 @@ _AUTH_SCHEME = re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SINGLE_LINE_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+LINE_BREAK = re.compile(r"\r\n|\r|\n")
+_TRAILING_LINE_BREAK = re.compile(r"(?:\r\n|\r|\n)$")
+
+
+def split_artifact_lines(content: str) -> list[str]:
+    """Split text strictly on CR/LF/CRLF, matching browser JS line numbering."""
+    if not content:
+        return []
+    trimmed = _TRAILING_LINE_BREAK.sub("", content)
+    return LINE_BREAK.split(trimmed)
+
+
+def redact_secrets_preserving_lines(content: str) -> str:
+    """Redact every secret match in full text while keeping exact line boundaries intact.
+
+    Multiline matches (such as PEM private key blocks) have every interior line segment
+    replaced with `[REDACTED CREDENTIAL]` while preserving the original line breaks so
+    line numbers never shift and interior lines cannot leak.
+    """
+    spans: list[tuple[int, int]] = []
+    for pattern in SECRET_PATTERNS:
+        for match in pattern.finditer(content):
+            spans.append((match.start(), match.end()))
+    if not spans:
+        return content
+    spans.sort()
+    merged: list[tuple[int, int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    output: list[str] = []
+    cursor = 0
+    for start, end in merged:
+        output.append(content[cursor:start])
+        segment = content[start:end]
+        pieces: list[str] = []
+        seg_cursor = 0
+        for br in LINE_BREAK.finditer(segment):
+            pieces.append("[REDACTED CREDENTIAL]")
+            pieces.append(br.group(0))
+            seg_cursor = br.end()
+        if seg_cursor < len(segment) or not pieces:
+            pieces.append("[REDACTED CREDENTIAL]")
+        output.append("".join(pieces))
+        cursor = end
+    output.append(content[cursor:])
+    return "".join(output)
 
 
 def safe_path(path: str) -> str:

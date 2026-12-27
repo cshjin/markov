@@ -2,7 +2,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Query, Request
 
-from markov.api.dependencies import DB, Config, Human, IdempotencyKey
+from markov.api.dependencies import DB, Config, Human, IdempotencyKey, client_source
 from markov.comments import (
     comment_view,
     create_comment,
@@ -28,7 +28,7 @@ def get_artifact_comments(
     user: Human,
     db: DB,
     status: Literal["open", "resolved"] | None = None,
-    limit: int = Query(default=200, ge=1, le=500),
+    limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> list[dict]:
     return list_artifact_comments(
@@ -44,7 +44,7 @@ def get_workspace_comments(
     checkpoint_id: str | None = None,
     artifact_id: str | None = None,
     status: Literal["open", "resolved"] | None = None,
-    limit: int = Query(default=200, ge=1, le=500),
+    limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> list[dict]:
     return list_workspace_comments(
@@ -105,7 +105,6 @@ def post_promote_comment(
 ) -> dict:
     artifact_comment_access(db, user.id, comment_id)
     require_comment_mutation_client(http_request.headers.get("x-markov-client"))
-    source = http_request.headers.get("x-markov-client", "api")
     work, task, comment = promote_comment(
         db,
         user.id,
@@ -113,7 +112,7 @@ def post_promote_comment(
         data,
         key,
         config,
-        source if source in {"web", "cli", "mcp", "opencode"} else "api",
+        client_source(http_request),
     )
     return {
         "request": record(work),

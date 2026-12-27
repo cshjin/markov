@@ -8446,6 +8446,10 @@ body {
 .artifact-comment-empty {
   margin: 0;
 }
+.artifact-comment-more {
+  display: flex;
+  justify-content: center;
+}
 .artifact-comment-form {
   padding-top: 8px;
   border-top: 1px dashed #e6e4dc;
