@@ -66,6 +66,22 @@ without changing the frozen-input, human-acceptance model.
   idempotency fencing, Brief "Waiting for" integration, exploration banner and management
   dialog, `markov standing` CLI, read-only MCP tools, and complete export coverage.
   ([ADR 0011](../adr/0011-standing-requests.md))
+- **Anchored artifact comments** ([#84](https://github.com/cshjin/markov/issues/84),
+  refs [#55](https://github.com/cshjin/markov/issues/55)): people can comment on any
+  immutable `ArtifactVersion` (optionally anchored to a validated 1-based line range with
+  a server-captured, secret-redacted `quote` up to 500 characters) without ever starting
+  work implicitly. Mentions in comments only notify within the exploration's current
+  audience. Explicit promotion (`POST /v1/artifact-comments/{id}/promote` or
+  **"Turn into work request…"** in the artifact viewer) submits through the normal
+  `submit_request` path (preserving recipient authorization, idempotency, and exact
+  approvals), records `work_requests.source_comment_id`, freezes `source_comment`
+  (`{id, artifact_id, path, sha256, line_start, line_end, quote, author_id}`) into
+  `task.manifest` and agent context, and shows provenance in `TaskDrawer`. Resolution is
+  limited to the comment author or exploration owner; mutations refuse archived
+  explorations, runner credentials, and MCP clients. Includes `markov comment` CLI
+  (`list`/`add`/`resolve`/`promote`), read-only MCP `list_artifact_comments`, exploration
+  export coverage (`artifact_comments`), and `totals.open_comments` in the exploration
+  brief.
 - **ACP coding-agent runner** ([#60](https://github.com/cshjin/markov/issues/60),
   [ADR 0010](../adr/0010-acp-coding-agents.md)): `execution_mode: "acp"` agents and
   `adapter: "acp"` runners drive local ACP coding agents over JSON-RPC stdio in a fresh
@@ -123,6 +139,9 @@ without changing the frozen-input, human-acceptance model.
   now carry `parent_task_id`, and `task.reconciled` carries `outcome`.
 - Migration `0017` adds `runners.acp_profiles` (JSON, default `[]`) and
   `attempts.failure_sha256` (nullable string) for ACP profiles and idempotent failure retries.
+- Migration `0018` adds `artifact_comments` (scoped immutable-artifact comments with line
+  anchors, redacted excerpts, status, and idempotency) and nullable
+  `work_requests.source_comment_id` for explicit comment-to-work-request provenance.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

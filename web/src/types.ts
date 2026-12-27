@@ -251,6 +251,44 @@ export interface Artifact extends RecordBase {
   mode: string
   content?: string
 }
+export interface SourceCommentRef {
+  id: string
+  artifact_id: string
+  path: string
+  sha256: string
+  line_start: number | null
+  line_end: number | null
+  quote: string | null
+  author_id: string
+}
+export interface PromotedCommentRequest {
+  request_id: string
+  task_id: string | null
+  title: string
+  kind: string
+  target_kind: 'human' | 'agent'
+  target_id: string
+  status: string
+}
+export interface ArtifactComment extends RecordBase {
+  workspace_id: string
+  checkpoint_id: string | null
+  artifact_id: string
+  artifact_path?: string
+  artifact_sha256?: string
+  checkpoint_sequence?: number | null
+  author_id: string
+  line_start: number | null
+  line_end: number | null
+  quote: string | null
+  body: string
+  status: 'open' | 'resolved'
+  resolved_by: string | null
+  resolved_at: number | null
+  promoted_request_ids: string[]
+  promoted_requests?: PromotedCommentRequest[]
+  can_resolve?: boolean
+}
 export interface SnapshotFile {
   path: string
   content: string
@@ -398,6 +436,7 @@ export interface Provenance {
   mode?: string
   client?: string
   standing_request?: StandingRequestRef
+  source_comment?: SourceCommentRef
 }
 export interface Message extends RecordBase {
   workspace_id: string
@@ -438,6 +477,7 @@ export interface WorkRequest extends RecordBase {
   task_id: string | null
   standing_request_id?: string | null
   standing_request_version_id?: string | null
+  source_comment_id?: string | null
 }
 export interface Approval extends RecordBase {
   id: string
@@ -620,6 +660,8 @@ export interface Task extends RecordBase {
   collaboration?: { mode: 'solo' | 'peer_review' | 'roundtable'; roles: string[] }
   /** Standing request provenance, present in both list and detail views. */
   standing_request?: StandingRequestRef | null
+  /** Frozen artifact comment provenance, present in both list and detail views. */
+  source_comment?: SourceCommentRef | null
   /** A runner's structured reason for a failure, such as `inputs_drifted`. */
   failure_reason?: string | null
   readiness?: TaskReadiness
@@ -689,6 +731,7 @@ export interface Task extends RecordBase {
     dispute_cursor?: number
     skills?: FrozenSkill[]
     standing_request?: StandingRequestRef | null
+    source_comment?: SourceCommentRef | null
   }
   attempts?: Attempt[]
   evidence?: Evidence[]
@@ -861,7 +904,7 @@ export interface ExplorationBrief {
     disputed: boolean
   }[]
   recent_activity: Event[]
-  totals: { open_requests: number; awaiting_review: number }
+  totals: { open_requests: number; awaiting_review: number; open_comments?: number }
   truncated: { open_requests: boolean; awaiting_review: boolean }
   last_viewed: BriefMarker | null
   since: {
@@ -876,11 +919,12 @@ export interface ExplorationBrief {
   } | null
   principals: Principal[]
 }
-export type CitationKind = 'checkpoint' | 'decision' | 'request' | 'task' | 'message' | 'standing'
+export type CitationKind =
+  'checkpoint' | 'decision' | 'request' | 'task' | 'message' | 'standing' | 'comment'
 export interface BriefSummary {
   label: string
   text: string
-  citations: { ref: string; kind: CitationKind; id: string; label: string }[]
+  citations: { ref: string; kind: CitationKind; id: string; label: string; artifact_id?: string }[]
   rejected_citations: { ref: string; reason: string }[]
   cursor: number
   since: number | null
@@ -903,6 +947,8 @@ export interface InboxItem extends RecordBase {
     approval_id?: string
     campaign_id?: string
     standing_request_id?: string
+    comment_id?: string
+    artifact_id?: string
   }
 }
 export interface Me {
@@ -945,6 +991,7 @@ export interface RequestInput {
   recipe_id?: string
   acp_profile?: string
   source_task_id?: string
+  source_comment_id?: string
   acceptance_criteria?: string[]
 }
 

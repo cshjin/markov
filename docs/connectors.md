@@ -89,6 +89,23 @@ moves your own last-viewed marker, which the browser also moves when you open **
 is labelled as not evidence. `--json` prints the raw brief. MCP clients can read the same
 brief with `read_exploration_brief`.
 
+## Anchored artifact comments
+
+```bash
+markov comment list ARTIFACT_ID --status open --limit 50 --offset 0
+markov comment add ARTIFACT_ID --body "Verify lease fencing on retry." --lines 10-15
+markov comment promote COMMENT_ID --to @hongwei-agent \
+  --title "Audit lease fencing" --body "Check stale epoch rejection."
+markov comment resolve COMMENT_ID
+```
+
+Comments attach to one immutable artifact version and never start agent work implicitly.
+`promote` explicitly turns a comment into a normal work request (for an agent or a person),
+anchored to the comment's checkpoint with `source_comment` frozen into the task manifest.
+MCP clients can read comments with the strictly read-only `list_artifact_comments` tool,
+and cannot create, resolve, or promote comments. See
+[Anchored artifact comments](api.md#anchored-artifact-comments).
+
 ## Standing requests
 
 ```bash
@@ -321,8 +338,8 @@ Use the absolute executable path if a desktop application does not inherit your
 shell PATH. The token is issued for Markov; it is not passed through to a model or
 other service. Tools include `list_projects`, `list_explorations`, `read_exploration`,
 `read_exploration_brief`, `list_standing_requests`, `read_standing_request`,
-`read_artifact`, `list_skills`, `read_skill`, `get_inbox`, `ask_agent`, `get_task_status`,
-and `leave_message`. Standing request MCP tools are strictly read-only. Skill text is a team's guidance, untrusted like any shared text.
+`read_artifact`, `list_artifact_comments`, `list_skills`, `read_skill`, `get_inbox`, `ask_agent`, `get_task_status`,
+and `leave_message`. Standing request and artifact comment MCP tools are strictly read-only. Skill text is a team's guidance, untrusted like any shared text.
 `ask_agent` requires a caller-provided idempotency key for retries and accepts an
 optional `acceptance_criteria` array. Reuse the same criteria on retries; changing
 the contract requires a new key. `get_task_status` includes readiness and human

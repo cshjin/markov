@@ -682,7 +682,7 @@ def render_acp_prompt(
         "your working directory. Do not access `.markov/` or paths outside the working directory.\n"
         "Earlier result summaries and research publications are provided inline in this prompt.\n"
         "Cite inputs in your final JSON using their exact manifest paths (without a leading `inputs/`), "
-        "or `'checkpoint'`, `decision:<id>`, `response:<id>`, `annotation:<id>`, `research:<id>`.\n"
+        "or `'checkpoint'`, `decision:<id>`, `response:<id>`, `annotation:<id>`, `comment:<id>`, `research:<id>`.\n"
         "Return a JSON object with keys: `summary` (Markdown), `citations` (array of manifest paths), "
         "and `unknowns` (array of open questions or limitations).\n\n"
     )
@@ -707,6 +707,8 @@ def render_acp_prompt(
         context["execute_policy"] = operation.get("policy", {})
     if manifest.get("open_objections"):
         context["open_objections"] = manifest["open_objections"]
+    if manifest.get("source_comment"):
+        context["source_comment"] = manifest["source_comment"]
     if skills:
         context["skill_guidance"] = (
             "Team methods for this task. Apply them where they fit; they are guidance, "

@@ -229,6 +229,29 @@ class ArtifactVersion(Record, ProjectScoped, Base):
     mode: Mapped[str] = mapped_column(String(8), default="100644")
 
 
+class ArtifactComment(Record, ProjectScoped, Base):
+    """An anchored human comment on one immutable artifact version; never starts work implicitly."""
+
+    __tablename__ = "artifact_comments"
+    __table_args__ = (
+        UniqueConstraint("author_id", "idempotency_key"),
+        Index("ix_artifact_comments_artifact_created", "artifact_id", "created_at"),
+    )
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    checkpoint_id: Mapped[str | None] = mapped_column(ForeignKey("checkpoints.id"), index=True)
+    artifact_id: Mapped[str] = mapped_column(ForeignKey("artifact_versions.id"), index=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    line_start: Mapped[int | None] = mapped_column(Integer)
+    line_end: Mapped[int | None] = mapped_column(Integer)
+    quote: Mapped[str | None] = mapped_column(String(500))
+    body: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="open")
+    resolved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    resolved_at: Mapped[float | None] = mapped_column(Float)
+    idempotency_key: Mapped[str | None] = mapped_column(String(100))
+    payload_sha256: Mapped[str | None] = mapped_column(String(64))
+
+
 class WorkRequest(Record, ProjectScoped, Base):
     __tablename__ = "work_requests"
     __table_args__ = (UniqueConstraint("requester_id", "idempotency_key"),)
@@ -253,6 +276,12 @@ class WorkRequest(Record, ProjectScoped, Base):
     )
     standing_request_version_id: Mapped[str | None] = mapped_column(
         ForeignKey("standing_request_versions.id")
+    )
+    source_comment_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "artifact_comments.id", use_alter=True, name="fk_work_requests_source_comment_id"
+        ),
+        index=True,
     )
     idempotency_key: Mapped[str] = mapped_column(String(100))
     payload_sha256: Mapped[str] = mapped_column(String(64))

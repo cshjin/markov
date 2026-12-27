@@ -6,6 +6,7 @@ from pydantic import (
     ConfigDict,
     EmailStr,
     Field,
+    StrictInt,
     StringConstraints,
     field_validator,
     model_validator,
@@ -307,6 +308,33 @@ class MessageCreate(Input):
     attachment_ids: list[str] = Field(default_factory=list, max_length=8)
 
 
+class ArtifactCommentCreate(Input):
+    body: Body
+    line_start: StrictInt | None = None
+    line_end: StrictInt | None = None
+
+
+class CommentPromote(AcceptanceCriteriaInput):
+    title: Title
+    body: Body | None = None
+    target_kind: Literal["human", "agent"]
+    target_id: str
+    kind: Literal["analysis", "experiment", "clarification", "review", "decision"] = "analysis"
+    checkpoint_id: str | None = None
+    runner_id: str | None = None
+    recipe_id: str | None = None
+    acp_profile: AcpProfileName | None = None
+    peer_agent_id: str | None = None
+    gap_finder_agent_id: str | None = None
+    roundtable_agent_ids: list[str] = Field(default_factory=list, max_length=3)
+    source_task_id: str | None = None
+    research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
+    source_annotation_id: str | None = None
+    skill_ids: list[Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]] = Field(
+        default_factory=list, max_length=10
+    )
+
+
 class RequestCreate(AcceptanceCriteriaInput):
     title: Title
     body: Body
@@ -324,6 +352,7 @@ class RequestCreate(AcceptanceCriteriaInput):
     source_task_id: str | None = None
     research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
     source_annotation_id: str | None = None
+    source_comment_id: str | None = None
     # Project skills for this request only, frozen at their latest versions.
     skill_ids: list[Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]] = Field(
         default_factory=list, max_length=10

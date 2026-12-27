@@ -47,6 +47,12 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/workspaces/{id}/checkpoint-drafts` | Author-only preview |
 | `POST /v1/checkpoint-drafts/{id}/publish` | Publish exact manifest hash |
 | `GET /v1/artifacts/{id}` | Authorized immutable contents and hash |
+| `GET /v1/artifacts/{id}/comments` | List anchored comments on an artifact version (`?status=open\|resolved&limit=50&offset=0`) |
+| `POST /v1/artifacts/{id}/comments` | Post an anchored comment (browser/CLI/API only; never starts work) |
+| `GET /v1/workspaces/{id}/comments` | List artifact comments across an exploration (`?checkpoint_id=&artifact_id=&status=&limit=50&offset=0`) |
+| `GET /v1/artifact-comments/{id}` | Read one anchored artifact comment and its promoted request IDs |
+| `POST /v1/artifact-comments/{id}/resolve` | Resolve a comment (author or exploration owner; browser/CLI/API only) |
+| `POST /v1/artifact-comments/{id}/promote` | Explicitly turn a comment into a bounded work request (browser/CLI/API only) |
 | `GET /v1/checkpoints/{id}/download.zip` | Stream a version-bound archive of metadata and selected files |
 | `POST /v1/workspaces/{id}/messages` | Message; mentions only notify |
 | `POST /v1/workspaces/{id}/request-draft` | Suggest a handoff from the visible discussion; creates nothing |
@@ -71,6 +77,31 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/standing-requests/{id}/pause` | Pause an active standing request |
 | `POST /v1/standing-requests/{id}/resume` | Resume a paused rule from the latest event position |
 | `POST /v1/standing-requests/{id}/cancel` | Permanently cancel a standing request |
+
+## Anchored artifact comments
+
+Comments attach to one immutable `ArtifactVersion` (optionally anchored to a 1-based line
+range `line_start`–`line_end`) and never start work or create a task. Every route checks
+current exploration access (`404` for outsiders, removed members, or narrowed audiences).
+Mutations require a human credential (runners get `403`), reject archived explorations
+(`409`), and refuse MCP clients (`X-Markov-Client: mcp`, `403`).
+
+- `POST /v1/artifacts/{id}/comments` requires `Idempotency-Key` (8–100 chars), validates
+  `line_start >= 1`, `line_end >= line_start`, and the artifact's actual line count
+  (`422 INVALID_LINE_RANGE`), redacts secrets in both `body` and the server-captured
+  `quote` (at most 500 characters), restricts `@mentions` to the exploration audience
+  (notifying only, never starting work), and emits `artifact.commented`.
+- `POST /v1/artifact-comments/{id}/resolve` is allowed only for the comment author or the
+  exploration owner (`403` for other members, `404` for outsiders) and emits
+  `artifact.comment_resolved`.
+- `POST /v1/artifact-comments/{id}/promote` requires `Idempotency-Key`, builds an ordinary
+  work request anchored to the comment's checkpoint with `source_comment_id`, and calls the
+  standard request path (recipient authorization, approval rules for manual/experiment/ACP
+  tasks, idempotency). For agent tasks, `task.manifest.source_comment` freezes
+  `{id, artifact_id, path, sha256, line_start, line_end, quote, author_id}` and delivers it
+  in agent context. Returns `{request, task, comment}` with `promoted_request_ids` on the
+  comment view. Exploration exports include `artifact_comments`, and exploration briefs
+  report `totals.open_comments`.
 
 ## Drafting a handoff from a discussion
 
@@ -116,7 +147,7 @@ activity first). With a `since` window, the model is told the window (`after`, `
 `counts`) and leads with what changed in it. It returns `{label, text, citations, rejected_citations, cursor,
 since, omitted, model}`, where `omitted` counts what was left out of the model's
 input. Citations are written into `text` as
-`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]`, `[message:ID]` or `[standing:ID]`;
+`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]`, `[message:ID]`, `[standing:ID]` or `[comment:ID]`;
 every other way a model writes a reference is checked too: other capitalisation or
 spacing, several references or extra words in one bracket, and a bare `kind:ID` in
 prose or parentheses. Kept ones are rewritten canonically. Each kept one names a record in this exploration and has a

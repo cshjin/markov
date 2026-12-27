@@ -18,6 +18,8 @@ def native_prompt(package: dict[str, Any]) -> dict[str, Any]:
     citations |= {f"decision:{item['id']}" for item in manifest["decisions"]}
     citations |= {f"response:{item['request_id']}" for item in manifest.get("human_responses", [])}
     citations |= {f"annotation:{item['id']}" for item in manifest.get("research_annotations", [])}
+    if manifest.get("source_comment") and manifest["source_comment"].get("id"):
+        citations.add(f"comment:{manifest['source_comment']['id']}")
     return {
         "protocol": "opencode-v2.2.5/stateless-generation",
         "prompt": prompt,

@@ -17,7 +17,7 @@ import { EventList } from './pages/Dashboard'
 import type { BriefMarker, BriefSummary, CitationKind, ExplorationBrief } from './types'
 
 const CITATION =
-  /\[(checkpoint|decision|request|task|message|standing):([^\]\s]{1,64})\]|\[citation removed\]/g
+  /\[(checkpoint|decision|request|task|message|standing|comment):([^\]\s]{1,64})\]|\[citation removed\]/g
 
 export interface BriefTargets {
   checkpoint: (id: string) => void
@@ -26,6 +26,7 @@ export interface BriefTargets {
   task: (id: string) => void
   message: (id: string) => void
   standing?: (id: string) => void
+  comment?: (id: string, artifactId?: string) => void
 }
 
 /** A catch-up on one exploration, computed from current records. Nothing here is stored. */
@@ -487,22 +488,25 @@ function CitedText({
   summary: BriefSummary
   open: BriefTargets
 }) {
-  const labels = new Map(summary.citations.map((citation) => [citation.ref, citation.label]))
+  const byRef = new Map(summary.citations.map((citation) => [citation.ref, citation]))
   const parts: ReactNode[] = []
   let last = 0
   for (const match of text.matchAll(CITATION)) {
     parts.push(text.slice(last, match.index))
     const [whole, kind, id] = match
-    if (kind && id && labels.has(`${kind}:${id}`)) {
-      const label = labels.get(`${kind}:${id}`)!
+    const citation = kind && id ? byRef.get(`${kind}:${id}`) : undefined
+    if (citation && kind && id) {
       parts.push(
         <button
           key={`${match.index}`}
           className="citation-chip"
-          title={`Open ${kind}: ${label}`}
-          onClick={() => open[kind as CitationKind]?.(id)}
+          title={`Open ${kind}: ${citation.label}`}
+          onClick={() => {
+            if (kind === 'comment') open.comment?.(id, citation.artifact_id)
+            else open[kind as Exclude<CitationKind, 'comment'>]?.(id)
+          }}
         >
-          {label}
+          {citation.label}
         </button>,
       )
     } else {
