@@ -243,6 +243,8 @@ export function Dialog({
       className={`dialog ${wide ? 'dialog-wide' : ''} ${drawer ? 'dialog-drawer' : ''}`}
       aria-labelledby={titleId}
       onCancel={(e) => {
+        if (e.target !== e.currentTarget) return
+        e.stopPropagation()
         e.preventDefault()
         onClose()
       }}
@@ -398,26 +400,90 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     </ToastContext.Provider>
   )
 }
+async function copyTextToClipboard(value: string): Promise<boolean> {
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
+    try {
+      await navigator.clipboard.writeText(value)
+      return true
+    } catch {
+      // Fall back to execCommand on plain HTTP origins or restricted clipboard permissions.
+    }
+  }
+  if (typeof document === 'undefined') return false
+  const openDialogs = Array.from(document.querySelectorAll('dialog[open]'))
+  const host = openDialogs[openDialogs.length - 1] ?? document.body
+  if (!host) return false
+  const textarea = document.createElement('textarea')
+  textarea.value = value
+  textarea.readOnly = true
+  textarea.setAttribute('aria-hidden', 'true')
+  textarea.style.position = 'fixed'
+  textarea.style.top = '0'
+  textarea.style.left = '-9999px'
+  textarea.style.opacity = '0'
+  const previouslyFocused =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null
+  host.appendChild(textarea)
+  try {
+    textarea.focus({ preventScroll: true })
+    textarea.select()
+    textarea.setSelectionRange(0, value.length)
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    textarea.remove()
+    previouslyFocused?.focus({ preventScroll: true })
+  }
+}
+
 export function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
   const toast = useToast()
+
+  useEffect(() => {
+    setCopied(false)
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [value])
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  const text = copied ? 'Copied' : label
   return (
     <button
+      type="button"
       className="copy-button"
-      title={label}
-      aria-label={label}
+      title={text}
+      aria-label={text}
       onClick={() => {
-        void navigator.clipboard
-          .writeText(value)
-          .then(() => {
+        void copyTextToClipboard(value).then((ok) => {
+          if (ok) {
             setCopied(true)
-            window.setTimeout(() => setCopied(false), 2000)
-          })
-          .catch(() => toast('Clipboard unavailable. Select and copy the text manually.', true))
+            if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+            timerRef.current = window.setTimeout(() => {
+              setCopied(false)
+              timerRef.current = null
+            }, 2000)
+          } else {
+            toast('Clipboard unavailable. Select and copy the text manually.', true)
+          }
+        })
       }}
     >
-      {copied ? <Check size={14} /> : <Copy size={14} />}
-      {copied ? 'Copied' : label}
+      {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+      {text}
     </button>
   )
 }

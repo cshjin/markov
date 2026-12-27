@@ -367,6 +367,36 @@ without changing the frozen-input, human-acceptance model.
     and **Load older messages**, unified post-submission reveal for both inline and modal requests,
     and iterative stack-safe tree building, verified for zero horizontal overflow on `390×844` /
     `320px` mobile viewports and WCAG 2.1 AA contrast.
+- **Scientific & engineering Markdown: Mermaid diagrams, bundled KaTeX LaTeX math, and copyable
+  code blocks** ([#113](https://github.com/cshjin/markov/issues/113); zero external CDN requests,
+  no schema migration required):
+  - **Mermaid diagrams (`web/src/MermaidBlock.tsx`)**: fenced ```` ```mermaid ```` blocks in
+    Discussion messages, task results, decisions, and Markdown artifact previews render as
+    vector SVG figures styled to Markov's paper-and-forest palette (`securityLevel: 'strict'`,
+    serialized render queue, `50,000`-char cap, lazy dynamic `import('mermaid')` with rejected-load
+    recovery and **Retry** action so pages without diagrams skip the Mermaid bundle, and
+    defense-in-depth `sanitizeMermaidSvg` via `DOMParser` + `XMLSerializer`). Inline figures
+    preserve natural diagram dimensions without upscaling compact graphs; every diagram includes
+    a responsive **Diagram / Source** toggle, a zoomable **Expand** modal (`Fit`, monotonic
+    `50%`–`200%` `−`/`+` controls, single-SVG mounting to prevent duplicate DOM IDs, nested-dialog
+    `Escape` isolation, and focus restoration), **Copy code**, **Download SVG**, and graceful
+    invalid-syntax fallback displaying a warning banner and formatted raw source.
+  - **Bundled LaTeX / KaTeX math (`web/src/scientificMarkdown.ts`, `web/src/Markdown.tsx`)**:
+    CommonMark-native micromark syntax plugin (`remarkScientificMath`) renders `$...$`, `$$...$$`,
+    `\(...\)`, and `\[...\]` directly inside CommonMark's parser—automatically respecting 4-space
+    indented code blocks, list/blockquote fenced blocks, inline code spans, link destinations,
+    lists, blockquotes, and GFM tables without splitting containers—while enforcing Pandoc-style
+    currency and shell-variable safety (`$5 to $10`, `Pay $5 and \$10.`, `$HOME/${FOO}`,
+    `Price $5 **$x$**`, `$\text{Cost: \$5}$`). CSS and JS align on deduplicated `katex@^0.16.47`
+    with non-inlined local WOFF2 fonts (`assetsInlineLimit` excludes `.woff`/`.woff2`) served
+    strictly from `'self'` under Markov's CSP (`trust: false`, `maxExpand: 200`, `maxSize: 10`,
+    graceful `.katex-error` fallback, and keyboard-focusable bounded inline/display scroll for
+    `390×844` and `320px` viewports).
+  - **Copyable engineering code blocks & Electron/HTTP clipboard support**: fenced code blocks
+    render with a compact language header, keyboard-focusable horizontal scroll, and one-click
+    **Copy** button backed by `navigator.clipboard` with an in-dialog `<textarea>`
+    `execCommand('copy')` fallback for plain HTTP origins, plus a narrowly scoped same-origin
+    `clipboard-sanitized-write` permission handler in `desktop/src/native/main.ts`.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
