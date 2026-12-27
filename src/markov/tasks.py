@@ -38,6 +38,7 @@ from markov.models import (
     Fleet,
     InboxItem,
     Message,
+    ResearchPublication,
     Runner,
     StandingRequestVersion,
     Task,
@@ -588,6 +589,32 @@ def make_task(
         data.research_publication_ids,
         data.source_annotation_id,
     )
+    research_families = {
+        (str(ref["kind"]), str(ref["key"]))
+        for ref in research_refs
+        if ref.get("kind") and ref.get("key")
+    }
+    research_baselines: dict[str, int] = {}
+    if research_families:
+        # Record the exploration's highest version per referenced (kind, key) at freeze time so
+        # deliberately selecting an older publication version only drifts on later publications.
+        for kind, key, max_version in db.execute(
+            select(
+                ResearchPublication.kind,
+                ResearchPublication.key,
+                func.max(ResearchPublication.version),
+            )
+            .where(ResearchPublication.workspace_id == workspace.id)
+            .group_by(ResearchPublication.kind, ResearchPublication.key)
+        ):
+            if (kind, key) in research_families and max_version is not None:
+                research_baselines[f"{kind}:{key}"] = int(max_version)
+        for ref in research_refs:
+            if ref.get("kind") and ref.get("key") and ref.get("version") is not None:
+                family = f"{ref['kind']}:{ref['key']}"
+                research_baselines[family] = max(
+                    research_baselines.get(family, 0), int(ref["version"])
+                )
     watched_figures = {
         str(ref["id"]) for ref in research_refs if ref.get("kind") == "figure" and ref.get("id")
     } | {str(item["figure_id"]) for item in research_annotations if item.get("figure_id")}
@@ -724,6 +751,7 @@ def make_task(
         "source_task_id": data.source_task_id,
         "prior_results": prior_results,
         "research_refs": research_refs,
+        **({"research_baselines": research_baselines} if research_baselines else {}),
         "research_annotations": research_annotations,
         "agent": frozen_agent,
         "peer": frozen_peer,

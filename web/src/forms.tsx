@@ -360,6 +360,52 @@ export function NewRequestModal({
       ? `${rerunOf.manifest.operation.runner_id}:${rerunOf.manifest.operation.profile_name}`
       : ''
   const [acpProfileKey, setAcpProfileKey] = useState(rerunAcp)
+  const initialSourceAnnotation = rerunOf?.manifest?.research_annotations?.[0] ?? null
+  const [sourceAnnotation, setSourceAnnotation] = useState(initialSourceAnnotation)
+  const [researchPubs, setResearchPubs] = useState(() => {
+    if (!rerunOf?.manifest?.research_refs?.length) return []
+    const superseded = new Map<string, { id: string; version: number; title?: string }>()
+    for (const item of rerunOf.input_drift?.items ?? []) {
+      if (
+        item.code === 'research_publication_superseded' &&
+        item.kind &&
+        item.key &&
+        item.current_id &&
+        item.current_version != null
+      ) {
+        superseded.set(`${item.kind}:${item.key}`, {
+          id: item.current_id,
+          version: item.current_version,
+          title: item.title,
+        })
+      }
+    }
+    const seen = new Set<string>()
+    const pubs: {
+      id: string
+      kind: string
+      key?: string
+      version: number
+      title?: string
+      upgradedFromVersion?: number
+    }[] = []
+    for (const ref of rerunOf.manifest.research_refs) {
+      const latest = ref.key ? superseded.get(`${ref.kind}:${ref.key}`) : undefined
+      const id = latest?.id ?? ref.id
+      if (initialSourceAnnotation && id === initialSourceAnnotation.figure_id) continue
+      if (seen.has(id)) continue
+      seen.add(id)
+      pubs.push({
+        id,
+        kind: ref.kind,
+        key: ref.key,
+        version: latest?.version ?? ref.version,
+        title: latest?.title,
+        upgradedFromVersion: latest && latest.version !== ref.version ? ref.version : undefined,
+      })
+    }
+    return pubs.slice(0, 20)
+  })
   const [cpId, setCpId] = useState(
     sourceComment?.checkpoint_id ?? checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '',
   )
@@ -485,6 +531,12 @@ export function NewRequestModal({
           .map((line) => line.trim())
           .filter(Boolean)
         if (sourceTask?.status === 'succeeded') data.source_task_id = sourceTask.id
+        const pubIds = researchPubs
+          .map((pub) => pub.id)
+          .filter((id) => !sourceAnnotation || id !== sourceAnnotation.figure_id)
+          .slice(0, 20)
+        if (pubIds.length) data.research_publication_ids = pubIds
+        if (sourceAnnotation) data.source_annotation_id = sourceAnnotation.id
       }
       if (isAcpAgent && kind === 'analysis' && selectedAcpRead) {
         data.runner_id = selectedAcpRead.runner.id
@@ -632,6 +684,58 @@ export function NewRequestModal({
               bound to c{rerunOf.checkpoint_sequence} and is not an input. To build on that result,
               create a follow-up request instead.
             </p>
+          </div>
+        )}
+        {!human && (researchPubs.length > 0 || sourceAnnotation) && (
+          <div className="field" role="region" aria-label="Attached research inputs">
+            <div className="field-label field-label-row">
+              <span>Attached research inputs</span>
+              <span className="muted">
+                Superseded publications advance to their current version; remove any item to omit
+                it.
+              </span>
+            </div>
+            <div className="selected-files">
+              {researchPubs.map((pub) => (
+                <div key={pub.id}>
+                  <FileText size={16} />
+                  <span>
+                    {pub.kind.replaceAll('_', ' ')} v{pub.version}
+                    {pub.upgradedFromVersion != null
+                      ? ` (updated from v${pub.upgradedFromVersion})`
+                      : ''}
+                    {pub.title ? ` · ${pub.title}` : pub.key ? ` · ${pub.key}` : ''}
+                  </span>
+                  <small>{pub.id.slice(0, 8)}</small>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${pub.kind} ${pub.title || pub.key || pub.id.slice(0, 8)}`}
+                    onClick={() =>
+                      setResearchPubs((current) => current.filter((item) => item.id !== pub.id))
+                    }
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              ))}
+              {sourceAnnotation && (
+                <div>
+                  <FileText size={16} />
+                  <span>
+                    Figure annotation (includes figure {sourceAnnotation.figure_id.slice(0, 8)})
+                    {sourceAnnotation.body ? ` · ${sourceAnnotation.body.slice(0, 80)}` : ''}
+                  </span>
+                  <small>{sourceAnnotation.id.slice(0, 8)}</small>
+                  <button
+                    type="button"
+                    aria-label={`Remove figure annotation ${sourceAnnotation.id.slice(0, 8)}`}
+                    onClick={() => setSourceAnnotation(null)}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
         <div className="form-row">

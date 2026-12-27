@@ -168,16 +168,19 @@ without changing the frozen-input, human-acceptance model.
   - Input drift now tracks frozen `ResearchPublication` references and figure annotations
     within the task's exploration without any schema migration:
     `research_publication_superseded` fires when a newer immutable publication with the
-    same `(kind, key)` exists (`version > frozen_version`), and
-    `research_annotation_added` fires when a new `FigureAnnotation` is created on a frozen
-    figure after the task froze its inputs (using committed `Event.seq` via
-    `manifest.annotation_cursor`, with timestamp fallback for legacy manifests).
-    `RELEVANT_EVENTS` adds `research.dependency.possibly_stale`,
-    `research.decision.published`, and `research.figure.annotated` so runner heartbeats
-    wake immediately while `drift_summary()` remains strictly free of titles, keys, paths,
-    and notes. Publications and annotations are batch-loaded once per exploration without
-    unbounded `IN (...)` parameter lists. `TaskDrawer`'s `DriftPanel` renders both codes
-    with direct links into the Research inspector.
+    same `(kind, key)` is published after freezing (recording `manifest.research_baselines`
+    so deliberately selecting an older publication version only drifts on later versions,
+    with timestamp fallback for legacy manifests), and `research_annotation_added` fires
+    when a new `FigureAnnotation` is created on a frozen figure after the task froze its
+    inputs (using committed `Event.seq` via `manifest.annotation_cursor`, with timestamp
+    fallback for legacy manifests). `RELEVANT_EVENTS` adds
+    `research.dependency.possibly_stale`, `research.decision.published`, and
+    `research.figure.annotated` so runner heartbeats wake immediately while
+    `drift_summary()` remains strictly free of titles, keys, paths, and notes. Publications
+    and annotations are batch-loaded once per exploration without unbounded `IN (...)`
+    parameter lists. `TaskDrawer`'s `DriftPanel` renders both codes with direct links into
+    the Research inspector, and **Re-run** preserves research publication references
+    (upgrading superseded families to their current version) and `source_annotation_id`.
   - Refreshed and command-verified both `docs/tutorial.md` and `docs/tutorial.zh-CN.md`
     against current `main` (exploration **Brief**, collaboration patterns and objection
     ledger, project skills, standing requests, grouped inbox digest, ACP runners, hosted

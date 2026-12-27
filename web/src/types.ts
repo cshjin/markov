@@ -742,6 +742,7 @@ export interface Task extends RecordBase {
     fleet_pool_refs?: PoolReference[]
     fleet_pool_omitted?: PoolOmission[]
     research_refs?: { id: string; kind: string; key?: string; sha256: string; version: number }[]
+    research_baselines?: Record<string, number>
     research_annotations?: {
       id: string
       figure_id: string
@@ -1245,6 +1246,8 @@ export interface RequestInput {
   acp_profile?: string
   source_task_id?: string
   source_comment_id?: string
+  research_publication_ids?: string[]
+  source_annotation_id?: string
   acceptance_criteria?: string[]
 }
 

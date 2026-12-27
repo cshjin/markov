@@ -231,8 +231,51 @@ test('TaskDrawer DriftPanel renders research_publication_superseded and research
       .map((v) => ({ rule: v.id, nodes: v.nodes.map((n) => n.target) })),
   ).toEqual([])
 
-  // Clicking the superseded research link opens the v2 publication inspector in the Research tab.
-  await driftPanel.getByRole('link', { name: /Dimensionless decay v2/ }).click()
+  // Wait for the embedded worker to finish the original task so Re-run becomes available.
+  const rerunButton = driftPanel.getByRole('button', { name: 'Re-run on c1' })
+  await expect(rerunButton).toBeVisible({ timeout: 15000 })
+  await rerunButton.click()
+
+  // NewRequestModal preserves research publications (advancing superseded refs) and annotation.
+  const rerunModal = page.getByRole('dialog', { name: 'Make the next handoff clear.' })
+  await expect(rerunModal).toBeVisible()
+  const attached = rerunModal.getByRole('region', { name: 'Attached research inputs' })
+  await expect(attached).toBeVisible()
+  await expect(attached).toContainText('problem v2 (updated from v1) · Dimensionless decay v2')
+  await expect(attached).toContainText('result v1')
+  await expect(attached).toContainText('Figure annotation')
+
+  const rerunAccessibility = await new AxeBuilder({ page })
+    .include('dialog[open]')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze()
+  expect(
+    rerunAccessibility.violations
+      .filter((v) => ['serious', 'critical'].includes(v.impact ?? ''))
+      .map((v) => ({ rule: v.id, nodes: v.nodes.map((n) => n.target) })),
+  ).toEqual([])
+
+  await rerunModal.getByRole('button', { name: 'Hand off work' }).click()
+  await expect(page).toHaveURL(/task=/)
+  await expect.poll(() => new URL(page.url()).searchParams.get('task')).not.toBe(taskId)
+  const rerunTaskId = new URL(page.url()).searchParams.get('task')!
+  const rerunTask = await (await page.request.get(`/v1/tasks/${rerunTaskId}`)).json()
+  expect(rerunTask.manifest.research_annotations).toHaveLength(1)
+  expect(rerunTask.manifest.research_annotations[0].id).toBe(preAnnotation.id)
+  const rerunRefIds = rerunTask.manifest.research_refs.map((r: { id: string }) => r.id)
+  expect(rerunRefIds).toContain(problemV2.id)
+  expect(rerunRefIds).not.toContain(problemV1.id)
+  expect(rerunRefIds).toContain(resultId)
+  expect(rerunRefIds).toContain(plot.id)
+  expect(rerunTask.input_drift.material).toBe(false)
+  expect(rerunTask.input_drift.items).toEqual([])
+
+  // Clicking the superseded research link on the original task opens the v2 publication inspector.
+  await page.goto(`/explorations/${workspace.id}?task=${taskId}`)
+  const originalDrift = page
+    .getByRole('dialog', { name: 'The handoff, in detail.' })
+    .getByRole('region', { name: 'Input drift' })
+  await originalDrift.getByRole('link', { name: /Dimensionless decay v2/ }).click()
   await expect(page).toHaveURL(new RegExp(`tab=research.*research=${problemV2.id}`))
   await expect(page.getByRole('dialog')).toContainText('Dimensionless decay v2')
 

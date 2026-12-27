@@ -164,12 +164,15 @@ uv run markov doctor
 ```
 
 `Configured model is available.` means agent tasks can run. If you configure optional
-per-agent hosted model profiles in `MARKOV_MODEL_PROFILES`, `markov doctor` checks each
-profile as well. If the startup message says the model is not reachable, or that the
-endpoint does not list this model, agent tasks fail visibly until it is fixed; Markov
-never replaces a failed call with an invented answer. To look around without a model, set
-`MARKOV_MODEL_PROVIDER=mock`; answers are then labeled deterministic test responses.
-Restart the server after editing `.env`.
+per-agent hosted model profiles in `MARKOV_MODEL_PROFILES`, `markov doctor` probes each
+named profile after checking the default endpoint (if the default endpoint is unreachable,
+`markov doctor` exits with an error before probing profiles). If the startup message says
+the model is not reachable, or that the endpoint does not list this model, agent tasks
+fail visibly until it is fixed; Markov never replaces a failed call with an invented
+answer. To look around without a real model, set `MARKOV_MODEL_PROVIDER=mock` for the
+instance default (and unset any real `MARKOV_MODEL_PROFILES` or configure them with
+`"provider": "mock"` for a fully deterministic trial); answers are then labeled
+deterministic test responses. Restart the server after editing `.env`.
 
 ## Step 2 — Look around in the browser
 
@@ -217,7 +220,7 @@ the command once:
 ```bash
 gh repo clone cshjin/markov && cd markov
 uv tool install .
-markov --version          # prints: Markov 0.2.0a5
+markov --version
 markov login --url http://localhost:8000
 ```
 
@@ -451,6 +454,6 @@ upgrades and PostgreSQL are covered in [operations](operations.md).
 - [Start local, share with your group](local-to-group.md): promote local explorations to a
   team hub with explicit provenance (`markov share`).
 - [MarkovStudio desktop](opencode-desktop.md): the same interface beside your private
-  OpenCode `v2.5.1` agent sessions.
+  agent sessions on the pinned OpenCode V2 Electron engine.
 - [Architecture](architecture.md) and [glossary](glossary.md): the exact meaning of each
   state.

@@ -1639,3 +1639,194 @@ def test_research_drift_is_isolated_across_explorations_and_batch_loaded(client,
     assert len(pub_reads) == 1 and " IN " not in pub_reads[0].upper()
     assert len(ann_reads) == 1 and " IN " not in ann_reads[0].upper()
     assert all("WHERE" in statement.upper() for statement in reads)
+
+
+def test_deliberately_freezing_historical_research_publication_drifts_only_on_later_versions(
+    client, team, database
+):
+    from test_studio_catalog import catalog, publication
+
+    items = catalog(client, team)
+    problem_v1 = items["problem"]
+    problem_v2 = publication(
+        client,
+        team,
+        problem_v1["key"],
+        {**problem_v1["content"], "comparison_key": "historical-v2"},
+        title="Problem v2",
+        previous_id=problem_v1["id"],
+    )
+
+    # (a) Deliberately freeze v1 while v2 already exists -> ZERO immediate drift.
+    historical = create_request(
+        client,
+        team,
+        title="Inspect historical v1",
+        research_publication_ids=[problem_v1["id"]],
+    ).json()["task"]
+    assert historical["manifest"]["research_baselines"] == {f"problem:{problem_v1['key']}": 2}
+    assert historical["input_drift"]["items"] == []
+    assert historical["input_drift"]["material"] is False
+
+    # (b) Freeze BOTH v1 and v2 while v2 is current -> ZERO immediate drift.
+    both = create_request(
+        client,
+        team,
+        title="Compare v1 and v2",
+        research_publication_ids=[problem_v1["id"], problem_v2["id"]],
+    ).json()["task"]
+    assert both["manifest"]["research_baselines"] == {f"problem:{problem_v1['key']}": 2}
+    assert both["input_drift"]["items"] == []
+    assert both["input_drift"]["material"] is False
+
+    # (c) Legacy manifest lacking research_baselines also avoids false immediate drift.
+    legacy = create_request(
+        client,
+        team,
+        title="Legacy historical v1",
+        research_publication_ids=[problem_v1["id"]],
+    ).json()["task"]
+    with database.session(write=True) as db:
+        row = db.get(Task, legacy["id"])
+        assert row is not None
+        del row.manifest["research_baselines"]
+        flag_modified(row, "manifest")
+    assert drift_of(client, team, legacy["id"])["items"] == []
+
+    # Publishing v3 AFTER freezing causes a single material drift item on each task.
+    time.sleep(0.01)
+    problem_v3 = publication(
+        client,
+        team,
+        problem_v1["key"],
+        {**problem_v1["content"], "comparison_key": "historical-v3"},
+        title="Problem v3",
+        previous_id=problem_v2["id"],
+    )
+
+    hist_drift = drift_of(client, team, historical["id"])
+    assert hist_drift["material"] is True
+    assert hist_drift["counts"] == {"research_publication_superseded": 1}
+    assert hist_drift["items"][0]["frozen_version"] == 1
+    assert hist_drift["items"][0]["current_version"] == 3
+    assert hist_drift["items"][0]["current_id"] == problem_v3["id"]
+
+    both_drift = drift_of(client, team, both["id"])
+    assert both_drift["material"] is True
+    assert both_drift["counts"] == {"research_publication_superseded": 1}
+    assert len(both_drift["items"]) == 1
+    assert both_drift["items"][0]["frozen_version"] == 2
+    assert both_drift["items"][0]["current_version"] == 3
+    assert both_drift["items"][0]["current_id"] == problem_v3["id"]
+
+    legacy_drift = drift_of(client, team, legacy["id"])
+    assert legacy_drift["material"] is True
+    assert legacy_drift["counts"] == {"research_publication_superseded": 1}
+    assert legacy_drift["items"][0]["frozen_version"] == 1
+    assert legacy_drift["items"][0]["current_version"] == 3
+
+
+def test_malformed_research_manifest_entries_and_negative_annotation_cursor_never_crash(
+    client, team, database
+):
+    from test_studio_catalog import catalog, publication
+    from test_studio_figures import figure
+    from test_studio_runs import imported
+
+    from markov.events import emit
+    from markov.models import FigureAnnotation
+    from markov.tasks import scope_fields
+
+    items = catalog(client, team)
+    result, _ = imported(client, team, items)
+    plot = figure(client, team, items, [result["result"]["id"]], title="Malformed check figure")
+    task = create_request(
+        client,
+        team,
+        title="Task with corrupted legacy research manifest",
+        research_publication_ids=[plot["id"]],
+    ).json()["task"]
+
+    with database.session(write=True) as db:
+        row = db.get(Task, task["id"])
+        assert row is not None
+        row.manifest["research_refs"] = [
+            None,
+            "not-a-dict",
+            {"version": "bad"},
+            {"kind": "problem", "key": items["problem"]["key"], "version": "bad"},
+            {"kind": "problem", "key": items["problem"]["key"], "version": True},
+            {"kind": "problem", "key": items["problem"]["key"], "version": 0},
+            {
+                "id": plot["id"],
+                "kind": "figure",
+                "key": plot["key"],
+                "version": 1,
+                "sha256": plot["sha256"],
+            },
+        ]
+        row.manifest["research_annotations"] = [
+            None,
+            "not-a-dict",
+            {"id": 123, "figure_id": plot["id"]},
+        ]
+        row.manifest["research_baselines"] = {
+            f"problem:{items['problem']['key']}": "bad",
+            f"figure:{plot['key']}": True,
+        }
+        row.manifest["annotation_cursor"] = -2
+        flag_modified(row, "manifest")
+
+    # Superseding problem does not crash on malformed refs; malformed entries are ignored cleanly.
+    publication(
+        client,
+        team,
+        items["problem"]["key"],
+        {**items["problem"]["content"], "comparison_key": "after-corrupt"},
+        title="Problem v2",
+        previous_id=items["problem"]["id"],
+    )
+    assert drift_of(client, team, task["id"])["items"] == []
+
+    # Even with annotation_cursor == -2, uncommitted negative-seq events (e.g. seq == -1)
+    # are unconditionally excluded by Event.seq > 0.
+    with database.session(write=True) as db:
+        ws = db.get(Workspace, team["workspace"]["id"])
+        row = db.get(Task, task["id"])
+        assert ws is not None and row is not None
+        pending_ann = FigureAnnotation(
+            **scope_fields(ws),
+            figure_id=plot["id"],
+            author_id=team["alice"]["user"]["id"],
+            body="Uncommitted negative-seq annotation",
+            selection={"kind": "points", "result_ids": [result["result"]["id"]]},
+            idempotency_key=uuid.uuid4().hex,
+            payload_sha256=sha256("pending-neg"),
+        )
+        db.add(pending_ann)
+        db.flush()
+        pending_ev = emit(
+            db,
+            ws,
+            "research.figure.annotated",
+            "Pending annotation",
+            team["alice"]["user"]["id"],
+            refs={"figure_id": plot["id"], "annotation_id": pending_ann.id},
+        )
+        assert pending_ev.seq == -1
+        assert task_drift(db, row)["items"] == []
+        db.rollback()
+
+    # A real committed post-freeze annotation still triggers drift via legacy timestamp fallback.
+    time.sleep(0.01)
+    client.post(
+        f"/v1/research/figures/{plot['id']}/annotations",
+        headers={**team["bob"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "body": "Committed post-freeze annotation",
+            "selection": {"kind": "points", "result_ids": [result["result"]["id"]]},
+        },
+    ).raise_for_status()
+    drift = drift_of(client, team, task["id"])
+    assert drift["material"] is True
+    assert drift["counts"] == {"research_annotation_added": 1}

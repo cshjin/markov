@@ -147,10 +147,13 @@ uv run markov doctor
 ```
 
 看到 `Configured model is available.` 说明 Agent 任务可以运行。如果在
-`MARKOV_MODEL_PROFILES` 中配置了可选的按 Agent 托管模型档位，`markov doctor` 也会逐一检查。
+`MARKOV_MODEL_PROFILES` 中配置了可选的按 Agent 托管模型档位，`markov doctor` 会在检查
+默认接口之后逐一探测这些命名档位（若默认接口不可达，`markov doctor` 会先报错退出）。
 如果启动信息提示模型不可达，或接口没有列出这个模型，Agent 任务会明确显示失败，直到问题解决；
-Markov 不会用编造的回答代替失败的调用。只想先看看界面时，可设置
-`MARKOV_MODEL_PROVIDER=mock`，回答会标记为确定性测试结果。修改 `.env` 后需要重启服务器。
+Markov 不会用编造的回答代替失败的调用。只想在没有真实模型时先体验，可将实例默认值设为
+`MARKOV_MODEL_PROVIDER=mock`（如需完全确定性的试用，同时取消设置指向真实接口的
+`MARKOV_MODEL_PROFILES`，或将其 `"provider"` 设为 `"mock"`），回答会标记为确定性测试结果。
+修改 `.env` 后需要重启服务器。
 
 ## 第 2 步：在浏览器里看一看
 
@@ -191,7 +194,7 @@ Markov 不会用编造的回答代替失败的调用。只想先看看界面时�
 ```bash
 gh repo clone cshjin/markov && cd markov
 uv tool install .
-markov --version          # 输出：Markov 0.2.0a5
+markov --version
 markov login --url http://localhost:8000
 ```
 
@@ -403,5 +406,6 @@ Slurm 作业见 [MarkovStudio 研究指南（英文）](studio.md#pairing-and-fi
   中文验收步骤见 [MarkovStudio 中文验收](studio.zh-CN.md)。
 - [CLI、MCP 与 runner](connectors.md)：桌面工具、技能、常驻请求、recipe、ACP 编程代理和远程 runner。
 - [从本地起步，再共享给团队（英文）](local-to-group.md)：将本地探索连同溯源记录显式提升到团队中心（`markov share`）。
-- [MarkovStudio 桌面端](opencode-desktop.zh-CN.md)：在私有 OpenCode `v2.5.1` Agent 会话旁使用同一套界面。
+- [MarkovStudio 桌面端](opencode-desktop.zh-CN.md)：在基于固定版本 OpenCode V2
+  Electron 引擎的私有 Agent 会话旁使用同一套界面。
 - [架构](architecture.md)与[术语表](glossary.md)：每种状态的确切含义。
