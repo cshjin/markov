@@ -49,7 +49,7 @@
   --green-soft: var(--marker);
   --line: var(--rule);
   --canvas: var(--paper);
-  --sidebar: 236px;
+  --sidebar: 256px;
 }
 * {
   box-sizing: border-box;
@@ -57,6 +57,8 @@
 body {
   margin: 0;
   min-width: 320px;
+  font-size: 16px;
+  line-height: 1.6;
 }
 button,
 input,
@@ -7239,12 +7241,14 @@ body {
   text-decoration: none;
 }
 .attachment-file small {
-  opacity: 0.6;
+  color: var(--muted);
+  opacity: 1;
 }
 .mention-capabilities {
   display: block;
-  font-size: 10px;
-  opacity: 0.65;
+  font-size: 12px;
+  color: #4e5951;
+  opacity: 1;
 }
 .agent-tagline {
   margin: 10px 0 0;
@@ -8034,7 +8038,7 @@ body {
 }
 .brief-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: 16px;
 }
 .brief-section > h2,
@@ -9452,7 +9456,7 @@ body {
   justify-content: space-between;
   gap: 10px 14px;
   padding: 10px 14px;
-  margin: -10px 0 18px;
+  margin: 0 0 12px;
   border: 1px solid var(--rule);
   border-radius: 9px;
   background: var(--surface);
@@ -9542,7 +9546,7 @@ body {
   word-break: break-word;
 }
 .git-ref-chip code {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink);
 }
 #root .git-external-link {
@@ -9582,10 +9586,10 @@ body {
   padding: 6px 10px;
   border-radius: 7px;
   background: #f7f6f0;
-  font-size: 11px;
+  font-size: 12px;
 }
 .git-file-ref {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--rule);
@@ -9604,10 +9608,10 @@ body {
   word-break: break-word;
 }
 .git-file-bar-compact .git-blob-link {
-  font-size: 11px;
+  font-size: 12px;
 }
 .git-clear-lines {
-  font-size: 11px;
+  font-size: 12px;
   color: #3f4a45;
   text-decoration: underline;
   padding: 2px 4px;
@@ -9675,7 +9679,7 @@ body {
   color: #616966;
 }
 .source-file-external {
-  font-size: 11px;
+  font-size: 12px;
   padding: 4px 8px;
   border-radius: 6px;
   border: 1px solid var(--rule);
@@ -9970,5 +9974,1333 @@ body {
   .message-parent-note {
     margin-left: 0;
     max-width: 100%;
+  }
+}
+
+/* ===========================================================================
+   Issue #100: Comfortable default typography (~125% feel at 100% browser zoom),
+   Exploration Team & agents org strip, and @mention-to-request assist.
+   =========================================================================== */
+
+/* --- 1. Typography scale & proportional layout comfort --- */
+body {
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+#root :is(.app-layout, .dialog, .auth-main) {
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+/* Headings */
+#root :is(.app-layout, .dialog, .auth-main) h1,
+#root :is(.app-layout, .dialog) :is(.page-heading h1, .workspace-heading h1) {
+  font-size: 36px;
+  line-height: 1.18;
+}
+#root :is(.app-layout, .dialog, .auth-main) h2,
+#root
+  :is(.app-layout, .dialog)
+  :is(
+    .section-heading h2,
+    .dialog-header h2,
+    .checkpoint-summary h2,
+    .checkpoint-content > .panel > h2,
+    .start-step-title h2,
+    .start-reference h2,
+    .outcomes-section-head h2,
+    .inbox-digest-group-header h2
+  ) {
+  font-size: 22px;
+  line-height: 1.3;
+}
+#root
+  .app-layout
+  :is(
+    .home-panel .section-heading h2,
+    .sources-panel .section-heading h2,
+    .next-up-panel .section-heading h2,
+    .conversation-preview > .section-heading h2
+  ) {
+  font-size: 20px;
+}
+#root .dialog.dialog-drawer .dialog-header h2 {
+  font-size: 20px;
+}
+#root :is(.app-layout, .dialog) .task-title {
+  font-size: 26px;
+  line-height: 1.3;
+}
+#root :is(.app-layout, .dialog, .auth-main) h3 {
+  font-size: 18px;
+  line-height: 1.38;
+}
+#root
+  .app-layout
+  :is(.exploration-card h3, .agent-card-header h3, .exploration-row .home-row-main strong) {
+  font-size: 20px;
+  line-height: 1.32;
+}
+#root
+  :is(.app-layout, .dialog)
+  :is(
+    .findings-panel h3,
+    .risks-panel h3,
+    .workspace-people h3,
+    .task-card h3,
+    .inbox-row-main h3,
+    .member-card h3,
+    .decision-card-heading h3,
+    .evidence-card h3,
+    .standing-card h3,
+    .standing-detail-body h3,
+    .capability-card h3,
+    .task-detail > section > h3,
+    .approval-title h3,
+    .task-source-comment h3,
+    .task-section-target h3,
+    .task-column > header > h3
+  ) {
+  font-size: 17px;
+  line-height: 1.4;
+}
+#root .app-layout .task-card-compact h3 {
+  font-size: 15px;
+}
+#root :is(.app-layout, .dialog, .auth-main) h4,
+#root
+  :is(.app-layout, .dialog)
+  :is(
+    .research-publication-card h4,
+    .proposed-edit-head h4,
+    .standing-history h4,
+    .seat-model-calls h4,
+    .drift-group h4,
+    .unknowns-list h4,
+    .source-compare h4
+  ) {
+  font-size: 15px;
+  line-height: 1.45;
+}
+#root .app-layout :is(.brief-section > h3, .research-group > h3) {
+  font-size: 13px;
+}
+
+/* Primary body copy, paragraphs, messages, markdown, and form controls (15px-16px) */
+#root :is(.app-layout, .dialog, .auth-main) p,
+#root
+  :is(.app-layout, .dialog, .auth-main)
+  :is(
+    .exploration-card > p,
+    .task-card > p,
+    .agent-description,
+    .capability-description,
+    .evidence-explainer p,
+    .evidence-card > p,
+    .discussion-intro p,
+    .approval-panel p,
+    .request-contract p,
+    .info-callout p,
+    .warning-callout,
+    .warning-callout p,
+    .inline-error,
+    .inline-error p,
+    .danger-callout,
+    .danger-callout p,
+    .success-callout p,
+    .empty-state p,
+    .error-state p,
+    .first-project > p,
+    .centered-card > p,
+    .identity-note p,
+    .settings-note p,
+    .settings-connections > p,
+    .token-panel > p,
+    .runtime-panel p,
+    .slack-panel-intro,
+    .proposed-edit-rationale,
+    .artifact-comment-body,
+    .inbox-digest-group-header p,
+    .inbox-section-desc,
+    .inbox-digest-empty,
+    .outcomes-section-head p,
+    .outcomes-usage-note p,
+    .outcomes-quiet,
+    .drift-panel p,
+    .draft-body,
+    .draft-criteria,
+    .start-step-body > p,
+    .start-reference p,
+    .auth-form > p
+  ) {
+  font-size: 15px;
+  line-height: 1.62;
+}
+#root .app-layout :is(.page-heading p, .workspace-heading > div > p) {
+  font-size: 16px;
+  line-height: 1.6;
+}
+#root :is(.app-layout, .dialog, .auth-main) .markdown {
+  font-size: 15.5px;
+  line-height: 1.65;
+}
+#root :is(.app-layout, .dialog, .auth-main) .markdown-compact {
+  font-size: 15px;
+  line-height: 1.62;
+}
+#root .app-layout .conversation-preview .markdown {
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+#root :is(.app-layout, .dialog, .auth-main) .markdown h1 {
+  font-size: 24px;
+}
+#root :is(.app-layout, .dialog, .auth-main) .markdown h2 {
+  font-size: 19px;
+}
+#root :is(.app-layout, .dialog, .auth-main) .markdown h3 {
+  font-size: 17px;
+}
+#root :is(.app-layout, .dialog, .auth-main) .markdown h4 {
+  font-size: 15px;
+}
+#root :is(.app-layout, .dialog, .auth-main) .markdown table {
+  font-size: 14px;
+}
+#root
+  :is(.app-layout, .dialog, .auth-main)
+  :is(
+    .composer textarea,
+    .field input:not([type='checkbox']),
+    .field textarea,
+    .field select,
+    .search-box input,
+    .auth-form .field input
+  ) {
+  font-size: 15px;
+  line-height: 1.55;
+}
+#root :is(.app-layout, .dialog, .auth-main) :is(input, textarea)::placeholder {
+  color: #5f6a64;
+  opacity: 1;
+}
+#root :is(.app-layout, .dialog, .auth-main) .field :is(input, textarea)::placeholder {
+  font-size: 14px;
+}
+#root .app-layout .add-agent-card h3 {
+  font-size: 18px;
+}
+#root .app-layout .add-agent-card > b {
+  font-size: 14px;
+}
+#root .app-layout .version-node {
+  font-size: 12px;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+}
+#root :is(.app-layout, .dialog) .attachment-file small,
+#root :is(.app-layout, .dialog) .mention-capabilities {
+  color: #4e5951;
+  opacity: 1;
+}
+#root
+  :is(.app-layout, .dialog, .auth-main)
+  :is(
+    .text-small,
+    .start-step-body > p.start-hint,
+    .start-step-body > p.start-status,
+    .failure-class-row p,
+    .local-origin-note,
+    .quiet-state p,
+    .context-note p,
+    .inbox-note p,
+    .member-card p,
+    .settings-person p,
+    .add-agent-card p,
+    .search-results p,
+    .operation-preview > p
+  ) {
+  font-size: 14px;
+  line-height: 1.58;
+}
+
+/* Secondary labels, buttons, tabs, sidebar links, tables (14px-15px) */
+#root .app-layout .sidebar .main-nav > a {
+  font-size: 15px;
+  padding: 10px 12px;
+}
+#root
+  .app-layout
+  .sidebar
+  :is(.sidebar-search, .sidebar-create, .sidebar-bottom a, .sidebar-bottom button) {
+  font-size: 14px;
+}
+#root .app-layout .sidebar .project-picker .project-select select {
+  font-size: 17px;
+}
+#root .app-layout .sidebar .user-menu strong {
+  font-size: 14px;
+}
+#root .app-layout .workspace-tabs > button {
+  font-size: 15px;
+  padding: 12px 0 13px;
+}
+#root
+  :is(.app-layout, .dialog, .auth-main)
+  :is(
+    .button:not(.topbar-new),
+    .workspace-heading-actions .button,
+    .dialog-actions .button,
+    .button-row .button,
+    .agent-card-footer .button,
+    .composer-footer .button,
+    .capability-actions .button,
+    .empty-state .button,
+    .auth-form .button
+  ) {
+  font-size: 14px;
+  min-height: 38px;
+  padding: 8px 14px;
+}
+#root .app-layout .topbar-new {
+  font-size: 14px;
+  min-height: 36px;
+  padding: 8px 13px;
+}
+#root :is(.app-layout, .dialog, .auth-main) .button.button-small {
+  font-size: 13px;
+  min-height: 32px;
+  padding: 6px 11px;
+}
+#root
+  :is(.app-layout, .dialog, .auth-main)
+  :is(
+    .text-link,
+    .back-link,
+    .filter-tabs > button,
+    .inbox-filters > button,
+    .segmented > button,
+    .research-studio .research-tabs > button,
+    .breadcrumb,
+    .breadcrumb > span,
+    .sync-status,
+    .field-label,
+    .auth-form .field-label,
+    .auth-tabs > button,
+    .checkbox-line,
+    .member-checks > label,
+    .audience-options b,
+    .composer-modes button,
+    .composer-advanced,
+    .composer-routing,
+    .composer-routing select,
+    .compact-search input,
+    .outcomes-select select,
+    .outcomes-table,
+    .research-table,
+    .definition-list,
+    .start-reference .definition-list,
+    .agent-properties,
+    .setup-card strong,
+    .setup-card span,
+    .setup-hide,
+    .home-quiet,
+    .event-title,
+    .event-list-compact .event-title,
+    .conversation-prompt > span:not(.avatar),
+    .human-request-card > strong,
+    .checkpoint-versions strong,
+    .checkpoint-properties strong,
+    .task-inputs > button,
+    .preview-facts > div,
+    .preview-files summary,
+    .selected-files > div > span,
+    .upload-zone b,
+    .advanced-options > summary,
+    .search-results strong,
+    .search-hint,
+    .demo-entry strong,
+    .demo-switch,
+    .run-title,
+    .audit-entry-summary,
+    .failure-class-head strong,
+    .failure-class-count,
+    .artifact-comment-head strong,
+    .slack-code-head strong,
+    .slack-binding-row strong,
+    .standing-banner-head,
+    .standing-banner-item,
+    .standing-banner-action,
+    .stale-banner,
+    .stale-banner button,
+    .toast,
+    .loading-state,
+    .start-runners,
+    .research-personal-view > summary,
+    .draft-use,
+    .request-contract b,
+    .info-callout b,
+    .success-callout b,
+    .validation-note strong,
+    .empty-column,
+    .mention-menu b,
+    .drift-list,
+    .drift-list a,
+    .drift-list .text-link,
+    .skill-text
+  ) {
+  font-size: 14px;
+}
+#root
+  :is(.app-layout, .dialog)
+  :is(
+    .message-meta > strong,
+    .home-row-main strong,
+    .source-file-list strong,
+    .workspace-person strong,
+    .inline-task strong,
+    .task-identity b,
+    .token-list strong,
+    .agent-tagline
+  ) {
+  font-size: 15px;
+}
+
+/* Small metadata, timestamps, badges, eyebrows, code, hints (12px-13px; zero <12px) */
+#root :is(.app-layout, .dialog, .auth-main) :is(small, time),
+#root
+  :is(.app-layout, .dialog, .auth-main)
+  :is(
+    .workspace-meta,
+    .workspace-version select,
+    .workspace-updated,
+    .accepted-checkpoint,
+    .checkpoint-byline,
+    .checkpoint-byline > button,
+    .event-meta,
+    .event-meta time,
+    .event-list-compact .event-meta,
+    .event-refs summary,
+    .agent-connection,
+    .agent-card-header > div > span,
+    .agent-runners b,
+    .agent-runners small,
+    .card-work-indicator,
+    .exploration-card-bottom,
+    .exploration-card-bottom small,
+    .exploration-row-meta,
+    .exploration-row-meta time,
+    .findings-panel > small,
+    .risks-panel > small,
+    .source-file-list small,
+    .source-file-list code,
+    .task-card-status > .mono,
+    .task-detail-status .mono,
+    .task-card-footer > span:not(.avatar),
+    .task-peer,
+    .task-column > header > b,
+    .human-request-card > small,
+    .workspace-person small,
+    .home-row-main small,
+    .message-meta > span:not(.badge),
+    .message-to,
+    .message-provenance b,
+    .message-provenance summary,
+    .message-provenance ul,
+    .message-provenance > div > button,
+    .source-chips > button,
+    .inline-task small,
+    .composer-footer > span,
+    .composer-scope,
+    .mention-menu small,
+    .mention-capabilities,
+    .checkpoint-versions small,
+    .checkpoint-versions .checkpoint-new,
+    .checkpoint-properties span,
+    .repository-reference,
+    .evidence-card-facts,
+    .evidence-card > code,
+    .decision-card footer,
+    .decision-card footer button,
+    .member-role,
+    .member-card .member-agent-count,
+    .field-hint,
+    .field-label-row > .muted,
+    .member-checks .muted,
+    .audience-options small,
+    .selected-files > div > small,
+    .upload-zone small,
+    .preview-files summary > span,
+    .copy-button,
+    .hash-box > code,
+    .operation-preview dl,
+    .attempt-list b,
+    .attempt-list small,
+    .attempt-list code,
+    .task-identity small,
+    .token-list small,
+    .dialog-header p,
+    .inbox-row-main p,
+    .inbox-row-main time,
+    .inbox-digest-stat-label,
+    .inbox-digest-more,
+    .capability-provider,
+    .capability-note,
+    .start-progress span,
+    .skill-versions small,
+    .skill-provenance,
+    .brief-row small,
+    .brief-reason,
+    .citation-removed,
+    .objection-header small,
+    .objection-target,
+    .objection-dispute,
+    .standing-banner-item small,
+    .standing-banner-more,
+    .standing-card-top .mono,
+    .standing-meta,
+    .standing-reason,
+    .audit-metric span,
+    .audit-metric small,
+    .audit-scope-note,
+    .audit-entry-head time,
+    .audit-entry-meta,
+    .audit-workspace-link,
+    .audit-entry-details summary,
+    .outcomes-select,
+    .outcomes-kpi-label,
+    .outcomes-kpi small,
+    .outcomes-table thead th,
+    .outcomes-table tbody th[scope='row'] small,
+    .outcomes-table-usage small,
+    .outcomes-unavailable,
+    .research-table.run-table caption,
+    .research-table.run-table thead th,
+    .research-tab-count,
+    .research-live,
+    .staged-attachments li,
+    .attachment-file,
+    .roundtable-choices small,
+    .draft-panel-head,
+    .draft-rationale,
+    .draft-kind,
+    .artifact-comment-link,
+    .local-origin-strip,
+    .local-origin-meta dt,
+    .local-origin-meta dd,
+    .local-origin-hash,
+    .slack-binding-row small,
+    .proposed-edit-meta,
+    .kill-switch-options legend,
+    .kill-switch-receipt-grid dt,
+    .audit-governance-box,
+    .seat-model-calls li,
+    .diff-header,
+    .diff-pane-heading > span,
+    .diff-source-notes,
+    .diff-fold,
+    .demo-entry small,
+    .auth-trust,
+    .auth-footer,
+    .auth-divider,
+    .connection-steps > span
+  ),
+#root .app-layout .sidebar .user-menu small,
+#root .app-layout .app-footer,
+#root .app-layout .app-footer > span,
+#root .app-layout .app-footer > span:last-child,
+#root .dialog .task-detail :is(.raw-details summary, .result-review-strip > span:last-child),
+#root .dialog .task-detail .carried-objections .text-link {
+  font-size: 13px;
+}
+
+/* Badges, eyebrows, counts, kbd stay crisp at 12px */
+#root
+  :is(.app-layout, .dialog, .auth-main)
+  :is(
+    .eyebrow,
+    .badge,
+    .status,
+    .heading-count,
+    .nav-count,
+    .workspace-tabs > button > span,
+    .checkpoint-chip,
+    .tag-row > span,
+    .agent-capabilities span,
+    .hash-box > span,
+    .local-origin-box-header > span,
+    .capability-category,
+    .citation-chip,
+    .failure-class-code,
+    .inbox-filters > button b,
+    .start-state,
+    kbd
+  ),
+#root .app-layout .sidebar .nav-label,
+#root .app-layout .sidebar .project-picker-label > span {
+  font-size: 12px;
+}
+#root :is(.app-layout, .dialog, .auth-main) .eyebrow {
+  letter-spacing: 0.09em;
+}
+#root :is(.app-layout, .dialog, .auth-main) .badge {
+  padding: 3px 10px;
+}
+#root :is(.app-layout, .dialog, .auth-main) .status {
+  padding: 4px 10px;
+}
+
+/* Code & pre blocks */
+#root :is(.app-layout, .dialog, .auth-main) :is(code, pre),
+#root
+  :is(.app-layout, .dialog)
+  :is(
+    .code-block pre,
+    .markdown pre code,
+    .artifact-line-list,
+    .diff-content,
+    .artifact-comment-quote pre,
+    .audit-entry-details pre,
+    .seat-model-calls code,
+    .drift-list code,
+    .local-origin-strip code,
+    .proposed-edit-meta code,
+    .source-compare pre,
+    .raw-details pre,
+    .preview-files pre
+  ) {
+  font-size: 13px;
+}
+
+/* Slightly larger avatars to match the comfortable typography scale */
+#root :is(.app-layout, .dialog, .auth-main) .avatar {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  font-size: 13px;
+}
+#root :is(.app-layout, .dialog, .auth-main) :is(.avatar-small, .agent-properties .avatar) {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  font-size: 12px;
+}
+#root :is(.app-layout, .dialog, .auth-main) .avatar-large {
+  width: 46px;
+  height: 46px;
+  min-width: 46px;
+  font-size: 16px;
+}
+
+/* Proportional layout tracks so wider typography stays airy */
+.workspace-overview {
+  grid-template-columns: minmax(0, 1fr) 304px;
+}
+.inbox-layout {
+  grid-template-columns: 220px minmax(0, 1fr);
+}
+.checkpoint-layout {
+  grid-template-columns: 268px minmax(0, 1fr);
+}
+.dialog {
+  width: 580px;
+}
+.dialog-wide {
+  width: 760px;
+}
+.dialog-drawer {
+  width: 640px;
+}
+.workspace-version select {
+  max-width: 210px;
+}
+.compact-search input {
+  width: 200px;
+}
+
+/* --- 2. Exploration Team & Agents Org Strip (WorkspaceOrg) --- */
+.workspace-org {
+  margin: 0 0 18px;
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.workspace-org-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.workspace-org-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 620;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.workspace-org-count {
+  font-size: 13px;
+  color: var(--muted);
+}
+.workspace-org-groups {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  min-width: 0;
+}
+.org-person-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: var(--paper);
+  max-width: 100%;
+  min-width: 0;
+}
+.org-person-self {
+  border-color: #cde0b1;
+  background: #f8fcf2;
+}
+.org-person-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.org-person-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.org-you-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--marker);
+  border: 1px solid #c3dc9b;
+  color: var(--forest);
+  font-size: 12px;
+  font-weight: 620;
+  line-height: 1.4;
+}
+.org-person-handle {
+  font-size: 13px;
+  color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.org-person-agents {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+  border-left: 1px solid var(--rule);
+  max-width: 100%;
+  min-width: 0;
+}
+.org-no-agents {
+  font-size: 13px;
+  color: var(--muted);
+  padding-left: 8px;
+  border-left: 1px solid var(--rule);
+}
+.org-agent-chip-wrap {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
+.org-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1.4;
+  max-width: 100%;
+  min-width: 0;
+  transition:
+    border-color 0.14s ease,
+    background-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+.org-agent-chip:hover,
+.org-agent-chip.open {
+  border-color: var(--forest);
+  background: var(--marker);
+  color: var(--ink);
+}
+.org-agent-chip:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+.org-agent-chip-handle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.org-status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  min-width: 8px;
+  border-radius: 50%;
+}
+.org-status-dot-green {
+  background: #1f7a4c;
+  box-shadow: 0 0 0 2px #d8efe1;
+}
+.org-status-dot-blue {
+  background: #1d6bb8;
+  box-shadow: 0 0 0 2px #dceaf8;
+  animation: pulse 1.7s ease-in-out infinite;
+}
+.org-status-dot-amber {
+  background: #b86b00;
+  box-shadow: 0 0 0 2px #fae7c3;
+}
+.org-status-dot-grey {
+  background: #7c8680;
+  box-shadow: 0 0 0 2px #e6e7e3;
+}
+
+/* Popover card */
+.org-agent-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 45;
+  width: 356px;
+  max-width: calc(100vw - 32px);
+  max-height: min(72dvh, 540px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: 16px;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(24, 33, 29, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  text-align: left;
+  color: var(--ink);
+}
+/* Invisible hover bridge so moving the pointer from chip to card never triggers mouseleave */
+.org-agent-popover::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -10px;
+  height: 10px;
+}
+.org-agent-popover.align-right {
+  left: auto;
+  right: 0;
+}
+.org-popover-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.org-popover-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.org-popover-title strong {
+  font-size: 16px;
+  font-weight: 620;
+  color: var(--ink);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.org-popover-title span {
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.org-readiness-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.org-readiness-green {
+  background: var(--ok-soft);
+  color: #195536;
+}
+.org-readiness-blue {
+  background: var(--blue-soft);
+  color: #164873;
+}
+.org-readiness-amber {
+  background: var(--amber-soft);
+  color: #7a4900;
+}
+.org-readiness-grey {
+  background: var(--surface-2);
+  color: #4b5550;
+}
+.org-popover-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  border-radius: 6px;
+  color: var(--muted);
+  margin: -2px -4px 0 0;
+}
+.org-popover-close:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.org-popover-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#root .app-layout .org-popover-tagline {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#root .app-layout .org-popover-description {
+  font-size: 13.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.org-popover-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.org-capability-chip {
+  font-size: 12px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--marker);
+  color: var(--forest);
+  font-weight: 540;
+}
+.org-popover-facts {
+  display: grid;
+  grid-template-columns: minmax(112px, auto) minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+  padding: 10px 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+}
+#root .org-popover-facts dt {
+  color: var(--muted);
+  font-weight: 500;
+}
+#root .org-popover-facts dd {
+  margin: 0;
+  color: var(--ink);
+  font-weight: 520;
+  overflow-wrap: anywhere;
+}
+.org-popover-skills {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.org-popover-skills-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.org-skill-chip {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink-2);
+}
+.org-popover-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+}
+.org-popover-ask {
+  width: 100%;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* --- 3. Mention-to-Request Assist & Posted Message Promotion --- */
+.composer-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 16px;
+  border-top: 1px solid #ead8b3;
+  background: var(--amber-soft);
+  color: #6b4100;
+  font-size: 13.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.composer-warning-alert {
+  background: var(--red-soft);
+  border-top-color: #ebc2b8;
+  color: #7a1f12;
+  justify-content: flex-start;
+}
+.composer-warning-action {
+  font-size: 13px;
+  font-weight: 600;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.composer-mention-assist {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 16px;
+  background: #f4f9f1;
+  border-top: 1px solid #d5e6cc;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.45;
+  min-width: 0;
+  max-width: 100%;
+}
+.composer-mention-assist-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--forest);
+  font-weight: 540;
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.composer-mention-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+.composer-mention-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  background: var(--forest);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 580;
+  line-height: 1.3;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  transition: background-color 0.14s ease;
+}
+.composer-mention-switch:hover:not(:disabled) {
+  background: var(--forest-hover);
+}
+.composer-mention-switch:disabled {
+  opacity: 0.5;
+}
+.message-promote-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  max-width: 100%;
+  min-width: 0;
+}
+.message-promote-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: 1px solid #c9dec1;
+  border-radius: 999px;
+  background: #f5faf2;
+  color: var(--forest);
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1.35;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease;
+}
+.message-promote-button:hover:not(:disabled) {
+  background: var(--marker);
+  border-color: var(--forest);
+}
+.message-promote-button:disabled {
+  opacity: 0.5;
+}
+.message-meta,
+.message-to,
+.composer-routing {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.composer-routing select {
+  min-width: 0;
+  max-width: 100%;
+}
+.mention-menu {
+  max-width: calc(100% - 16px);
+}
+.mention-menu > button > span:nth-child(2) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.capability-card,
+.outcomes-section,
+.outcomes-table-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* --- Responsive overrides for Issue #100 scale (zero horizontal overflow on 390px) --- */
+@media (min-width: 1600px) {
+  :root {
+    --sidebar: 272px;
+  }
+  .workspace-overview {
+    grid-template-columns: minmax(0, 1fr) 336px;
+  }
+}
+@media (max-width: 1280px) {
+  :root {
+    --sidebar: 240px;
+  }
+  .workspace-overview {
+    grid-template-columns: minmax(0, 1fr) 272px;
+  }
+  .checkpoint-layout {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+}
+@media (max-width: 1050px) {
+  .workspace-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .inbox-layout {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+  .checkpoint-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 900px) {
+  :root {
+    --sidebar: 264px;
+  }
+}
+@media (max-width: 680px) {
+  .page-heading {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+  .page-heading > div {
+    min-width: 0;
+  }
+  .page-heading > .button,
+  .page-heading > a.button {
+    align-self: flex-start;
+    max-width: 100%;
+    white-space: normal;
+  }
+  .outcomes-controls {
+    width: 100%;
+  }
+  .outcomes-select {
+    flex: 1 1 140px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .outcomes-select select {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  #root .app-layout .topbar-new {
+    font-size: 0;
+    width: 34px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    gap: 0;
+  }
+  #root :is(.app-layout, .dialog) :is(.page-heading h1, .workspace-heading h1) {
+    font-size: 28px;
+    line-height: 1.2;
+  }
+  #root
+    :is(.app-layout, .dialog)
+    :is(.section-heading h2, .dialog-header h2, .checkpoint-summary h2) {
+    font-size: 20px;
+  }
+  #root .app-layout :is(.page-heading p, .workspace-heading > div > p) {
+    font-size: 15px;
+  }
+  #root .app-layout .workspace-tabs > button {
+    font-size: 14px;
+  }
+  #root :is(.app-layout, .dialog) :is(.workspace-meta, .preview-facts > div) {
+    font-size: 13px;
+  }
+  #root .app-layout .section-heading .text-link {
+    font-size: 13px;
+  }
+  #root .app-layout .source-file-list strong {
+    font-size: 14px;
+  }
+  #root .app-layout :is(.filter-tabs > button, .inbox-filters > button) {
+    font-size: 13px;
+  }
+  #root .app-layout .composer-modes button {
+    font-size: 13px;
+    padding: 7px 8px;
+  }
+  #root .app-layout .composer-toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  #root .app-layout .composer-modes {
+    flex-wrap: wrap;
+  }
+  #root .app-layout .composer-advanced {
+    font-size: 13px;
+    gap: 5px;
+  }
+  #root .app-layout .composer-advanced svg {
+    width: 15px;
+    height: 15px;
+  }
+  #root .app-layout .composer-footer {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  #root .app-layout .composer-footer > span {
+    font-size: 0;
+  }
+  #root .app-layout .composer-footer kbd {
+    font-size: 12px;
+  }
+  #root .app-layout .composer-routing select {
+    max-width: 100%;
+  }
+  .workspace-heading-actions {
+    width: 100%;
+  }
+  .workspace-heading-actions > .button,
+  .workspace-heading-actions > a.button {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: normal;
+    text-align: center;
+  }
+  .workspace-version select {
+    max-width: 170px;
+  }
+  .workspace-org {
+    padding: 12px;
+  }
+  .org-person-group {
+    width: 100%;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .org-person-agents,
+  .org-no-agents {
+    padding-left: 0;
+    border-left: 0;
+    width: 100%;
+  }
+  .org-agent-popover,
+  .org-agent-popover.align-right {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    top: auto;
+    width: auto;
+    max-width: none;
+    max-height: 78dvh;
+    overflow-y: auto;
+    z-index: 60;
+  }
+  .org-agent-popover::before {
+    display: none;
+  }
+  .composer-mention-assist {
+    padding: 10px 12px;
+  }
+  .mention-menu {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: calc(100% - 16px);
+  }
+  .inbox-layout {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

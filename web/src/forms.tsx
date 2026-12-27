@@ -267,6 +267,8 @@ export function NewRequestModal({
   state,
   checkpoint,
   onClose,
+  originWorkspaceId,
+  initialTitle,
   initialBody = '',
   targetId,
   initialKind = 'analysis',
@@ -279,6 +281,8 @@ export function NewRequestModal({
   state: WorkspaceState
   checkpoint?: Checkpoint
   onClose: () => void
+  originWorkspaceId?: string
+  initialTitle?: string
   initialBody?: string
   targetId?: string
   initialKind?: string
@@ -343,9 +347,11 @@ export function NewRequestModal({
     rerunOf?.title ??
       (sourceComment
         ? commentDefaultTitle
-        : initialBody
-          ? initialBody.split('\n')[0].slice(0, 100)
-          : ''),
+        : initialTitle !== undefined
+          ? initialTitle
+          : initialBody
+            ? initialBody.split('\n')[0].slice(0, 100)
+            : ''),
   )
   const [body, setBody] = useState(sourceComment ? commentDefaultBody : initialBody)
   const [acceptance, setAcceptance] = useState(
@@ -574,8 +580,12 @@ export function NewRequestModal({
       )?.id ?? '',
     )
   }
+  const workspaceMismatch =
+    originWorkspaceId !== undefined && originWorkspaceId !== state.workspace.id
   const action = useAction(
     () => {
+      if (workspaceMismatch)
+        throw new Error('This request draft belongs to a different exploration.')
       if (!effectiveTarget)
         throw new Error('Choose an available participant before sending this request.')
       if (agentDetailsPending)
@@ -662,6 +672,7 @@ export function NewRequestModal({
     },
     human ? 'Request delivered to their inbox.' : 'Work handed off. Follow its progress here.',
   )
+  if (workspaceMismatch) return null
   return (
     <Dialog
       title="Make the next handoff clear."

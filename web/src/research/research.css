@@ -19,7 +19,7 @@
 }
 .research-studio .research-tabs > button {
   color: #49514d;
-  font-size: 13px;
+  font-size: 14px;
   padding: 10px 14px;
 }
 .research-studio .research-tabs > button.active {
@@ -90,11 +90,11 @@
 }
 .research-evidence-strip small {
   color: #5c6460;
-  font-size: 11px;
+  font-size: 12px;
   text-transform: uppercase;
 }
 .research-evidence-strip b {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
 }
 .research-json,
@@ -102,7 +102,7 @@
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 12px 14px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .research-json summary,
 .research-exclusions summary {
@@ -117,13 +117,13 @@
   overflow-wrap: anywhere;
   background: #f6f5f0;
   padding: 14px;
-  font-size: 12px;
+  font-size: 13px;
   border-radius: 8px;
   line-height: 1.6;
 }
 .research-hash {
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: 13px;
 }
 .research-form-grid {
   display: grid;
@@ -139,7 +139,7 @@
 }
 .research-choices legend {
   padding: 0 6px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
 }
 .research-choices label {
@@ -147,7 +147,7 @@
   align-items: center;
   gap: 10px;
   margin: 8px 0;
-  font-size: 13px;
+  font-size: 14px;
 }
 .research-choices input,
 .research-check input,
@@ -166,7 +166,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .research-table-wrap {
   width: 100%;
@@ -175,7 +175,7 @@
 .research-table {
   border-collapse: collapse;
   width: 100%;
-  font-size: 12px;
+  font-size: 14px;
 }
 .research-table caption {
   text-align: left;
@@ -266,7 +266,7 @@
 }
 
 .research-limits {
-  font-size: 12px;
+  font-size: 13px;
   color: #5c6460;
 }
 @media (max-width: 760px) {

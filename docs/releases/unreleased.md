@@ -253,6 +253,25 @@ without changing the frozen-input, human-acceptance model.
     jobs whose monitoring runner was revoked. Adds `markov agent suspend` and
     `markov project emergency-stop`, confirmation + receipt dialogs (with external HPC/facility
     job warnings) on **People & agents**, and governance event rendering in `AgentAuditDialog`.
+- **Comfortable default typography, exploration Team & agents org strip, and `@mention`-to-request assist**
+  ([#100](https://github.com/cshjin/markov/issues/100); no schema migration required):
+  - Scaled the MarkovStudio default typography across `web/src/styles.css` (~125% readability feel at
+    100% browser zoom: `16px` body, `15px`–`16px` messages/markdown/forms, `14px`–`15px` UI controls
+    and tables, `12px`–`13px` metadata/badges/eyebrows with zero sub-`12px` copy) while preserving
+    WCAG 2.1 AA contrast and zero horizontal overflow on `390×844` mobile viewports.
+  - Added a compact **Team & agents** organization strip (`web/src/WorkspaceOrg.tsx`) near the top
+    of each exploration (visible across tabs), strictly scoped to the exploration's authorized
+    audience (`state.principals`), grouping **You** first and teammates next, each followed by live
+    agent status chips (ready / running / manual or auth needed / paused or offline). Hovering,
+    focusing, or clicking any agent chip opens an accessible info card showing owner, tagline,
+    capabilities, execution mode, model/profile, acceptance policy, bound skills, readiness,
+    exploration-scoped task counters, and a quick **Ask `@handle`** action.
+  - Added `@agent` mention-to-request assist in **Discussion** (`web/src/Discussion.tsx`) without
+    weakening the core invariant (a plain `@mention` in **Message** mode still never starts work):
+    typing `@<agent-handle>` in **Message** mode shows an inline reminder with a one-click
+    **Switch to Ask `@handle`** button that preserves every typed character, and posted human
+    discussion messages mentioning an authorized agent show an inline **Ask `@handle` to take this**
+    action opening the prefilled request dialog for explicit human review and submission.
 - **Threaded discussions with collapsible branches and reply trace**
   ([#101](https://github.com/cshjin/markov/issues/101)):
   - Adds nullable, indexed `messages.parent_message_id` (`REFERENCES messages(id)`,
