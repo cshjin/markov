@@ -11,7 +11,12 @@ from starlette.background import BackgroundTask
 from markov.api.dependencies import DB, BriefAuth, Config, Human, IdempotencyKey, request_token
 from markov.archives import archive_chunks, checkpoint_archive
 from markov.attachments import stage_upload
-from markov.collaboration import principals, resolve_request, send_message, submit_request
+from markov.collaboration import (
+    principals,
+    resolve_request_with_notice,
+    send_message,
+    submit_request,
+)
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
@@ -328,11 +333,13 @@ async def request_draft(
 def answer_request(
     request_id: str, data: RequestResolve, user: Human, db: DB, config: Config
 ) -> dict:
-    return record(
-        resolve_request(
-            db, user.id, request_id, data.response, data.outcome, config, data.continue_agent
-        )
+    resolved, notice = resolve_request_with_notice(
+        db, user.id, request_id, data.response, data.outcome, config, data.continue_agent
     )
+    view = record(resolved)
+    if notice:
+        view["continuation_notice"] = notice
+    return view
 
 
 @router.post("/workspaces/{workspace_id}/checkpoint-drafts", status_code=201)

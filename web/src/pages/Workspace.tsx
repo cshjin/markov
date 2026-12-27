@@ -937,7 +937,11 @@ export function WorkspacePage() {
               // not an input.
               setRequestSource(source?.status === 'succeeded' ? source : undefined)
               setRequestTarget(task.agent_id)
-              setRequestKind(task.operation === 'recipe' ? 'experiment' : 'analysis')
+              setRequestKind(
+                task.operation === 'recipe' || task.operation === 'acp_execute'
+                  ? 'experiment'
+                  : 'analysis',
+              )
               setRerunTask(task)
               setNewRequest(true)
             }

@@ -18,6 +18,7 @@ from markov.models import (
     Message,
     MessageAttachment,
     ProjectMember,
+    Runner,
     Task,
     User,
     WorkRequest,
@@ -189,6 +190,8 @@ def submit_request(
         payload.pop("source_annotation_id")
     if not data.skill_ids:
         payload.pop("skill_ids")
+    if not data.acp_profile:
+        payload.pop("acp_profile", None)
     digest = canonical_hash({"workspace_id": workspace_id, **payload})
     previous = db.scalar(
         select(WorkRequest).where(
@@ -210,6 +213,7 @@ def submit_request(
         or data.peer_agent_id
         or data.runner_id
         or data.recipe_id
+        or data.acp_profile
     ):
         raise Problem(
             422,
@@ -227,6 +231,7 @@ def submit_request(
         or roundtable
         or data.recipe_id
         or data.runner_id
+        or data.acp_profile
         or data.source_task_id
         or data.acceptance_criteria
         or data.research_publication_ids
@@ -296,7 +301,73 @@ def submit_request(
     return request
 
 
-def resolve_request(
+def _resolve_acp_continuation(
+    db: Session, agent: Agent, prior: Task
+) -> tuple[bool, str | None, str | None, str | None]:
+    """ADR 0010 continuation rule for ACP agents: keep prior runner/profile only if acp_read
+    and still active & ready; otherwise take the sole ready default read profile; else skip
+    with a notice and never roll back the human answer.
+    """
+    if prior.operation == "acp_read":
+        op = (prior.manifest or {}).get("operation") or {}
+        prior_runner_id = op.get("runner_id")
+        prior_profile_name = op.get("profile_name")
+        runner = db.get(Runner, prior_runner_id) if prior_runner_id else None
+        if (
+            runner
+            and runner.agent_id == agent.id
+            and runner.status == "active"
+            and runner.adapter == "acp"
+        ):
+            profile = next(
+                (
+                    p
+                    for p in (runner.acp_profiles or [])
+                    if p.get("name") == prior_profile_name
+                    and p.get("operation") == "acp_read"
+                    and p.get("status") == "ready"
+                ),
+                None,
+            )
+            if profile:
+                return True, runner.id, prior_profile_name, None
+    active_acp = list(
+        db.scalars(
+            select(Runner).where(
+                Runner.agent_id == agent.id,
+                Runner.status == "active",
+                Runner.adapter == "acp",
+            )
+        )
+    )
+    ready_defaults = [
+        candidate
+        for candidate in active_acp
+        if any(
+            p.get("default_read")
+            and p.get("operation") == "acp_read"
+            and p.get("status") == "ready"
+            for p in (candidate.acp_profiles or [])
+        )
+    ]
+    if len(ready_defaults) == 1:
+        return True, None, None, None
+    if len(ready_defaults) > 1:
+        return (
+            False,
+            None,
+            None,
+            "Your answer was recorded, but no continuation task was filed because multiple active ACP runners have a ready default read profile. Create a follow-up naming a runner.",
+        )
+    return (
+        False,
+        None,
+        None,
+        "Your answer was recorded, but no continuation task was filed because no active ACP runner has a ready default read profile.",
+    )
+
+
+def resolve_request_with_notice(
     db: Session,
     user_id: str,
     request_id: str,
@@ -304,7 +375,7 @@ def resolve_request(
     outcome: str,
     settings: Settings | None = None,
     continue_agent: bool = True,
-) -> WorkRequest:
+) -> tuple[WorkRequest, str | None]:
     request = db.scalar(select(WorkRequest).where(WorkRequest.id == request_id).with_for_update())
     if not request:
         raise not_found()
@@ -384,6 +455,7 @@ def resolve_request(
                 "checkpoint_id": request.checkpoint_id,
             },
         )
+    continuation_notice: str | None = None
     if (
         outcome == "answered"
         and continue_agent
@@ -394,19 +466,25 @@ def resolve_request(
         prior = db.get(Task, request.task_id)
         agent = db.get(Agent, request.actor_id)
         if prior and prior.status == "succeeded" and agent and not agent.paused:
-            # This is a new, bounded task initiated by the person's reply. Its
-            # manifest freezes both the prior result and this exact human answer.
-            follow_up = submit_request(
-                db,
-                user_id,
-                workspace.id,
-                RequestCreate(
+            runner_id: str | None = None
+            acp_profile: str | None = None
+            can_continue = True
+            if agent.execution_mode == "acp":
+                can_continue, runner_id, acp_profile, continuation_notice = (
+                    _resolve_acp_continuation(db, agent, prior)
+                )
+            if can_continue:
+                # This is a new, bounded task initiated by the person's reply. Its
+                # manifest freezes both the prior result and this exact human answer.
+                req_data = RequestCreate(
                     title=f"Continue: {prior.title}"[:180],
                     body=prior.goal,
                     checkpoint_id=request.checkpoint_id,
                     target_kind="agent",
                     target_id=agent.id,
                     kind="analysis",
+                    runner_id=runner_id,
+                    acp_profile=acp_profile,
                     source_task_id=prior.id,
                     research_publication_ids=[
                         ref["id"] for ref in prior.manifest.get("research_refs", [])
@@ -421,20 +499,71 @@ def resolve_request(
                         for skill in prior.manifest.get("skills", [])
                         if skill.get("binding") == "request"
                     ],
-                ),
-                f"human-reply:{request.id}",
-                settings,
-            )
-            emit(
-                db,
-                workspace,
-                "task.continued_from_response",
-                f"Human input returned to @{agent.handle}",
-                user_id,
-                refs={
-                    "request_id": request.id,
-                    "source_task_id": prior.id,
-                    "task_id": follow_up.task_id,
-                },
-            )
+                )
+                if agent.execution_mode == "acp":
+                    try:
+                        with db.begin_nested():
+                            follow_up = submit_request(
+                                db,
+                                user_id,
+                                workspace.id,
+                                req_data,
+                                f"human-reply:{request.id}",
+                                settings,
+                            )
+                    except Problem as error:
+                        follow_up = None
+                        continuation_notice = f"Your answer was recorded, but no continuation task was filed: {error.message}"
+                else:
+                    follow_up = submit_request(
+                        db,
+                        user_id,
+                        workspace.id,
+                        req_data,
+                        f"human-reply:{request.id}",
+                        settings,
+                    )
+                if follow_up is not None:
+                    emit(
+                        db,
+                        workspace,
+                        "task.continued_from_response",
+                        f"Human input returned to @{agent.handle}",
+                        user_id,
+                        refs={
+                            "request_id": request.id,
+                            "source_task_id": prior.id,
+                            "task_id": follow_up.task_id,
+                        },
+                    )
+            if continuation_notice:
+                emit(
+                    db,
+                    workspace,
+                    "task.continuation_skipped",
+                    f"Answer recorded; no continuation filed for @{agent.handle}",
+                    user_id,
+                    refs={
+                        "request_id": request.id,
+                        "source_task_id": prior.id,
+                        "notice": continuation_notice,
+                    },
+                    notify=[("human", user_id)],
+                    inbox_kind="update",
+                )
+    return request, continuation_notice
+
+
+def resolve_request(
+    db: Session,
+    user_id: str,
+    request_id: str,
+    response: str,
+    outcome: str,
+    settings: Settings | None = None,
+    continue_agent: bool = True,
+) -> WorkRequest:
+    request, _ = resolve_request_with_notice(
+        db, user_id, request_id, response, outcome, settings, continue_agent
+    )
     return request

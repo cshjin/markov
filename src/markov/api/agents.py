@@ -4,6 +4,7 @@ import time
 from fastapi import APIRouter, Request
 from sqlalchemy import select
 
+from markov.acp_contract import acp_profile_canonical, acp_profile_hash
 from markov.api.dependencies import DB, Config, Human
 from markov.db import persist
 from markov.errors import Problem, not_found
@@ -21,7 +22,12 @@ router = APIRouter(prefix="/v1", tags=["agents and runners"])
 def create_agent(data: AgentCreate, user: Human, db: DB, config: Config) -> dict:
     project = project_access(db, user.id, data.project_id)
     project_handle_available(db, project, data.handle)
-    agent = persist(db, Agent(**data.model_dump(), tenant_id=project.tenant_id, owner_id=user.id))
+    payload = data.model_dump()
+    if data.execution_mode == "acp":
+        # ACP agents launch tool-using programs on the owner's computer, so they always
+        # start on manual approval regardless of the creation payload.
+        payload["policy"] = "manual"
+    agent = persist(db, Agent(**payload, tenant_id=project.tenant_id, owner_id=user.id))
     emit(
         db,
         project,
@@ -85,6 +91,12 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
             401, "ENROLLMENT_EXPIRED", "This one-use enrollment token is invalid or expired."
         )
     agent = agent_access(db, enrollment.owner_id, enrollment.agent_id, owner=True)
+    if (data.adapter == "acp") != (agent.execution_mode == "acp"):
+        raise Problem(
+            422,
+            "INVALID_CAPABILITIES",
+            "ACP runners can only be enrolled for ACP-mode agents, and ACP-mode agents accept only ACP runners.",
+        )
     if data.adapter == "opencode" and agent.execution_mode != "opencode":
         raise Problem(
             422,
@@ -105,6 +117,18 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
         )
     if len({profile.id for profile in data.facility_profiles}) != len(data.facility_profiles):
         raise Problem(422, "INVALID_CAPABILITIES", "Facility profile identifiers must be distinct.")
+    if data.adapter != "acp" and data.acp_profiles:
+        raise Problem(
+            422,
+            "INVALID_CAPABILITIES",
+            "Only an ACP runner enrolls ACP profiles.",
+        )
+    if data.adapter == "acp" and not data.acp_profiles:
+        raise Problem(
+            422,
+            "INVALID_CAPABILITIES",
+            "Enroll at least one ACP profile.",
+        )
     recipes = []
     seen = set()
     for recipe in data.recipes:
@@ -113,6 +137,40 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
         seen.add(recipe.id)
         definition = recipe.model_dump()
         recipes.append({**definition, "sha256": canonical_hash(definition)})
+    acp_profiles = []
+    seen_acp: set[str] = set()
+    default_read_count = 0
+    for profile in data.acp_profiles:
+        if profile.name in seen_acp:
+            raise Problem(422, "DUPLICATE_PROFILE", "ACP profile names must be unique.")
+        seen_acp.add(profile.name)
+        if profile.default_read:
+            default_read_count += 1
+        canonical = acp_profile_canonical(profile.model_dump())
+        acp_profiles.append(
+            {
+                **canonical,
+                "sha256": acp_profile_hash(canonical),
+                "status": "ready",
+            }
+        )
+    if default_read_count > 1:
+        raise Problem(
+            422,
+            "INVALID_CAPABILITIES",
+            "At most one ACP profile on a runner can be the default acp_read profile.",
+        )
+    capabilities = (
+        sorted({profile["operation"] for profile in acp_profiles})
+        if data.adapter == "acp"
+        else {
+            "openai": ["analyze"],
+            "opencode": ["analyze"],
+            "recipes": ["recipe"],
+            "science": ["local_compute", "publish_result"],
+            "slurm": ["submit_job", "cancel_job", "publish_result"],
+        }[data.adapter]
+    )
     runner = persist(
         db,
         Runner(
@@ -123,15 +181,10 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
             name=data.name,
             platform=data.platform,
             adapter=data.adapter,
-            capabilities={
-                "openai": ["analyze"],
-                "opencode": ["analyze"],
-                "recipes": ["recipe"],
-                "science": ["local_compute", "publish_result"],
-                "slurm": ["submit_job", "cancel_job", "publish_result"],
-            }[data.adapter],
+            capabilities=capabilities,
             recipes=recipes,
             facility_profiles=[profile.model_dump() for profile in data.facility_profiles],
+            acp_profiles=acp_profiles,
         ),
     )
     enrollment.used = True

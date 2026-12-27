@@ -53,6 +53,23 @@ without changing the frozen-input, human-acceptance model.
   stored with the result and shown beside the acceptance conditions with open or
   rejected blockers called out. People can record disagreement as an append-only event,
   follow-ups freeze the unresolved objections, and the exploration brief lists them.
+- **ACP coding-agent runner** ([#60](https://github.com/cshjin/markov/issues/60),
+  [ADR 0010](../adr/0010-acp-coding-agents.md)): `execution_mode: "acp"` agents and
+  `adapter: "acp"` runners drive local ACP coding agents over JSON-RPC stdio in a fresh
+  private working directory per attempt. Named profiles (`acp_read` and `acp_execute`) are
+  enrolled with a five-second version probe, optional auth probe, `MARKOV_*` and
+  permission-bypass refusal, and server-computed canonical hashes; heartbeats update only
+  per-profile status (`ready`, `auth_required`, `changed`). Unsafe executable config inputs
+  are refused before launch (`acp_unsafe_inputs`), full inputs are fetched through
+  `GET /v1/tasks/{id}/attempts/{attempt}/inputs/{artifact_id}?epoch=` within a frozen
+  `input_limit_bytes` cap (`acp_inputs_too_large`), tool calls are tracked by `toolCallId`
+  with end-of-session directory verification (`acp_policy_violation`), and changed text
+  files from `acp_execute` publish as immutable `results/<task>/files/<path>` artifacts.
+  `AttemptFailure` adds bounded server-redacted failure `evidence` and idempotent retries
+  via `attempts.failure_sha256`. Approval panels show the full ACP command, env names,
+  policy rules, materialized files, skills (marking imported) and plain host-boundary
+  warnings. `markov runner enroll --acp-profiles`, `markov runner enroll-acp` and
+  `markov runner ready <profile>` manage local ACP profiles.
 - The discussion drafter no longer holds a write session while the model answers; on
   SQLite that blocked every other write for the length of the model call. It also
   accepts a compliant draft from a real model: answers without a `summary` key were
@@ -78,6 +95,8 @@ without changing the frozen-input, human-acceptance model.
   gain `skills` (empty for agents without skills); runners on an older release ignore
   the skill texts in the context package.
 - Migration `0015` adds `exploration_views`, each person's last-viewed marker.
+- Migration `0016` adds `runners.acp_profiles` (JSON, default `[]`) and
+  `attempts.failure_sha256` (nullable string) for ACP profiles and idempotent failure retries.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

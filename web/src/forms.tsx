@@ -326,6 +326,14 @@ export function NewRequestModal({
   const [recipeKey, setRecipeKey] = useState(
     rerunRecipe ? `${rerunOf?.manifest?.operation.runner_id}:${rerunRecipe.id}` : '',
   )
+  const rerunAcp =
+    rerunOf &&
+    (rerunOf.operation === 'acp_read' || rerunOf.operation === 'acp_execute') &&
+    rerunOf.manifest?.operation.runner_id &&
+    rerunOf.manifest?.operation.profile_name
+      ? `${rerunOf.manifest.operation.runner_id}:${rerunOf.manifest.operation.profile_name}`
+      : ''
+  const [acpProfileKey, setAcpProfileKey] = useState(rerunAcp)
   const [cpId, setCpId] = useState(checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '')
   const key = useRef(idempotency())
   const selectedTarget = targetOptions.find((p) => p.id === target)
@@ -360,6 +368,36 @@ export function NewRequestModal({
         r.recipes.map((recipe) => ({ key: `${r.id}:${recipe.id}`, runner: r, recipe })),
       ) ?? []
   const selectedRecipe = recipes.find((r) => r.key === recipeKey)
+  const isAcpAgent = agent?.execution_mode === 'acp'
+  const acpProfiles =
+    agent?.runners
+      .filter((r) => r.status === 'active' && r.adapter === 'acp')
+      .flatMap((r) =>
+        (r.acp_profiles ?? []).map((profile) => ({
+          key: `${r.id}:${profile.name}`,
+          runner: r,
+          profile,
+        })),
+      ) ?? []
+  const acpReadProfiles = acpProfiles.filter((item) => item.profile.operation === 'acp_read')
+  const acpExecuteProfiles = acpProfiles.filter((item) => item.profile.operation === 'acp_execute')
+  const selectedAcpRead = acpReadProfiles.find(
+    (item) => item.key === acpProfileKey && item.profile.status === 'ready',
+  )
+  const selectedAcpExecute = acpExecuteProfiles.find(
+    (item) => item.key === acpProfileKey && item.profile.status === 'ready',
+  )
+  const readyDefaultAcpRunners =
+    agent?.runners.filter(
+      (r) =>
+        r.status === 'active' &&
+        r.adapter === 'acp' &&
+        (r.acp_profiles ?? []).some(
+          (p) => p.operation === 'acp_read' && p.default_read && p.status === 'ready',
+        ),
+    ) ?? []
+  const acpReadMissing =
+    isAcpAgent && kind === 'analysis' && !selectedAcpRead && readyDefaultAcpRunners.length !== 1
   // The gap-finder is a separate seat: never the challenger or a roundtable member.
   const gapFinders = eligiblePeers.filter((a) => a.id !== peer && !roundtable.includes(a.id))
   const activeGapFinder = gapFinders.some((a) => a.id === gapFinder) ? gapFinder : ''
@@ -370,6 +408,7 @@ export function NewRequestModal({
     setRoundtable([])
     setMode('solo')
     setRecipeKey('')
+    setAcpProfileKey('')
     const targetKind = ['clarification', 'review', 'decision'].includes(next) ? 'human' : 'agent'
     setTarget(
       state.principals.find(
@@ -401,7 +440,14 @@ export function NewRequestModal({
           .filter(Boolean)
         if (sourceTask?.status === 'succeeded') data.source_task_id = sourceTask.id
       }
-      if (selectedRecipe && kind === 'experiment') {
+      if (isAcpAgent && kind === 'analysis' && selectedAcpRead) {
+        data.runner_id = selectedAcpRead.runner.id
+        data.acp_profile = selectedAcpRead.profile.name
+      }
+      if (isAcpAgent && kind === 'experiment' && selectedAcpExecute) {
+        data.runner_id = selectedAcpExecute.runner.id
+        data.acp_profile = selectedAcpExecute.profile.name
+      } else if (selectedRecipe && kind === 'experiment') {
         data.runner_id = selectedRecipe.runner.id
         data.recipe_id = selectedRecipe.recipe.id
       }
@@ -458,6 +504,7 @@ export function NewRequestModal({
                 setTarget(e.target.value)
                 setPeer('')
                 setRecipeKey('')
+                setAcpProfileKey('')
               }}
             >
               <option value="" disabled>
@@ -638,7 +685,120 @@ export function NewRequestModal({
             </Field>
           )}
         </div>
-        {kind === 'experiment' && (
+        {kind === 'analysis' && isAcpAgent && (
+          <>
+            <Field
+              label="ACP read profile"
+              hint="Frozen by runner and profile hash. acp_read is read-only by policy and detection, not OS isolation."
+            >
+              <select
+                value={acpProfileKey}
+                onChange={(e) => setAcpProfileKey(e.target.value)}
+                required={readyDefaultAcpRunners.length !== 1}
+              >
+                {readyDefaultAcpRunners.length === 1 ? (
+                  <option value="">Default read profile · {readyDefaultAcpRunners[0].name}</option>
+                ) : (
+                  <option value="" disabled>
+                    {acpReadProfiles.length
+                      ? 'Choose a ready ACP read profile'
+                      : 'This ACP agent has no enrolled acp_read profile yet'}
+                  </option>
+                )}
+                {acpReadProfiles.map((item) => (
+                  <option
+                    key={item.key}
+                    value={item.key}
+                    disabled={item.profile.status !== 'ready'}
+                  >
+                    {item.profile.name} · {item.runner.name}
+                    {item.profile.default_read ? ' (default)' : ''}
+                    {item.profile.status !== 'ready' ? ` [${item.profile.status}]` : ''}
+                    {item.runner.online ? '' : ' (offline)'}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {acpReadMissing && (
+              <div className="info-callout">
+                <Terminal size={18} />
+                <p>
+                  {readyDefaultAcpRunners.length > 1
+                    ? 'Multiple active ACP runners have a ready default read profile. Select a specific runner and profile above.'
+                    : 'Enroll and sign in to an ACP runner with a ready acp_read profile before sending this request.'}
+                </p>
+              </div>
+            )}
+          </>
+        )}
+        {kind === 'experiment' && isAcpAgent && (
+          <>
+            <Field label="Enrolled ACP execute profile">
+              <select
+                required
+                value={acpProfileKey}
+                onChange={(e) => setAcpProfileKey(e.target.value)}
+              >
+                <option value="" disabled>
+                  {acpExecuteProfiles.length
+                    ? 'Choose an enrolled acp_execute profile'
+                    : 'This ACP agent has no acp_execute profile yet'}
+                </option>
+                {acpExecuteProfiles.map((item) => (
+                  <option
+                    key={item.key}
+                    value={item.key}
+                    disabled={item.profile.status !== 'ready'}
+                  >
+                    {item.profile.name} · {item.runner.name}
+                    {item.profile.status !== 'ready' ? ` [${item.profile.status}]` : ''}
+                    {item.runner.online ? '' : ' (offline)'}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {!acpExecuteProfiles.length && (
+              <div className="info-callout">
+                <Terminal size={18} />
+                <p>
+                  The agent owner can enroll an ACP runner with an <code>acp_execute</code> profile
+                  and explicit command/write/network policy from People &amp; agents.
+                </p>
+              </div>
+            )}
+            {selectedAcpExecute && (
+              <div className="operation-preview">
+                <span className="eyebrow">ACP EXECUTE PROFILE · REQUIRES EXACT APPROVAL</span>
+                <pre>{JSON.stringify(selectedAcpExecute.profile.argv, null, 2)}</pre>
+                <dl>
+                  <dt>Allowed command prefixes</dt>
+                  <dd>
+                    {selectedAcpExecute.profile.policy?.command_prefixes.length
+                      ? selectedAcpExecute.profile.policy.command_prefixes
+                          .map((prefix) => prefix.join(' '))
+                          .join(' | ')
+                      : 'None'}
+                  </dd>
+                  <dt>Allowed write patterns</dt>
+                  <dd>
+                    {selectedAcpExecute.profile.policy?.write_patterns.length
+                      ? selectedAcpExecute.profile.policy.write_patterns.join(', ')
+                      : 'None'}
+                  </dd>
+                  <dt>Network</dt>
+                  <dd>{selectedAcpExecute.profile.policy?.network ? 'Allowed' : 'Denied'}</dd>
+                  <dt>Time limit</dt>
+                  <dd>{selectedAcpExecute.profile.timeout_seconds}s</dd>
+                </dl>
+                <p className="muted">
+                  Commands are chosen by a model that read the request text, and nothing is
+                  sandboxed. Every acp_execute task waits for the owner’s exact manifest approval.
+                </p>
+              </div>
+            )}
+          </>
+        )}
+        {kind === 'experiment' && !isAcpAgent && (
           <>
             <Field label="Enrolled recipe">
               <select required value={recipeKey} onChange={(e) => setRecipeKey(e.target.value)}>
@@ -692,20 +852,24 @@ export function NewRequestModal({
                 ? 'A human response, with clear ownership.'
                 : kind === 'experiment'
                   ? 'Exact approval before execution.'
-                  : 'Shared sources. Bounded analysis.'}
+                  : isAcpAgent
+                    ? 'ACP coding agent · read-only by policy and detection.'
+                    : 'Shared sources. Bounded analysis.'}
             </b>
             <p>
               {human
                 ? 'This request goes to the person’s inbox. Their agent cannot silently answer on their behalf.'
                 : kind === 'experiment'
                   ? 'This task waits for its agent owner to approve the frozen action manifest.'
-                  : `The agent receives the selected checkpoint and relevant decisions. ${
-                      mode === 'peer'
-                        ? `Draft → ${[peer && 'challenger', activeGapFinder && 'gap-finder'].filter(Boolean).join(' and ') || 'challenger'} objections → a synthesis that answers each one.`
-                        : mode === 'roundtable'
-                          ? `Lead draft plus ${roundtable.length || 'up to 3'} independent answer(s), then synthesis${activeGapFinder ? ', a gap-finder’s objections and a revision that answers each one' : ''}.`
-                          : 'One model call, with sources and unknowns attached.'
-                    }`}
+                  : isAcpAgent
+                    ? 'Frozen files are materialized in a fresh temporary directory on the owner’s runner. Read-only by policy and detection, not OS isolation.'
+                    : `The agent receives the selected checkpoint and relevant decisions. ${
+                        mode === 'peer'
+                          ? `Draft → ${[peer && 'challenger', activeGapFinder && 'gap-finder'].filter(Boolean).join(' and ') || 'challenger'} objections → a synthesis that answers each one.`
+                          : mode === 'roundtable'
+                            ? `Lead draft plus ${roundtable.length || 'up to 3'} independent answer(s), then synthesis${activeGapFinder ? ', a gap-finder’s objections and a revision that answers each one' : ''}.`
+                            : 'One model call, with sources and unknowns attached.'
+                      }`}
             </p>
           </div>
         </div>
@@ -719,7 +883,8 @@ export function NewRequestModal({
             disabled={
               !effectiveTarget ||
               !cpId ||
-              (kind === 'experiment' && !selectedRecipe) ||
+              acpReadMissing ||
+              (kind === 'experiment' && (isAcpAgent ? !selectedAcpExecute : !selectedRecipe)) ||
               patternIncomplete
             }
             icon={ArrowRight}

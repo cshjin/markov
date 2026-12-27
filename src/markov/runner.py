@@ -13,6 +13,14 @@ from typing import Any
 
 import httpx
 
+from markov.acp import (
+    DEFAULT_AUTH_PROBE_INTERVAL_SECONDS,
+    DEFAULT_CANCEL_GRACE_SECONDS,
+    AcpFailure,
+    AcpProfileTracker,
+    execute_acp_task,
+)
+from markov.acp_contract import ACP_OPERATIONS
 from markov.capture import checked_file, read_consistent
 from markov.client import ClientError, config_dir, read_private_json, write_private_json
 from markov.config import Settings
@@ -166,13 +174,29 @@ async def execute_recipe(package: dict[str, Any], recipes: list[dict[str, Any]])
 
 class OutboundRunner:
     def __init__(
-        self, profile: dict[str, Any], settings: Settings, *, stop_on_drift: bool = False
+        self,
+        profile: dict[str, Any],
+        settings: Settings,
+        *,
+        stop_on_drift: bool = False,
+        cancel_grace_seconds: float = DEFAULT_CANCEL_GRACE_SECONDS,
+        auth_probe_interval: float = DEFAULT_AUTH_PROBE_INTERVAL_SECONDS,
     ) -> None:
         self.profile = profile
         self.settings = settings
         self.runner_id = profile["runner_id"]
         # Opt-in: stop instead of finishing on inputs that changed after freezing.
         self.stop_on_drift = stop_on_drift
+        self.cancel_grace_seconds = cancel_grace_seconds
+        self.acp_tracker = (
+            AcpProfileTracker(
+                self.runner_id,
+                profile.get("acp_profiles", []),
+                auth_probe_interval=auth_probe_interval,
+            )
+            if profile.get("adapter") == "acp"
+            else None
+        )
         self.drift_notice = ""
         self.drift_cursor: int | None = None
         self.http = httpx.AsyncClient(
@@ -182,13 +206,7 @@ class OutboundRunner:
             trust_env=False,
         )
 
-    async def call(self, path: str, data: Any = None) -> Any:
-        try:
-            response = await self.http.post(path, json=data or {})
-        except httpx.HTTPError as error:
-            raise ClientError(
-                "Runner could not contact Markov. The outcome may need reconciliation."
-            ) from error
+    def _parse_response(self, response: httpx.Response) -> Any:
         try:
             payload = response.json()
         except ValueError as error:
@@ -204,11 +222,79 @@ class OutboundRunner:
             )
         return payload
 
+    async def call(self, path: str, data: Any = None) -> Any:
+        try:
+            response = await self.http.post(path, json=data or {})
+        except httpx.HTTPError as error:
+            raise ClientError(
+                "Runner could not contact Markov. The outcome may need reconciliation."
+            ) from error
+        return self._parse_response(response)
+
+    async def call_get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        try:
+            response = await self.http.get(path, params=params)
+        except httpx.HTTPError as error:
+            raise ClientError(
+                "Runner could not contact Markov. The outcome may need reconciliation."
+            ) from error
+        return self._parse_response(response)
+
+    async def submit_with_outbox(self, attempt_id: str, route: str, payload: dict[str, Any]) -> Any:
+        # Persist the outcome before transmission. A failed upload must never
+        # lead to re-running the local command or agent to reconstruct its output.
+        outbox = config_dir() / "runner-outbox" / f"{attempt_id}.json"
+        write_private_json(
+            outbox,
+            {"route": route, "payload": payload, "runner_id": self.runner_id},
+        )
+        submitted = await self.call(route, payload)
+        outbox.unlink(missing_ok=True)
+        return submitted
+
+    async def drain_outbox(self) -> None:
+        outbox_dir = config_dir() / "runner-outbox"
+        if not outbox_dir.is_dir():
+            return
+        for entry_path in sorted(outbox_dir.glob("*.json")):
+            data = read_private_json(entry_path)
+            if not data or data.get("runner_id") != self.runner_id:
+                continue
+            try:
+                await self.call(data["route"], data["payload"])
+            except ClientError as error:
+                if error.status == 0 or error.status >= 500:
+                    continue
+                print(
+                    f"Outbox entry {entry_path.name} rejected ({error.code}): {error}",
+                    flush=True,
+                )
+                continue
+            entry_path.unlink(missing_ok=True)
+
     async def perform(self, work: dict[str, Any]) -> ResultPayload:
         if canonical_hash(work["context"]["manifest"]) != work["context"]["manifest_sha256"]:
             raise ClientError("Task context failed its manifest integrity check.")
-        if work["task"]["operation"] == "recipe":
+        operation = work["task"]["operation"]
+        if operation == "recipe":
             return await execute_recipe(work["context"], self.profile.get("recipes", []))
+        if operation in ACP_OPERATIONS:
+            task_id = work["task"]["id"]
+            attempt_id = work["attempt"]["id"]
+            epoch = work["attempt"]["epoch"]
+
+            async def fetch_input(artifact_id: str) -> dict[str, Any]:
+                return await self.call_get(
+                    f"/tasks/{task_id}/attempts/{attempt_id}/inputs/{artifact_id}",
+                    {"epoch": epoch},
+                )
+
+            return await execute_acp_task(
+                work,
+                self.profile.get("acp_profiles", []),
+                fetch_input,
+                cancel_grace_seconds=self.cancel_grace_seconds,
+            )
         reply = await analyze(self.settings, work["context"])
         reply.result.evidence = reply.metadata
         return reply.result
@@ -225,9 +311,12 @@ class OutboundRunner:
         self.drift_notice = notice
         return drift if self.stop_on_drift and drift.get("material") else None
 
-    async def stop_for_drift(self, route: str, epoch: int, drift: dict[str, Any]) -> Any:
+    async def stop_for_drift(
+        self, attempt_id: str, route: str, epoch: int, drift: dict[str, Any]
+    ) -> Any:
         # Ends this task as failed with an explicit reason. Nothing is rerun.
-        return await self.call(
+        return await self.submit_with_outbox(
+            attempt_id,
             route + "/failure",
             {"epoch": epoch, "reason": "inputs_drifted", "error": describe(drift)[:2000]},
         )
@@ -242,7 +331,7 @@ class OutboundRunner:
         if lease["cancellation_requested"]:
             return await self.call(route + "/cancelled", {"epoch": epoch})
         if drift := self.observe_drift(lease):
-            return await self.stop_for_drift(route, epoch, drift)
+            return await self.stop_for_drift(attempt_id, route, epoch, drift)
         job = asyncio.create_task(self.perform(work))
         try:
             while not job.done():
@@ -261,23 +350,32 @@ class OutboundRunner:
                     job.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await job
-                    return await self.stop_for_drift(route, epoch, drift)
+                    return await self.stop_for_drift(attempt_id, route, epoch, drift)
             result = job.result()
             payload = {
                 "epoch": epoch,
                 "input_manifest_sha256": work["context"]["manifest_sha256"],
                 "result": result.published(),
             }
-            # Persist the result before transmission. A failed upload must never
-            # lead to re-running the local command to reconstruct its output.
-            outbox = config_dir() / "runner-outbox" / f"{attempt_id}.json"
-            write_private_json(
-                outbox,
-                {"route": route + "/result", "payload": payload, "runner_id": self.runner_id},
-            )
-            submitted = await self.call(route + "/result", payload)
-            outbox.unlink(missing_ok=True)
-            return submitted
+            return await self.submit_with_outbox(attempt_id, route + "/result", payload)
+        except AcpFailure as error:
+            if error.reason == "acp_auth_required" and self.acp_tracker is not None:
+                profile_name = work["context"]["manifest"]["operation"]["profile_name"]
+                statuses = self.acp_tracker.record_auth_required(profile_name)
+                with contextlib.suppress(ClientError):
+                    await self.call(
+                        f"/runners/{self.runner_id}/heartbeat",
+                        {"acp_profile_statuses": statuses},
+                    )
+            failure_payload: dict[str, Any] = {
+                "epoch": epoch,
+                "error": redact_secrets(str(error))[:2000] or "ACP execution failed.",
+            }
+            if error.reason is not None:
+                failure_payload["reason"] = error.reason
+            if error.evidence is not None:
+                failure_payload["evidence"] = error.evidence
+            return await self.submit_with_outbox(attempt_id, route + "/failure", failure_payload)
         except ClientError as error:
             if error.status == 0 or error.code in {
                 "LEASE_EXPIRED",
@@ -287,12 +385,17 @@ class OutboundRunner:
             }:
                 raise
             with contextlib.suppress(ClientError):
-                await self.call(route + "/failure", {"epoch": epoch, "error": str(error)[:2000]})
+                await self.submit_with_outbox(
+                    attempt_id,
+                    route + "/failure",
+                    {"epoch": epoch, "error": str(error)[:2000]},
+                )
             raise
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            await self.call(
+            await self.submit_with_outbox(
+                attempt_id,
                 route + "/failure",
                 {
                     "epoch": epoch,
@@ -308,11 +411,33 @@ class OutboundRunner:
 
     async def run(self, *, once: bool = False, poll_seconds: int = 5) -> None:
         try:
+            await self.drain_outbox()
+            first = True
             while True:
-                await self.call(f"/runners/{self.runner_id}/heartbeat")
-                work = await self.call(f"/runners/{self.runner_id}/claim")
-                if work.get("task"):
-                    print(f"Claimed {work['task']['id']}: {work['task']['title']}", flush=True)
+                if self.acp_tracker is not None:
+                    statuses = self.acp_tracker.refresh(initial=first)
+                    if first:
+                        summary = ", ".join(
+                            f"{name}={state}" for name, state in sorted(statuses.items())
+                        )
+                        print(f"ACP profile status: {summary}", flush=True)
+                    await self.call(
+                        f"/runners/{self.runner_id}/heartbeat",
+                        {"acp_profile_statuses": statuses},
+                    )
+                    can_claim = any(state == "ready" for state in statuses.values())
+                else:
+                    await self.call(f"/runners/{self.runner_id}/heartbeat")
+                    can_claim = True
+                first = False
+                work: dict[str, Any] = (
+                    await self.call(f"/runners/{self.runner_id}/claim")
+                    if can_claim
+                    else {"task": None}
+                )
+                task = work.get("task")
+                if isinstance(task, dict):
+                    print(f"Claimed {task['id']}: {task['title']}", flush=True)
                     result = await self.process(work)
                     print(f"Task {result['id']}: {result['status']}", flush=True)
                 elif once:

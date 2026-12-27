@@ -897,6 +897,7 @@ function FleetDelegationModal({
   const invalid = targets.filter((id) => !eligible.some((agent) => agent.id === id))
   const target =
     kind === 'experiment' ? eligible.find((agent) => agent.id === targets[0]) : undefined
+  const isAcpTarget = target?.execution_mode === 'acp'
   const recipes =
     target?.runners
       .filter((runner) => runner.status === 'active')
@@ -904,6 +905,17 @@ function FleetDelegationModal({
         runner.recipes.map((recipe) => ({ runner, recipe, key: `${runner.id}:${recipe.id}` })),
       ) ?? []
   const selectedRecipe = recipes.find((item) => item.key === recipeKey)
+  const acpExecuteProfiles =
+    target?.runners
+      .filter((runner) => runner.status === 'active' && runner.adapter === 'acp')
+      .flatMap((runner) =>
+        (runner.acp_profiles ?? [])
+          .filter((profile) => profile.operation === 'acp_execute')
+          .map((profile) => ({ runner, profile, key: `${runner.id}:${profile.name}` })),
+      ) ?? []
+  const selectedAcpExecute = acpExecuteProfiles.find(
+    (item) => item.key === recipeKey && item.profile.status === 'ready',
+  )
   const available = fleet.status === 'active' && state.workspace.status !== 'archived'
   const action = useAction(
     async () => {
@@ -912,9 +924,12 @@ function FleetDelegationModal({
           !available ||
           !targets.length ||
           invalid.length ||
-          (kind === 'experiment' && (targets.length !== 1 || !selectedRecipe))
+          (kind === 'experiment' &&
+            (targets.length !== 1 || (isAcpTarget ? !selectedAcpExecute : !selectedRecipe)))
         )
-          throw new Error('Choose available fleet members and an enrolled recipe when needed.')
+          throw new Error(
+            'Choose available fleet members and an enrolled recipe or ACP execute profile when needed.',
+          )
         frozen.current = {
           workspace_id: state.workspace.id,
           checkpoint_id: fixedCheckpoint.id,
@@ -927,9 +942,14 @@ function FleetDelegationModal({
               .split('\n')
               .map((line) => line.trim())
               .filter(Boolean),
-            ...(kind === 'experiment' && selectedRecipe
-              ? { runner_id: selectedRecipe.runner.id, recipe_id: selectedRecipe.recipe.id }
-              : {}),
+            ...(kind === 'experiment' && isAcpTarget && selectedAcpExecute
+              ? {
+                  runner_id: selectedAcpExecute.runner.id,
+                  acp_profile: selectedAcpExecute.profile.name,
+                }
+              : kind === 'experiment' && selectedRecipe
+                ? { runner_id: selectedRecipe.runner.id, recipe_id: selectedRecipe.recipe.id }
+                : {}),
           })),
         }
       }
@@ -1090,7 +1110,40 @@ function FleetDelegationModal({
                 onChange={(event) => setCriteria(event.target.value)}
               />
             </Field>
-            {kind === 'experiment' && (
+            {kind === 'experiment' && isAcpTarget && (
+              <Field label="Fleet enrolled ACP execute profile">
+                <select
+                  required
+                  value={selectedAcpExecute?.key ?? ''}
+                  onChange={(event) => setRecipeKey(event.target.value)}
+                >
+                  <option value="" disabled>
+                    Choose the target agent's enrolled acp_execute profile
+                  </option>
+                  {acpExecuteProfiles.map((item) => (
+                    <option
+                      key={item.key}
+                      value={item.key}
+                      disabled={item.profile.status !== 'ready'}
+                    >
+                      {item.profile.name} · {item.runner.name}
+                      {item.profile.status !== 'ready' ? ` [${item.profile.status}]` : ''}
+                      {item.runner.online ? '' : ' (no recent heartbeat)'}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            {selectedAcpExecute && (
+              <div className="operation-preview">
+                <pre>{JSON.stringify(selectedAcpExecute.profile.argv, null, 2)}</pre>
+                <p>
+                  Exact owner approval is required (including from a fleet). Commands are chosen by
+                  a model and nothing is sandboxed.
+                </p>
+              </div>
+            )}
+            {kind === 'experiment' && !isAcpTarget && (
               <Field label="Fleet enrolled recipe">
                 <select
                   required
@@ -1109,7 +1162,7 @@ function FleetDelegationModal({
                 </select>
               </Field>
             )}
-            {selectedRecipe && (
+            {selectedRecipe && !isAcpTarget && (
               <div className="operation-preview">
                 <pre>{JSON.stringify(selectedRecipe.recipe.argv, null, 2)}</pre>
                 <p>Working directory: {selectedRecipe.recipe.workspace}</p>
@@ -1150,7 +1203,7 @@ function FleetDelegationModal({
                 (!available ||
                   !targets.length ||
                   invalid.length > 0 ||
-                  (kind === 'experiment' && !selectedRecipe))
+                  (kind === 'experiment' && (isAcpTarget ? !selectedAcpExecute : !selectedRecipe)))
               }
             >
               {uncertain ? 'Retry same handoff' : 'Hand off to fleet'}

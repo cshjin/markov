@@ -1,6 +1,6 @@
 import time
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Body, Query
 from sqlalchemy import select
 
 from markov.api.dependencies import DB, Config, Endpoint, Human, Version
@@ -27,6 +27,7 @@ from markov.schemas import (
     LeaseRenewal,
     ObjectionDispute,
     Reconcile,
+    RunnerHeartbeat,
     TaskReview,
 )
 from markov.security import canonical_hash
@@ -37,6 +38,7 @@ from markov.tasks import (
     claim_task,
     context_package,
     fail_attempt,
+    manifest_input_artifact,
     reconcile_task,
     renew_lease,
     scope_fields,
@@ -200,9 +202,40 @@ def same_runner(endpoint: Endpoint, runner_id: str) -> None:
 
 
 @router.post("/runners/{runner_id}/heartbeat")
-def heartbeat(runner_id: str, endpoint: Endpoint) -> dict:
+def heartbeat(
+    runner_id: str,
+    endpoint: Endpoint,
+    db: DB,
+    data: RunnerHeartbeat | None = Body(default=None),
+) -> dict:
     same_runner(endpoint, runner_id)
+    db.refresh(endpoint, with_for_update=True)
     endpoint.last_seen = time.time()
+    if data and data.acp_profile_statuses is not None:
+        if endpoint.adapter != "acp":
+            raise Problem(
+                422,
+                "INVALID_REQUEST",
+                "Only ACP runners report ACP profile statuses on heartbeats.",
+            )
+        enrolled = {p["name"] for p in (endpoint.acp_profiles or [])}
+        unknown = sorted(set(data.acp_profile_statuses) - enrolled)
+        if unknown:
+            raise Problem(
+                422,
+                "INVALID_REQUEST",
+                f"Unknown ACP profile name(s) in heartbeat: {', '.join(unknown)}. Re-enroll to change profiles.",
+            )
+        # Heartbeats update only each enrolled profile's status; definitions and hashes stay fixed.
+        endpoint.acp_profiles = [
+            {
+                **profile,
+                "status": data.acp_profile_statuses.get(
+                    profile["name"], profile.get("status", "ready")
+                ),
+            }
+            for profile in (endpoint.acp_profiles or [])
+        ]
     return {"ok": True, "server_time": time.time()}
 
 
@@ -271,6 +304,19 @@ def get_context(task_id: str, attempt_id: str, epoch: int, endpoint: Endpoint, d
     return context_package(db, task, endpoint.owner_id)
 
 
+@router.get("/tasks/{task_id}/attempts/{attempt_id}/inputs/{artifact_id}")
+def get_attempt_input(
+    task_id: str,
+    attempt_id: str,
+    artifact_id: str,
+    endpoint: Endpoint,
+    db: DB,
+    epoch: int = Query(ge=1),
+) -> dict:
+    task, _, _ = check_lease(db, endpoint, task_id, attempt_id, epoch, lock=False)
+    return manifest_input_artifact(db, task, endpoint.owner_id, artifact_id)
+
+
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/result")
 def complete(
     task_id: str, attempt_id: str, data: AttemptResult, endpoint: Endpoint, db: DB
@@ -287,7 +333,16 @@ def complete(
 def failed(task_id: str, attempt_id: str, data: AttemptFailure, endpoint: Endpoint, db: DB) -> dict:
     return runner_task_view(
         db,
-        fail_attempt(db, endpoint, task_id, attempt_id, data.epoch, data.error, reason=data.reason),
+        fail_attempt(
+            db,
+            endpoint,
+            task_id,
+            attempt_id,
+            data.epoch,
+            data.error,
+            reason=data.reason,
+            evidence=data.evidence,
+        ),
     )
 
 

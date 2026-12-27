@@ -189,6 +189,7 @@ class Runner(Record, ProjectScoped, Base):
     capabilities: Mapped[list[str]] = mapped_column(JSON, default=list)
     recipes: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     facility_profiles: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    acp_profiles: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     last_seen: Mapped[float] = mapped_column(Float, default=time.time)
 
 
@@ -293,6 +294,7 @@ class Attempt(Record, ProjectScoped, Base):
     acknowledged_at: Mapped[float | None] = mapped_column(Float)
     finished_at: Mapped[float | None] = mapped_column(Float)
     result_sha256: Mapped[str | None] = mapped_column(String(64))
+    failure_sha256: Mapped[str | None] = mapped_column(String(64))
 
 
 class Approval(Record, ProjectScoped, Base):

@@ -62,12 +62,15 @@ class MarkovClient:
         self.token = token or os.environ.get("MARKOV_TOKEN") or saved.get("token") or ""
         if not self.url.startswith(("http://", "https://")):
             raise ClientError("MARKOV_URL must be an HTTP(S) server URL.")
+        headers = {"X-Markov-Client": source}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
         self.http = httpx.Client(
             base_url=self.url,
             timeout=30,
             trust_env=False,
             follow_redirects=False,
-            headers={"Authorization": f"Bearer {self.token}", "X-Markov-Client": source},
+            headers=headers,
         )
 
     def call(
@@ -144,6 +147,8 @@ class MarkovClient:
         research_publication_ids: list[str] | None = None,
         source_annotation_id: str | None = None,
         skill_ids: list[str] | None = None,
+        runner_id: str | None = None,
+        acp_profile: str | None = None,
     ) -> dict[str, Any]:
         workspace = self.get(f"/workspaces/{workspace_id}")
         target = next(
@@ -173,6 +178,10 @@ class MarkovClient:
             data["research_publication_ids"] = research_publication_ids
         if source_annotation_id:
             data["source_annotation_id"] = source_annotation_id
+        if runner_id:
+            data["runner_id"] = runner_id
+        if acp_profile:
+            data["acp_profile"] = acp_profile
         if skill_ids:
             # Accept a skill's handle as well as its ID.
             handles: dict[str, str] = {}
