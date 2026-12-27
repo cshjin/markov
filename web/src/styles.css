@@ -11541,3 +11541,465 @@ body {
     flex-wrap: wrap;
   }
 }
+
+/* ===========================================================================
+   Issue #111: Compact Discussion UX — Sort order, Reddit-style [−]/[+] fold,
+   long message clamping (Show more/Show less), and per-page pagination.
+   =========================================================================== */
+#root .discussion-intro {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 12px 15px;
+  border: 1px solid #d9d6cc;
+  background: #f8f6ee;
+  border-radius: 8px;
+  margin-bottom: 18px;
+  min-width: 0;
+  max-width: 100%;
+}
+.discussion-intro-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+.discussion-intro-head > svg {
+  color: var(--ink-2);
+  margin-top: 3px;
+}
+#root .app-layout .discussion-intro-head > p {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.discussion-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  width: 100%;
+  min-width: 0;
+}
+#root .discussion-intro :is(.discussion-view-toggle, .discussion-sort-toggle) {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid #8a867a;
+  border-radius: 7px;
+  background: #efede5;
+  max-width: 100%;
+}
+#root .app-layout .discussion-intro :is(.discussion-view-toggle, .discussion-sort-toggle) > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 520;
+  color: var(--ink-2);
+  background: transparent;
+  white-space: nowrap;
+}
+#root
+  .app-layout
+  .discussion-intro
+  :is(.discussion-view-toggle, .discussion-sort-toggle)
+  > button.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 640;
+  border-color: #2b4c3d;
+  box-shadow:
+    0 1px 2px rgba(24, 33, 29, 0.12),
+    inset 0 -2px 0 #2b4c3d;
+}
+.discussion-live-banner {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+}
+#root .app-layout .discussion-live-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--forest);
+  border-radius: 999px;
+  background: var(--forest);
+  color: #ffffff;
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 580;
+  cursor: pointer;
+}
+#root .app-layout .discussion-live-jump:hover {
+  background: var(--forest-hover);
+  border-color: var(--forest-hover);
+}
+.thread-branch[tabindex='-1']:focus,
+.chronological-item[tabindex='-1']:focus {
+  outline: none;
+}
+.thread-branch[tabindex='-1']:focus-visible,
+.chronological-item[tabindex='-1']:focus-visible {
+  outline: 2px solid var(--forest);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.discussion-fold-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+#root .app-layout .discussion-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid #8a867a;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 540;
+  white-space: nowrap;
+}
+#root .app-layout .discussion-fold-btn:hover:not(:disabled) {
+  border-color: var(--forest);
+  color: var(--forest);
+  background: #f2f7f3;
+}
+#root .app-layout .discussion-fold-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.discussion-page-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--ink-2);
+  max-width: 100%;
+  white-space: nowrap;
+}
+#root .app-layout .discussion-page-size select {
+  padding: 4px 8px;
+  border: 1px solid #8a867a;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 540;
+  min-height: 30px;
+}
+
+/* Reddit-style [−] / [+] fold button & 1-line folded summary strip */
+#root .app-layout .thread-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+  font-weight: 620;
+  line-height: 1.35;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+#root .app-layout .thread-fold-btn:hover,
+#root .app-layout .thread-fold-btn:focus-visible {
+  border-color: #8a867a;
+  background: #efede5;
+  color: var(--forest);
+}
+.thread-folded {
+  padding: 6px 0;
+}
+#root .app-layout .thread-folded-strip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 7px 12px;
+  border: 1px solid #a8a497;
+  border-radius: 7px;
+  background: #f3f1e9;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  overflow: hidden;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease;
+}
+#root .app-layout .thread-folded-strip:hover,
+#root .app-layout .thread-folded-strip:has(.thread-folded-expand-btn:focus-visible) {
+  background: #eae7dc;
+  border-color: var(--forest);
+  color: var(--ink);
+}
+#root .app-layout .thread-folded-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+  font-weight: 680;
+  line-height: 1.35;
+  color: var(--forest);
+  background: transparent;
+  flex-shrink: 0;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#root .app-layout .thread-folded-expand-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.thread-folded-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.thread-folded-author {
+  font-weight: 620;
+  color: var(--ink);
+  flex: 0 1 auto;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-folded-sep {
+  color: #59635d;
+  flex-shrink: 0;
+}
+.thread-folded-time {
+  color: #4a554f;
+  font-size: 12px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.thread-folded-snippet {
+  flex: 1 1 36px;
+  min-width: 24px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-folded-replies {
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--forest);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* Attachment overflow protection inside deep mobile threads */
+.attachment-list {
+  min-width: 0;
+  max-width: 100%;
+}
+.attachment-list > li {
+  min-width: 0;
+  max-width: 100%;
+}
+.attachment-image {
+  display: block;
+  max-width: 100%;
+}
+.attachment-image img {
+  max-width: min(280px, 100%);
+  height: auto;
+}
+.attachment-file {
+  max-width: 100%;
+  min-width: 0;
+}
+.attachment-file > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Compact long message body clamping (Show more / Show less) */
+.message-markdown-wrap {
+  position: relative;
+}
+.message-markdown-clamped {
+  max-height: 220px;
+  overflow: hidden;
+}
+.message-markdown-clamped::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 54px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgba(247, 246, 241, 0), var(--paper) 92%);
+}
+.message-agent .message-markdown-clamped::after,
+.conversation-preview .message-markdown-clamped::after {
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--surface) 92%);
+}
+.message-expand-row {
+  margin-top: 6px;
+}
+#root .app-layout .message-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid #799e87;
+  border-radius: 999px;
+  background: #f2f7f3;
+  color: var(--forest);
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 580;
+  cursor: pointer;
+}
+#root .app-layout .message-expand-btn:hover {
+  background: var(--marker);
+  border-color: var(--forest);
+}
+
+/* Per-page Discussion pagination footer */
+.discussion-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-top: 14px;
+  padding: 11px 14px;
+  border: 1px solid #d5d2c6;
+  border-radius: 8px;
+  background: #f8f6ee;
+  min-width: 0;
+  max-width: 100%;
+}
+.discussion-pagination-status {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ink-2);
+}
+.discussion-pagination-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+#root .app-layout .discussion-page-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border: 1px solid #8a867a;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 560;
+  cursor: pointer;
+}
+#root .app-layout .discussion-page-btn:hover:not(:disabled) {
+  border-color: var(--forest);
+  color: var(--forest);
+  background: #f2f7f3;
+}
+#root .app-layout .discussion-page-btn-primary {
+  border-color: var(--forest);
+  background: var(--forest);
+  color: #ffffff;
+}
+#root .app-layout .discussion-page-btn-primary:hover:not(:disabled) {
+  background: var(--forest-hover);
+  border-color: var(--forest-hover);
+  color: #ffffff;
+}
+#root .app-layout .discussion-page-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@media (max-width: 680px) {
+  #root .discussion-intro {
+    padding: 10px 12px;
+  }
+  .discussion-page-size {
+    margin-left: 0;
+  }
+  #root
+    .app-layout
+    .discussion-intro
+    :is(.discussion-view-toggle, .discussion-sort-toggle)
+    > button {
+    font-size: 12px;
+    padding: 4px 8px;
+  }
+  #root .app-layout .discussion-fold-btn {
+    font-size: 12px;
+    padding: 4px 8px;
+  }
+  .discussion-pagination {
+    padding: 10px 12px;
+  }
+}
+@media (max-width: 480px) {
+  .thread-folded-author {
+    max-width: 110px;
+  }
+  .thread-nested .thread-folded-author {
+    max-width: 72px;
+  }
+  .thread-folded-time,
+  .thread-folded-sep-time,
+  .thread-nested .thread-folded-sep-replies {
+    display: none;
+  }
+  #root .app-layout .thread-folded-strip {
+    padding: 7px 9px;
+    font-size: 12px;
+    gap: 5px;
+  }
+  .thread-folded-summary {
+    gap: 4px;
+  }
+}

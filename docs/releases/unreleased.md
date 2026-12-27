@@ -340,6 +340,33 @@ without changing the frozen-input, human-acceptance model.
     reporting), a 3-step **Connect existing session / runner** guided dialog (OpenCode / ACP /
     Runner) with Disconnect buttons on **People & agents**, live session indicators in
     `WorkspaceOrg`, and context-sharing radio controls in `TaskDrawer`.
+- **Compact Discussion UX: sort order, Reddit-style `[−]`/`[+]` folding, long-message clamping,
+  and per-page pagination** ([#111](https://github.com/cshjin/markov/issues/111); no schema
+  migration required):
+  - **Sort order (`Oldest first` / `Newest first`)**: added an accessible sort control beside the
+    **Threaded** / **Chronological** layout toggle (defaulting to **Oldest first**). In Threaded
+    mode, **Newest first** bubbles conversations by latest subtree activity (`latestActivityAt`)
+    while keeping nested replies inside each conversation chronological; in Chronological mode it
+    reverses the flat message timeline.
+  - **Reddit-style `[−]` / `[+]` fold & expand**: every top-level conversation and nested branch
+    header includes a `[−]` toggle that folds both the message body and all descendant replies
+    into a compact 1-line summary strip (`[+] @author · <time> · "<snippet>" · (N replies)`) with
+    keyboard focus preserved across toggles, alongside toolbar **Fold all** / **Expand all**
+    controls and the existing vertical thread rail collapse.
+  - **Compact long messages (`Show more` / `Show less`)**: real rendered DOM height measurement
+    via `ResizeObserver` (`> 228px`, re-measuring on lazy Markdown load and viewport resize)
+    clamps only overflowing Markdown bodies (`max-height: 220px` with surface-matched bottom fade),
+    auto-expands on keyboard focus inside clamped content (`onFocusCapture`, resetting `scrollTop`
+    on collapse), and keeps provenance, source chips, inline task cards (including a fallback
+    **Open work item** link for historical tasks outside the recent 200-task window), promotion
+    actions, and **Reply** always visible.
+  - **Per-page pagination, cumulative message cache, and unified reveal**: toolbar **Per page**
+    selector (`10` [default], `25`, `50`, `All`) with `aria-live="polite"` status, **Show next N**,
+    **Show all (M)**, **Back to top**, keyboard focus management, live **New activity · Jump to
+    latest** indicator, workspace-scoped cumulative caching across server sliding-window refreshes
+    and **Load older messages**, unified post-submission reveal for both inline and modal requests,
+    and iterative stack-safe tree building, verified for zero horizontal overflow on `390×844` /
+    `320px` mobile viewports and WCAG 2.1 AA contrast.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)

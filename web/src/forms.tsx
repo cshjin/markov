@@ -294,7 +294,7 @@ export function NewRequestModal({
   /** Optional parent discussion message ID so this request nests inside a thread. */
   parentMessageId?: string
   /** Called immediately after the work request is accepted by the server. */
-  onSubmitted?: () => void
+  onSubmitted?: (submitted?: { requestId?: string; parentMessageId?: string | null }) => void
 }) {
   const { project: projectCtx, me } = useApp()
   const navigate = useNavigate()
@@ -670,14 +670,14 @@ export function NewRequestModal({
           key.current,
         )
       }
-      return post<{ task: Task | null }>(
+      return post<{ request?: WorkRequest; task: Task | null }>(
         `/workspaces/${state.workspace.id}/requests`,
         data,
         key.current,
       )
     },
     (result) => {
-      onSubmitted?.()
+      onSubmitted?.({ requestId: result.request?.id, parentMessageId: parentMessageId ?? null })
       onClose()
       navigate(
         `/explorations/${state.workspace.id}?tab=discussion${result.task ? `&task=${result.task.id}` : ''}`,

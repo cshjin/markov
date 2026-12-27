@@ -68,7 +68,7 @@ import { onTabKey } from '../tabs'
 import { useAction, useToast } from '../hooks'
 import { useApp } from '../context'
 import { DecisionModal, NewCheckpointModal, NewRequestModal } from '../forms'
-import { Discussion, MessageCard } from '../Discussion'
+import { Discussion, MessageCard, type PendingMessageReveal } from '../Discussion'
 import { SessionLink, UseInSession } from '../DesktopActions'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
@@ -141,6 +141,7 @@ export function WorkspacePage() {
   const [newCheckpoint, setNewCheckpoint] = useState(false)
   const [requestDraft, setRequestDraft] = useState<RequestDraftState | null>(null)
   const [composerClearSeq, setComposerClearSeq] = useState(0)
+  const [revealRequest, setRevealRequest] = useState<PendingMessageReveal | null>(null)
   const [focusAgentSignal, setFocusAgentSignal] = useState<{ id: string; seq: number } | null>(null)
   const [accessDeniedError, setAccessDeniedError] = useState<ApiError | null>(null)
   const [newDecision, setNewDecision] = useState(false)
@@ -211,6 +212,7 @@ export function WorkspacePage() {
   useEffect(() => {
     setReplyTo(null)
     setRequestDraft(null)
+    setRevealRequest(null)
   }, [workspaceId])
   useEffect(() => {
     rerunSeqRef.current += 1
@@ -884,6 +886,7 @@ export function WorkspacePage() {
             state={state}
             checkpoint={checkpoint}
             clearSeq={composerClearSeq}
+            revealRequest={revealRequest}
             replyTo={replyTo}
             onReplyChange={setReplyTo}
             onTask={openTask}
@@ -1222,11 +1225,16 @@ export function WorkspacePage() {
           rerunOf={requestDraft.rerunOf}
           sourceComment={requestDraft.sourceComment}
           parentMessageId={requestDraft.parentMessageId}
-          onSubmitted={() => {
+          onSubmitted={(submitted) => {
             setReplyTo(null)
             if (requestDraft.fromComposer) {
               setComposerClearSeq((seq) => seq + 1)
             }
+            setRevealRequest((prev) => ({
+              seq: (prev?.seq ?? 0) + 1,
+              requestId: submitted?.requestId,
+              parentMessageId: submitted?.parentMessageId ?? requestDraft.parentMessageId ?? null,
+            }))
           }}
           onClose={() => {
             const returnId = requestDraft.returnFocusAgentId
