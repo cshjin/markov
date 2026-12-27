@@ -3,7 +3,7 @@
   "version": "0.2.0-alpha.5",
   "private": true,
   "type": "module",
-  "description": "MarkovStudio desktop plugin and downstream overlay for the OpenCode v2.4.2 engine",
+  "description": "MarkovStudio desktop plugin and downstream overlay for the OpenCode v2.5.1 engine",
   "exports": {
     ".": "./dist/server.mjs",
     "./gui-experimental": "./dist/gui-experimental.cjs"
@@ -23,8 +23,8 @@
     "format": "prettier --write src test scripts *.json *.ts"
   },
   "dependencies": {
-    "@opencode/client": "2.4.2",
-    "@opencode/plugin": "2.4.2",
+    "@opencode/client": "2.5.1",
+    "@opencode/plugin": "2.5.1",
     "effect": "4.1.0"
   },
   "devDependencies": {

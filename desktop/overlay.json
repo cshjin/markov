@@ -2,10 +2,10 @@
   {
     "path": "packages/gui-plugins/src/main.ts",
     "replacements": [
-      ["import goal from \"./goal\"", "import goal from \"./goal\"\nimport markovstudio from \"./markovstudio\""],
+      ["import mcpApp from \"./mcp-app\"", "import mcpApp from \"./mcp-app\"\nimport markovstudio from \"./markovstudio\""],
       [
-        "  goal,\n})",
-        "  goal,\n  markovstudio: { ...markovstudio, mainEntry: () => import(\"./markovstudio/main\") },\n})"
+        "  \"mcp-app\": mcpApp,\n})",
+        "  \"mcp-app\": mcpApp,\n  markovstudio: { ...markovstudio, mainEntry: () => import(\"./markovstudio/main\") },\n})"
       ]
     ]
   },
@@ -13,12 +13,12 @@
     "path": "packages/gui-plugins/src/renderer.ts",
     "replacements": [
       [
-        "import goalRenderer from \"./goal/renderer\"",
-        "import goalRenderer from \"./goal/renderer\"\nimport markovstudio from \"./markovstudio\"\nimport markovstudioRenderer from \"./markovstudio/renderer\""
+        "import mcpAppRenderer from \"./mcp-app/renderer\"",
+        "import mcpAppRenderer from \"./mcp-app/renderer\"\nimport markovstudio from \"./markovstudio\"\nimport markovstudioRenderer from \"./markovstudio/renderer\""
       ],
       [
-        "  goal: { ...goal, windowEntry: eager(goalRenderer) },",
-        "  goal: { ...goal, windowEntry: eager(goalRenderer) },\n  markovstudio: { ...markovstudio, windowEntry: eager(markovstudioRenderer) },"
+        "  \"mcp-app\": { ...mcpApp, windowEntry: eager(mcpAppRenderer) },",
+        "  \"mcp-app\": { ...mcpApp, windowEntry: eager(mcpAppRenderer) },\n  markovstudio: { ...markovstudio, windowEntry: eager(markovstudioRenderer) },"
       ]
     ]
   },
@@ -26,12 +26,12 @@
     "path": "packages/gui-plugins/README.md",
     "replacements": [
       [
-        "  goal,\n})",
-        "  goal,\n  markovstudio: { ...markovstudio, mainEntry: () => import(\"./markovstudio/main\") },\n})"
+        "  \"mcp-app\": mcpApp,\n})",
+        "  \"mcp-app\": mcpApp,\n  markovstudio: { ...markovstudio, mainEntry: () => import(\"./markovstudio/main\") },\n})"
       ],
       [
-        "  goal: { ...goal, windowEntry: eager(goalRenderer) },",
-        "  goal: { ...goal, windowEntry: eager(goalRenderer) },\n  markovstudio: { ...markovstudio, windowEntry: eager(markovstudioRenderer) },"
+        "  \"mcp-app\": { ...mcpApp, windowEntry: eager(mcpAppRenderer) },",
+        "  \"mcp-app\": { ...mcpApp, windowEntry: eager(mcpAppRenderer) },\n  markovstudio: { ...markovstudio, windowEntry: eager(markovstudioRenderer) },"
       ]
     ]
   },
@@ -216,15 +216,6 @@
     "replacements": [["  \"opencode-go\",\n  \"opencode\",\n", ""]]
   },
   {
-    "path": "packages/app/src/providers/connect/dialog.tsx",
-    "replacements": [
-      [
-        "const POPULAR = [\"opencode-go\", \"opencode\", \"openai\", \"github-copilot\", \"anthropic\", \"google\"]",
-        "const POPULAR = [\"openai\", \"anthropic\", \"google\", \"github-copilot\"]"
-      ]
-    ]
-  },
-  {
     "path": "packages/app/src/settings/providers/providers.tsx",
     "replacements": [
       [
@@ -246,7 +237,7 @@
     "path": "packages/app/src/runtime/i18n/en.ts",
     "replacements": [
       [
-        "\"command.provider.connect.description\": \"Sign in to OpenCode Go, OpenCode Console, or another model provider\"",
+        "\"command.provider.connect.description\": \"Sign in to OpenCode or connect another model provider\"",
         "\"command.provider.connect.description\": \"Connect a model provider such as OpenAI, Anthropic, or a local endpoint\""
       ],
       ["\"server.thisComputer\": \"This computer\"", "\"server.thisComputer\": \"Local\""],
@@ -277,7 +268,7 @@
       "replacement": "MarkovStudio",
       "exclude_keys": "^(?:server\\.|session\\.error\\.incompatible|provider\\.connect\\.(?:opencode|console)\\.|dialog\\.model\\.unpaid\\.|usage\\.|command\\.usage\\.|settings\\.about\\.(?!notices))"
     },
-    "expected": 1933
+    "expected": 1943
   },
   {
     "name": "plugin locales",
@@ -291,7 +282,7 @@
       "replacement": "MarkovStudio",
       "exclude_keys": "\\.prompt$"
     },
-    "expected": 633
+    "expected": 635
   },
   {
     "path": "packages/desktop/src/main/lifecycle/configure.ts",
@@ -323,8 +314,8 @@
         "  const version = reuse ? undefined : serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })\n  // MarkovStudio's engine keeps its state, port and configuration under the Markov home.\n  const markov = reuse ? undefined : markovEngine()\n\n  if (markov) yield* Effect.promise(() => ensureEnginePort(markov))\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")\n"
       ],
       [
-        "  const file = reuse\n    ? reuseFile\n    : process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n      ? path.join(\n          process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n          \"opencode\",\n          \"service-local.json\",\n        )\n      : undefined\n",
-        "  const file = reuse\n    ? reuseFile\n    : (markov?.file ??\n      (process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n        ? path.join(\n            process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n            \"opencode\",\n            \"service-local.json\",\n          )\n        : undefined))\n"
+        "function serviceFile(path: Path.Path, reuse: boolean) {\n  if (reuse) return process.env.OPENCODE_DESKTOP_REUSE_SERVICE_FILE || undefined\n\n  return process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n    ? path.join(\n        process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n        \"opencode\",\n        \"service-local.json\",\n      )\n    : undefined\n}\n",
+        "function serviceFile(path: Path.Path, reuse: boolean) {\n  if (reuse) return process.env.OPENCODE_DESKTOP_REUSE_SERVICE_FILE || undefined\n\n  return (\n    markovEngine()?.file ??\n    (process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n      ? path.join(\n          process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n          \"opencode\",\n          \"service-local.json\",\n        )\n      : undefined)\n  )\n}\n"
       ],
       [
         "  return { cli, client, file, isolated, version }\n",

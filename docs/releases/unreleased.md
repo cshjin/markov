@@ -57,6 +57,14 @@ without changing the frozen-input, human-acceptance model.
   SQLite that blocked every other write for the length of the model call. It also
   accepts a compliant draft from a real model: answers without a `summary` key were
   rejected as unusable, so drafting only ever worked with the mock adapter.
+- **MarkovStudio OpenCode engine upgrade to `v2.5.1`**: moves the pinned upstream
+  desktop and SDKs from `v2.2.5` (through `v2.4.2` in
+  [#65](https://github.com/cshjin/markov/pull/65)) to `v2.5.1`
+  (`d98c6c183c72d0f9aa66108721b2a27c04936df2`), the final Electron-based OpenCode V2
+  release (Bun 1.4.4, Electron 44.9.1). `serviceFile` in the desktop background service
+  also routes quit-time service stops to MarkovStudio's own engine registration.
+  `scripts/versions.py --upstream` now separates the `v2.6.0+` Rust/Rune desktop rewrite
+  as an explicit architectural migration rather than an Electron pin bump.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -98,3 +106,6 @@ without changing the frozen-input, human-acceptance model.
 - **Draft a handoff from the discussion**: one click turns the visible thread into a
   suggested title, body, acceptance criteria and target. It creates nothing; the
   human edits and submits through the normal request path.
+- **MarkovStudio engine database**: back up `~/.markov` (`%USERPROFILE%\.markov` on
+  Windows) before opening a `v2.5.1` desktop build on an `alpha.5` (`v2.2.5`) home;
+  engine database migrations since OpenCode `v2.4.2` are forward-only.

@@ -37,6 +37,10 @@ ENGINE_MENTIONS = (
     ),
 )
 DESCRIPTION = r"for\s+the\s+OpenCode\s+v(\d+\.\d+\.\d+)\s+engine"
+# OpenCode v2.6.0 replaced the Electron/SolidJS desktop and @opencode/plugin/gui SDK
+# with a Rust/Rune rewrite. Electron-based MarkovStudio follows stable 2.x releases
+# below this ceiling; moving to Rune is a separate architectural migration.
+OPENCODE_COMPATIBLE_CEILING = (2, 6, 0)
 
 
 def npm_version(version: str) -> str:
@@ -239,7 +243,7 @@ def release_key(tag: str) -> tuple[int, int, int]:
 
 
 def upstream_status(pinned: str, releases: list[dict]) -> dict:
-    """Stable releases newer than the pin in its major line, and any newer major line."""
+    """Compatible stable releases newer than the pin, plus any newer architecture or major line."""
     current = release_key(pinned)
     stable = sorted(
         (release_key(release["tag_name"]), release["tag_name"])
@@ -248,9 +252,28 @@ def upstream_status(pinned: str, releases: list[dict]) -> dict:
         and not release.get("prerelease")
         and STABLE.fullmatch(release["tag_name"])
     )
-    newer = [tag for key, tag in stable if key[0] == current[0] and key > current]
+    ceiling = (
+        OPENCODE_COMPATIBLE_CEILING
+        if current[0] == OPENCODE_COMPATIBLE_CEILING[0] and current < OPENCODE_COMPATIBLE_CEILING
+        else None
+    )
+    newer = [
+        tag
+        for key, tag in stable
+        if key[0] == current[0] and key > current and (ceiling is None or key < ceiling)
+    ]
+    architecture = (
+        [tag for key, tag in stable if key[0] == current[0] and key >= ceiling]
+        if ceiling is not None
+        else []
+    )
     major = [tag for key, tag in stable if key[0] > current[0]]
-    return {"pinned": pinned, "newer": newer, "newer_major": major[-1] if major else None}
+    return {
+        "pinned": pinned,
+        "newer": newer,
+        "newer_architecture": architecture[-1] if architecture else None,
+        "newer_major": major[-1] if major else None,
+    }
 
 
 def fetch_releases() -> list[dict]:
@@ -267,14 +290,21 @@ def fetch_releases() -> list[dict]:
 def describe_upstream(status: dict) -> tuple[str, bool]:
     pinned, newer = status["pinned"], status["newer"]
     line = f"OpenCode V{release_key(pinned)[0]}"
+    kind = "compatible" if status.get("newer_architecture") else "stable"
     if newer:
         message = (
-            f"OpenCode {pinned} is pinned, but {newer[-1]} is the newest stable {line} release "
+            f"OpenCode {pinned} is pinned, but {newer[-1]} is the newest {kind} {line} release "
             f"({len(newer)} newer: {', '.join(newer)}). Upgrade desktop/upstream.json first, "
             "in its own pull request."
         )
     else:
-        message = f"OpenCode {pinned} is pinned and is the newest stable {line} release."
+        message = f"OpenCode {pinned} is pinned and is the newest {kind} {line} release."
+    if status.get("newer_architecture"):
+        ceiling = ".".join(str(part) for part in OPENCODE_COMPATIBLE_CEILING)
+        message += (
+            f" {status['newer_architecture']} is on the Rust/Rune desktop line (v{ceiling}+); "
+            "moving from Electron is a separate architectural migration."
+        )
     if status["newer_major"]:
         message += (
             f" {status['newer_major']} starts a newer major line; moving is a separate decision."
@@ -293,7 +323,7 @@ def main() -> None:
     parser.add_argument(
         "--upstream",
         action="store_true",
-        help="Also check that the pin is the newest stable OpenCode release in its major line.",
+        help="Also check that the pin is the newest compatible stable OpenCode release in its line.",
     )
     args = parser.parse_args()
     if args.set:

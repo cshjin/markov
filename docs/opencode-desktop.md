@@ -7,7 +7,7 @@ same Markov interface that a server shows in a browser.
 
 Implementation tracking: [#40](https://github.com/cshjin/markov/issues/40); Windows trial
 feedback: [#48](https://github.com/cshjin/markov/issues/48). Upstream: OpenCode
-**v2.4.2**, commit `fc31a485317970bcf6be7b431a9830aaef875731`, with the matching
+**v2.5.1**, commit `d98c6c183c72d0f9aa66108721b2a27c04936df2`, with the matching
 published plugin/client SDKs. The GUI extension API is explicitly experimental and
 version-pinned.
 
@@ -139,7 +139,7 @@ never claims or replaces an installed OpenCode's `opencode://` handler.
 
 ## Engine configuration
 
-The bundled OpenCode 2.4.2 engine reads its configuration from
+The bundled OpenCode 2.5.1 engine reads its configuration from
 `<home>/engine/config/opencode/opencode.json(c)`, so provider, model, MCP, skill, theme
 and keybind settings keep working. Their formats are documented in the
 [OpenCode V2 documentation](https://opencode.ai/v2/docs). Import an existing OpenCode
@@ -191,10 +191,10 @@ distribution. Install subsequent MarkovStudio builds explicitly.
 For an incremental source build, prepare with
 `uv run python scripts/prepare_opencode.py --source SOURCE`, run
 `bun install --frozen-lockfile` in that source, and build the pinned engine from source:
-`cd packages/cli && OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.4.2
+`cd packages/cli && OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.5.1
 OPENCODE_TARGET=linux-x64-baseline bun run script/build.ts --skip-web-ui` (use
 `windows-x64-baseline` on Windows). Then run
-`OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.4.2 bun run build` in `packages/desktop`; it
+`OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.5.1 bun run build` in `packages/desktop`; it
 copies the built engine and its version.
 Point `MARKOV_DESKTOP_BACKEND_COMMAND` at a JSON argv array such as
 `["/absolute/path/to/markov/.venv/bin/python", "-m", "markov.cli"]` when launching
@@ -230,8 +230,11 @@ authoritative sources retain explicit extensions for Node contract tests.
 
 ### Following OpenCode releases
 
-MarkovStudio follows the newest stable OpenCode V2 release. Moving to a new major
-version is a separate decision. Check the pin before desktop work or a release:
+MarkovStudio follows the newest compatible stable OpenCode V2 release on the Electron line
+(below `v2.6.0`). OpenCode `v2.6.0` replaced the Electron/SolidJS desktop and
+`@opencode/plugin/gui` SDK with a Rust/Rune rewrite, so moving to the Rune line — like
+moving to a new major version — is a separate architectural migration rather than a pin
+bump. Check the pin before desktop work or a release:
 
 ```bash
 uv run python scripts/versions.py --upstream

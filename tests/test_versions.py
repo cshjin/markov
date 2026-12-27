@@ -154,6 +154,7 @@ def test_upstream_follows_stable_releases_in_the_pinned_major_line():
     assert status == {
         "pinned": "v2.2.5",
         "newer": ["v2.3.0", "v2.4.1", "v2.4.2"],
+        "newer_architecture": None,
         "newer_major": None,
     }
     message, current = versions.describe_upstream(status)
@@ -161,6 +162,60 @@ def test_upstream_follows_stable_releases_in_the_pinned_major_line():
 
     releases.append({"tag_name": "v3.0.0", "draft": False, "prerelease": False})
     status = versions.upstream_status("v2.4.2", releases)
-    assert status["newer"] == [] and status["newer_major"] == "v3.0.0"
+    assert (
+        status["newer"] == []
+        and status["newer_architecture"] is None
+        and status["newer_major"] == "v3.0.0"
+    )
     message, current = versions.describe_upstream(status)
     assert current and "separate decision" in message
+
+
+def test_upstream_separates_electron_releases_from_the_v2_6_rune_rewrite():
+    releases = [
+        {"tag_name": tag, "draft": False, "prerelease": False}
+        for tag in ("v2.4.2", "v2.5.0", "v2.5.1", "v2.6.0", "v2.6.7")
+    ]
+
+    behind = versions.upstream_status("v2.4.2", releases)
+    assert behind == {
+        "pinned": "v2.4.2",
+        "newer": ["v2.5.0", "v2.5.1"],
+        "newer_architecture": "v2.6.7",
+        "newer_major": None,
+    }
+    message, current = versions.describe_upstream(behind)
+    assert not current
+    assert "v2.5.1 is the newest compatible OpenCode V2 release (2 newer" in message
+    assert "v2.6.7 is on the Rust/Rune desktop line (v2.6.0+)" in message
+
+    at_ceiling = versions.upstream_status("v2.5.1", releases)
+    assert at_ceiling == {
+        "pinned": "v2.5.1",
+        "newer": [],
+        "newer_architecture": "v2.6.7",
+        "newer_major": None,
+    }
+    message, current = versions.describe_upstream(at_ceiling)
+    assert current
+    assert "v2.5.1 is pinned and is the newest compatible OpenCode V2 release." in message
+    assert "v2.6.7 is on the Rust/Rune desktop line (v2.6.0+)" in message
+    assert "separate architectural migration" in message
+
+    # A future maintenance release below v2.6.0 still fails the check until adopted.
+    releases.append({"tag_name": "v2.5.2", "draft": False, "prerelease": False})
+    patch = versions.upstream_status("v2.5.1", releases)
+    assert patch["newer"] == ["v2.5.2"] and patch["newer_architecture"] == "v2.6.7"
+    _, current = versions.describe_upstream(patch)
+    assert not current
+
+    # Once pinned on the Rune line (>= v2.6.0), follow stable 2.x releases without a ceiling.
+    on_rune = versions.upstream_status("v2.6.0", releases)
+    assert on_rune == {
+        "pinned": "v2.6.0",
+        "newer": ["v2.6.7"],
+        "newer_architecture": None,
+        "newer_major": None,
+    }
+    message, current = versions.describe_upstream(on_rune)
+    assert not current and "v2.6.7 is the newest stable OpenCode V2 release (1 newer" in message
