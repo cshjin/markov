@@ -77,10 +77,10 @@ def get_agent_audit(
     db: DB,
     config: Config,
     limit: int = Query(default=50, ge=1, le=200),
-    before_seq: int | None = Query(default=None, ge=1),
+    cursor: str | None = Query(default=None, min_length=1, max_length=128),
 ) -> dict:
     """Authorized audit timeline for one agent identity, filtered to visible explorations."""
-    return agent_audit(db, user.id, agent_id, config, limit=limit, before_seq=before_seq)
+    return agent_audit(db, user.id, agent_id, config, limit=limit, cursor=cursor)
 
 
 @router.post("/agents/{agent_id}/enrollments", status_code=201)

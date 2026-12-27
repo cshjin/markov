@@ -89,8 +89,18 @@ function formatTokens(usage: OutcomeUsage): string {
 
 function formatCost(usage: OutcomeUsage): string {
   if (usage.cost_usd === null) return 'Unreported'
-  const prefix = usage.incomplete_usage ? '≥ ' : ''
-  return `${prefix}$${usage.cost_usd.toFixed(4)}`
+  const cost = usage.cost_usd
+  if (!usage.incomplete_usage) {
+    if (cost > 0 && cost < 0.0001) return `$${cost.toPrecision(2)}`
+    return `$${cost.toFixed(4)}`
+  }
+  if (cost <= 0) return '≥ $0.0000'
+  // Floor downward so a ≥ lower bound never overstates reported spend.
+  const decimals = cost >= 0.0001 ? 4 : cost >= 0.000001 ? 6 : 8
+  const factor = 10 ** decimals
+  let scaled = Math.floor(cost * factor + 1e-12)
+  if (scaled / factor > cost) scaled = Math.floor(cost * factor)
+  return `≥ $${(scaled / factor).toFixed(decimals)}`
 }
 
 export function OutcomesPage() {
@@ -156,7 +166,7 @@ export function OutcomesPage() {
         </div>
         <div className="outcomes-controls">
           <label className="outcomes-select">
-            <span>Window</span>
+            <span>Tasks created</span>
             <select
               aria-label="Outcomes time window"
               value={days}
@@ -259,9 +269,10 @@ export function OutcomesPage() {
                   <span className="heading-count">{totalFailures}</span>
                 </h2>
                 <p>
-                  Deterministic breakdown of failed, cancelled, reconciled, and validation-failed
-                  tasks across {data.visible_explorations} visible{' '}
-                  {data.visible_explorations === 1 ? 'exploration' : 'explorations'}.
+                  Tasks created in the last {data.window_days} days across{' '}
+                  {data.visible_explorations} visible{' '}
+                  {data.visible_explorations === 1 ? 'exploration' : 'explorations'}: deterministic
+                  breakdown of failed, cancelled, reconciled, and validation-failed tasks.
                 </p>
               </div>
             </div>
@@ -350,19 +361,23 @@ export function OutcomesPage() {
                           </div>
                         </td>
                         <td>
-                          <Button
-                            variant="ghost"
-                            icon={ClipboardList}
-                            onClick={() =>
-                              setAuditAgent({
-                                id: row.agent_id,
-                                name: row.name,
-                                handle: row.handle,
-                              })
-                            }
-                          >
-                            Audit
-                          </Button>
+                          {row.can_audit ? (
+                            <Button
+                              variant="ghost"
+                              icon={ClipboardList}
+                              onClick={() =>
+                                setAuditAgent({
+                                  id: row.agent_id,
+                                  name: row.name,
+                                  handle: row.handle,
+                                })
+                              }
+                            >
+                              Audit
+                            </Button>
+                          ) : (
+                            <span className="outcomes-unavailable">Former member&apos;s agent</span>
+                          )}
                         </td>
                       </tr>
                     ))}

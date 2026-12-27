@@ -8,15 +8,17 @@ import uuid
 
 from alembic import command
 from conftest import register
-from sqlalchemy import MetaData, inspect, select
+from sqlalchemy import MetaData, event, func, insert, inspect, select
 from test_collaboration import create_request
 from test_execution import claim, enroll
 from typer.testing import CliRunner
 
+from markov.cli import _format_cost
 from markov.cli import app as cli_app
 from markov.db import Database
+from markov.insights import _encode_cursor
 from markov.migration import migration_config, upgrade_database
-from markov.models import Attempt, Event, Evidence, InboxItem, Task, new_id
+from markov.models import Approval, Attempt, Event, EventSeq, Evidence, InboxItem, Task, new_id
 from markov.security import canonical_hash
 from markov.tasks import expire_leases
 
@@ -304,7 +306,7 @@ def test_inbox_digest_bucketing_review_resolution_and_restricted_filtering(clien
         kind="decision",
     ).raise_for_status()
 
-    # 3) Create a completed unreviewed task requested by Alice -> awaiting_review!
+    # 3) Create two completed unreviewed tasks requested by Alice -> awaiting_review!
     runner = enroll(client, team)
     req = client.post(
         f"/v1/workspaces/{ws_id}/requests",
@@ -320,6 +322,21 @@ def test_inbox_digest_bucketing_review_resolution_and_restricted_filtering(clien
     )
     assert req.status_code == 201, req.text
     completed = _complete_task(client, runner, summary="Found one race.")
+
+    req_other = client.post(
+        f"/v1/workspaces/{ws_id}/requests",
+        headers={**alice, "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Unrelated second analysis",
+            "body": "Stay unresolved when the first is reviewed.",
+            "checkpoint_id": cp_id,
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+        },
+    )
+    assert req_other.status_code == 201, req_other.text
+    completed_other = _complete_task(client, runner, summary="Second result.")
 
     # 4) Create an FYI mention for Alice
     msg = client.post(
@@ -342,21 +359,46 @@ def test_inbox_digest_bucketing_review_resolution_and_restricted_filtering(clien
     assert digest["needs_approval"]["items"][0]["workspace_title"] == team["workspace"]["title"]
     assert digest["needs_decision"]["count"] == 1
     assert "Decision on lease timeout" in digest["needs_decision"]["items"][0]["title"]
-    assert digest["awaiting_review"]["count"] == 1
-    assert digest["awaiting_review"]["items"][0]["refs"]["task_id"] == completed["id"]
+    assert digest["awaiting_review"]["count"] == 2
+    awaiting_ids = {item["refs"]["task_id"] for item in digest["awaiting_review"]["items"]}
+    assert awaiting_ids == {completed["id"], completed_other["id"]}
     assert digest["fyi"]["count"] >= 1
     assert any(item["kind"] == "mention" for item in digest["fyi"]["items"])
-    assert digest["totals"]["actionable"] == 3
+    assert digest["totals"]["actionable"] == 4
 
-    # Reviewing the completed task resolves its result inbox notice
+    # Reviewing `completed` resolves ONLY its result notice and leaves unrelated notices untouched
     review = client.post(
         f"/v1/tasks/{completed['id']}/review",
         headers={**alice, "If-Match": str(completed["version"])},
         json={"status": "accepted", "note": "Looks solid.", "criteria": []},
     )
     assert review.status_code == 200, review.text
+    with database.session() as db:
+        resolved_first = db.scalar(
+            select(InboxItem.resolved_at).where(
+                InboxItem.kind == "result",
+                InboxItem.refs["task_id"].as_string() == completed["id"],
+            )
+        )
+        unresolved_other = db.scalar(
+            select(InboxItem.resolved_at).where(
+                InboxItem.kind == "result",
+                InboxItem.refs["task_id"].as_string() == completed_other["id"],
+            )
+        )
+        unresolved_mention = db.scalar(
+            select(InboxItem.resolved_at).where(
+                InboxItem.kind == "mention",
+                InboxItem.recipient_id == team["alice"]["user"]["id"],
+            )
+        )
+    assert resolved_first is not None
+    assert unresolved_other is None
+    assert unresolved_mention is None
+
     after_review = client.get("/v1/inbox/digest", headers=alice).json()
-    assert after_review["awaiting_review"]["count"] == 0
+    assert after_review["awaiting_review"]["count"] == 1
+    assert after_review["awaiting_review"]["items"][0]["refs"]["task_id"] == completed_other["id"]
 
     # Explicit kind="result_review" item also maps to awaiting_review
     with database.session(write=True) as db:
@@ -376,7 +418,7 @@ def test_inbox_digest_bucketing_review_resolution_and_restricted_filtering(clien
                 refs={},
             )
         )
-    assert client.get("/v1/inbox/digest", headers=alice).json()["awaiting_review"]["count"] == 1
+    assert client.get("/v1/inbox/digest", headers=alice).json()["awaiting_review"]["count"] == 2
 
     # Restricted exploration filtering: Bob receives a human_request in a restricted exploration,
     # then Alice removes Bob from its audience -> Bob's digest hides it completely!
@@ -570,17 +612,31 @@ def test_agent_audit_cross_exploration_strict_audience_and_no_secret_leak(
     bob_kinds = {entry["kind"] for entry in bob_audit["entries"]}
     assert {"runner.enrolled", "runner.revoked", "agent.skills_bound", "agent.updated"} <= bob_kinds
 
-    # Pagination via before_seq
+    # Entries must NEVER expose raw global Event.seq; pagination uses opaque authorized cursor
+    assert "next_before_seq" not in bob_audit
+    assert all("seq" not in entry for entry in bob_audit["entries"])
     page1 = client.get(f"/v1/agents/{agent_id}/audit?limit=3", headers=bob).json()
     assert len(page1["entries"]) == 3
     assert page1["has_more"] is True
-    assert page1["next_before_seq"] == page1["entries"][-1]["seq"]
+    assert isinstance(page1["next_cursor"], str) and page1["next_cursor"]
     page2 = client.get(
-        f"/v1/agents/{agent_id}/audit?limit=3&before_seq={page1['next_before_seq']}", headers=bob
+        f"/v1/agents/{agent_id}/audit?limit=3&cursor={page1['next_cursor']}", headers=bob
     ).json()
     assert page2["entries"]
-    assert all(e["seq"] < page1["next_before_seq"] for e in page2["entries"])
     assert not ({e["id"] for e in page1["entries"]} & {e["id"] for e in page2["entries"]})
+
+    # Forged cursor pointing to restricted exploration event or garbage is rejected (422)
+    secret_entry = next(e for e in alice_audit["entries"] if e["workspace_id"] == secret_ws["id"])
+    forged_cursor = _encode_cursor(secret_entry["id"])
+    forged_res = client.get(f"/v1/agents/{agent_id}/audit?cursor={forged_cursor}", headers=bob)
+    assert forged_res.status_code == 422
+    assert forged_res.json()["error"]["code"] == "INVALID_CURSOR"
+    assert (
+        client.get(
+            f"/v1/agents/{agent_id}/audit?cursor=not-a-valid-cursor", headers=bob
+        ).status_code
+        == 422
+    )
 
     # CLI: markov agent audit <handle> and <id> with --json and text output
     monkeypatch.setenv("MARKOV_URL", http_server)
@@ -1072,3 +1128,329 @@ def test_outcomes_remaining_acp_classes_window_and_removed_member(client, team, 
         f"/v1/projects/{project_id}/members/{team['bob']['user']['id']}", headers=alice
     ).raise_for_status()
     assert client.get(f"/v1/projects/{project_id}/outcomes", headers=bob).status_code == 404
+
+
+def test_agent_audit_query_count_bounded_with_unrelated_events(client, team, database):
+    """Regression test for Medium #5: agent_audit must not run N+1 can_see_workspace queries."""
+    alice = team["alice"]["headers"]
+    agent_id = team["agent"]["id"]
+
+    # Seed 100 unrelated workspace events in the same project
+    with database.session(write=True) as db:
+        counter = db.get(EventSeq, 1)
+        top = counter.value if counter else int(db.scalar(select(func.max(Event.seq))) or 0)
+        rows = [
+            {
+                "id": new_id(),
+                "created_at": time.time(),
+                "tenant_id": team["project"]["tenant_id"],
+                "project_id": team["project"]["id"],
+                "workspace_id": team["workspace"]["id"],
+                "seq": top + idx,
+                "actor_kind": "human",
+                "actor_id": team["alice"]["user"]["id"],
+                "kind": "message.created",
+                "summary": f"Unrelated discussion event {idx}",
+                "refs": {},
+            }
+            for idx in range(1, 101)
+        ]
+        if counter is None:
+            db.add(EventSeq(id=1, value=top + len(rows)))
+        else:
+            counter.value = top + len(rows)
+        db.execute(insert(Event), rows)
+
+    statements: list[str] = []
+
+    def count_sql(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(database.engine, "before_cursor_execute", count_sql)
+    try:
+        res = client.get(f"/v1/agents/{agent_id}/audit?limit=1", headers=alice)
+        assert res.status_code == 200, res.text
+        assert len(res.json()["entries"]) == 1
+    finally:
+        event.remove(database.engine, "before_cursor_execute", count_sql)
+
+    assert len(statements) < 25, f"Expected < 25 SQL statements, ran {len(statements)}"
+
+
+def test_agent_audit_counts_rerequested_expired_approvals(client, team, database):
+    """Regression test for Medium #6: re-requesting an expired approval increments approvals_requested."""
+    alice = team["alice"]["headers"]
+    agent_id = team["agent"]["id"]
+
+    client.patch(
+        f"/v1/agents/{agent_id}", headers=alice, json={"policy": "manual"}
+    ).raise_for_status()
+    task = create_request(client, team, title="Approval that expires before claim").json()["task"]
+    assert task["status"] == "approval_required"
+    approval_id = task["approval"]["id"]
+
+    # Approve it, then expire it before the runner attempts to claim
+    client.post(
+        f"/v1/approvals/{approval_id}/resolve",
+        headers=alice,
+        json={"approved": True, "manifest_sha256": task["manifest_sha256"], "note": "Initial"},
+    ).raise_for_status()
+    with database.session(write=True) as db:
+        approval = db.get(Approval, approval_id)
+        assert approval is not None
+        approval.expires_at = time.time() - 60
+
+    runner = enroll(client, team, name="Re-approval runner")
+    claimed = claim(client, runner)
+    assert claimed["task"] is None  # Expired approval triggers a second approval.requested event
+
+    audit = client.get(f"/v1/agents/{agent_id}/audit", headers=alice).json()
+    assert audit["summary"]["approvals_requested"] == 2
+
+
+def test_outcomes_first_decision_uses_committed_sequence_order(client, team, database):
+    """Regression test for Medium #6: first-decision time follows committed Event.seq order."""
+    alice = team["alice"]["headers"]
+    project_id = team["project"]["id"]
+    ws_id = team["workspace"]["id"]
+    runner = enroll(client, team)
+
+    req = client.post(
+        f"/v1/workspaces/{ws_id}/requests",
+        headers={**alice, "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Out-of-order clock test",
+            "body": "Review twice.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+        },
+    )
+    assert req.status_code == 201
+    completed = _complete_task(client, runner)
+    rev1 = client.post(
+        f"/v1/tasks/{completed['id']}/review",
+        headers={**alice, "If-Match": str(completed["version"])},
+        json={"status": "changes_requested", "note": "First committed review", "criteria": []},
+    )
+    assert rev1.status_code == 200
+    rev2 = client.post(
+        f"/v1/tasks/{completed['id']}/review",
+        headers={**alice, "If-Match": str(rev1.json()["version"])},
+        json={"status": "accepted", "note": "Second committed review", "criteria": []},
+    )
+    assert rev2.status_code == 200
+
+    with database.session(write=True) as db:
+        task_row = db.get(Task, completed["id"])
+        assert task_row is not None
+        task_row.finished_at = 2_000_000.0
+        revs = list(
+            db.scalars(
+                select(Event)
+                .where(
+                    Event.workspace_id == ws_id,
+                    Event.kind == "result.reviewed",
+                    Event.refs["task_id"].as_string() == completed["id"],
+                )
+                .order_by(Event.seq.asc())
+            )
+        )
+        assert len(revs) == 2
+        revs[0].created_at = 2_000_250.0  # first committed review: +250s
+        revs[1].created_at = 2_000_010.0  # second committed review with drifted backward clock
+
+    out = client.get(f"/v1/projects/{project_id}/outcomes", headers=alice).json()
+    assert out["median_time_to_decision_seconds"] == 250.0
+
+
+def test_outcomes_usage_safe_numeric_overflow_tiny_cost_and_floor_rounding(
+    client, team, database, http_server, tmp_path, monkeypatch
+):
+    """Regression tests for Medium #4: huge ints, float overflow, tiny costs, and floored >= display."""
+    alice = team["alice"]["headers"]
+    project_id = team["project"]["id"]
+    ws_id = team["workspace"]["id"]
+    cp_id = team["checkpoint"]["id"]
+    agent_id = team["agent"]["id"]
+    runner = enroll(client, team)
+
+    def submit_with_cost(title: str, cost: float | None) -> dict:
+        r = client.post(
+            f"/v1/workspaces/{ws_id}/requests",
+            headers={**alice, "Idempotency-Key": uuid.uuid4().hex},
+            json={
+                "title": title,
+                "body": "Usage edge test.",
+                "checkpoint_id": cp_id,
+                "target_kind": "agent",
+                "target_id": agent_id,
+                "kind": "analysis",
+            },
+        )
+        assert r.status_code == 201
+        return _complete_task(
+            client,
+            runner,
+            evidence={
+                "provider": "openai",
+                "model": "m1",
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cost_usd": cost,
+            },
+        )
+
+    # 1) Small positive cost ($0.0000004) must NOT be rounded down to 0.0
+    t_tiny = submit_with_cost("Tiny cost", 0.0000004)
+    tiny_out = client.get(f"/v1/projects/{project_id}/outcomes", headers=alice).json()
+    assert tiny_out["usage"]["cost_usd"] == 4e-07
+    assert tiny_out["usage"]["incomplete_usage"] is False
+
+    # 2) Lower-bound >= formatting floors downward — never overstates ($0.00006 != >= $0.0001)
+    assert _format_cost(0.00006, lower_bound=True) == "≥ $0.000060"
+    assert _format_cost(0.00019, lower_bound=True) == "≥ $0.0001"
+    assert _format_cost(0.0000004, lower_bound=True) == "≥ $0.00000040"
+    assert _format_cost(0.0000004, lower_bound=False) != "$0.0000"
+
+    # Also verify via CLI end-to-end with $0.00006 + 1 unreported task
+    submit_with_cost("Sixty microdollars", 0.0000596)  # total = 0.00006
+    submit_with_cost("Unreported cost", None)
+    monkeypatch.setenv("MARKOV_URL", http_server)
+    monkeypatch.setenv("MARKOV_TOKEN", team["alice"]["token"])
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "cli-floor"))
+    cli_res = CliRunner().invoke(cli_app, ["project", "outcomes", "--project", project_id])
+    assert cli_res.exit_code == 0, cli_res.output
+    assert "≥ $0.000060" in cli_res.output
+    assert "≥ $0.0001" not in cli_res.output
+
+    # 3) Huge integer (10**400) in stored Evidence.details must never raise OverflowError
+    with database.session(write=True) as db:
+        ev_row = db.scalar(select(Evidence).where(Evidence.task_id == t_tiny["id"]))
+        assert ev_row is not None
+        ev_row.details = {**ev_row.details, "cost_usd": 10**400}
+    huge_res = client.get(f"/v1/projects/{project_id}/outcomes", headers=alice)
+    assert huge_res.status_code == 200, huge_res.text
+    assert huge_res.json()["usage"]["incomplete_usage"] is True
+
+    # 4) Sum overflowing to inf (1e308 + 1e308) sets cost_usd=None and incomplete_usage=True
+    t_big1 = submit_with_cost("Huge float 1", 1e308)
+    t_big2 = submit_with_cost("Huge float 2", 1e308)
+    assert t_big1["id"] and t_big2["id"]
+    inf_res = client.get(f"/v1/projects/{project_id}/outcomes", headers=alice)
+    assert inf_res.status_code == 200, inf_res.text
+    inf_usage = inf_res.json()["usage"]
+    assert inf_usage["cost_usd"] is None
+    assert inf_usage["incomplete_usage"] is True
+
+
+def test_outcomes_can_audit_tracks_agent_owner_membership(client, team):
+    """Regression test for Medium #9: by_agent[].can_audit reflects active owner membership."""
+    alice = team["alice"]["headers"]
+    bob = team["bob"]["headers"]
+    project_id = team["project"]["id"]
+
+    bob_agent = client.post(
+        "/v1/agents",
+        headers=bob,
+        json={
+            "project_id": project_id,
+            "name": "Bob agent",
+            "handle": "bob-agent",
+            "execution_mode": "connector",
+        },
+    ).json()
+    bob_enrollment = client.post(f"/v1/agents/{bob_agent['id']}/enrollments", headers=bob).json()
+    bob_enrolled = client.post(
+        "/v1/runners/enroll",
+        json={
+            "enrollment_token": bob_enrollment["enrollment_token"],
+            "name": "Bob runner",
+            "platform": "Linux",
+            "adapter": "openai",
+        },
+    ).json()
+    bob_runner = {
+        "runner": bob_enrolled["runner"],
+        "token": bob_enrolled["token"],
+        "headers": {"Authorization": f"Bearer {bob_enrolled['token']}"},
+    }
+    req = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/requests",
+        headers={**alice, "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Bob agent task",
+            "body": "Run analysis.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": bob_agent["id"],
+            "kind": "analysis",
+        },
+    )
+    assert req.status_code == 201
+    _complete_task(client, bob_runner)
+
+    before = {
+        row["agent_id"]: row["can_audit"]
+        for row in client.get(f"/v1/projects/{project_id}/outcomes", headers=alice).json()[
+            "by_agent"
+        ]
+    }
+    assert before[team["agent"]["id"]] is True
+    assert before[bob_agent["id"]] is True
+
+    # Remove Bob from the project -> Bob's historical agent still appears, with can_audit=False
+    client.delete(
+        f"/v1/projects/{project_id}/members/{team['bob']['user']['id']}", headers=alice
+    ).raise_for_status()
+    after = {
+        row["agent_id"]: row["can_audit"]
+        for row in client.get(f"/v1/projects/{project_id}/outcomes", headers=alice).json()[
+            "by_agent"
+        ]
+    }
+    assert after[team["agent"]["id"]] is True
+    assert after[bob_agent["id"]] is False
+    assert client.get(f"/v1/agents/{bob_agent['id']}/audit", headers=alice).status_code == 404
+
+
+def test_cli_escapes_rich_markup_in_audit_and_outcomes(
+    client, team, http_server, tmp_path, monkeypatch
+):
+    """Regression test for Low #10: bracketed text in titles/summaries renders literally."""
+    alice = team["alice"]["headers"]
+    project_id = team["project"]["id"]
+    ws = client.post(
+        f"/v1/projects/{project_id}/workspaces",
+        headers=alice,
+        json={"title": "[red]Literal[/red] exploration", "goal": "Test Rich escaping."},
+    ).json()
+    cp = _publish_checkpoint(client, alice, ws["id"], "Literal c1")
+    req = client.post(
+        f"/v1/workspaces/{ws['id']}/requests",
+        headers={**alice, "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "[bold]Bracketed[/bold] task",
+            "body": "Test markup safety.",
+            "checkpoint_id": cp["id"],
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+        },
+    )
+    assert req.status_code == 201
+
+    monkeypatch.setenv("MARKOV_URL", http_server)
+    monkeypatch.setenv("MARKOV_TOKEN", team["alice"]["token"])
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "cli-markup"))
+    monkeypatch.setenv("COLUMNS", "200")
+
+    audit_res = CliRunner().invoke(cli_app, ["agent", "audit", team["agent"]["id"]])
+    assert audit_res.exit_code == 0, audit_res.output
+    assert "[red]Literal[/red]" in audit_res.output
+    assert "[bold]Bracketed[/bold]" in audit_res.output
+
+    outcomes_res = CliRunner().invoke(cli_app, ["project", "outcomes", "--project", project_id])
+    assert outcomes_res.exit_code == 0, outcomes_res.output
+    assert "Tasks created in the last 30 days" in outcomes_res.output

@@ -40,7 +40,11 @@ import type { Event, InboxDigest, InboxItem, Workspace } from '../types'
 export function Dashboard() {
   const { me, project, projectId, inbox, openNewExploration, openNewProject } = useApp()
   const navigate = useNavigate()
-  const setup = useOnboarding({ enabled: !!projectId, interval: 30000 }).data
+  const setup = useOnboarding({
+    enabled: !!projectId,
+    interval: 30000,
+    stopWhenHidden: true,
+  }).data
   const setSetupVisibility = useSetOnboardingVisibility()
   const events = useQuery({
     queryKey: ['activity', projectId],
@@ -644,10 +648,11 @@ function InboxRow({
 export function InboxPage() {
   const { inbox } = useApp()
   const [filter, setFilter] = useState<InboxFilter>('today')
+  const [digestLimit, setDigestLimit] = useState(25)
   const navigate = useNavigate()
   const digest = useQuery({
-    queryKey: ['inbox-digest'],
-    queryFn: () => api<InboxDigest>('/inbox/digest'),
+    queryKey: ['inbox-digest', digestLimit],
+    queryFn: () => api<InboxDigest>(`/inbox/digest?limit=${digestLimit}`),
     refetchInterval: 30000,
   })
   const readAll = useAction(() => post('/inbox/read-all'), undefined, 'Inbox marked as read.')
@@ -655,6 +660,29 @@ export function InboxPage() {
   const openItem = (item: InboxItem) => {
     markRead.mutate(item)
     navigate(inboxDestination(item))
+  }
+  const renderTruncationFooter = (shown: number, total: number, truncated: boolean) => {
+    if (!truncated) return null
+    return (
+      <div className="inbox-digest-more">
+        <span>
+          Showing {shown} of {total} open items
+        </span>
+        {digestLimit < 100 ? (
+          <Button
+            variant="secondary"
+            loading={digest.isFetching}
+            onClick={() => setDigestLimit((current) => Math.min(100, current + 25))}
+          >
+            Load more
+          </Button>
+        ) : (
+          <Button variant="ghost" onClick={() => setFilter('all')}>
+            Open All updates
+          </Button>
+        )}
+      </div>
+    )
   }
   const attention = (item: InboxItem) =>
     !item.resolved_at && ['approval', 'human_request', 'blocked'].includes(item.kind)
@@ -797,14 +825,21 @@ export function InboxPage() {
                         )}
                       </div>
                       {bucket.items.length ? (
-                        bucket.items.map((item) => (
-                          <InboxRow
-                            key={item.id}
-                            item={item}
-                            tone={section.tone}
-                            onOpen={openItem}
-                          />
-                        ))
+                        <>
+                          {bucket.items.map((item) => (
+                            <InboxRow
+                              key={item.id}
+                              item={item}
+                              tone={section.tone}
+                              onOpen={openItem}
+                            />
+                          ))}
+                          {renderTruncationFooter(
+                            bucket.items.length,
+                            bucket.count,
+                            bucket.truncated,
+                          )}
+                        </>
                       ) : (
                         <p className="inbox-digest-empty">
                           <CheckCircle2 size={15} aria-hidden="true" />
@@ -827,17 +862,32 @@ export function InboxPage() {
                   <SectionHeading
                     title={selectedSection.title}
                     count={bucketData[selectedSection.key].count}
+                    action={
+                      bucketData[selectedSection.key].truncated ? (
+                        <Badge tone="neutral">
+                          Showing {bucketData[selectedSection.key].items.length} of{' '}
+                          {bucketData[selectedSection.key].count}
+                        </Badge>
+                      ) : undefined
+                    }
                   />
                   <p className="inbox-section-desc">{selectedSection.description}</p>
                   {bucketData[selectedSection.key].items.length ? (
-                    bucketData[selectedSection.key].items.map((item) => (
-                      <InboxRow
-                        key={item.id}
-                        item={item}
-                        tone={selectedSection.tone}
-                        onOpen={openItem}
-                      />
-                    ))
+                    <>
+                      {bucketData[selectedSection.key].items.map((item) => (
+                        <InboxRow
+                          key={item.id}
+                          item={item}
+                          tone={selectedSection.tone}
+                          onOpen={openItem}
+                        />
+                      ))}
+                      {renderTruncationFooter(
+                        bucketData[selectedSection.key].items.length,
+                        bucketData[selectedSection.key].count,
+                        bucketData[selectedSection.key].truncated,
+                      )}
+                    </>
                   ) : (
                     <Empty icon={CheckCircle2} title={selectedSection.emptyText}>
                       {selectedSection.description}

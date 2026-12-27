@@ -38,8 +38,15 @@ test('onboarding hide persists across reload without localStorage and can be res
     const setup = page.getByRole('region', { name: 'Setup progress' })
     await expect(setup).toBeVisible()
 
-    // Hide via server-persisted endpoint
+    // Explicitly wait for PUT /onboarding/visibility to commit before wiping localStorage/reloading
+    const hidePut = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/v1/projects/${projectId}/onboarding/visibility`) &&
+        res.request().method() === 'PUT' &&
+        res.ok(),
+    )
     await setup.getByRole('button', { name: 'Hide', exact: true }).click()
+    await hidePut
     await expect(setup).toBeHidden()
 
     // Wipe localStorage completely and reload — hidden state MUST persist from server!
@@ -50,7 +57,6 @@ test('onboarding hide persists across reload without localStorage and can be res
     ).toBeVisible()
     await expect(page.getByRole('region', { name: 'Setup progress' })).toBeHidden()
 
-    // Verify server reports onboarding_hidden: true
     const serverOnboarding = await (
       await page.request.get(`/v1/projects/${projectId}/onboarding`)
     ).json()
@@ -59,7 +65,14 @@ test('onboarding hide persists across reload without localStorage and can be res
     // Restore from Get started page and confirm Home shows the setup card again
     await page.getByRole('link', { name: 'Get started' }).first().click()
     await expect(page.getByRole('heading', { name: 'Get started', exact: true })).toBeVisible()
+    const showPut = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/v1/projects/${projectId}/onboarding/visibility`) &&
+        res.request().method() === 'PUT' &&
+        res.ok(),
+    )
     await page.getByRole('button', { name: 'Show card on Home', exact: true }).click()
+    await showPut
     await expect(page.getByRole('button', { name: 'Show card on Home', exact: true })).toBeHidden()
 
     await page.getByRole('link', { name: 'Home', exact: true }).click()
@@ -83,64 +96,67 @@ test('grouped Today inbox digest, Agent Audit drawer, and Project Outcomes pass 
 
   await enterDemo(page, 'jin')
 
-  // 1) Grouped "Today" Inbox Digest
-  await page.getByRole('link', { name: /^Inbox/ }).click()
-  await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible()
-  await expect(page.getByRole('heading', { name: /Needs approval/ })).toBeVisible()
-  await expect(page.getByRole('heading', { name: /Needs your decision/ })).toBeVisible()
-  await expect(page.getByRole('heading', { name: /Awaiting review/ })).toBeVisible()
-  await expect(page.getByRole('heading', { name: /FYI/ })).toBeVisible()
-
-  // Seeded demo has pending approval + decision for Hongwei
-  await expect(
-    page.getByRole('button', { name: /Approval needed: Compare lease-expiry policies/ }),
-  ).toBeVisible()
-  await expect(page.getByRole('button', { name: /Who owns reconciliation\?/ })).toBeVisible()
-  await expectNoSeriousA11yViolations(page, '.inbox-page')
-
-  // Filter tab focuses a single bucket cleanly
-  await page
-    .locator('.inbox-filters')
-    .getByRole('button', { name: /^Needs approval/ })
-    .click()
-  await expect(
-    page.getByRole('button', { name: /Approval needed: Compare lease-expiry policies/ }),
-  ).toBeVisible()
-
-  // 2) Agent Audit drawer on People & agents
-  await page.getByRole('link', { name: 'People & agents', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'People & agents', exact: true })).toBeVisible()
-  const hongweiCard = page
-    .locator('article.agent-card')
-    .filter({ has: page.getByRole('heading', { name: "Hongwei's agent" }) })
-  await hongweiCard.getByRole('button', { name: 'Audit', exact: true }).click()
-  const auditDialog = page.getByRole('dialog')
-  await expect(auditDialog).toBeVisible()
-  await expect(
-    auditDialog.getByRole('heading', { name: "Audit · Hongwei's agent", exact: true }),
-  ).toBeVisible()
-  await expect(auditDialog.getByText(/runner credentials are never included/i)).toBeVisible()
-  await expect(auditDialog.locator('.audit-timeline li').first()).toBeVisible()
-  await expectNoSeriousA11yViolations(page, '.dialog')
-  await auditDialog.getByRole('button', { name: 'Close dialog' }).click()
-  await expect(auditDialog).toBeHidden()
-
-  // 3) Project Outcomes page (outcomes before volume + >= incomplete usage honesty)
+  // Create isolated test fixtures inside this spec so we never collide with collaboration.spec.ts
+  // (which resolves the seeded "Compare lease-expiry policies" approval in the shared E2E DB).
+  const suffix = Date.now().toString(36)
+  const me = await (await page.request.get('/v1/me')).json()
   const projects = await (await page.request.get('/v1/projects')).json()
-  const project = await (await page.request.get(`/v1/projects/${projects[0].id}`)).json()
+  const projectId = projects[0].id as string
+  const project = await (await page.request.get(`/v1/projects/${projectId}`)).json()
   const ws = project.workspaces[0]
   const wsDetail = await (await page.request.get(`/v1/workspaces/${ws.id}`)).json()
   const cpId = wsDetail.workspace.current_checkpoint_id as string
-  const agent = project.agents.find((a: { handle: string }) => a.handle === 'hongwei-agent')
+  const seededAgent = project.agents.find((a: { handle: string }) => a.handle === 'hongwei-agent')
 
-  // Create a connector agent + runner and complete one task with unreported cost_usd so
-  // the Outcomes page displays the >= lower-bound usage indicator honestly!
+  // 1) Fresh manual-policy agent + approval request -> guaranteed needs_approval item
+  const manualAgentRes = await page.request.post('/v1/agents', {
+    headers: { 'X-Markov-Client': 'web' },
+    data: {
+      project_id: projectId,
+      name: `Manual E2E ${suffix}`,
+      handle: `manual-${suffix}`,
+      execution_mode: 'hosted',
+      policy: 'manual',
+    },
+  })
+  expect(manualAgentRes.ok(), await manualAgentRes.text()).toBeTruthy()
+  const manualAgent = await manualAgentRes.json()
+  const approvalTitle = `E2E approval check ${suffix}`
+  const approvalReq = await page.request.post(`/v1/workspaces/${ws.id}/requests`, {
+    headers: { 'X-Markov-Client': 'web', 'Idempotency-Key': `e2e-approval-${suffix}` },
+    data: {
+      title: approvalTitle,
+      body: 'Require explicit manifest approval before executing.',
+      checkpoint_id: cpId,
+      target_kind: 'agent',
+      target_id: manualAgent.id,
+      kind: 'analysis',
+    },
+  })
+  expect(approvalReq.ok(), await approvalReq.text()).toBeTruthy()
+
+  // 2) Fresh human decision request addressed to Hongwei -> guaranteed needs_decision item
+  const decisionTitle = `E2E decision check ${suffix}`
+  const decisionReq = await page.request.post(`/v1/workspaces/${ws.id}/requests`, {
+    headers: { 'X-Markov-Client': 'web', 'Idempotency-Key': `e2e-decision-${suffix}` },
+    data: {
+      title: decisionTitle,
+      body: 'Please record a fresh decision for this E2E check.',
+      checkpoint_id: cpId,
+      target_kind: 'human',
+      target_id: me.user.id,
+      kind: 'decision',
+    },
+  })
+  expect(decisionReq.ok(), await decisionReq.text()).toBeTruthy()
+
+  // 3) Fresh connector agent + completed unpriced task -> guaranteed awaiting_review + >= usage
   const connAgentRes = await page.request.post('/v1/agents', {
     headers: { 'X-Markov-Client': 'web' },
     data: {
-      project_id: projects[0].id,
-      name: 'Unpriced E2E agent',
-      handle: `unpriced-${Date.now().toString(36)}`,
+      project_id: projectId,
+      name: `Unpriced E2E ${suffix}`,
+      handle: `unpriced-${suffix}`,
       execution_mode: 'connector',
     },
   })
@@ -156,20 +172,18 @@ test('grouped Today inbox digest, Agent Audit drawer, and Project Outcomes pass 
       headers: { 'X-Markov-Client': 'web' },
       data: {
         enrollment_token: enrollment.enrollment_token,
-        name: 'E2E test runner',
+        name: `E2E runner ${suffix}`,
         platform: 'Linux e2e',
         adapter: 'openai',
       },
     })
   ).json()
+  const unpricedTitle = `E2E unpriced check ${suffix}`
   const reqRes = await page.request.post(`/v1/workspaces/${ws.id}/requests`, {
-    headers: {
-      'X-Markov-Client': 'web',
-      'Idempotency-Key': `e2e-outcomes-${Date.now()}`,
-    },
+    headers: { 'X-Markov-Client': 'web', 'Idempotency-Key': `e2e-outcomes-${suffix}` },
     data: {
-      title: 'E2E unpriced check',
-      body: 'Verify honest lower-bound usage.',
+      title: unpricedTitle,
+      body: 'Verify honest lower-bound usage and awaiting_review digest bucket.',
       checkpoint_id: cpId,
       target_kind: 'agent',
       target_id: connAgent.id,
@@ -206,13 +220,71 @@ test('grouped Today inbox digest, Agent Audit drawer, and Project Outcomes pass 
   )
   expect(submitted.ok(), await submitted.text()).toBeTruthy()
 
+  // Verify grouped "Today" Inbox Digest displays all 4 explicit sections + fresh isolated items
+  await page.getByRole('link', { name: /^Inbox/ }).click()
+  await expect(page.getByRole('heading', { name: 'Inbox', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /Needs approval/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /Needs your decision/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /Awaiting review/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /FYI/ })).toBeVisible()
+
+  const approvalSection = page
+    .locator('section.inbox-digest-group')
+    .filter({ has: page.getByRole('heading', { name: /Needs approval/ }) })
+  const decisionSection = page
+    .locator('section.inbox-digest-group')
+    .filter({ has: page.getByRole('heading', { name: /Needs your decision/ }) })
+  const reviewSection = page
+    .locator('section.inbox-digest-group')
+    .filter({ has: page.getByRole('heading', { name: /Awaiting review/ }) })
+
+  await expect(
+    approvalSection.getByRole('button', { name: new RegExp(`Approval needed: ${approvalTitle}`) }),
+  ).toBeVisible()
+  await expect(
+    decisionSection.getByRole('button', { name: new RegExp(decisionTitle) }),
+  ).toBeVisible()
+  await expect(
+    reviewSection.getByRole('button', { name: new RegExp(`Result ready: ${unpricedTitle}`) }),
+  ).toBeVisible()
+  await expectNoSeriousA11yViolations(page, '.inbox-page')
+
+  // Filter tab focuses a single bucket cleanly
+  await page
+    .locator('.inbox-filters')
+    .getByRole('button', { name: /^Needs approval/ })
+    .click()
+  await expect(
+    page.getByRole('button', { name: new RegExp(`Approval needed: ${approvalTitle}`) }),
+  ).toBeVisible()
+
+  // Verify Agent Audit drawer on People & agents (using opaque cursor + useInfiniteQuery)
+  await page.getByRole('link', { name: 'People & agents', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'People & agents', exact: true })).toBeVisible()
+  const connCard = page
+    .locator('article.agent-card')
+    .filter({ has: page.getByRole('heading', { name: `Unpriced E2E ${suffix}` }) })
+  await connCard.getByRole('button', { name: 'Audit', exact: true }).click()
+  const auditDialog = page.getByRole('dialog')
+  await expect(auditDialog).toBeVisible()
+  await expect(
+    auditDialog.getByRole('heading', { name: `Audit · Unpriced E2E ${suffix}`, exact: true }),
+  ).toBeVisible()
+  await expect(auditDialog.getByText(/runner credentials are never included/i)).toBeVisible()
+  await expect(auditDialog.locator('.audit-timeline li').first()).toBeVisible()
+  await expectNoSeriousA11yViolations(page, '.dialog')
+  await auditDialog.getByRole('button', { name: 'Close dialog' }).click()
+  await expect(auditDialog).toBeHidden()
+
+  // Verify Project Outcomes view (outcomes before volume + >= incomplete usage honesty)
   await page.getByRole('link', { name: 'Outcomes', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Outcomes', exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: /Failure classes/ })).toBeVisible()
   await expect(page.getByRole('heading', { name: /Outcomes by agent/ })).toBeVisible()
+  await expect(page.getByText(/Tasks created in the last 30 days/)).toBeVisible()
   await expect(page.getByText(/Partial \(≥\)/)).toBeVisible()
   await expect(page.getByText(/Usage is a lower bound \(≥\)/)).toBeVisible()
-  await expect(page.locator('.outcomes-table')).toContainText(`@${agent.handle}`)
+  await expect(page.locator('.outcomes-table')).toContainText(`@${seededAgent.handle}`)
   await expect(page.locator('.outcomes-table')).toContainText(`@${connAgent.handle}`)
   await expectNoSeriousA11yViolations(page, '.outcomes-page')
 
@@ -222,7 +294,7 @@ test('grouped Today inbox digest, Agent Audit drawer, and Project Outcomes pass 
     .filter({ hasText: `@${connAgent.handle}` })
   await agentRow.getByRole('button', { name: 'Audit', exact: true }).click()
   await expect(
-    page.getByRole('dialog').getByRole('heading', { name: 'Audit · Unpriced E2E agent' }),
+    page.getByRole('dialog').getByRole('heading', { name: `Audit · Unpriced E2E ${suffix}` }),
   ).toBeVisible()
   await page.getByRole('dialog').getByRole('button', { name: 'Close dialog' }).click()
 

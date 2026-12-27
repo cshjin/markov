@@ -11,6 +11,7 @@ import subprocess
 import time
 import uuid
 import webbrowser
+from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
@@ -497,8 +498,25 @@ def _format_duration(seconds: float | None) -> str:
     return f"{seconds / 86400:.1f}d"
 
 
+def _format_cost(cost: float | None, *, lower_bound: bool) -> str:
+    if cost is None:
+        return "cost unreported"
+    dec = Decimal(str(cost))
+    if not lower_bound:
+        if Decimal("0") < dec < Decimal("0.0001"):
+            return f"${cost:.6g}"
+        return f"${cost:.4f}"
+    if dec <= Decimal("0"):
+        return "≥ $0.0000"
+    decimals = 4 if dec >= Decimal("0.0001") else 6 if dec >= Decimal("0.000001") else 8
+    quantum = Decimal(10) ** -decimals
+    floored = dec.quantize(quantum, rounding=ROUND_FLOOR)
+    return f"≥ ${floored:.{decimals}f}"
+
+
 def _format_usage(usage: dict[str, Any]) -> str:
-    prefix = "≥ " if usage.get("incomplete_usage") else ""
+    incomplete = bool(usage.get("incomplete_usage"))
+    prefix = "≥ " if incomplete else ""
     in_tok = usage.get("input_tokens")
     out_tok = usage.get("output_tokens")
     cost = usage.get("cost_usd")
@@ -508,9 +526,9 @@ def _format_usage(usage: dict[str, Any]) -> str:
         in_str = f"{prefix}{in_tok:,} in" if in_tok is not None else "in unreported"
         out_str = f"{prefix}{out_tok:,} out" if out_tok is not None else "out unreported"
         token_part = f"{in_str} / {out_str}"
-    cost_part = f"{prefix}${cost:.4f}" if cost is not None else "cost unreported"
+    cost_part = _format_cost(cost, lower_bound=incomplete)
     unreported = int(usage.get("unreported_tasks") or 0)
-    suffix = f" ({unreported} task(s) unreported)" if usage.get("incomplete_usage") else ""
+    suffix = f" ({unreported} task(s) unreported)" if incomplete else ""
     return f"{token_part} · {cost_part}{suffix}"
 
 
@@ -575,7 +593,7 @@ def project_outcomes_cmd(
         return
     tasks = data["tasks"]
     console.print(
-        f"[bold]Project outcomes[/bold] · last {data['window_days']}d · "
+        f"[bold]Project outcomes[/bold] · Tasks created in the last {data['window_days']} days · "
         f"{data['visible_explorations']} visible exploration(s)"
     )
     console.print(
@@ -593,14 +611,14 @@ def project_outcomes_cmd(
         f"  Attempts / finished task: {attempts} · "
         f"Median time to decision: {_format_duration(data['median_time_to_decision_seconds'])}"
     )
-    console.print(f"  Usage: {_format_usage(data['usage'])}")
+    console.print(Text(f"  Usage: {_format_usage(data['usage'])}"))
     failures = [(cls, cnt) for cls, cnt in data["failure_classes"].items() if cnt > 0]
     if failures:
         fail_table = Table(title="Failure classes")
         fail_table.add_column("Class")
         fail_table.add_column("Count", justify="right")
         for cls, cnt in sorted(failures, key=lambda pair: (-pair[1], pair[0])):
-            fail_table.add_row(cls, str(cnt))
+            fail_table.add_row(Text(cls), str(cnt))
         console.print(fail_table)
     else:
         console.print("  Failure classes: none recorded in this window.")
@@ -613,13 +631,13 @@ def project_outcomes_cmd(
         for row in data["by_agent"]:
             t = row["tasks"]
             agent_table.add_row(
-                f"@{row['handle']}",
+                Text(f"@{row['handle']}"),
                 str(t["accepted"]),
                 str(t["awaiting_review"]),
                 str(t["changes_requested"]),
                 str(t["failed"]),
                 str(t["cancelled"]),
-                _format_usage(row["usage"]),
+                Text(_format_usage(row["usage"])),
             )
         console.print(agent_table)
 
@@ -733,7 +751,7 @@ def agent_audit_cmd(
     for entry in data["entries"]:
         ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(entry["at"]))
         ws_label = entry["workspace_title"] or "Project"
-        table.add_row(ts, entry["kind"], ws_label, entry["summary"])
+        table.add_row(ts, Text(entry["kind"]), Text(ws_label), Text(entry["summary"]))
     console.print(table)
 
 

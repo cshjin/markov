@@ -1,29 +1,36 @@
 """Authorized workbench insights: grouped inbox digest, per-agent audit, and project outcomes.
 
 Every exploration-scoped record is filtered strictly through `policy.py` (`project_access`,
-`agent_access`, `workspace_access`, `visible_workspaces`, `can_see_workspace`). Restricted
-explorations the caller cannot open contribute neither entries nor counters. Runner credentials
+`agent_access`, `workspace_access`, `visible_projects`, `visible_workspaces`). Restricted
+explorations the caller cannot open contribute neither entries nor counters, and global
+`Event.seq` values are kept internal behind opaque authorized cursors. Runner credentials
 are never queried or included.
 """
 
+import base64
+import json
 import math
+import re
 import statistics
 import time
 from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select, true
 from sqlalchemy.orm import Session
 
 from markov.config import Settings
 from markov.errors import Problem, not_found
 from markov.models import (
     Agent,
-    Approval,
     Attempt,
     Event,
     Evidence,
     InboxItem,
+    Membership,
+    Project,
     ProjectMember,
     Runner,
     StandingRequestFiring,
@@ -33,9 +40,8 @@ from markov.models import (
 )
 from markov.policy import (
     agent_access,
-    can_see_workspace,
     project_access,
-    visible_workspaces,
+    visible_projects,
     workspace_access,
 )
 from markov.snapshots import redact_secrets
@@ -57,6 +63,10 @@ FAILURE_CLASSES = (
     "validation_failed",
     "other",
 )
+
+_MAX_IN_BIND = 400
+_MAX_SAFE_INT = 2**53
+_HEX_ID = re.compile(r"^[0-9a-f]{32}$")
 
 # Keys allowed in sanitized audit timeline `details`. Secret/credential/instruction keys
 # are never exposed in audit entries.
@@ -117,6 +127,93 @@ _SENSITIVE_KEY_FRAGMENTS = (
 )
 
 
+@dataclass(frozen=True)
+class _TaskRow:
+    id: str
+    workspace_id: str
+    agent_id: str
+    status: str
+    review_status: str
+    error: str | None
+    finished_at: float | None
+    validation_status: str | None
+
+
+def _chunks(items: Sequence[str], size: int = _MAX_IN_BIND) -> list[list[str]]:
+    return [list(items[i : i + size]) for i in range(0, len(items), size)]
+
+
+def _encode_cursor(event_id: str) -> str:
+    payload = json.dumps({"v": 1, "id": event_id}, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> str:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        parsed = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, TypeError) as exc:
+        raise Problem(422, "INVALID_CURSOR", "The audit pagination cursor is invalid.") from exc
+    if (
+        not isinstance(parsed, dict)
+        or parsed.get("v") != 1
+        or not isinstance(parsed.get("id"), str)
+        or not _HEX_ID.fullmatch(parsed["id"])
+    ):
+        raise Problem(422, "INVALID_CURSOR", "The audit pagination cursor is invalid.")
+    return parsed["id"]
+
+
+def _project_workspace_partition(
+    db: Session, user_id: str, project_id: str
+) -> tuple[Project, dict[str, str], list[str]]:
+    """Authorize project access once and partition workspaces into visible titles and hidden IDs."""
+    project = project_access(db, user_id, project_id)
+    visible_titles: dict[str, str] = {}
+    hidden_ids: list[str] = []
+    for row in db.execute(
+        select(
+            Workspace.id,
+            Workspace.title,
+            Workspace.visibility,
+            Workspace.owner_id,
+            Workspace.member_ids,
+        ).where(Workspace.project_id == project.id)
+    ):
+        members = row.member_ids if isinstance(row.member_ids, list) else []
+        if row.visibility == "project" or row.owner_id == user_id or user_id in members:
+            visible_titles[row.id] = row.title
+        else:
+            hidden_ids.append(row.id)
+    return project, visible_titles, hidden_ids
+
+
+def _workspace_sql_filter(
+    column: Any,
+    visible_ids: Sequence[str],
+    hidden_ids: Sequence[str],
+    *,
+    include_null: bool,
+) -> ColumnElement[bool] | None:
+    """Build a bounded-parameter SQL filter for visible workspaces.
+
+    Returns None when include_null is False and no workspaces are visible (callers short-circuit).
+    """
+    if not visible_ids:
+        return column.is_(None) if include_null else None
+    if not hidden_ids:
+        return true() if include_null else column.is_not(None)
+    if len(hidden_ids) <= _MAX_IN_BIND and len(hidden_ids) <= len(visible_ids):
+        clause = column.not_in(hidden_ids)
+        return or_(column.is_(None), clause) if include_null else (column.is_not(None) & clause)
+    if len(visible_ids) <= _MAX_IN_BIND:
+        clause = column.in_(visible_ids)
+        return or_(column.is_(None), clause) if include_null else clause
+    # Extreme scale (>400 visible and >400 hidden): SQL stays bounded, Python filters by set.
+    return true() if include_null else column.is_not(None)
+
+
 def _sanitize_value(value: Any, *, depth: int = 0) -> Any:
     if depth > 4:
         return None
@@ -148,7 +245,7 @@ def _sanitize_audit_details(refs: dict[str, Any]) -> dict[str, Any]:
     return details
 
 
-def _task_counts(tasks: list[Task]) -> dict[str, int]:
+def _task_counts(tasks: Sequence[Task | _TaskRow]) -> dict[str, int]:
     succeeded = 0
     accepted = 0
     changes_requested = 0
@@ -196,7 +293,35 @@ def inbox_digest(
 ) -> dict[str, Any]:
     """Grouped 'Today'-style digest of open/unresolved authorized inbox items."""
     if project_id is not None:
-        project_access(db, user_id, project_id)
+        _, visible_ws_titles, _ = _project_workspace_partition(db, user_id, project_id)
+        visible_project_ids = {project_id}
+    else:
+        visible_project_ids = {p.id for p in visible_projects(db, user_id)}
+        visible_ws_titles = {}
+        if visible_project_ids:
+            for chunk in _chunks(sorted(visible_project_ids)):
+                for row in db.execute(
+                    select(
+                        Workspace.id,
+                        Workspace.title,
+                        Workspace.visibility,
+                        Workspace.owner_id,
+                        Workspace.member_ids,
+                    ).where(Workspace.project_id.in_(chunk))
+                ):
+                    members = row.member_ids if isinstance(row.member_ids, list) else []
+                    if row.visibility == "project" or row.owner_id == user_id or user_id in members:
+                        visible_ws_titles[row.id] = row.title
+
+    if not visible_project_ids:
+        empty_bucket: dict[str, Any] = {"count": 0, "items": [], "truncated": False}
+        return {
+            "needs_approval": dict(empty_bucket),
+            "needs_decision": dict(empty_bucket),
+            "awaiting_review": dict(empty_bucket),
+            "fyi": dict(empty_bucket),
+            "totals": {"open": 0, "actionable": 0, "unread": 0},
+        }
 
     owned_agents = list(db.scalars(select(Agent.id).where(Agent.owner_id == user_id)))
     recipient_filter: Any = (InboxItem.recipient_kind == "human") & (
@@ -210,37 +335,13 @@ def inbox_digest(
     if project_id is not None:
         query = query.where(InboxItem.project_id == project_id)
 
-    project_ok: dict[str, bool] = {}
-    workspace_ok: dict[str, bool] = {}
     authorized: list[InboxItem] = []
-
     for item in db.scalars(query.order_by(InboxItem.created_at.desc(), InboxItem.id.desc())):
-        if item.project_id not in project_ok:
-            try:
-                project_access(db, user_id, item.project_id)
-                project_ok[item.project_id] = True
-            except Problem:
-                project_ok[item.project_id] = False
-        if not project_ok[item.project_id]:
+        if item.project_id not in visible_project_ids:
             continue
-        if item.workspace_id:
-            if item.workspace_id not in workspace_ok:
-                workspace_ok[item.workspace_id] = can_see_workspace(db, user_id, item.workspace_id)
-            if not workspace_ok[item.workspace_id]:
-                continue
+        if item.workspace_id and item.workspace_id not in visible_ws_titles:
+            continue
         authorized.append(item)
-
-    authorized_ws_ids = sorted({item.workspace_id for item in authorized if item.workspace_id})
-    ws_titles = (
-        {
-            row.id: row.title
-            for row in db.execute(
-                select(Workspace.id, Workspace.title).where(Workspace.id.in_(authorized_ws_ids))
-            )
-        }
-        if authorized_ws_ids
-        else {}
-    )
 
     result_task_ids = sorted(
         {
@@ -252,19 +353,20 @@ def inbox_digest(
             and item.refs["task_id"]
         }
     )
-    tasks_by_id: dict[str, Task] = (
-        {
-            task.id: task
-            for task in db.scalars(
-                select(Task).where(
-                    Task.id.in_(result_task_ids),
-                    Task.workspace_id.in_(authorized_ws_ids),
+    task_status_by_id: dict[str, tuple[str, str, str]] = {}
+    if result_task_ids:
+        for chunk in _chunks(result_task_ids):
+            for task_row in db.execute(
+                select(Task.id, Task.workspace_id, Task.status, Task.review_status).where(
+                    Task.id.in_(chunk)
                 )
-            )
-        }
-        if result_task_ids and authorized_ws_ids
-        else {}
-    )
+            ):
+                if task_row.workspace_id in visible_ws_titles:
+                    task_status_by_id[task_row.id] = (
+                        task_row.workspace_id,
+                        task_row.status,
+                        task_row.review_status,
+                    )
 
     grouped: dict[str, list[dict[str, Any]]] = {bucket: [] for bucket in DIGEST_BUCKETS}
     unread = 0
@@ -273,26 +375,26 @@ def inbox_digest(
             unread += 1
         refs = item.refs if isinstance(item.refs, dict) else {}
         task_id = refs.get("task_id") if isinstance(refs.get("task_id"), str) else None
-        task = tasks_by_id.get(task_id) if task_id else None
-        if task and item.workspace_id and task.workspace_id != item.workspace_id:
-            task = None
+        task_info = task_status_by_id.get(task_id) if task_id else None
+        if task_info is not None and item.workspace_id and task_info[0] != item.workspace_id:
+            task_info = None
 
         if item.kind == "approval":
             bucket = "needs_approval"
         elif item.kind in {"human_request", "blocked"}:
             bucket = "needs_decision"
         elif item.kind == "result_review":
-            if task is not None and (
-                task.status != "succeeded" or task.review_status != "unreviewed"
+            if task_info is not None and (
+                task_info[1] != "succeeded" or task_info[2] != "unreviewed"
             ):
                 bucket = "fyi"
             else:
                 bucket = "awaiting_review"
         elif item.kind == "result":
             if (
-                task is not None
-                and task.status == "succeeded"
-                and task.review_status == "unreviewed"
+                task_info is not None
+                and task_info[1] == "succeeded"
+                and task_info[2] == "unreviewed"
             ):
                 bucket = "awaiting_review"
             else:
@@ -303,7 +405,9 @@ def inbox_digest(
         grouped[bucket].append(
             {
                 **record(item),
-                "workspace_title": ws_titles.get(item.workspace_id) if item.workspace_id else None,
+                "workspace_title": (
+                    visible_ws_titles.get(item.workspace_id) if item.workspace_id else None
+                ),
             }
         )
 
@@ -341,6 +445,37 @@ def inbox_digest(
     }
 
 
+def _event_belongs_to_agent(
+    *,
+    agent_id: str,
+    runner_ids: set[str],
+    visible_task_ids: set[str],
+    workspace_id: str | None,
+    actor_kind: str,
+    actor_id: str,
+    kind: str,
+    refs: dict[str, Any],
+) -> bool:
+    ev_task_id = refs.get("task_id") if isinstance(refs.get("task_id"), str) else None
+    ev_source_task_id = (
+        refs.get("source_task_id") if isinstance(refs.get("source_task_id"), str) else None
+    )
+    ev_runner_id = refs.get("runner_id") if isinstance(refs.get("runner_id"), str) else None
+    ev_agent_id = refs.get("agent_id") if isinstance(refs.get("agent_id"), str) else None
+    return (
+        (actor_kind in {"agent", "system"} and actor_id == agent_id)
+        or ev_agent_id == agent_id
+        or (ev_runner_id is not None and ev_runner_id in runner_ids)
+        or (workspace_id is not None and ev_task_id is not None and ev_task_id in visible_task_ids)
+        or (
+            workspace_id is not None
+            and kind == "task.continuation_skipped"
+            and ev_source_task_id is not None
+            and ev_source_task_id in visible_task_ids
+        )
+    )
+
+
 def agent_audit(
     db: Session,
     user_id: str,
@@ -348,120 +483,236 @@ def agent_audit(
     settings: Settings,
     *,
     limit: int = 50,
-    before_seq: int | None = None,
+    cursor: str | None = None,
 ) -> dict[str, Any]:
     """Authorized audit timeline for one agent identity, strictly filtered by workspace audience."""
     agent = agent_access(db, user_id, agent_id)
-    visible = visible_workspaces(db, user_id, agent.project_id)
-    visible_ws = {w.id: w for w in visible}
+    _, visible_ws, hidden_ws_ids = _project_workspace_partition(db, user_id, agent.project_id)
     visible_ws_ids = list(visible_ws)
 
-    runners = {
-        r.id: r
-        for r in db.scalars(
-            select(Runner).where(Runner.agent_id == agent.id).order_by(Runner.created_at)
-        )
-    }
     now = time.time()
+    runner_rows = list(
+        db.execute(
+            select(
+                Runner.id,
+                Runner.name,
+                Runner.platform,
+                Runner.adapter,
+                Runner.status,
+                Runner.last_seen,
+            )
+            .where(Runner.agent_id == agent.id)
+            .order_by(Runner.created_at)
+        )
+    )
+    runner_ids = {row.id for row in runner_rows}
     safe_runners = [
         {
-            "id": r.id,
-            "name": r.name,
-            "platform": r.platform,
-            "adapter": r.adapter,
-            "status": r.status,
+            "id": row.id,
+            "name": row.name,
+            "platform": row.platform,
+            "adapter": row.adapter,
+            "status": row.status,
             "online": (
-                r.status == "active" and (now - r.last_seen) <= settings.runner_offline_seconds
+                row.status == "active" and (now - row.last_seen) <= settings.runner_offline_seconds
             ),
             "profile": "shared_only"
-            if r.adapter in {"hosted", "openai", "opencode"}
+            if row.adapter in {"hosted", "openai", "opencode"}
             else "owner_managed",
-            "last_seen": r.last_seen,
+            "last_seen": row.last_seen,
         }
-        for r in runners.values()
+        for row in runner_rows
     ]
 
-    if visible_ws_ids:
-        raw_tasks = list(
-            db.scalars(
-                select(Task).where(
-                    Task.project_id == agent.project_id,
-                    Task.workspace_id.in_(visible_ws_ids),
-                    Task.agent_id == agent.id,
-                )
+    task_ws_filter = _workspace_sql_filter(
+        Task.workspace_id, visible_ws_ids, hidden_ws_ids, include_null=False
+    )
+    visible_tasks: list[_TaskRow] = []
+    if task_ws_filter is not None:
+        for row in db.execute(
+            select(
+                Task.id,
+                Task.workspace_id,
+                Task.agent_id,
+                Task.status,
+                Task.review_status,
+            ).where(
+                Task.project_id == agent.project_id,
+                Task.agent_id == agent.id,
+                task_ws_filter,
             )
-        )
-        visible_tasks = [t for t in raw_tasks if can_see_workspace(db, user_id, t.workspace_id)]
-    else:
-        visible_tasks = []
+        ):
+            if row.workspace_id in visible_ws:
+                visible_tasks.append(
+                    _TaskRow(
+                        id=row.id,
+                        workspace_id=row.workspace_id,
+                        agent_id=row.agent_id,
+                        status=row.status,
+                        review_status=row.review_status,
+                        error=None,
+                        finished_at=None,
+                        validation_status=None,
+                    )
+                )
     visible_task_ids = {t.id for t in visible_tasks}
 
-    approvals_requested = (
-        int(
-            db.scalar(
-                select(func.count())
-                .select_from(Approval)
-                .where(
-                    Approval.workspace_id.in_(visible_ws_ids),
-                    Approval.task_id.in_(visible_task_ids),
+    # Subqueries keep SQL bind-parameter counts O(1) regardless of task/runner volume.
+    agent_task_subq = select(Task.id).where(
+        Task.project_id == agent.project_id,
+        Task.agent_id == agent.id,
+    )
+    if task_ws_filter is not None:
+        agent_task_subq = agent_task_subq.where(task_ws_filter)
+    agent_runner_subq = select(Runner.id).where(Runner.agent_id == agent.id)
+
+    # Validate opaque pagination cursor strictly against current authorization & agent scope.
+    anchor_seq: int | None = None
+    if cursor is not None:
+        anchor_id = _decode_cursor(cursor)
+        anchor = db.execute(
+            select(
+                Event.id,
+                Event.seq,
+                Event.project_id,
+                Event.workspace_id,
+                Event.actor_kind,
+                Event.actor_id,
+                Event.kind,
+                Event.refs,
+            ).where(Event.id == anchor_id)
+        ).one_or_none()
+        if (
+            anchor is None
+            or anchor.seq <= 0
+            or anchor.project_id != agent.project_id
+            or (anchor.workspace_id is not None and anchor.workspace_id not in visible_ws)
+            or not _event_belongs_to_agent(
+                agent_id=agent.id,
+                runner_ids=runner_ids,
+                visible_task_ids=visible_task_ids,
+                workspace_id=anchor.workspace_id,
+                actor_kind=anchor.actor_kind,
+                actor_id=anchor.actor_id,
+                kind=anchor.kind,
+                refs=anchor.refs if isinstance(anchor.refs, dict) else {},
+            )
+        ):
+            raise Problem(
+                422,
+                "INVALID_CURSOR",
+                "The audit pagination cursor is invalid or no longer authorized.",
+            )
+        anchor_seq = int(anchor.seq)
+
+    event_ws_only = _workspace_sql_filter(
+        Event.workspace_id, visible_ws_ids, hidden_ws_ids, include_null=False
+    )
+    # Count committed approval.requested events so re-requested expired approvals are counted.
+    if event_ws_only is not None and visible_task_ids:
+        approvals_requested = sum(
+            1
+            for ws_id in db.scalars(
+                select(Event.workspace_id).where(
+                    Event.project_id == agent.project_id,
+                    Event.seq > 0,
+                    Event.kind == "approval.requested",
+                    event_ws_only,
+                    or_(
+                        (Event.actor_kind == "agent") & (Event.actor_id == agent.id),
+                        Event.refs["task_id"].as_string().in_(agent_task_subq),
+                    ),
                 )
             )
-            or 0
+            if ws_id in visible_ws
         )
-        if visible_ws_ids and visible_task_ids
-        else 0
+    else:
+        approvals_requested = 0
+
+    firing_ws_filter = _workspace_sql_filter(
+        StandingRequestFiring.workspace_id, visible_ws_ids, hidden_ws_ids, include_null=False
     )
-    standing_firings = (
-        int(
-            db.scalar(
-                select(func.count())
-                .select_from(StandingRequestFiring)
-                .where(
-                    StandingRequestFiring.workspace_id.in_(visible_ws_ids),
-                    StandingRequestFiring.task_id.in_(visible_task_ids),
+    if firing_ws_filter is not None and visible_task_ids:
+        standing_firings = sum(
+            1
+            for ws_id in db.scalars(
+                select(StandingRequestFiring.workspace_id).where(
+                    StandingRequestFiring.project_id == agent.project_id,
                     StandingRequestFiring.outcome == "fired",
+                    firing_ws_filter,
+                    StandingRequestFiring.task_id.in_(agent_task_subq),
                 )
             )
-            or 0
+            if ws_id in visible_ws
         )
-        if visible_ws_ids and visible_task_ids
-        else 0
-    )
+    else:
+        standing_firings = 0
 
     # Distinct visible explorations where this agent worked (as lead or peer seat).
     worked_ws_ids = {t.workspace_id for t in visible_tasks}
-    if visible_ws_ids:
-        acted_ws = db.scalars(
+    if event_ws_only is not None:
+        for ws_id in db.scalars(
             select(Event.workspace_id)
             .where(
                 Event.project_id == agent.project_id,
-                Event.workspace_id.in_(visible_ws_ids),
+                Event.seq > 0,
+                event_ws_only,
                 Event.actor_kind == "agent",
                 Event.actor_id == agent.id,
             )
             .distinct()
-        )
-        for ws_id in acted_ws:
-            if ws_id and can_see_workspace(db, user_id, ws_id):
+        ):
+            if ws_id and ws_id in visible_ws:
                 worked_ws_ids.add(ws_id)
 
-    scope_filter: Any = Event.workspace_id.is_(None)
-    if visible_ws_ids:
-        scope_filter = or_(Event.workspace_id.is_(None), Event.workspace_id.in_(visible_ws_ids))
+    scope_filter = _workspace_sql_filter(
+        Event.workspace_id, visible_ws_ids, hidden_ws_ids, include_null=True
+    )
+    assert scope_filter is not None
+
+    agent_match_clauses: list[ColumnElement[bool]] = [
+        Event.actor_kind.in_(["agent", "system"]) & (Event.actor_id == agent.id),
+        Event.refs["agent_id"].as_string() == agent.id,
+        Event.refs["runner_id"].as_string().in_(agent_runner_subq),
+    ]
+    if visible_task_ids:
+        agent_match_clauses.extend(
+            [
+                Event.workspace_id.is_not(None)
+                & Event.refs["task_id"].as_string().in_(agent_task_subq),
+                Event.workspace_id.is_not(None)
+                & (Event.kind == "task.continuation_skipped")
+                & Event.refs["source_task_id"].as_string().in_(agent_task_subq),
+            ]
+        )
+    agent_sql_filter = or_(*agent_match_clauses)
 
     matched: list[dict[str, Any]] = []
-    scan_before = before_seq
-    batch_size = 500
+    scan_before = anchor_seq
+    # One SQL query handles every normal project; loop only continues if >400 hidden & >400 visible
+    # workspaces caused Python post-filtering to drop rows.
+    batch_size = limit + 1
     while len(matched) <= limit:
-        batch_query = select(Event).where(
+        batch_query = select(
+            Event.id,
+            Event.seq,
+            Event.kind,
+            Event.created_at,
+            Event.summary,
+            Event.workspace_id,
+            Event.actor_kind,
+            Event.actor_id,
+            Event.refs,
+        ).where(
             Event.project_id == agent.project_id,
             Event.seq > 0,
             scope_filter,
+            agent_sql_filter,
         )
         if scan_before is not None:
             batch_query = batch_query.where(Event.seq < scan_before)
         batch = list(
-            db.scalars(
+            db.execute(
                 batch_query.order_by(
                     Event.seq.desc(), Event.created_at.desc(), Event.id.desc()
                 ).limit(batch_size)
@@ -470,45 +721,31 @@ def agent_audit(
         if not batch:
             break
         for ev in batch:
-            if ev.workspace_id is not None and not can_see_workspace(db, user_id, ev.workspace_id):
+            if ev.workspace_id is not None and ev.workspace_id not in visible_ws:
                 continue
             refs = ev.refs if isinstance(ev.refs, dict) else {}
-            ev_task_id = refs.get("task_id") if isinstance(refs.get("task_id"), str) else None
-            ev_source_task_id = (
-                refs.get("source_task_id") if isinstance(refs.get("source_task_id"), str) else None
-            )
-            ev_runner_id = refs.get("runner_id") if isinstance(refs.get("runner_id"), str) else None
-            ev_agent_id = refs.get("agent_id") if isinstance(refs.get("agent_id"), str) else None
-
-            belongs = (
-                (ev.actor_kind in {"agent", "system"} and ev.actor_id == agent.id)
-                or ev_agent_id == agent.id
-                or (ev_runner_id is not None and ev_runner_id in runners)
-                or (
-                    ev.workspace_id is not None
-                    and ev_task_id is not None
-                    and ev_task_id in visible_task_ids
-                )
-                or (
-                    ev.workspace_id is not None
-                    and ev.kind == "task.continuation_skipped"
-                    and ev_source_task_id is not None
-                    and ev_source_task_id in visible_task_ids
-                )
-            )
-            if not belongs:
+            if not _event_belongs_to_agent(
+                agent_id=agent.id,
+                runner_ids=runner_ids,
+                visible_task_ids=visible_task_ids,
+                workspace_id=ev.workspace_id,
+                actor_kind=ev.actor_kind,
+                actor_id=ev.actor_id,
+                kind=ev.kind,
+                refs=refs,
+            ):
                 continue
-
+            ev_task_id = refs.get("task_id") if isinstance(refs.get("task_id"), str) else None
+            ev_runner_id = refs.get("runner_id") if isinstance(refs.get("runner_id"), str) else None
             matched.append(
                 {
                     "id": ev.id,
-                    "seq": ev.seq,
                     "kind": ev.kind,
                     "at": ev.created_at,
                     "summary": redact_secrets(ev.summary),
                     "workspace_id": ev.workspace_id,
                     "workspace_title": (
-                        visible_ws[ev.workspace_id].title if ev.workspace_id in visible_ws else None
+                        visible_ws.get(ev.workspace_id) if ev.workspace_id is not None else None
                     ),
                     "task_id": ev_task_id if ev.workspace_id is not None else None,
                     "runner_id": ev_runner_id,
@@ -521,11 +758,12 @@ def agent_audit(
                 break
         if len(batch) < batch_size:
             break
-        scan_before = batch[-1].seq
+        scan_before = int(batch[-1].seq)
+        batch_size = max(batch_size, 200)
 
     has_more = len(matched) > limit
     entries = matched[:limit]
-    next_before_seq = entries[-1]["seq"] if has_more and entries else None
+    next_cursor = _encode_cursor(entries[-1]["id"]) if has_more and entries else None
 
     return {
         "agent": {
@@ -553,21 +791,30 @@ def agent_audit(
         },
         "entries": entries,
         "has_more": has_more,
-        "next_before_seq": next_before_seq,
+        "next_cursor": next_cursor,
     }
 
 
 def classify_failure(
-    task: Task,
+    task: Task | _TaskRow,
     *,
     reason: str | None = None,
     reconciled: bool = False,
-    evidence_rows: list[Evidence] | None = None,
+    evidence_rows: Sequence[Evidence] | None = None,
+    evidence_details: Sequence[dict[str, Any]] | None = None,
 ) -> str | None:
     """Deterministically classify a task into a canonical failure class, or None if clean."""
     if task.status == "succeeded":
-        result = task.result if isinstance(task.result, dict) else {}
-        if result.get("validation_status") == "failed":
+        if isinstance(task, _TaskRow):
+            val_status = task.validation_status
+        else:
+            result = task.result if isinstance(task.result, dict) else {}
+            val_status = (
+                result.get("validation_status")
+                if isinstance(result.get("validation_status"), str)
+                else None
+            )
+        if val_status == "failed":
             return "validation_failed"
         return None
     if task.status == "cancelled":
@@ -577,8 +824,11 @@ def classify_failure(
 
     ev_reason: str | None = reason
     ev_error_code: str | None = None
+    detail_items: list[dict[str, Any]] = list(evidence_details or [])
     for row in evidence_rows or []:
-        details = row.details if isinstance(row.details, dict) else {}
+        if isinstance(row.details, dict):
+            detail_items.append(row.details)
+    for details in detail_items:
         if not ev_reason and isinstance(details.get("reason"), str):
             ev_reason = details["reason"]
         if not ev_error_code and isinstance(details.get("error_code"), str):
@@ -651,8 +901,27 @@ def classify_failure(
     return "other"
 
 
+def _safe_nonneg_int(value: Any) -> int | None:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0 or value > _MAX_SAFE_INT:
+        return None
+    return value
+
+
+def _safe_nonneg_float(value: Any) -> float | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        as_float = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(as_float) or as_float < 0.0:
+        return None
+    return as_float
+
+
 def _compute_usage(
-    tasks: list[Task], evidence_by_task: dict[str, list[Evidence]]
+    tasks: Sequence[Task | _TaskRow],
+    evidence_by_task: dict[str, list[dict[str, Any]]],
 ) -> dict[str, Any]:
     evaluated = [t for t in tasks if t.status in {"succeeded", "failed"}]
     if not evaluated:
@@ -671,28 +940,42 @@ def _compute_usage(
     any_out = False
     any_cost = False
     unreported = 0
+    overflowed = False
 
     for task in evaluated:
         rows = evidence_by_task.get(task.id, [])
         task_in: int | None = None
         task_out: int | None = None
         task_cost: float | None = None
-        for row in rows:
-            details = row.details if isinstance(row.details, dict) else {}
+        task_invalid = False
+        for details in rows:
             raw_in = details.get("input_tokens")
             raw_out = details.get("output_tokens")
             raw_cost = details.get("cost_usd")
-            if isinstance(raw_in, int) and not isinstance(raw_in, bool) and raw_in >= 0:
-                task_in = (task_in or 0) + raw_in
-            if isinstance(raw_out, int) and not isinstance(raw_out, bool) and raw_out >= 0:
-                task_out = (task_out or 0) + raw_out
-            if (
-                isinstance(raw_cost, (int, float))
-                and not isinstance(raw_cost, bool)
-                and math.isfinite(raw_cost)
-                and raw_cost >= 0
-            ):
-                task_cost = (task_cost or 0.0) + float(raw_cost)
+            if raw_in is not None:
+                parsed_in = _safe_nonneg_int(raw_in)
+                if parsed_in is None:
+                    task_invalid = True
+                else:
+                    task_in = (task_in or 0) + parsed_in
+            if raw_out is not None:
+                parsed_out = _safe_nonneg_int(raw_out)
+                if parsed_out is None:
+                    task_invalid = True
+                else:
+                    task_out = (task_out or 0) + parsed_out
+            if raw_cost is not None:
+                parsed_cost = _safe_nonneg_float(raw_cost)
+                if parsed_cost is None:
+                    task_invalid = True
+                else:
+                    next_cost = (task_cost or 0.0) + parsed_cost
+                    if not math.isfinite(next_cost):
+                        task_invalid = True
+                        overflowed = True
+                        task_cost = None
+                    else:
+                        task_cost = next_cost
         if task_in is not None:
             total_in += task_in
             any_in = True
@@ -700,28 +983,41 @@ def _compute_usage(
             total_out += task_out
             any_out = True
         if task_cost is not None:
-            total_cost += task_cost
-            any_cost = True
-        if task_in is None or task_out is None or task_cost is None:
+            next_total = total_cost + task_cost
+            if not math.isfinite(next_total):
+                overflowed = True
+            else:
+                total_cost = next_total
+                any_cost = True
+        if task_invalid or task_in is None or task_out is None or task_cost is None:
             unreported += 1
 
+    final_cost: float | None = None
+    if any_cost and not overflowed and math.isfinite(total_cost):
+        # Clean IEEE-754 addition artifacts without ever rounding a small positive cost to 0.0.
+        rounded = round(total_cost, 12)
+        final_cost = total_cost if (total_cost > 0.0 and rounded == 0.0) else rounded
+    elif overflowed:
+        final_cost = None
+
+    incomplete = unreported > 0 or overflowed
     return {
         "input_tokens": total_in if any_in else None,
         "output_tokens": total_out if any_out else None,
-        "cost_usd": round(total_cost, 6) if any_cost else None,
-        "incomplete_usage": unreported > 0,
+        "cost_usd": final_cost,
+        "incomplete_usage": incomplete,
         "unreported_tasks": unreported,
     }
 
 
 def _aggregate_outcome_metrics(
-    tasks: list[Task],
+    tasks: Sequence[Task | _TaskRow],
     *,
     attempts_by_task: dict[str, int],
     first_review_at: dict[str, float],
     failure_reasons: dict[str, str],
     reconciled_ids: set[str],
-    evidence_by_task: dict[str, list[Evidence]],
+    evidence_by_task: dict[str, list[dict[str, Any]]],
 ) -> dict[str, Any]:
     counts = _task_counts(tasks)
     finished = [t for t in tasks if t.status in TERMINAL]
@@ -748,7 +1044,7 @@ def _aggregate_outcome_metrics(
             task,
             reason=failure_reasons.get(task.id),
             reconciled=task.id in reconciled_ids,
-            evidence_rows=evidence_by_task.get(task.id),
+            evidence_details=evidence_by_task.get(task.id),
         )
         if cls is not None:
             failure_classes[cls] += 1
@@ -772,38 +1068,58 @@ def project_outcomes(
     workspace_id: str | None = None,
 ) -> dict[str, Any]:
     """Per-project outcomes ledger (outcomes before volume), strictly over visible explorations."""
-    project = project_access(db, user_id, project_id)
     if workspace_id is not None:
+        project = project_access(db, user_id, project_id)
         workspace = workspace_access(db, user_id, workspace_id)
         if (workspace.project_id, workspace.tenant_id) != (project.id, project.tenant_id):
             raise not_found()
-        visible_ws_ids = [workspace.id]
+        visible_ws = {workspace.id: workspace.title}
+        hidden_ws_ids: list[str] = []
+        ws_filter: ColumnElement[bool] | None = Task.workspace_id == workspace.id
     else:
-        visible_ws_ids = [w.id for w in visible_workspaces(db, user_id, project.id)]
+        project, visible_ws, hidden_ws_ids = _project_workspace_partition(db, user_id, project_id)
+        ws_filter = _workspace_sql_filter(
+            Task.workspace_id, list(visible_ws), hidden_ws_ids, include_null=False
+        )
 
     cutoff = time.time() - days * 86400
 
-    # Active project agents (owner is still an active member) so zero-task agents still appear cleanly.
-    active_member_ids = set(
+    # Owners whose agents pass `agent_access` (active project membership + active team membership).
+    auditable_owner_ids = set(
         db.scalars(
             select(ProjectMember.user_id)
+            .join(
+                Membership,
+                (Membership.tenant_id == ProjectMember.tenant_id)
+                & (Membership.user_id == ProjectMember.user_id),
+            )
             .join(User, User.id == ProjectMember.user_id)
             .where(
                 ProjectMember.project_id == project.id,
+                ProjectMember.tenant_id == project.tenant_id,
                 ProjectMember.active.is_(True),
+                Membership.active.is_(True),
                 User.active.is_(True),
             )
         )
     )
-    project_agents = {
-        a.id: a
-        for a in db.scalars(
-            select(Agent).where(Agent.project_id == project.id).order_by(Agent.created_at)
-        )
-        if a.owner_id in active_member_ids
-    }
 
-    if not visible_ws_ids:
+    project_agents: dict[str, tuple[str, str, str, str, str]] = {}
+    for row in db.execute(
+        select(Agent.id, Agent.owner_id, Agent.name, Agent.handle, Agent.execution_mode)
+        .where(Agent.project_id == project.id)
+        .order_by(Agent.created_at)
+    ):
+        if row.owner_id in auditable_owner_ids:
+            project_agents[row.id] = (
+                row.id,
+                row.owner_id,
+                row.name,
+                row.handle,
+                row.execution_mode,
+            )
+
+    if ws_filter is None:
         empty = _aggregate_outcome_metrics(
             [],
             attempts_by_task={},
@@ -820,73 +1136,108 @@ def project_outcomes(
             **empty,
             "by_agent": [
                 {
-                    "agent_id": a.id,
-                    "name": a.name,
-                    "handle": a.handle,
-                    "execution_mode": a.execution_mode,
+                    "agent_id": aid,
+                    "name": name,
+                    "handle": handle,
+                    "execution_mode": mode,
+                    "can_audit": owner_id in auditable_owner_ids,
                     **empty,
                 }
-                for a in sorted(project_agents.values(), key=lambda item: item.handle)
+                for aid, owner_id, name, handle, mode in sorted(
+                    project_agents.values(), key=lambda item: item[3]
+                )
             ],
         }
 
-    tasks = list(
-        db.scalars(
-            select(Task)
-            .where(
-                Task.project_id == project.id,
-                Task.workspace_id.in_(visible_ws_ids),
-                Task.created_at >= cutoff,
-            )
-            .order_by(Task.created_at.desc(), Task.id.desc())
+    # Column projection avoids loading Task.manifest and full Task.result JSON blobs.
+    tasks: list[_TaskRow] = []
+    for row in db.execute(
+        select(
+            Task.id,
+            Task.workspace_id,
+            Task.agent_id,
+            Task.status,
+            Task.review_status,
+            Task.error,
+            Task.finished_at,
+            Task.result["validation_status"].as_string().label("validation_status"),
         )
-    )
-    task_ids = [t.id for t in tasks]
+        .where(
+            Task.project_id == project.id,
+            ws_filter,
+            Task.created_at >= cutoff,
+        )
+        .order_by(Task.created_at.desc(), Task.id.desc())
+    ):
+        if row.workspace_id in visible_ws:
+            tasks.append(
+                _TaskRow(
+                    id=row.id,
+                    workspace_id=row.workspace_id,
+                    agent_id=row.agent_id,
+                    status=row.status,
+                    review_status=row.review_status,
+                    error=row.error,
+                    finished_at=row.finished_at,
+                    validation_status=row.validation_status,
+                )
+            )
+    task_id_set = {t.id for t in tasks}
 
     attempts_by_task: dict[str, int] = {}
-    evidence_by_task: dict[str, list[Evidence]] = defaultdict(list)
+    evidence_by_task: dict[str, list[dict[str, Any]]] = defaultdict(list)
     first_review_at: dict[str, float] = {}
     failure_reasons: dict[str, str] = {}
     reconciled_ids: set[str] = set()
 
-    if task_ids:
+    if task_id_set:
+        # Subquery avoids unbounded IN (...) parameter lists on SQLite and PostgreSQL.
+        window_tasks_subq = select(Task.id).where(
+            Task.project_id == project.id,
+            ws_filter,
+            Task.created_at >= cutoff,
+        )
+
         for task_id, count in db.execute(
             select(Attempt.task_id, func.count(Attempt.id))
-            .where(Attempt.task_id.in_(task_ids))
+            .where(Attempt.task_id.in_(window_tasks_subq))
             .group_by(Attempt.task_id)
         ):
-            attempts_by_task[task_id] = int(count)
+            if task_id in task_id_set:
+                attempts_by_task[task_id] = int(count)
 
-        for ev_row in db.scalars(
-            select(Evidence).where(
-                Evidence.workspace_id.in_(visible_ws_ids),
-                Evidence.task_id.in_(task_ids),
+        for ev_task_id, ev_details in db.execute(
+            select(Evidence.task_id, Evidence.details).where(
+                Evidence.project_id == project.id,
+                Evidence.task_id.in_(window_tasks_subq),
             )
         ):
-            evidence_by_task[ev_row.task_id].append(ev_row)
+            if ev_task_id in task_id_set and isinstance(ev_details, dict):
+                evidence_by_task[ev_task_id].append(ev_details)
 
-        task_id_set = set(task_ids)
-        for event in db.scalars(
-            select(Event)
+        # Ordered by committed (seq, created_at, id) so first review respects commit order.
+        for ev_row in db.execute(
+            select(Event.kind, Event.created_at, Event.refs)
             .where(
                 Event.project_id == project.id,
-                Event.workspace_id.in_(visible_ws_ids),
+                Event.seq > 0,
                 Event.kind.in_(["result.reviewed", "task.failed", "task.reconciled"]),
+                Event.refs["task_id"].as_string().in_(window_tasks_subq),
             )
             .order_by(Event.seq.asc(), Event.created_at.asc(), Event.id.asc())
         ):
-            refs = event.refs if isinstance(event.refs, dict) else {}
+            refs = ev_row.refs if isinstance(ev_row.refs, dict) else {}
             tid = refs.get("task_id")
             if not isinstance(tid, str) or tid not in task_id_set:
                 continue
-            if event.kind == "result.reviewed":
-                if tid not in first_review_at or event.created_at < first_review_at[tid]:
-                    first_review_at[tid] = event.created_at
-            elif event.kind == "task.failed":
+            if ev_row.kind == "result.reviewed":
+                if tid not in first_review_at:
+                    first_review_at[tid] = float(ev_row.created_at)
+            elif ev_row.kind == "task.failed":
                 reason = refs.get("reason")
                 if isinstance(reason, str) and reason:
                     failure_reasons[tid] = reason
-            elif event.kind == "task.reconciled":
+            elif ev_row.kind == "task.reconciled":
                 reconciled_ids.add(tid)
 
     overall = _aggregate_outcome_metrics(
@@ -898,18 +1249,28 @@ def project_outcomes(
         evidence_by_task=evidence_by_task,
     )
 
-    tasks_by_agent: dict[str, list[Task]] = defaultdict(list)
+    tasks_by_agent: dict[str, list[_TaskRow]] = defaultdict(list)
     for task in tasks:
         tasks_by_agent[task.agent_id].append(task)
 
-    # Include any agent that produced visible tasks even if its owner later left.
-    missing_agent_ids = set(tasks_by_agent) - set(project_agents)
-    if missing_agent_ids:
-        for extra in db.scalars(select(Agent).where(Agent.id.in_(missing_agent_ids))):
-            project_agents[extra.id] = extra
+    # Include any agent that produced visible tasks even if its owner later left (`can_audit=False`).
+    missing_agent_ids = sorted(set(tasks_by_agent) - set(project_agents))
+    for chunk in _chunks(missing_agent_ids):
+        for row in db.execute(
+            select(Agent.id, Agent.owner_id, Agent.name, Agent.handle, Agent.execution_mode).where(
+                Agent.id.in_(chunk)
+            )
+        ):
+            project_agents[row.id] = (
+                row.id,
+                row.owner_id,
+                row.name,
+                row.handle,
+                row.execution_mode,
+            )
 
     by_agent = []
-    for aid, agent_row in project_agents.items():
+    for aid, owner_id, name, handle, mode in project_agents.values():
         agent_metrics = _aggregate_outcome_metrics(
             tasks_by_agent.get(aid, []),
             attempts_by_task=attempts_by_task,
@@ -920,10 +1281,11 @@ def project_outcomes(
         )
         by_agent.append(
             {
-                "agent_id": agent_row.id,
-                "name": agent_row.name,
-                "handle": agent_row.handle,
-                "execution_mode": agent_row.execution_mode,
+                "agent_id": aid,
+                "name": name,
+                "handle": handle,
+                "execution_mode": mode,
+                "can_audit": owner_id in auditable_owner_ids,
                 **agent_metrics,
             }
         )
@@ -940,7 +1302,7 @@ def project_outcomes(
         "project_id": project.id,
         "workspace_id": workspace_id,
         "window_days": days,
-        "visible_explorations": len(visible_ws_ids),
+        "visible_explorations": len(visible_ws),
         **overall,
         "by_agent": by_agent,
     }

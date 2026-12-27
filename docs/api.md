@@ -630,28 +630,32 @@ does not include unrelated explorations or fleet task histories.
   plus `totals: {open, actionable, unread}`. Every item is re-checked against current project
   membership and `can_see_workspace`. Reviewing a task resolves its open `result`/`result_review`
   inbox notices.
-- **Per-agent audit timeline.** `GET /v1/agents/{id}/audit?limit=50&before_seq=…` (`limit`
+- **Per-agent audit timeline.** `GET /v1/agents/{id}/audit?limit=50&cursor=…` (`limit`
   capped at 200) requires `agent_access` (`404` for outsiders or removed members). Project-level
   lifecycle events (agent creation, delegation/policy/pause updates, runner enrollment and
   revocation, skill bindings, fleet membership) are visible to active project members; every
   exploration-scoped task, approval, standing-request firing, and event is strictly filtered
-  through `can_see_workspace` before counting or paging so restricted explorations contribute
-  neither entries nor counters. Entries carry `{id, seq, kind, at, summary, workspace_id,
-  workspace_title, task_id, runner_id, actor_kind, actor_id, details}` with sanitized metadata;
-  runner credentials and agent instructions are never included.
+  through the caller's visible explorations before counting or paging so restricted explorations
+  contribute neither entries nor counters. Global event sequence numbers remain internal behind
+  an opaque authorized `next_cursor` (invalid or unauthorized cursors return `422 INVALID_CURSOR`).
+  Entries carry `{id, kind, at, summary, workspace_id, workspace_title, task_id, runner_id,
+  actor_kind, actor_id, details}` with sanitized metadata; runner credentials and agent
+  instructions are never included.
 - **Per-project outcomes ledger.** `GET /v1/projects/{id}/outcomes?days=30&workspace_id=…`
   requires `project_access` (and `workspace_access` when `workspace_id` is supplied, `404`
-  otherwise) and aggregates strictly over `visible_workspaces`. It reports outcomes before
-  volume: `tasks` (`total`, `succeeded`, `accepted`, `changes_requested`, `awaiting_review`,
-  `failed`, `cancelled`, `reconciling`, `active`), `attempts_per_task` (average attempts per
-  finished task, `null` when 0), `median_time_to_decision_seconds` (median seconds from task
-  completion to first `result.reviewed` event, `null` when none reviewed), `failure_classes`
-  across 11 canonical classes (`model_budget`, `model_error`, `incomplete_ledger`,
-  `acp_policy_violation`, `acp_unsafe_inputs`, `acp_inputs_too_large`, `acp_auth_required`,
-  `lease_reconciled`, `cancelled`, `validation_failed`, `other`), `usage` (`input_tokens`,
-  `output_tokens`, `cost_usd`, `incomplete_usage`, `unreported_tasks`), and `by_agent`. When any
-  succeeded or failed task lacks reported token counts or cost, `incomplete_usage` is `true`
-  (rendered with `≥`), and missing cost or tokens are returned as `null` rather than invented as
+  otherwise) and aggregates tasks created in the last `days` days strictly over visible
+  explorations. It reports outcomes before volume: `tasks` (`total`, `succeeded`, `accepted`,
+  `changes_requested`, `awaiting_review`, `failed`, `cancelled`, `reconciling`, `active`),
+  `attempts_per_task` (average attempts per finished task, `null` when 0),
+  `median_time_to_decision_seconds` (median seconds from task completion to the first committed
+  `result.reviewed` event, `null` when none reviewed), `failure_classes` across 11 canonical
+  classes (`model_budget`, `model_error`, `incomplete_ledger`, `acp_policy_violation`,
+  `acp_unsafe_inputs`, `acp_inputs_too_large`, `acp_auth_required`, `lease_reconciled`,
+  `cancelled`, `validation_failed`, `other`), `usage` (`input_tokens`, `output_tokens`,
+  `cost_usd`, `incomplete_usage`, `unreported_tasks`), and `by_agent` (each with `can_audit`
+  derived from current agent-owner membership). When any succeeded or failed task lacks valid
+  reported token counts or cost, `incomplete_usage` is `true` (rendered with a downward-floored
+  `≥` lower bound), and missing cost or tokens are returned as `null` rather than invented as
   zero.
 
 ## History and interpretation

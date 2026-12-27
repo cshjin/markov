@@ -61,7 +61,7 @@ const sharing = (members: number) =>
 
 export function GetStartedPage() {
   const { me, project, projectId } = useApp()
-  const onboarding = useOnboarding({ interval: 5000 })
+  const onboarding = useOnboarding({ interval: 5000, stopWhenHidden: false })
   const setSetupVisibility = useSetOnboardingVisibility()
   const { analyst, runners } = useSetupContext()
   const navigate = useNavigate()

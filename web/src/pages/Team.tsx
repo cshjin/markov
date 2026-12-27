@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { HANDLE_PATTERN } from '../patterns'
 import {
   ArrowRight,
@@ -377,43 +377,27 @@ export function AgentAuditDialog({
   onClose: () => void
 }) {
   const navigate = useNavigate()
-  const [extraEntries, setExtraEntries] = useState<AgentAuditEntry[]>([])
-  const [cursorOverride, setCursorOverride] = useState<number | null | undefined>(undefined)
-  const [hasMoreOverride, setHasMoreOverride] = useState<boolean | undefined>(undefined)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
-
-  const audit = useQuery({
+  const audit = useInfiniteQuery({
     queryKey: ['agent-audit', agent.id],
-    queryFn: () => api<AgentAudit>(`/agents/${agent.id}/audit?limit=50`),
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: '50' })
+      if (pageParam) params.set('cursor', pageParam)
+      return api<AgentAudit>(`/agents/${agent.id}/audit?${params}`)
+    },
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+    refetchInterval: 30000,
   })
 
-  const entries = [...(audit.data?.entries ?? []), ...extraEntries]
+  const firstPage = audit.data?.pages[0]
+  const uniqueEntries: AgentAuditEntry[] = []
   const seen = new Set<string>()
-  const uniqueEntries = entries.filter((entry) => {
-    if (seen.has(entry.id)) return false
-    seen.add(entry.id)
-    return true
-  })
-  const hasMore = hasMoreOverride ?? audit.data?.has_more ?? false
-  const nextCursor =
-    cursorOverride !== undefined ? cursorOverride : (audit.data?.next_before_seq ?? null)
-
-  const loadOlder = async () => {
-    if (!nextCursor || loadingMore) return
-    setLoadingMore(true)
-    setLoadMoreError(null)
-    try {
-      const page = await api<AgentAudit>(
-        `/agents/${agent.id}/audit?limit=50&before_seq=${nextCursor}`,
-      )
-      setExtraEntries((current) => [...current, ...page.entries])
-      setHasMoreOverride(page.has_more)
-      setCursorOverride(page.next_before_seq)
-    } catch (error) {
-      setLoadMoreError(error instanceof Error ? error.message : 'Unable to load older entries.')
-    } finally {
-      setLoadingMore(false)
+  for (const page of audit.data?.pages ?? []) {
+    for (const entry of page.entries) {
+      if (!seen.has(entry.id)) {
+        seen.add(entry.id)
+        uniqueEntries.push(entry)
+      }
     }
   }
 
@@ -426,35 +410,35 @@ export function AgentAuditDialog({
     >
       {audit.isPending ? (
         <Loading text="Loading authorized audit timeline…" />
-      ) : audit.error ? (
+      ) : audit.error && !firstPage ? (
         <ErrorState error={audit.error} retry={() => void audit.refetch()} />
-      ) : audit.data ? (
+      ) : firstPage ? (
         <div className="audit-drawer">
           <div className="audit-summary-grid" aria-label="Authorized agent summary">
             <div className="audit-metric">
               <span>Accepted</span>
-              <strong>{audit.data.summary.tasks.accepted}</strong>
+              <strong>{firstPage.summary.tasks.accepted}</strong>
             </div>
             <div className="audit-metric">
               <span>Awaiting review</span>
-              <strong>{audit.data.summary.tasks.awaiting_review}</strong>
+              <strong>{firstPage.summary.tasks.awaiting_review}</strong>
             </div>
             <div className="audit-metric">
               <span>Failed</span>
-              <strong>{audit.data.summary.tasks.failed}</strong>
+              <strong>{firstPage.summary.tasks.failed}</strong>
             </div>
             <div className="audit-metric">
               <span>Active</span>
-              <strong>{audit.data.summary.tasks.active}</strong>
+              <strong>{firstPage.summary.tasks.active}</strong>
             </div>
             <div className="audit-metric">
               <span>Explorations</span>
-              <strong>{audit.data.summary.visible_explorations}</strong>
+              <strong>{firstPage.summary.visible_explorations}</strong>
             </div>
             <div className="audit-metric">
               <span>Runners</span>
               <strong>
-                {audit.data.summary.runners.online}/{audit.data.summary.runners.active}
+                {firstPage.summary.runners.online}/{firstPage.summary.runners.active}
               </strong>
               <small>online / active</small>
             </div>
@@ -521,14 +505,18 @@ export function AgentAuditDialog({
               Lifecycle updates and tasks in explorations you can open will appear here.
             </Empty>
           )}
-          {loadMoreError && (
+          {audit.isFetchNextPageError && (
             <div className="inline-error" role="alert">
-              {loadMoreError}
+              {audit.error instanceof Error ? audit.error.message : 'Unable to load older entries.'}
             </div>
           )}
-          {hasMore && nextCursor !== null && (
+          {audit.hasNextPage && (
             <div className="audit-more">
-              <Button variant="secondary" loading={loadingMore} onClick={() => void loadOlder()}>
+              <Button
+                variant="secondary"
+                loading={audit.isFetchingNextPage}
+                onClick={() => void audit.fetchNextPage()}
+              >
                 Load older entries
               </Button>
             </div>

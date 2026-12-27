@@ -109,8 +109,9 @@ without changing the frozen-input, human-acceptance model.
     `GET /v1/inbox` unchanged), with reviewing a task resolving its open result notice; the
     browser Inbox view renders the grouped digest with counts and filter tabs.
   - **Per-agent audit timeline**: `GET /v1/agents/{id}/audit` (`agent_access` + strict
-    `can_see_workspace` filtering so restricted explorations never leak entries or counts, and
-    runner credentials are never returned), `markov agent audit`, and an **Audit** drawer on
+    visible-exploration SQL filtering and opaque authorized cursor pagination so restricted
+    explorations never leak entries, counts, or sequence numbers, and runner credentials are
+    never returned), `markov agent audit`, and an **Audit** drawer (`useInfiniteQuery`) on
     every agent card.
   - **Per-project outcomes ledger**: `GET /v1/projects/{id}/outcomes` reports outcomes before
     volume (`tasks`, `attempts_per_task`, `median_time_to_decision_seconds`, 11 canonical

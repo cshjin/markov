@@ -957,6 +957,7 @@ export interface AgentOutcomeRow {
   name: string
   handle: string
   execution_mode: 'hosted' | 'connector' | 'opencode' | 'acp'
+  can_audit: boolean
   tasks: OutcomeTaskCounts
   attempts_per_task: number | null
   median_time_to_decision_seconds: number | null
@@ -987,7 +988,6 @@ export interface AgentAuditRunner {
 }
 export interface AgentAuditEntry {
   id: string
-  seq: number
   kind: string
   at: number
   summary: string
@@ -1025,7 +1025,7 @@ export interface AgentAudit {
   }
   entries: AgentAuditEntry[]
   has_more: boolean
-  next_before_seq: number | null
+  next_cursor: string | null
 }
 export interface Me {
   user: User

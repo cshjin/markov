@@ -3517,6 +3517,7 @@ pre {
 }
 .agent-card-footer {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 9px;
   margin-top: 20px;
@@ -8439,6 +8440,18 @@ body {
   font-size: 13px;
   color: var(--muted);
 }
+.inbox-digest-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 21px;
+  border-top: 1px solid #f2efe7;
+  background: #fbfaf6;
+  font-size: 12px;
+  color: var(--ink-2);
+}
 .inbox-kind-result,
 .inbox-kind-result_review {
   background: var(--blue-soft);
@@ -8815,6 +8828,10 @@ body {
 }
 .outcomes-table-usage small {
   font-size: 11px;
+  color: var(--muted);
+}
+.outcomes-unavailable {
+  font-size: 12px;
   color: var(--muted);
 }
 

@@ -33,8 +33,8 @@ export const nextStep = (progress: Onboarding) =>
         ? 'Ask an agent about the evidence'
         : 'Work with a colleague'
 
-/** Polls only while something is left to do; Home asks less often than Get started. */
-export function useOnboarding({ enabled = true, interval = 5000 } = {}) {
+/** Polls only while something is left to do; Home stops when hidden, /start keeps polling. */
+export function useOnboarding({ enabled = true, interval = 5000, stopWhenHidden = false } = {}) {
   const { me, projectId } = useApp()
   return useQuery({
     queryKey: ['onboarding', me.user.id, projectId],
@@ -42,7 +42,8 @@ export function useOnboarding({ enabled = true, interval = 5000 } = {}) {
     enabled: enabled && !!projectId,
     refetchInterval: (query) =>
       query.state.data &&
-      (query.state.data.done === query.state.data.total || query.state.data.onboarding_hidden)
+      (query.state.data.done === query.state.data.total ||
+        (stopWhenHidden && query.state.data.onboarding_hidden))
         ? false
         : interval,
   })
