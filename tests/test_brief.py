@@ -565,6 +565,7 @@ def test_model_answers_are_parsed_with_or_without_fences(monkeypatch):
     settings = Settings(_env_file=None, model_provider="openai")
 
     async def answer(*args, **kwargs):
+        assert kwargs["max_tokens"] == settings.model_max_tokens
         return '```json\n{"title": "Check leases", "body": "Look again.", "kind": "analysis"}\n```'
 
     monkeypatch.setattr("markov.providers._complete", answer)
@@ -769,3 +770,128 @@ def test_a_question_an_agent_asked_is_answered_on_the_request(
     shown = CliRunner().invoke(app, ["brief", team["workspace"]["id"]])
     assert shown.exit_code == 0, shown.output
     assert item["request_id"] in shown.output
+
+
+def test_complete_transport_max_tokens_and_error_cases(monkeypatch):
+    import asyncio
+    import json
+
+    import httpx
+    import pytest
+
+    from markov.config import Settings
+    from markov.providers import ModelError, _complete, suggest_request, summarize_brief
+
+    seen_payloads: list[dict] = []
+    responses: list[httpx.Response] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_payloads.append(json.loads(request.content))
+        return responses.pop(0)
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
+
+    def patched_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr("markov.providers.httpx.AsyncClient", patched_client)
+    settings = Settings(
+        _env_file=None,
+        model_provider="openai",
+        model_base_url="http://model.test/v1",
+        model_api_key="test-key",
+        model_name="reasoning-model",
+        model_max_tokens=6144,
+    )
+
+    # 1. Non-default model_max_tokens reaches the HTTP payload for both callers and _complete default.
+    responses.extend(
+        [
+            httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"content": '{"title": "Check", "body": "Do check."}'},
+                        }
+                    ]
+                },
+            ),
+            httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "finish_reason": "stop",
+                            "message": {"content": '{"summary": "All settled."}'},
+                        }
+                    ]
+                },
+            ),
+            httpx.Response(
+                200,
+                json={"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]},
+            ),
+        ]
+    )
+    assert (
+        asyncio.run(suggest_request(settings, [], goal="g", checkpoint_label="c1"))["title"]
+        == "Check"
+    )
+    assert asyncio.run(summarize_brief(settings, {}))["summary"] == "All settled."
+    assert (
+        asyncio.run(
+            _complete(settings, "sys", "usr", truncated="trunc", empty="empty", timeout="timeout")
+        )
+        == "ok"
+    )
+    assert [payload["max_tokens"] for payload in seen_payloads] == [6144, 6144, 6144]
+
+    # 2. Reasoning exhaustion (finish_reason == "length" with empty content) hits empty_budget.
+    responses.append(
+        httpx.Response(
+            200,
+            json={"choices": [{"finish_reason": "length", "message": {"content": ""}}]},
+        )
+    )
+    with pytest.raises(ModelError, match="reasoning exhausted the output budget"):
+        asyncio.run(suggest_request(settings, [], goal="g", checkpoint_label="c1"))
+
+    # 3. Partial truncation (finish_reason == "length" with non-empty content) hits truncated.
+    responses.append(
+        httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "length", "message": {"content": '{"title": "Par'}}]
+            },
+        )
+    )
+    with pytest.raises(ModelError, match="exhausted the output budget while drafting"):
+        asyncio.run(suggest_request(settings, [], goal="g", checkpoint_label="c1"))
+
+    # 4. Non-length empty completion hits plain empty without blaming MARKOV_MODEL_MAX_TOKENS.
+    responses.append(
+        httpx.Response(
+            200,
+            json={"choices": [{"finish_reason": "stop", "message": {"content": "   "}}]},
+        )
+    )
+    with pytest.raises(ModelError) as exc_info:
+        asyncio.run(summarize_brief(settings, {}))
+    assert str(exc_info.value) == "The model returned no summary."
+    assert "MARKOV_MODEL_MAX_TOKENS" not in str(exc_info.value)
+
+    # 5. Upstream HTTP error surfaces bounded detail without leaking the API key.
+    responses.append(
+        httpx.Response(
+            502,
+            json={"error": {"message": "upstream failed with test-key"}},
+        )
+    )
+    with pytest.raises(ModelError) as http_err:
+        asyncio.run(suggest_request(settings, [], goal="g", checkpoint_label="c1"))
+    assert "HTTP 502" in str(http_err.value)
+    assert "test-key" not in str(http_err.value)

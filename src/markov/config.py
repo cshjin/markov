@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     model_name: str = "muse-spark-bf16"
     model_api_key: str = ""
     model_timeout_seconds: int = Field(default=180, ge=5, le=1800)
-    model_max_tokens: int = Field(default=4096, ge=256, le=32768)
+    model_max_tokens: int = Field(default=8192, ge=256, le=32768)
     model_input_price_per_million: float | None = Field(default=None, ge=0)
     model_output_price_per_million: float | None = Field(default=None, ge=0)
     context_max_chars: int = Field(default=48000, ge=2000, le=256000)

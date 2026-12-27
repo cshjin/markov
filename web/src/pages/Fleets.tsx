@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api, ApiError, bytes, fullDate, idempotency, patch, personName, post } from '../api'
+import { HANDLE_PATTERN } from '../patterns'
 import {
   Avatar,
   Badge,
@@ -456,7 +457,7 @@ function FleetEditor({
             <input
               required
               disabled={!!fleet}
-              pattern="[a-z][a-z0-9_-]{1,31}"
+              pattern={HANDLE_PATTERN}
               maxLength={32}
               value={handle}
               onChange={(event) => setHandle(event.target.value.toLowerCase())}
