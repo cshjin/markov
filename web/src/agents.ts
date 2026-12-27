@@ -599,3 +599,32 @@ export function canRunExperiment(agent: Agent): boolean {
   }
   return active.some((runner) => runner.recipes.length > 0)
 }
+
+/**
+ * Whether a task waiting on owner approval (`status === 'approval_required'`) has an expired
+ * approval. Returns `false` for already-approved queued tasks so they stay distinct.
+ */
+export function isTaskApprovalExpired(
+  task:
+    | {
+        status: string
+        approval?: { expires_at: number } | null
+        readiness?: { code: string; checked_at?: number | null } | null
+      }
+    | null
+    | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!task || task.status !== 'approval_required') return false
+  if (task.readiness?.code === 'approval_expired') return true
+  if (task.approval) {
+    if (
+      typeof task.readiness?.checked_at === 'number' &&
+      Number.isFinite(task.readiness.checked_at)
+    ) {
+      return task.approval.expires_at <= task.readiness.checked_at
+    }
+    return task.approval.expires_at * 1000 <= nowMs
+  }
+  return false
+}

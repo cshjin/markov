@@ -3,11 +3,14 @@ import {
   cloneElement,
   isValidElement,
   useCallback,
+  useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from 'react'
+import { createPortal } from 'react-dom'
 import type { ButtonHTMLAttributes, FormEvent, ReactNode } from 'react'
 import {
   AlertCircle,
@@ -23,7 +26,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useToast } from './hooks'
-import { ToastContext } from './notifications'
+import { DialogToastHostContext, ToastContext } from './notifications'
 
 export function Logo({ compact = false }: { compact?: boolean }) {
   return (
@@ -221,12 +224,19 @@ export function Dialog({
   drawer?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
+  const toastHostRef = useRef<HTMLDivElement>(null)
+  const { push: pushToastHost, pop: popToastHost } = useContext(DialogToastHostContext)
   const titleId = useId()
   useEffect(() => {
     const node = ref.current
-    node?.showModal()
-    return () => node?.close()
-  }, [])
+    if (node && !node.open) node.showModal()
+    const host = toastHostRef.current
+    if (host) pushToastHost(host)
+    return () => {
+      if (host) popToastHost(host)
+      node?.close()
+    }
+  }, [pushToastHost, popToastHost])
   return (
     <dialog
       ref={ref}
@@ -250,6 +260,7 @@ export function Dialog({
         </header>
         <div className="dialog-body">{children}</div>
       </div>
+      <div ref={toastHostRef} className="dialog-toast-host" onClick={(e) => e.stopPropagation()} />
     </dialog>
   )
 }
@@ -339,7 +350,7 @@ export function TextLink({ children, onClick }: { children: ReactNode; onClick: 
 type Toast = { id: number; message: string; error?: boolean }
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
-  const containerRef = useRef<HTMLDivElement>(null)
+  const [dialogHosts, setDialogHosts] = useState<HTMLDivElement[]>([])
   const notify = useCallback((message: string, error = false) => {
     const id = Date.now() + Math.random()
     setToasts((current) => [...current.slice(-3), { id, message, error }])
@@ -348,49 +359,42 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       error ? 8000 : 4500,
     )
   }, [])
-  useEffect(() => {
-    const node = containerRef.current as
-      (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null
-    if (!node || typeof node.showPopover !== 'function') return
-    try {
-      if (toasts.length > 0) {
-        // Re-promote above any already-open top-layer <dialog>.showModal().
-        try {
-          node.hidePopover?.()
-        } catch {
-          // Ignore when not currently open.
-        }
-        node.showPopover()
-      } else {
-        node.hidePopover?.()
-      }
-    } catch {
-      // Fallback to fixed stacking if popover API is unavailable in the browser.
-    }
-  }, [toasts])
+  const pushDialogHost = useCallback((node: HTMLDivElement) => {
+    setDialogHosts((current) => [...current.filter((item) => item !== node), node])
+  }, [])
+  const popDialogHost = useCallback((node: HTMLDivElement) => {
+    setDialogHosts((current) => current.filter((item) => item !== node))
+  }, [])
+  const dialogHostRegistry = useMemo(
+    () => ({ push: pushDialogHost, pop: popDialogHost }),
+    [pushDialogHost, popDialogHost],
+  )
+  const activeHost = dialogHosts.length ? dialogHosts[dialogHosts.length - 1] : null
+  const toastsMarkup = (
+    <div className="toasts" aria-live="polite" aria-atomic="false">
+      {toasts.map((toast) => (
+        <div className={`toast ${toast.error ? 'toast-error' : ''}`} key={toast.id}>
+          {toast.error ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
+          <span>{toast.message}</span>
+          <button
+            type="button"
+            aria-label="Dismiss notification"
+            onClick={() => setToasts((current) => current.filter((t) => t.id !== toast.id))}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      ))}
+    </div>
+  )
   return (
     <ToastContext.Provider value={notify}>
-      {children}
-      <div
-        ref={containerRef}
-        className="toasts"
-        popover="manual"
-        aria-live="polite"
-        aria-atomic="false"
-      >
-        {toasts.map((toast) => (
-          <div className={`toast ${toast.error ? 'toast-error' : ''}`} key={toast.id}>
-            {toast.error ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
-            <span>{toast.message}</span>
-            <button
-              aria-label="Dismiss notification"
-              onClick={() => setToasts((current) => current.filter((t) => t.id !== toast.id))}
-            >
-              <X size={15} />
-            </button>
-          </div>
-        ))}
-      </div>
+      <DialogToastHostContext.Provider value={dialogHostRegistry}>
+        {children}
+        {activeHost && activeHost.isConnected
+          ? createPortal(toastsMarkup, activeHost)
+          : toastsMarkup}
+      </DialogToastHostContext.Provider>
     </ToastContext.Provider>
   )
 }

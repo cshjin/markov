@@ -35,6 +35,7 @@ import {
   deriveRequestTitle,
   findMentionedAgents,
   findPostedMessageAgents,
+  isTaskApprovalExpired,
   resolveAgentRequestRoute,
 } from './agents'
 import { Avatar, Badge, Button, Empty, Markdown, Status } from './components'
@@ -2246,11 +2247,7 @@ export function MessageCard({
         {taskStatus &&
           task &&
           (() => {
-            const approvalExpired = Boolean(
-              task.status === 'approval_required' &&
-              task.approval &&
-              task.approval.expires_at * 1000 <= Date.now(),
-            )
+            const approvalExpired = isTaskApprovalExpired(task)
             return (
               <button type="button" className="inline-task" onClick={() => onTask(task.id)}>
                 <Bot size={17} />
@@ -2263,7 +2260,9 @@ export function MessageCard({
                         ? 'Working from the frozen shared checkpoint'
                         : task.status === 'approval_required'
                           ? approvalExpired
-                            ? 'Approval expired — open to create a fresh request'
+                            ? isArchived
+                              ? 'Approval expired — reopen this exploration to create a fresh request'
+                              : 'Approval expired — open to create a fresh request'
                             : 'Waiting for the agent owner’s approval'
                           : task.status === 'failed'
                             ? task.error

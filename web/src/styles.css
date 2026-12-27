@@ -3783,7 +3783,7 @@ pre {
   width: 540px;
   max-width: calc(100vw - 32px);
   max-height: calc(100dvh - 48px);
-  overflow: hidden;
+  overflow: visible;
   box-shadow: 0 23px 90px #26241c28;
 }
 .dialog::backdrop {
@@ -3794,6 +3794,8 @@ pre {
   display: flex;
   flex-direction: column;
   max-height: inherit;
+  border-radius: inherit;
+  overflow: hidden;
 }
 .dialog-wide {
   width: 710px;
@@ -4570,6 +4572,9 @@ input[type='checkbox'] {
   font-size: 12px;
   color: #ac977c;
 }
+.dialog-toast-host {
+  pointer-events: none;
+}
 .toasts {
   position: fixed;
   inset: auto 24px 24px auto;
@@ -4582,11 +4587,8 @@ input[type='checkbox'] {
   display: flex;
   flex-direction: column;
   gap: 9px;
-  max-width: 430px;
+  max-width: min(430px, calc(100vw - 24px));
   pointer-events: none;
-}
-.toasts[popover]:not(:popover-open) {
-  display: none;
 }
 .toast {
   display: flex;
@@ -4598,20 +4600,25 @@ input[type='checkbox'] {
   padding: 14px 15px;
   font-size: 11px;
   line-height: 1.6;
-  color: #5c6460;
+  color: var(--ink-2, #3c4842);
   box-shadow: 0 7px 40px #423f371a;
   pointer-events: auto;
-  animation: toast-in 0.2s ease;
+  animation: toast-in 0.18s ease;
 }
 .toast > svg {
-  color: #616966;
+  flex-shrink: 0;
+  color: var(--ink-2, #3c4842);
 }
 .toast > span {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .toast > button {
+  flex-shrink: 0;
   display: flex;
-  color: #616965;
+  color: var(--ink-2, #3c4842);
   padding: 2px;
 }
 .toast-error {
@@ -4619,12 +4626,11 @@ input[type='checkbox'] {
   color: #8b4d2d;
 }
 .toast-error > svg {
-  color: #cda17c;
+  color: #9b2c2c;
 }
 @keyframes toast-in {
   from {
     transform: translateY(8px);
-    opacity: 0;
   }
 }
 .first-project {
@@ -5934,7 +5940,7 @@ input[type='checkbox'] {
   }
   .toasts {
     inset: auto 12px 14px 12px;
-    max-width: none;
+    max-width: min(430px, calc(100vw - 24px));
   }
   .toast {
     font-size: 10px;

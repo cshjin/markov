@@ -20,6 +20,7 @@ import {
   Sun,
 } from 'lucide-react'
 import { api, personName, post, timeAgo } from '../api'
+import { isTaskApprovalExpired } from '../agents'
 import {
   Avatar,
   Badge,
@@ -129,24 +130,38 @@ export function Dashboard() {
             />
             {attention.length ? (
               <div className="home-list">
-                {attention.slice(0, 5).map((item) => (
-                  <button
-                    key={item.id}
-                    className="home-row needs-row"
-                    onClick={() => navigate(inboxDestination(item))}
-                  >
-                    <Badge tone="amber">{inboxKinds[item.kind] ?? item.kind}</Badge>
-                    <span className="home-row-main">
-                      <strong>{item.title}</strong>
-                      <small>
-                        {project.workspaces.find((w) => w.id === item.workspace_id)?.title ??
-                          'Project update'}{' '}
-                        · {timeAgo(item.created_at)}
-                      </small>
-                    </span>
-                    <ArrowRight size={16} />
-                  </button>
-                ))}
+                {attention.slice(0, 5).map((item) => {
+                  const expiredApproval =
+                    item.kind === 'approval' &&
+                    Boolean(
+                      item.refs.task_id &&
+                      isTaskApprovalExpired(
+                        project.tasks.find((task) => task.id === item.refs.task_id),
+                      ),
+                    )
+                  return (
+                    <button
+                      key={item.id}
+                      className="home-row needs-row"
+                      onClick={() => navigate(inboxDestination(item))}
+                    >
+                      <Badge tone="amber">
+                        {expiredApproval
+                          ? 'Approval expired'
+                          : (inboxKinds[item.kind] ?? item.kind)}
+                      </Badge>
+                      <span className="home-row-main">
+                        <strong>{item.title}</strong>
+                        <small>
+                          {project.workspaces.find((w) => w.id === item.workspace_id)?.title ??
+                            'Project update'}{' '}
+                          · {timeAgo(item.created_at)}
+                        </small>
+                      </span>
+                      <ArrowRight size={16} />
+                    </button>
+                  )
+                })}
               </div>
             ) : (
               <p className="home-quiet">
@@ -203,7 +218,11 @@ export function Dashboard() {
                         {task.checkpoint_sequence}
                       </small>
                     </span>
-                    <Status value={task.status} />
+                    {isTaskApprovalExpired(task) ? (
+                      <Badge tone="amber">Approval expired</Badge>
+                    ) : (
+                      <Status value={task.status} />
+                    )}
                   </button>
                 ))}
               </div>
@@ -618,6 +637,12 @@ function InboxRow({
     item.workspace_title ??
     project?.workspaces.find((w) => w.id === item.workspace_id)?.title ??
     'Project update'
+  const expiredApproval =
+    item.kind === 'approval' &&
+    Boolean(
+      item.refs.task_id &&
+      isTaskApprovalExpired(project?.tasks.find((task) => task.id === item.refs.task_id)),
+    )
   return (
     <button className={`inbox-row ${!item.read_at ? 'unread' : ''}`} onClick={() => onOpen(item)}>
       <span className={`inbox-kind-icon inbox-kind-${item.kind}`} aria-hidden="true">
@@ -625,7 +650,9 @@ function InboxRow({
       </span>
       <div className="inbox-row-main">
         <div>
-          <Badge tone={tone}>{item.kind.replaceAll('_', ' ')}</Badge>
+          <Badge tone={expiredApproval ? 'amber' : tone}>
+            {expiredApproval ? 'Approval expired' : item.kind.replaceAll('_', ' ')}
+          </Badge>
           <time dateTime={new Date(item.created_at * 1000).toISOString()}>
             {timeAgo(item.created_at)}
           </time>

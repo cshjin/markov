@@ -796,9 +796,9 @@ export function NewRequestModal({
           <div className="info-callout">
             <RefreshCw size={18} />
             <p>
-              Re-running “{rerunOf.title}” on the selected checkpoint. Its earlier result stays
-              bound to c{rerunOf.checkpoint_sequence} and is not an input. To build on that result,
-              create a follow-up request instead.
+              {rerunOf.status === 'approval_required'
+                ? `Creating a fresh work request from “${rerunOf.title}” on the selected checkpoint. The earlier pending approval on c${rerunOf.checkpoint_sequence} expired without running and will not be reused.`
+                : `Re-running “${rerunOf.title}” on the selected checkpoint. Its earlier result stays bound to c${rerunOf.checkpoint_sequence} and is not an input. To build on that result, create a follow-up request instead.`}
             </p>
           </div>
         )}
