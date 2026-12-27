@@ -401,11 +401,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 export function CopyButton({ value, label = 'Copy' }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false)
   const toast = useToast()
+  const text = copied ? 'Copied' : label
   return (
     <button
+      type="button"
       className="copy-button"
-      title={label}
-      aria-label={label}
+      title={text}
+      aria-label={text}
       onClick={() => {
         void navigator.clipboard
           .writeText(value)
@@ -416,8 +418,8 @@ export function CopyButton({ value, label = 'Copy' }: { value: string; label?: s
           .catch(() => toast('Clipboard unavailable. Select and copy the text manually.', true))
       }}
     >
-      {copied ? <Check size={14} /> : <Copy size={14} />}
-      {copied ? 'Copied' : label}
+      {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+      {text}
     </button>
   )
 }

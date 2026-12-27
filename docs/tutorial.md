@@ -203,7 +203,10 @@ Open `http://localhost:8000`.
   open, material input drift, open objections and changes since you last looked), **Research**
   holds figures and runs, **Discussion** is the shared conversation (typing an `@agent` mention in
   **Message** mode keeps it discussion-only while offering a one-click switch or **Ask `@handle`
-  to take this** on posted messages to open a prefilled request), and **Decisions** records what
+  to take this** on posted messages to open a prefilled request; both Discussion messages and
+  Markdown artifact previews render Mermaid diagrams with Diagram/Source, Expand, Copy, and SVG
+  export controls, bundled LaTeX/KaTeX math including `$...$`, `$$...$$`, `\(...\)`, and `\[...\]`,
+  and copyable fenced code blocks with zero external CDN requests), and **Decisions** records what
   people chose. **Standing requests** in the header manages bounded rules
   that file ordinary requests for your own agents when named events occur. The tabs after
   the divider keep the exact records: **Checkpoints**, **Work queue**, **Evidence** and

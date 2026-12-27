@@ -179,7 +179,9 @@ Markov 不会用编造的回答代替失败的调用。只想在没有真实模�
   **Brief** 实时计算探索简报（已定论事项、未决事项、实质性输入漂移、未解决异议以及你上次查看以来的变化），
   **Research** 是图和运行，**Discussion** 是共享讨论（在 **Message** 模式下输入 `@agent` 仍只发通知、
   绝不自动创建任务，同时提供一键切换到 **Ask `@handle`** 或在已发布消息上点击 **Ask `@handle` to take this**
-  打开预填请求对话框），**Decisions** 记录大家的选择。页面
+  打开预填请求对话框；讨论消息和 Markdown 制品预览均原生支持本地打包的 Mermaid 图表——附带
+  Diagram/Source 切换、放大缩放弹窗、复制源码与 SVG 下载——以及 LaTeX/KaTeX 数学公式
+  `$...$`、`$$...$$`、`\(...\)`、`\[...\]` 和可一键复制的代码块，全程零外部 CDN 请求），**Decisions** 记录大家的选择。页面
   顶部的 **Standing requests** 管理有界常驻规则，在指定事件发生时以你的名义为自己的 Agent
   自动发起普通请求。分隔线之后的标签保存精确记录：**Checkpoints**、**Work queue**、
   **Evidence** 和 **History**。

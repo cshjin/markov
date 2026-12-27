@@ -12003,3 +12003,375 @@ body {
     gap: 4px;
   }
 }
+
+/* ===========================================================================
+   Issue #113: Scientific & Engineering Markdown — Mermaid diagrams,
+   bundled KaTeX LaTeX math, and copyable engineering code blocks.
+   =========================================================================== */
+.markdown,
+.message-markdown-wrap,
+.message-markdown-content,
+.artifact-preview {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* KaTeX math typography & horizontal-scroll display blocks (mobile 320px/390px safe) */
+.markdown .katex {
+  font-size: 1.12em;
+  color: var(--ink);
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.markdown .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  padding: 6px 0;
+  margin: 12px 0;
+  -webkit-overflow-scrolling: touch;
+}
+.markdown .katex-display > .katex {
+  display: inline-block;
+  min-width: min-content;
+  text-align: center;
+}
+.markdown .katex-error {
+  color: #9e2a18;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 0.92em;
+}
+
+/* Engineering fenced code blocks inside Markdown */
+#root :is(.app-layout, .dialog) .markdown .markdown-code-block {
+  margin: 14px 0;
+  padding: 0;
+  border: 1px solid #d9d6cc;
+  border-radius: 8px;
+  background: #fbfaf6;
+  overflow: hidden;
+  max-width: 100%;
+  min-width: 0;
+}
+.markdown .code-block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #f1f0e9;
+  border-bottom: 1px solid #e3e1d7;
+  min-width: 0;
+}
+#root :is(.app-layout, .dialog) .markdown .code-block-lang {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#root :is(.app-layout, .dialog) .markdown .code-block-header .copy-button {
+  margin: 0;
+  padding: 3px 9px;
+  border: 1px solid #8a867a;
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.3;
+  font-weight: 560;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+#root :is(.app-layout, .dialog) .markdown .code-block-header .copy-button:hover {
+  border-color: var(--forest);
+  color: var(--forest);
+  background: #eef4f0;
+}
+#root :is(.app-layout, .dialog) .markdown .markdown-code-block pre.markdown-code-pre {
+  margin: 0;
+  padding: 13px 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow-x: auto;
+  max-width: 100%;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.6;
+}
+#root :is(.app-layout, .dialog) .markdown .markdown-code-block pre.markdown-code-pre code {
+  background: none;
+  padding: 0;
+  border-radius: 0;
+  color: inherit;
+  font-size: inherit;
+  white-space: inherit;
+}
+
+/* Mermaid publication-style diagram figure & toolbar */
+.mermaid-figure {
+  margin: 14px 0;
+  border: 1px solid #d9d6cc;
+  border-radius: 9px;
+  background: #ffffff;
+  overflow: hidden;
+  max-width: 100%;
+  min-width: 0;
+}
+.mermaid-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  padding: 8px 12px;
+  background: #f7f6f1;
+  border-bottom: 1px solid #e3e1d7;
+  min-width: 0;
+}
+.mermaid-toolbar-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mermaid-badge {
+  font-size: 12px;
+  font-weight: 640;
+  color: #1e2421;
+  letter-spacing: 0.02em;
+}
+.mermaid-type-pill {
+  font-size: 12px;
+  font-weight: 560;
+  color: #2b4c3d;
+  background: #eef4f0;
+  border: 1px solid #b5cfc0;
+  border-radius: 999px;
+  padding: 1px 8px;
+  line-height: 1.35;
+}
+.mermaid-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.mermaid-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid #8a867a;
+  border-radius: 6px;
+  background: #efede5;
+}
+#root :is(.app-layout, .dialog) .mermaid-view-toggle > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.3;
+  font-weight: 540;
+  white-space: nowrap;
+}
+#root :is(.app-layout, .dialog) .mermaid-view-toggle > button.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 640;
+  border-color: #2b4c3d;
+  box-shadow: 0 1px 2px rgba(24, 33, 29, 0.1);
+}
+#root :is(.app-layout, .dialog) .mermaid-view-toggle > button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+#root :is(.app-layout, .dialog) .mermaid-action-btn,
+#root :is(.app-layout, .dialog) .mermaid-toolbar .copy-button,
+#root :is(.app-layout, .dialog) .mermaid-modal-actions .copy-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  padding: 4px 9px;
+  border: 1px solid #8a867a;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.3;
+  font-weight: 560;
+  white-space: nowrap;
+}
+#root :is(.app-layout, .dialog) .mermaid-action-btn:hover:not(:disabled),
+#root :is(.app-layout, .dialog) .mermaid-toolbar .copy-button:hover,
+#root :is(.app-layout, .dialog) .mermaid-modal-actions .copy-button:hover {
+  border-color: var(--forest);
+  color: var(--forest);
+  background: #eef4f0;
+}
+#root :is(.app-layout, .dialog) .mermaid-action-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.mermaid-canvas {
+  padding: 18px 16px;
+  background: #ffffff;
+  overflow-x: auto;
+  max-width: 100%;
+  text-align: center;
+}
+.mermaid-canvas svg {
+  display: inline-block;
+  max-width: 100% !important;
+  height: auto;
+}
+#root :is(.app-layout, .dialog) .markdown pre.mermaid-source {
+  margin: 0;
+  padding: 13px 14px;
+  border: 0;
+  border-radius: 0;
+  background: #fbfaf6;
+  overflow-x: auto;
+  max-width: 100%;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.6;
+}
+#root :is(.app-layout, .dialog) .markdown pre.mermaid-source code {
+  background: none;
+  padding: 0;
+  border-radius: 0;
+  color: inherit;
+  font-size: inherit;
+  white-space: inherit;
+}
+.mermaid-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #fdf1dc;
+  border-bottom: 1px solid #e6cca0;
+  color: #6b4100;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.mermaid-warning > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: #7a4900;
+}
+.mermaid-warning > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+#root :is(.app-layout, .dialog) .mermaid-warning strong {
+  color: #5c3600;
+  font-size: 13px;
+  font-weight: 620;
+}
+.mermaid-warning-reason {
+  color: #6b4100;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.mermaid-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 26px 16px;
+  background: #ffffff;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+/* Expanded Mermaid inspection modal */
+.mermaid-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.mermaid-modal-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--rule);
+}
+.mermaid-zoom-controls,
+.mermaid-modal-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mermaid-zoom-value {
+  min-width: 48px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.mermaid-modal-stage {
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 20px;
+  overflow: auto;
+  max-height: 68dvh;
+  text-align: center;
+}
+.mermaid-modal-stage svg {
+  display: inline-block;
+  height: auto;
+}
+.markdown .katex-display:focus-visible,
+.markdown .markdown-code-pre:focus-visible,
+.mermaid-source:focus-visible,
+.mermaid-canvas:focus-visible,
+.mermaid-modal-stage:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+
+@media (max-width: 680px) {
+  .mermaid-toolbar {
+    padding: 8px 10px;
+  }
+  .mermaid-canvas {
+    padding: 12px 10px;
+  }
+  .markdown .code-block-header {
+    padding: 6px 10px;
+  }
+  #root :is(.app-layout, .dialog) .markdown .markdown-code-block pre.markdown-code-pre,
+  #root :is(.app-layout, .dialog) .markdown pre.mermaid-source {
+    padding: 10px 11px;
+    font-size: 12px;
+  }
+}

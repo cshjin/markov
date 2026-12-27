@@ -367,6 +367,27 @@ without changing the frozen-input, human-acceptance model.
     and **Load older messages**, unified post-submission reveal for both inline and modal requests,
     and iterative stack-safe tree building, verified for zero horizontal overflow on `390×844` /
     `320px` mobile viewports and WCAG 2.1 AA contrast.
+- **Scientific & engineering Markdown: Mermaid diagrams, bundled KaTeX LaTeX math, and copyable
+  code blocks** ([#113](https://github.com/cshjin/markov/issues/113); zero external CDN requests,
+  no schema migration required):
+  - **Mermaid diagrams (`web/src/MermaidBlock.tsx`)**: fenced ```` ```mermaid ```` blocks in
+    Discussion messages, task results, decisions, and Markdown artifact previews render as
+    vector SVG figures styled to Markov's paper-and-forest palette (`securityLevel: 'strict'`,
+    serialized render queue, `50,000`-char cap, lazy dynamic `import('mermaid')` so pages without
+    diagrams skip the Mermaid bundle, and defense-in-depth `sanitizeMermaidSvg` via `DOMParser`
+    + `XMLSerializer`). Every diagram includes a **Diagram / Source** toggle, a zoomable
+    **Expand** modal (`−`, `%`, `+`, **Reset**), **Copy code**, **Download SVG**, and graceful
+    invalid-syntax fallback displaying a warning banner and formatted raw source.
+  - **Bundled LaTeX / KaTeX math (`web/src/scientificMarkdown.ts`, `web/src/Markdown.tsx`)**:
+    renders `$...$` and `$$...$$` alongside LLM-style `\(...\)` and `\[...\]` via code-aware
+    delimiter normalization (`normalizeLatexDelimiters`, skipping fenced code blocks, inline code
+    spans, and escaped backslashes) and Pandoc-style currency dollar protection so prose such as
+    `$5 to $10` stays plain text while equations render cleanly using locally bundled KaTeX CSS
+    and WOFF2 fonts served strictly from `'self'` under Markov's CSP (`trust: false`,
+    `maxExpand: 200`, `maxSize: 10`, graceful `.katex-error` fallback, and horizontal-scroll
+    `.katex-display` for `390×844` and `320px` mobile viewports).
+  - **Copyable engineering code blocks**: fenced code blocks render with a compact language
+    header, one-click **Copy** button, and horizontal scroll without overflowing narrow screens.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)

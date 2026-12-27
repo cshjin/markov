@@ -13,7 +13,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          markdown: ['react-markdown', 'remark-gfm'],
+          markdown: ['react-markdown', 'remark-gfm', 'remark-math', 'rehype-katex', 'katex'],
           react: ['react', 'react-dom', 'react-router-dom'],
           query: ['@tanstack/react-query'],
         },
