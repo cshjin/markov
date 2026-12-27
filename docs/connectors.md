@@ -49,6 +49,26 @@ Use repeated `--delete relative/path` for selected deletions. Unselected/untrack
 files are not swept up automatically. Binary/LFS/submodule capture is not supported.
 GitHub is not written by these operations.
 
+## Promote a local exploration to a team hub
+
+When work started in a local Markov SQLite database is ready to share with a group,
+preview and promote selected checkpoints, decisions, and evidence with `markov share`:
+
+```bash
+markov share preview --local-db .markov/markov.db --workspace LOCAL_WS_ID \
+  --checkpoint c1 --include-decisions --include-evidence --project HUB_PROJECT_ID
+markov share promote --local-db .markov/markov.db --workspace LOCAL_WS_ID \
+  --checkpoint c1 --include-decisions --include-evidence --project HUB_PROJECT_ID
+markov share status --local-db .markov/markov.db --workspace LOCAL_WS_ID \
+  --project HUB_PROJECT_ID
+```
+
+The CLI opens the local SQLite database read-only, never reads credentials, runner tokens,
+passwords, or private sessions, maps local agents only to your own hub agents
+(`--map-agent local=hub`), and persists a private resume key so retries after a network
+interruption resume with zero duplicates. See
+[Start local, share with your group](local-to-group.md).
+
 ## Address people and agents directly
 
 ```bash
@@ -62,12 +82,20 @@ markov ask @hongwei-agent "Review compatibility and challenge the assumptions." 
 markov request "Who should own reconciliation after a disconnect?" \
   --to @maya --kind decision --workspace WORKSPACE_ID
 markov inbox
+markov inbox --digest
+markov agent audit @hongwei-agent --project PROJECT_ID --limit 50
+markov project outcomes --project PROJECT_ID --days 30
 markov task status TASK_ID
 ```
 
 `say` mentions only notify. `ask` creates a bounded shared-analysis task. Work is
 bound to the checkpoint ID resolved at submission, even if a new checkpoint later
-appears. Approval and result review are separate operations.
+appears. Approval and result review are separate operations. `inbox --digest` groups
+open items into `needs_approval`, `needs_decision`, `awaiting_review`, and `fyi`.
+`agent audit` shows an agent identity's authorized lifecycle and visible-exploration
+timeline (`--json` for machine output), and `project outcomes` summarizes accepted
+results, review turnaround, canonical failure classes, and honest reported usage
+(prefixed with `≥` whenever any completed or failed task lacks token or cost data).
 
 `--acceptance` is repeatable on `ask` and agent `request` commands. Each condition
 is frozen with the task inputs; in the browser, assess every condition as met before
@@ -88,6 +116,23 @@ moves your own last-viewed marker, which the browser also moves when you open **
 `--summary` adds a model summary whose citations are checked against the exploration; it
 is labelled as not evidence. `--json` prints the raw brief. MCP clients can read the same
 brief with `read_exploration_brief`.
+
+## Anchored artifact comments
+
+```bash
+markov comment list ARTIFACT_ID --status open --limit 50 --offset 0
+markov comment add ARTIFACT_ID --body "Verify lease fencing on retry." --lines 10-15
+markov comment promote COMMENT_ID --to @hongwei-agent \
+  --title "Audit lease fencing" --body "Check stale epoch rejection."
+markov comment resolve COMMENT_ID
+```
+
+Comments attach to one immutable artifact version and never start agent work implicitly.
+`promote` explicitly turns a comment into a normal work request (for an agent or a person),
+anchored to the comment's checkpoint with `source_comment` frozen into the task manifest.
+MCP clients can read comments with the strictly read-only `list_artifact_comments` tool,
+and cannot create, resolve, or promote comments. See
+[Anchored artifact comments](api.md#anchored-artifact-comments).
 
 ## Standing requests
 
@@ -321,8 +366,8 @@ Use the absolute executable path if a desktop application does not inherit your
 shell PATH. The token is issued for Markov; it is not passed through to a model or
 other service. Tools include `list_projects`, `list_explorations`, `read_exploration`,
 `read_exploration_brief`, `list_standing_requests`, `read_standing_request`,
-`read_artifact`, `list_skills`, `read_skill`, `get_inbox`, `ask_agent`, `get_task_status`,
-and `leave_message`. Standing request MCP tools are strictly read-only. Skill text is a team's guidance, untrusted like any shared text.
+`read_artifact`, `list_artifact_comments`, `list_skills`, `read_skill`, `get_inbox`, `ask_agent`, `get_task_status`,
+and `leave_message`. Standing request and artifact comment MCP tools are strictly read-only. Skill text is a team's guidance, untrusted like any shared text.
 `ask_agent` requires a caller-provided idempotency key for retries and accepts an
 optional `acceptance_criteria` array. Reuse the same criteria on retries; changing
 the contract requires a new key. `get_task_status` includes readiness and human

@@ -18,6 +18,7 @@ import {
   FileText,
   FlaskConical,
   GitCommitHorizontal,
+  Laptop,
   Link2,
   ListChecks,
   LockKeyhole,
@@ -29,7 +30,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react'
-import { api, bytes, fullDate, patch, personName, timeAgo } from '../api'
+import { api, bytes, fullDate, patch, personName, splitArtifactLines, timeAgo } from '../api'
 import {
   Avatar,
   Badge,
@@ -56,8 +57,9 @@ import { SessionLink, UseInSession } from '../DesktopActions'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
 import { EventList } from './Dashboard'
+import { ArtifactComments } from '../ArtifactComments'
 import { DiffViewer } from '../DiffViewer'
-import type { Artifact, Checkpoint, Message, Task, WorkspaceState } from '../types'
+import type { Artifact, ArtifactComment, Checkpoint, Message, Task, WorkspaceState } from '../types'
 
 const ResearchStudio = lazy(() =>
   import('../research/Studio').then((m) => ({ default: m.ResearchStudio })),
@@ -94,6 +96,7 @@ export function WorkspacePage() {
   const [requestKind, setRequestKind] = useState('analysis')
   const [requestSource, setRequestSource] = useState<Task | undefined>()
   const [rerunTask, setRerunTask] = useState<Task | undefined>()
+  const [requestComment, setRequestComment] = useState<ArtifactComment | undefined>()
   const [supersedes, setSupersedes] = useState<string | undefined>()
   const toast = useToast()
   const query = useQuery({
@@ -106,6 +109,7 @@ export function WorkspacePage() {
     workspaceId ? `/workspaces/${workspaceId}/wait` : '',
     [
       ['workspace', workspaceId],
+      ['artifact-comments'],
       ['standing-requests', workspaceId],
       ['standing-request'],
       ['projects'],
@@ -138,6 +142,8 @@ export function WorkspacePage() {
     setRequestKind(kind)
     setRequestBody('')
     setRequestSource(undefined)
+    setRerunTask(undefined)
+    setRequestComment(undefined)
     setNewRequest(true)
   }
   const updateStatus = useAction(
@@ -194,6 +200,12 @@ export function WorkspacePage() {
               )}
               {workspace.visibility === 'restricted' ? 'Selected people' : 'Project members'}
             </Badge>
+            {state.promotion && (
+              <Badge tone="blue">
+                <Laptop size={11} />
+                Promoted from local
+              </Badge>
+            )}
           </div>
           <h1>{workspace.title}</h1>
           <p>{workspace.goal}</p>
@@ -390,6 +402,14 @@ export function WorkspacePage() {
                 task: openTask,
                 message: (id) => selectParams({ message: id }),
                 standing: openStanding,
+                comment: (id, artifactId) => {
+                  if (artifactId) openArtifact(artifactId)
+                  else
+                    void api<ArtifactComment>(`/artifact-comments/${id}`).then(
+                      (comment) => openArtifact(comment.artifact_id),
+                      () => undefined,
+                    )
+                },
               }}
             />
           </Suspense>
@@ -407,7 +427,15 @@ export function WorkspacePage() {
                           ? 'CURRENT CHECKPOINT'
                           : 'SELECTED EARLIER CHECKPOINT'}
                       </span>
-                      <Badge tone="sage">c{checkpoint.sequence} · published</Badge>
+                      <div className="checkpoint-summary-badges">
+                        <Badge tone="sage">c{checkpoint.sequence} · published</Badge>
+                        {checkpoint.local_origin && (
+                          <Badge tone="blue">
+                            <Laptop size={11} />
+                            Promoted · local c{checkpoint.local_origin.source_sequence}
+                          </Badge>
+                        )}
+                      </div>
                     </div>
                     <h2>{checkpoint.title}</h2>
                     <UseInSession
@@ -420,6 +448,20 @@ export function WorkspacePage() {
                       }}
                     />
                     <Markdown>{checkpoint.summary}</Markdown>
+                    {checkpoint.local_origin && (
+                      <div
+                        className="local-origin-strip"
+                        role="region"
+                        aria-label="Local promotion provenance"
+                      >
+                        <Laptop size={14} />
+                        <span>
+                          Promoted from <code>{checkpoint.local_origin.source_instance_id}</code> ·
+                          local c{checkpoint.local_origin.source_sequence} · verified sha256{' '}
+                          <code>{checkpoint.local_origin.source_sha256.slice(0, 16)}…</code>
+                        </span>
+                      </div>
+                    )}
                     <div className="checkpoint-byline">
                       <Avatar
                         name={personName(checkpoint.author_id, state.principals)}
@@ -765,14 +807,13 @@ export function WorkspacePage() {
               return evidenceItems.length ? (
                 <div className="evidence-grid">
                   {evidenceItems.map((evidence) => {
-                    const task = state.tasks.find((t) => t.id === evidence.task_id)
+                    const task = evidence.task_id
+                      ? state.tasks.find((t) => t.id === evidence.task_id)
+                      : undefined
                     const cp = state.checkpoints.find((c) => c.id === evidence.checkpoint_id)
-                    return (
-                      <button
-                        className="panel evidence-card"
-                        key={evidence.id}
-                        onClick={() => openTask(evidence.task_id)}
-                      >
+                    const promotedOrigin = evidence.details.local_origin
+                    const cardContent = (
+                      <>
                         <div className="evidence-card-top">
                           <span
                             className={`evidence-icon ${evidence.kind === 'test_run' ? 'blue' : ''}`}
@@ -786,13 +827,30 @@ export function WorkspacePage() {
                           <Badge tone={evidence.trust === 'synthetic' ? 'amber' : 'sage'}>
                             {evidence.trust.replaceAll('_', ' ')}
                           </Badge>
-                          <ArrowUpRight size={16} />
+                          {promotedOrigin && (
+                            <Badge tone="blue">
+                              <Laptop size={11} />
+                              Promoted from local
+                            </Badge>
+                          )}
+                          {evidence.task_id && <ArrowUpRight size={16} />}
                         </div>
-                        <h3>{task?.title ?? 'Execution record'}</h3>
+                        <h3>
+                          {task?.title ??
+                            (typeof evidence.details.promoted_title === 'string' &&
+                            evidence.details.promoted_title
+                              ? evidence.details.promoted_title
+                              : 'Execution record')}
+                        </h3>
                         <p>
-                          {evidence.kind === 'test_run'
-                            ? `Named recipe · exit code ${evidence.details.exit_code}`
-                            : `${typeof evidence.details.model === 'string' && evidence.details.model ? evidence.details.model : 'Model'} · no experiment run`}
+                          {promotedOrigin
+                            ? typeof evidence.details.promoted_summary === 'string' &&
+                              evidence.details.promoted_summary
+                              ? evidence.details.promoted_summary
+                              : `Promoted from ${promotedOrigin.source_instance_id} · ${evidence.kind.replaceAll('_', ' ')}`
+                            : evidence.kind === 'test_run'
+                              ? `Named recipe · exit code ${evidence.details.exit_code}`
+                              : `${typeof evidence.details.model === 'string' && evidence.details.model ? evidence.details.model : 'Model'} · no experiment run`}
                         </p>
                         <div className="evidence-card-facts">
                           <span>
@@ -808,7 +866,20 @@ export function WorkspacePage() {
                           <span>{timeAgo(evidence.created_at)}</span>
                         </div>
                         <code>sha256 {evidence.sha256.slice(0, 20)}…</code>
+                      </>
+                    )
+                    return evidence.task_id ? (
+                      <button
+                        className="panel evidence-card"
+                        key={evidence.id}
+                        onClick={() => openTask(evidence.task_id!)}
+                      >
+                        {cardContent}
                       </button>
+                    ) : (
+                      <article className="panel evidence-card" key={evidence.id}>
+                        {cardContent}
+                      </article>
                     )
                   })}
                 </div>
@@ -922,16 +993,24 @@ export function WorkspacePage() {
       {newRequest && (
         <NewRequestModal
           state={state}
-          checkpoint={rerunTask ? current : checkpoint}
+          checkpoint={
+            requestComment?.checkpoint_id
+              ? (state.checkpoints.find((c) => c.id === requestComment.checkpoint_id) ?? checkpoint)
+              : rerunTask
+                ? current
+                : checkpoint
+          }
           initialBody={requestBody}
           targetId={requestTarget}
           initialKind={requestKind}
           sourceTask={requestSource}
           rerunOf={rerunTask}
+          sourceComment={requestComment}
           onClose={() => {
             setNewRequest(false)
             setRequestSource(undefined)
             setRerunTask(undefined)
+            setRequestComment(undefined)
           }}
         />
       )}
@@ -974,6 +1053,7 @@ export function WorkspacePage() {
             setRequestTarget(task.agent_id)
             setRequestKind('analysis')
             setRerunTask(undefined)
+            setRequestComment(undefined)
             setNewRequest(true)
           }}
           onRerun={(task) => {
@@ -990,6 +1070,7 @@ export function WorkspacePage() {
                   : 'analysis',
               )
               setRerunTask(task)
+              setRequestComment(undefined)
               setNewRequest(true)
             }
             const sourceId = task.manifest?.source_task_id
@@ -1016,6 +1097,18 @@ export function WorkspacePage() {
           artifactId={params.get('artifact')!}
           state={state}
           onClose={() => selectParam('artifact')}
+          onPromote={(comment) => {
+            selectParam('artifact')
+            setRequestTarget(undefined)
+            setRequestKind('analysis')
+            setRequestBody('')
+            setRequestSource(undefined)
+            setRerunTask(undefined)
+            setRequestComment(comment)
+            setNewRequest(true)
+          }}
+          onOpenTask={(taskId) => selectParams({ artifact: undefined, task: taskId })}
+          onOpenRequest={(requestId) => selectParams({ artifact: undefined, request: requestId })}
         />
       )}
       {params.get('message') && (
@@ -1120,6 +1213,7 @@ function TaskCard({
       <div className="task-card-status">
         <Status value={task.status} />
         {task.standing_request && <Badge tone="blue">Standing request</Badge>}
+        {task.source_comment && <Badge tone="blue">From comment</Badge>}
         <span className="mono">{task.id.slice(0, 5)}</span>
       </div>
       <h3>{task.title}</h3>
@@ -1204,6 +1298,7 @@ function CheckpointsView({
               <small>
                 {timeAgo(cp.created_at)}
                 {cp.id === state.workspace.current_checkpoint_id && ' · current shared'}
+                {cp.local_origin && ` · local c${cp.local_origin.source_sequence}`}
               </small>
             </div>
           </button>
@@ -1216,7 +1311,15 @@ function CheckpointsView({
       <div className="checkpoint-content">
         <section className="panel">
           <div className="checkpoint-summary-header">
-            <Badge tone="sage">c{selected.sequence}</Badge>
+            <div className="checkpoint-summary-badges">
+              <Badge tone="sage">c{selected.sequence}</Badge>
+              {selected.local_origin && (
+                <Badge tone="blue">
+                  <Laptop size={11} />
+                  Promoted from local · local c{selected.local_origin.source_sequence}
+                </Badge>
+              )}
+            </div>
             <span className="muted text-small">{fullDate(selected.created_at)}</span>
           </div>
           <h2>{selected.title}</h2>
@@ -1266,6 +1369,47 @@ function CheckpointsView({
             <code>{selected.manifest_sha256}</code>
             <CopyButton value={selected.manifest_sha256} />
           </div>
+          {selected.local_origin && (
+            <section className="local-origin-box" aria-label="Local origin provenance">
+              <div className="local-origin-box-header">
+                <span>LOCAL ORIGIN PROVENANCE · VERIFIED SOURCE SHA-256</span>
+                <CopyButton value={selected.local_origin.source_sha256} />
+              </div>
+              <dl className="local-origin-meta">
+                <div>
+                  <dt>Source instance</dt>
+                  <dd>
+                    <code>{selected.local_origin.source_instance_id}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Source exploration</dt>
+                  <dd>
+                    <code>{selected.local_origin.source_workspace_id}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Original checkpoint</dt>
+                  <dd>
+                    local c{selected.local_origin.source_sequence} ·{' '}
+                    <code>{selected.local_origin.source_checkpoint_id.slice(0, 12)}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Promoted by</dt>
+                  <dd>
+                    {personName(selected.local_origin.promoted_by, state.principals)} ·{' '}
+                    {fullDate(selected.local_origin.promoted_at)}
+                  </dd>
+                </div>
+              </dl>
+              <code className="local-origin-hash">{selected.local_origin.source_sha256}</code>
+              <p className="local-origin-note">
+                Promoted from a local Markov instance. Source content hash verified; promotion does
+                not imply team acceptance or independent verification.
+              </p>
+            </section>
+          )}
         </section>
         <section className="panel sources-panel">
           <SectionHeading
@@ -1308,10 +1452,16 @@ function ArtifactDialog({
   artifactId,
   state,
   onClose,
+  onPromote,
+  onOpenTask,
+  onOpenRequest,
 }: {
   artifactId: string
   state: WorkspaceState
   onClose: () => void
+  onPromote: (comment: ArtifactComment) => void
+  onOpenTask: (taskId: string) => void
+  onOpenRequest: (requestId: string) => void
 }) {
   const [view, setView] = useState('preview')
   const artifact = useQuery({
@@ -1326,6 +1476,10 @@ function ArtifactDialog({
     queryFn: () => api<Artifact>(`/artifacts/${earlier!.id}`),
     enabled: view === 'compare' && !!earlier,
   })
+  const sourceLines = splitArtifactLines(artifact.data?.content)
+  const wrongExploration = Boolean(
+    artifact.data && artifact.data.workspace_id !== state.workspace.id,
+  )
   return (
     <Dialog
       title={artifact.data?.path ?? 'Shared source'}
@@ -1407,9 +1561,22 @@ function ArtifactDialog({
               artifact.data.kind === 'code' ||
               artifact.data.kind === 'log' ||
               !artifact.data.path.endsWith('.md') ? (
-              <pre className="artifact-code">
-                <code>{artifact.data.content}</code>
-              </pre>
+              <div className="artifact-code" role="region" aria-label="Artifact source lines">
+                {sourceLines.length ? (
+                  <ol className="artifact-line-list">
+                    {sourceLines.map((line, index) => (
+                      <li key={index} className="artifact-code-line">
+                        <span className="artifact-line-no" aria-hidden="true">
+                          {index + 1}
+                        </span>
+                        <code>{line || ' '}</code>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="muted text-small">Empty artifact.</p>
+                )}
+              </div>
             ) : (
               <div className="artifact-preview">
                 <Markdown>{artifact.data.content ?? ''}</Markdown>
@@ -1420,6 +1587,28 @@ function ArtifactDialog({
               <code>{artifact.data.sha256}</code>
               <CopyButton value={artifact.data.sha256} />
             </div>
+            {wrongExploration ? (
+              <div className="info-callout" role="note">
+                <FileText size={18} />
+                <p>
+                  This artifact belongs to a different exploration.{' '}
+                  <Link
+                    to={`/explorations/${artifact.data.workspace_id}?artifact=${artifact.data.id}`}
+                  >
+                    Open its own exploration
+                  </Link>{' '}
+                  to view, add, resolve, or promote comments.
+                </p>
+              </div>
+            ) : (
+              <ArtifactComments
+                artifact={artifact.data}
+                state={state}
+                onPromote={onPromote}
+                onOpenTask={onOpenTask}
+                onOpenRequest={onOpenRequest}
+              />
+            )}
           </>
         )
       )}

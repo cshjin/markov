@@ -320,6 +320,7 @@ def make_task(
     *,
     fleet: Fleet | None = None,
     parent: Task | None = None,
+    inherited_continuation: bool = False,
 ) -> Task:
     if workspace.status == "archived":
         raise conflict("Reopen this exploration before requesting new work.")
@@ -624,6 +625,21 @@ def make_task(
             "sequence": standing_version.sequence if standing_version else None,
             "sha256": standing_version.sha256 if standing_version else None,
         }
+    source_comment_meta: dict[str, Any] | None = None
+    if request.source_comment_id:
+        from markov.comments import resolve_source_comment, source_comment_snapshot
+
+        source_comment, source_artifact, _, _ = resolve_source_comment(
+            db,
+            request.requester_id,
+            workspace,
+            request.source_comment_id,
+            requested_checkpoint_id=checkpoint.id,
+            requested_source_task_id=data.source_task_id,
+            target_kind="agent",
+            inherited_continuation=inherited_continuation,
+        )
+        source_comment_meta = source_comment_snapshot(source_comment, source_artifact)
     watched_sources = set(source_task_ids)
     ledger_ancestors: list[Task] = []
     if previous_task:
@@ -676,6 +692,7 @@ def make_task(
             "sequence": workspace.checkpoint_seq,
         },
         "standing_request": standing_meta,
+        **({"source_comment": source_comment_meta} if source_comment_meta else {}),
         "goal": data.body,
         "acceptance_criteria": [
             {"id": f"ac-{index}", "description": description}
@@ -1009,6 +1026,10 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
         raise Problem(
             409, "INPUT_INTEGRITY_ERROR", "The frozen task manifest failed its integrity check."
         )
+    if (task.manifest or {}).get("source_comment"):
+        from markov.comments import verify_frozen_source_comment
+
+        verify_frozen_source_comment(db, user_id, task)
     acp_task = task.operation in ACP_OPERATIONS
     remaining = task.manifest["limits"]["context_max_chars"]
     sources = []

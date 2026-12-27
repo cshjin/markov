@@ -1,6 +1,6 @@
 import json
 import time
-from typing import Any
+from typing import Any, Literal
 
 import anyio
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile
@@ -8,7 +8,15 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, literal, or_, select
 from starlette.background import BackgroundTask
 
-from markov.api.dependencies import DB, BriefAuth, Config, Human, IdempotencyKey, request_token
+from markov.api.dependencies import (
+    DB,
+    BriefAuth,
+    Config,
+    Human,
+    IdempotencyKey,
+    client_source,
+    request_token,
+)
 from markov.archives import archive_chunks, checkpoint_archive
 from markov.attachments import stage_upload
 from markov.collaboration import (
@@ -20,8 +28,10 @@ from markov.collaboration import (
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
+from markov.insights import inbox_digest
 from markov.models import (
     Agent,
+    ArtifactComment,
     ArtifactVersion,
     BudgetReservation,
     Campaign,
@@ -49,9 +59,11 @@ from markov.models import (
     Workspace,
 )
 from markov.policy import (
+    artifact_access,
     can_see_workspace,
     fleet_access,
     project_access,
+    require_comment_mutation_client,
     visible_projects,
     visible_workspaces,
     workspace_access,
@@ -108,10 +120,12 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
             .limit(200)
         )
     )
+    from markov.promotions import workspace_promotion_summary
     from markov.standing import workspace_standing_requests
 
     return {
         "workspace": record(workspace),
+        "promotion": workspace_promotion_summary(db, workspace),
         "checkpoints": [checkpoint_view(db, cp) for cp in checkpoints],
         "messages": [message_view(db, m) for m in reversed(messages)],
         "tasks": task_views(db, tasks),
@@ -222,7 +236,10 @@ def post_request(
     key: IdempotencyKey,
     http_request: Request,
 ) -> dict:
-    source = http_request.headers.get("x-markov-client", "api")
+    source = client_source(http_request)
+    if data.source_comment_id:
+        workspace_access(db, user.id, workspace_id)
+        require_comment_mutation_client(http_request.headers.get("x-markov-client"))
     request = submit_request(
         db,
         user.id,
@@ -230,7 +247,7 @@ def post_request(
         data,
         key,
         config,
-        source if source in {"web", "cli", "mcp", "opencode"} else "api",
+        source,
     )
     task = db.get(Task, request.task_id) if request.task_id else None
     return {"request": record(request), "task": task_view(db, task, detail=True) if task else None}
@@ -340,10 +357,22 @@ async def request_draft(
 
 @router.post("/requests/{request_id}/resolve")
 def answer_request(
-    request_id: str, data: RequestResolve, user: Human, db: DB, config: Config
+    request_id: str,
+    data: RequestResolve,
+    user: Human,
+    db: DB,
+    config: Config,
+    http_request: Request,
 ) -> dict:
     resolved, notice = resolve_request_with_notice(
-        db, user.id, request_id, data.response, data.outcome, config, data.continue_agent
+        db,
+        user.id,
+        request_id,
+        data.response,
+        data.outcome,
+        config,
+        data.continue_agent,
+        client_source=client_source(http_request),
     )
     view = record(resolved)
     if notice:
@@ -391,19 +420,13 @@ def checkpoint_detail(checkpoint_id: str, user: Human, db: DB) -> dict:
 
 @router.get("/artifacts/{artifact_id}")
 def artifact_detail(artifact_id: str, user: Human, db: DB) -> dict:
-    artifact = db.get(ArtifactVersion, artifact_id)
-    if not artifact:
-        raise not_found()
-    workspace_access(db, user.id, artifact.workspace_id)
+    artifact, _ = artifact_access(db, user.id, artifact_id)
     return artifact_view(artifact, content=True)
 
 
 @router.get("/artifacts/{artifact_id}/download")
 def artifact_download(artifact_id: str, user: Human, db: DB) -> Response:
-    artifact = db.get(ArtifactVersion, artifact_id)
-    if not artifact:
-        raise not_found()
-    workspace_access(db, user.id, artifact.workspace_id)
+    artifact, _ = artifact_access(db, user.id, artifact_id)
     return Response(
         artifact.content,
         media_type="text/plain",
@@ -517,6 +540,26 @@ def accessible_inbox(user_id: str, db: DB) -> list[InboxItem]:
 @router.get("/inbox")
 def inbox(user: Human, db: DB) -> list[dict]:
     return [record(item) for item in accessible_inbox(user.id, db)[:300]]
+
+
+@router.get("/inbox/digest")
+def get_inbox_digest(
+    user: Human,
+    db: DB,
+    project_id: str | None = None,
+    bucket: Literal["needs_approval", "needs_decision", "awaiting_review", "fyi"] | None = None,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=25, ge=1, le=100),
+) -> dict:
+    """Grouped 'Today'-style digest of open authorized inbox items."""
+    return inbox_digest(
+        db,
+        user.id,
+        project_id=project_id,
+        bucket=bucket,
+        offset=offset,
+        limit=limit,
+    )
 
 
 @router.post("/inbox/read-all")
@@ -715,6 +758,22 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
             select(ArtifactVersion).where(ArtifactVersion.workspace_id == workspace_id)
         )
     ]
+    from markov.comments import comment_views
+
+    data["artifact_comments"] = comment_views(
+        db,
+        list(
+            db.scalars(
+                select(ArtifactComment)
+                .where(
+                    ArtifactComment.workspace_id == workspace_id,
+                    ArtifactComment.project_id == data["workspace"]["project_id"],
+                    ArtifactComment.tenant_id == data["workspace"]["tenant_id"],
+                )
+                .order_by(ArtifactComment.created_at, ArtifactComment.id)
+            )
+        ),
+    )
     from markov.skills import exported_versions
 
     # Only the skill versions this exploration's tasks froze; other project skills stay out.

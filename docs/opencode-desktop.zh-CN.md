@@ -158,7 +158,8 @@ Windows x64 在 PowerShell 中运行同一个构建脚本并加 `--target zip`�
 
 MarkovStudio 跟随 Electron 线上最新的兼容 OpenCode V2 稳定版（`v2.6.0` 以下）；
 `v2.6.0` 起上游桌面端改为 Rust/Rune 重写并移除了 Electron 与 `@opencode/plugin/gui`，
-迁移到 Rune 线与换到新的大版本一样属于独立的架构迁移（见
+迁移到 Rune 线与换到新的大版本一样属于独立的架构迁移（评估见
+[ADR 0012](adr/0012-opencode-rune-migration.md)，追踪见
 [#76](https://github.com/cshjin/markov/issues/76)）。做桌面端改动或
 发布之前，先运行 `uv run python scripts/versions.py --upstream`。如果固定的版本已经
 落后，先单独开一个 pull request 升级 `desktop/upstream.json`，步骤见

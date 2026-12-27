@@ -153,6 +153,8 @@ def prompt_context(
         context["open_objections"] = manifest["open_objections"]
     if manifest.get("open_objections_omitted"):
         context["open_objections_omitted"] = manifest["open_objections_omitted"]
+    if manifest.get("source_comment"):
+        context["source_comment"] = manifest["source_comment"]
     if skills:
         # Versioned team methods. Delivering one is not evidence that the model followed it.
         context["skill_guidance"] = (
@@ -320,6 +322,8 @@ async def analyze(
     )
     allowed |= {f"response:{r['request_id']}" for r in manifest.get("human_responses", [])}
     allowed |= {f"annotation:{r['id']}" for r in manifest.get("research_annotations", [])}
+    if manifest.get("source_comment") and manifest["source_comment"].get("id"):
+        allowed.add(f"comment:{manifest['source_comment']['id']}")
     if effective.model_provider == "mock":
         paths = [source["path"] for source in context["sources"]]
         summary = f"## Deterministic test response\n\n**{agent['name']}** received this request against **c{manifest['checkpoint']['sequence']}**:\n\n> {manifest['goal']}\n\nThe shared checkpoint contains {len(paths)} selected source file(s). This is a **mock adapter fixture**, not a real model analysis or a test execution.\n\n### Next step\nReview the referenced inputs and use the real model adapter for substantive analysis."
@@ -651,7 +655,7 @@ Write 3 to 8 sentences of plain prose in the language of the exploration: what i
 still open, and who owes what. If the input has a "since" section, lead with what changed after that
 point (its activity and messages); if it reports no changes, say that nothing changed since then. Do not speculate, judge quality, or recommend anything the records do
 not say. Cite every factual sentence with the records it comes from, written exactly as
-[checkpoint:ID], [decision:ID], [request:ID], [task:ID], [message:ID] or [standing:ID], using only IDs that appear in
+[checkpoint:ID], [decision:ID], [request:ID], [task:ID], [message:ID], [standing:ID] or [comment:ID], using only IDs that appear in
 the input. Return a JSON object with one key, "summary", whose value is the prose with its citations.
 """
 

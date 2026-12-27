@@ -1592,21 +1592,21 @@ def test_cli_agent_create_update_and_doctor_profiles(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 6. Migration 0018 upgrade / downgrade test
+# 6. Migration 0021 upgrade / downgrade test
 # ---------------------------------------------------------------------------
 
 
-def test_migration_0018_upgrade_and_downgrade(tmp_path):
-    db = Database(f"sqlite:///{tmp_path / 'mig18.db'}")
+def test_migration_0021_upgrade_and_downgrade(tmp_path):
+    db = Database(f"sqlite:///{tmp_path / 'mig21.db'}")
     try:
         cfg = migration_config()
         with db.engine.begin() as conn:
             cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "0017")
-        cols_17 = {c["name"] for c in inspect(db.engine).get_columns("agents")}
-        assert "model_profile" not in cols_17
+            command.upgrade(cfg, "0020")
+        cols_20 = {c["name"] for c in inspect(db.engine).get_columns("agents")}
+        assert "model_profile" not in cols_20
 
-        # Seed minimal rows at 0017.
+        # Seed minimal rows at 0020.
         with db.engine.begin() as conn:
             conn.execute(
                 text(
@@ -1634,11 +1634,11 @@ def test_migration_0018_upgrade_and_downgrade(tmp_path):
                 )
             )
 
-        # Upgrade 0017 -> 0018.
+        # Upgrade 0020 -> 0021.
         upgrade_database(db.engine)
-        cols_18 = {c["name"]: c for c in inspect(db.engine).get_columns("agents")}
-        assert "model_profile" in cols_18
-        assert cols_18["model_profile"]["nullable"] is True
+        cols_21 = {c["name"]: c for c in inspect(db.engine).get_columns("agents")}
+        assert "model_profile" in cols_21
+        assert cols_21["model_profile"]["nullable"] is True
         with db.engine.begin() as conn:
             # M7: PRAGMA foreign_keys MUST be restored to 1 outside the migration transaction!
             assert conn.scalar(text("PRAGMA foreign_keys")) == 1
@@ -1649,10 +1649,10 @@ def test_migration_0018_upgrade_and_downgrade(tmp_path):
                 )
             )
 
-        # Downgrade 0018 -> 0017: drops column and tightens owner_only -> manual safely.
+        # Downgrade 0021 -> 0020: drops column and tightens owner_only -> manual safely.
         with db.engine.begin() as conn:
             cfg.attributes["connection"] = conn
-            command.downgrade(cfg, "0017")
+            command.downgrade(cfg, "0020")
         cols_down = {c["name"] for c in inspect(db.engine).get_columns("agents")}
         assert "model_profile" not in cols_down
         with db.engine.connect() as conn:
@@ -2422,8 +2422,8 @@ def test_m7_re_sqlite_migration_fk_violation_rolls_back_and_restores_fk_pragma(t
         cfg = migration_config()
         with db.engine.connect() as conn:
             cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "0017")
-        # Introduce a dangling FK row directly with FK off before running 0018.
+            command.upgrade(cfg, "0020")
+        # Introduce a dangling FK row directly with FK off before running 0021.
         raw = sqlite3.connect(db_path)
         try:
             raw.execute("PRAGMA foreign_keys=OFF")
@@ -2439,10 +2439,10 @@ def test_m7_re_sqlite_migration_fk_violation_rolls_back_and_restores_fk_pragma(t
         with pytest.raises(RuntimeError, match="foreign key violations"):
             upgrade_database(db.engine)
 
-        # Revision and schema MUST have rolled back to 0017, and PRAGMA foreign_keys MUST be 1!
+        # Revision and schema MUST have rolled back to 0020, and PRAGMA foreign_keys MUST be 1!
         with db.engine.connect() as conn:
             assert conn.scalar(text("PRAGMA foreign_keys")) == 1
-            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0017"
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0020"
         assert "model_profile" not in {c["name"] for c in inspect(db.engine).get_columns("agents")}
     finally:
         db.close()

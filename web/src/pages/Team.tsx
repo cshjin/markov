@@ -1,12 +1,15 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useNavigate } from 'react-router-dom'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { HANDLE_PATTERN } from '../patterns'
 import {
   ArrowRight,
+  BarChart3,
   BookOpen,
   Bot,
   Check,
   CheckCircle2,
+  ClipboardList,
   Code2,
   Cpu,
   ExternalLink,
@@ -47,15 +50,24 @@ import { useApp } from '../context'
 import { AgentRuntime } from '../DesktopActions'
 import { desktop } from '../desktop'
 import { policyLabel } from '../agents'
-import type { Agent, AgentPolicy, PublicConfig, Runner } from '../types'
+import type {
+  Agent,
+  AgentAudit,
+  AgentAuditEntry,
+  AgentPolicy,
+  PublicConfig,
+  Runner,
+} from '../types'
 
 export function TeamPage() {
   const { project, projectId, me, openNewProject } = useApp()
+  const navigate = useNavigate()
   const [invite, setInvite] = useState(false)
   const [newAgent, setNewAgent] = useState(false)
   const [editing, setEditing] = useState<Agent | undefined>()
   const [connecting, setConnecting] = useState<Agent | undefined>()
   const [skillsFor, setSkillsFor] = useState<Agent | undefined>()
+  const [auditFor, setAuditFor] = useState<Agent | undefined>()
   const pause = useAction(
     (agent: Agent) => patch(`/agents/${agent.id}`, { paused: !agent.paused }),
     undefined,
@@ -92,11 +104,16 @@ export function TeamPage() {
             whichever model or machine does its work.
           </p>
         </div>
-        {isOwner && (
-          <Button icon={UserPlus} onClick={() => setInvite(true)}>
-            Invite a teammate
+        <div className="team-heading-actions">
+          <Button variant="secondary" icon={BarChart3} onClick={() => navigate('/outcomes')}>
+            Outcomes
           </Button>
-        )}
+          {isOwner && (
+            <Button icon={UserPlus} onClick={() => setInvite(true)}>
+              Invite a teammate
+            </Button>
+          )}
+        </div>
       </div>
       <section className="section-block">
         <SectionHeading title="Your team" count={project.members.length} />
@@ -279,28 +296,37 @@ export function TeamPage() {
                 {owned && agent.execution_mode === 'opencode' && (
                   <AgentRuntime agent={agent.id} project={project.project.id} />
                 )}
-                {owned && (
-                  <div className="agent-card-footer">
-                    <Button
-                      variant="secondary"
-                      icon={Terminal}
-                      onClick={() => setConnecting(agent)}
-                    >
-                      Connect a runner
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      icon={agent.paused ? Play : Pause}
-                      loading={pause.isPending}
-                      onClick={() => pause.mutate(agent)}
-                    >
-                      {agent.paused ? 'Resume' : 'Pause'}
-                    </Button>
-                    <Button variant="ghost" icon={BookOpen} onClick={() => setSkillsFor(agent)}>
-                      Skills
-                    </Button>
-                  </div>
-                )}
+                <div className="agent-card-footer">
+                  <Button
+                    variant="secondary"
+                    icon={ClipboardList}
+                    onClick={() => setAuditFor(agent)}
+                  >
+                    Audit
+                  </Button>
+                  {owned && (
+                    <>
+                      <Button
+                        variant="secondary"
+                        icon={Terminal}
+                        onClick={() => setConnecting(agent)}
+                      >
+                        Connect a runner
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        icon={agent.paused ? Play : Pause}
+                        loading={pause.isPending}
+                        onClick={() => pause.mutate(agent)}
+                      >
+                        {agent.paused ? 'Resume' : 'Pause'}
+                      </Button>
+                      <Button variant="ghost" icon={BookOpen} onClick={() => setSkillsFor(agent)}>
+                        Skills
+                      </Button>
+                    </>
+                  )}
+                </div>
               </article>
             )
           })}
@@ -342,7 +368,174 @@ export function TeamPage() {
         <ConnectRunnerModal agent={connecting} onClose={() => setConnecting(undefined)} />
       )}
       {skillsFor && <AgentSkillsDialog agent={skillsFor} onClose={() => setSkillsFor(undefined)} />}
+      {auditFor && <AgentAuditDialog agent={auditFor} onClose={() => setAuditFor(undefined)} />}
     </div>
+  )
+}
+
+function auditKindTone(kind: string): string {
+  if (kind.includes('failed') || kind.includes('revoked') || kind.includes('reconcil')) {
+    return 'amber'
+  }
+  if (kind.includes('completed') || kind.includes('approved') || kind.includes('enrolled')) {
+    return 'sage'
+  }
+  if (kind.includes('approval') || kind.includes('standing_request')) {
+    return 'blue'
+  }
+  return 'neutral'
+}
+
+export function AgentAuditDialog({
+  agent,
+  onClose,
+}: {
+  agent: { id: string; name: string; handle: string }
+  onClose: () => void
+}) {
+  const navigate = useNavigate()
+  const audit = useInfiniteQuery({
+    queryKey: ['agent-audit', agent.id],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: '50' })
+      if (pageParam) params.set('cursor', pageParam)
+      return api<AgentAudit>(`/agents/${agent.id}/audit?${params}`)
+    },
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+    refetchInterval: 30000,
+  })
+
+  const firstPage = audit.data?.pages[0]
+  const uniqueEntries: AgentAuditEntry[] = []
+  const seen = new Set<string>()
+  for (const page of audit.data?.pages ?? []) {
+    for (const entry of page.entries) {
+      if (!seen.has(entry.id)) {
+        seen.add(entry.id)
+        uniqueEntries.push(entry)
+      }
+    }
+  }
+
+  return (
+    <Dialog
+      drawer
+      title={`Audit · ${agent.name}`}
+      description={`@${agent.handle} · Authorized timeline across explorations you can open.`}
+      onClose={onClose}
+    >
+      {audit.isPending ? (
+        <Loading text="Loading authorized audit timeline…" />
+      ) : audit.isError || audit.error ? (
+        <ErrorState error={audit.error} retry={() => void audit.refetch()} />
+      ) : firstPage ? (
+        <div className="audit-drawer">
+          <div className="audit-summary-grid" aria-label="Authorized agent summary">
+            <div className="audit-metric">
+              <span>Accepted</span>
+              <strong>{firstPage.summary.tasks.accepted}</strong>
+            </div>
+            <div className="audit-metric">
+              <span>Awaiting review</span>
+              <strong>{firstPage.summary.tasks.awaiting_review}</strong>
+            </div>
+            <div className="audit-metric">
+              <span>Failed</span>
+              <strong>{firstPage.summary.tasks.failed}</strong>
+            </div>
+            <div className="audit-metric">
+              <span>Active</span>
+              <strong>{firstPage.summary.tasks.active}</strong>
+            </div>
+            <div className="audit-metric">
+              <span>Explorations</span>
+              <strong>{firstPage.summary.visible_explorations}</strong>
+            </div>
+            <div className="audit-metric">
+              <span>Runners</span>
+              <strong>
+                {firstPage.summary.runners.online}/{firstPage.summary.runners.active}
+              </strong>
+              <small>online / active</small>
+            </div>
+          </div>
+          <p className="audit-scope-note">
+            <ShieldCheck size={15} aria-hidden="true" />
+            <span>
+              Includes project lifecycle events and activity in explorations you can open.
+              Restricted explorations you cannot access and runner credentials are never included.
+            </span>
+          </p>
+          {uniqueEntries.length ? (
+            <ol className="audit-timeline">
+              {uniqueEntries.map((entry) => {
+                const hasDetails = Object.keys(entry.details ?? {}).length > 0
+                return (
+                  <li key={entry.id} className="audit-entry">
+                    <div className="audit-entry-head">
+                      <Badge tone={auditKindTone(entry.kind)}>{entry.kind}</Badge>
+                      <time
+                        dateTime={new Date(entry.at * 1000).toISOString()}
+                        title={fullDate(entry.at)}
+                      >
+                        {timeAgo(entry.at)}
+                      </time>
+                    </div>
+                    <strong className="audit-entry-summary">{entry.summary}</strong>
+                    <div className="audit-entry-meta">
+                      {entry.workspace_id ? (
+                        <button
+                          type="button"
+                          className="audit-workspace-link"
+                          onClick={() => {
+                            onClose()
+                            navigate(
+                              `/explorations/${entry.workspace_id}${
+                                entry.task_id ? `?task=${entry.task_id}` : '?tab=history'
+                              }`,
+                            )
+                          }}
+                        >
+                          {entry.workspace_title ?? 'Open exploration'}
+                          <ArrowRight size={13} aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <span>Project lifecycle</span>
+                      )}
+                      {entry.runner_id && (
+                        <span className="mono">runner {entry.runner_id.slice(0, 8)}</span>
+                      )}
+                    </div>
+                    {hasDetails && (
+                      <details className="audit-entry-details">
+                        <summary>Event metadata</summary>
+                        <pre>{JSON.stringify(entry.details, null, 2)}</pre>
+                      </details>
+                    )}
+                  </li>
+                )
+              })}
+            </ol>
+          ) : (
+            <Empty icon={ClipboardList} title="No audit events yet.">
+              Lifecycle updates and tasks in explorations you can open will appear here.
+            </Empty>
+          )}
+          {audit.hasNextPage && (
+            <div className="audit-more">
+              <Button
+                variant="secondary"
+                loading={audit.isFetchingNextPage}
+                onClick={() => void audit.fetchNextPage()}
+              >
+                Load older entries
+              </Button>
+            </div>
+          )}
+        </div>
+      ) : null}
+    </Dialog>
   )
 }
 

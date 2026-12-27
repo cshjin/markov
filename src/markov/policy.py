@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from markov.errors import Problem, conflict, not_found
 from markov.models import (
     Agent,
+    ArtifactComment,
+    ArtifactVersion,
     Campaign,
     CapabilityVersion,
     FacilityJob,
@@ -269,6 +271,65 @@ def workspace_access(
     return workspace
 
 
+def artifact_access(
+    db: Session, user_id: str, artifact_id: str
+) -> tuple[ArtifactVersion, Workspace]:
+    """Authorize reading or annotating an immutable artifact under its exploration's audience."""
+    artifact = db.get(ArtifactVersion, artifact_id)
+    if not artifact:
+        raise not_found()
+    workspace = workspace_access(db, user_id, artifact.workspace_id)
+    if (artifact.project_id, artifact.tenant_id) != (workspace.project_id, workspace.tenant_id):
+        raise not_found()
+    return artifact, workspace
+
+
+def artifact_comment_access(
+    db: Session,
+    user_id: str,
+    comment_id: str,
+    *,
+    resolve: bool = False,
+    lock: bool = False,
+) -> tuple[ArtifactComment, ArtifactVersion, Workspace]:
+    """Authorize reading, resolving, or promoting an anchored artifact comment."""
+    query = (
+        select(ArtifactComment)
+        .where(ArtifactComment.id == comment_id)
+        .execution_options(populate_existing=True)
+    )
+    comment = db.scalar(query.with_for_update() if lock else query)
+    if not comment:
+        raise not_found()
+    workspace = workspace_access(db, user_id, comment.workspace_id)
+    if (comment.project_id, comment.tenant_id) != (workspace.project_id, workspace.tenant_id):
+        raise not_found()
+    artifact = db.get(ArtifactVersion, comment.artifact_id)
+    if (
+        not artifact
+        or artifact.workspace_id != workspace.id
+        or (artifact.project_id, artifact.tenant_id) != (workspace.project_id, workspace.tenant_id)
+    ):
+        raise not_found()
+    if resolve and comment.author_id != user_id and workspace.owner_id != user_id:
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "Only the comment author or the exploration owner can resolve this comment.",
+        )
+    return comment, artifact, workspace
+
+
+def require_comment_mutation_client(client_header: str | None) -> None:
+    """MCP clients may read artifact comments, never create, resolve, or promote them."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients can read artifact comments, not create, resolve, or promote them.",
+        )
+
+
 def result_reviewers(db: Session, task: Any, workspace: Workspace) -> set[str]:
     """Who may review a task's result or dispute how its objections were handled."""
     agent = db.get(Agent, task.agent_id)
@@ -337,11 +398,36 @@ def agent_auto_accepts(agent: Agent, requester_id: str) -> bool:
     return False
 
 
+def active_project_member_ids(db: Session, project: Project) -> set[str]:
+    """Users with active account, team membership, and project membership in `project`."""
+    return set(
+        db.scalars(
+            select(ProjectMember.user_id)
+            .join(
+                Membership,
+                (Membership.tenant_id == ProjectMember.tenant_id)
+                & (Membership.user_id == ProjectMember.user_id),
+            )
+            .join(User, User.id == ProjectMember.user_id)
+            .where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.tenant_id == project.tenant_id,
+                ProjectMember.active.is_(True),
+                Membership.active.is_(True),
+                User.active.is_(True),
+            )
+        )
+    )
+
+
 def agent_access(db: Session, user_id: str, agent_id: str, *, owner: bool = False) -> Agent:
     agent = db.get(Agent, agent_id)
     if not agent:
         raise not_found()
     project_access(db, user_id, agent.project_id)
+    owner_user = db.get(User, agent.owner_id)
+    if not owner_user or not owner_user.active:
+        raise not_found()
     project_access(db, agent.owner_id, agent.project_id)
     if owner and agent.owner_id != user_id:
         raise Problem(403, "FORBIDDEN", "Only this agent's owner can authorize or manage it.")
@@ -413,11 +499,25 @@ def fleet_workspace_access(db: Session, user_id: str, fleet: Fleet, workspace_id
     return workspace
 
 
+def lock_project_no_key_update(db: Session, project_id: str) -> Project | None:
+    """Lock a project row with PostgreSQL FOR NO KEY UPDATE.
+
+    Serializes handle reservations and promotion link creation without conflicting
+    with FOR KEY SHARE foreign-key checks taken by concurrent checkpoint/task inserts.
+    """
+    return db.scalar(
+        select(Project)
+        .where(Project.id == project_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+
+
 def project_handle_available(
     db: Session, project: Project, handle: str, *, joining_user_id: str | None = None
 ) -> None:
     """Serialize the shared person/agent/fleet namespace on the project row."""
-    db.refresh(project, with_for_update=True)
+    lock_project_no_key_update(db, project.id)
     person = (
         select(User.id)
         .join(ProjectMember, ProjectMember.user_id == User.id)
@@ -585,3 +685,50 @@ def standing_request_access(
             "Only the creator, the exploration owner, or an owner of a named agent can pause or cancel this standing request.",
         )
     return rule, workspace
+
+
+def require_promotion_client(client_header: str | None) -> None:
+    """MCP clients cannot preview, execute, or inspect local-to-group promotions."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients cannot perform local-to-group promotions.",
+        )
+
+
+def promotion_project_access(
+    db: Session, user_id: str, project_id: str, client_header: str | None
+) -> Project:
+    """Every promotion route requires current human project membership and refuses MCP clients."""
+    project = project_access(db, user_id, project_id)
+    require_promotion_client(client_header)
+    return project
+
+
+def promotion_workspace_access(
+    db: Session,
+    user_id: str,
+    workspace_id: str,
+    client_header: str | None,
+    *,
+    writable: bool = False,
+) -> Workspace:
+    """Authorize reading or incrementally promoting into a linked hub exploration."""
+    workspace = workspace_access(db, user_id, workspace_id)
+    require_promotion_client(client_header)
+    if writable and workspace.status == "archived":
+        raise Problem(
+            409,
+            "WORKSPACE_ARCHIVED",
+            "Reopen this exploration before promoting additional checkpoints into it.",
+        )
+    return workspace
+
+
+def promotion_agent_access(db: Session, user_id: str, project: Project, agent_id: str) -> Agent:
+    """A mapped hub agent must live in the target project and belong to the promoting user."""
+    agent = agent_access(db, user_id, agent_id, owner=True)
+    if (agent.project_id, agent.tenant_id) != (project.id, project.tenant_id):
+        raise not_found()
+    return agent

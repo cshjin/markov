@@ -4,7 +4,7 @@ import { ArrowRight, Check, ExternalLink } from 'lucide-react'
 import { fullDate, timeAgo } from '../api'
 import { Button, CopyButton, ErrorState, Loading } from '../components'
 import { useApp } from '../context'
-import { useOnboarding, useSetupContext } from '../setup'
+import { useOnboarding, useSetOnboardingVisibility, useSetupContext } from '../setup'
 
 function Commands({ value }: { value: string }) {
   return (
@@ -61,7 +61,8 @@ const sharing = (members: number) =>
 
 export function GetStartedPage() {
   const { me, project, projectId } = useApp()
-  const onboarding = useOnboarding({ interval: 5000 })
+  const onboarding = useOnboarding({ interval: 5000, stopWhenHidden: false })
+  const setSetupVisibility = useSetOnboardingVisibility()
   const { analyst, runners } = useSetupContext()
   const navigate = useNavigate()
   if (onboarding.error)
@@ -88,6 +89,15 @@ export function GetStartedPage() {
             {done}/{total}
           </strong>
           <span>steps done</span>
+          {done < total && onboarding.data.onboarding_hidden && (
+            <Button
+              variant="secondary"
+              loading={setSetupVisibility.isPending}
+              onClick={() => setSetupVisibility.mutate(false)}
+            >
+              Show card on Home
+            </Button>
+          )}
         </div>
       </div>
       <ol className="start-steps">

@@ -76,10 +76,21 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | Create/read standing requests | Member who can read the exploration (mutations refuse runners and MCP) |
 | Edit or resume a standing request | Rule creator |
 | Pause or cancel a standing request | Rule creator, exploration owner, or owner of any named agent |
+| Read artifact comments | Authorized exploration participant |
+| Create or promote an artifact comment | Authorized exploration participant (refuses runners and MCP) |
+| Resolve an artifact comment | Comment author or exploration owner (refuses runners and MCP) |
+| Persist onboarding card visibility | Active project member (`project_access`) for their own account |
+| Read grouped inbox digest | Authenticated person; every item re-checked via `project_access` and `can_see_workspace` |
+| Read an agent's audit timeline | Active project member (`agent_access`); exploration records strictly filtered by `can_see_workspace` |
+| Read project outcomes ledger | Active project member (`project_access`); all counts aggregated over `visible_workspaces` only |
+| Preview, execute, or inspect local-to-group promotions | Active project member (and exploration access for incremental/workspace reads); refuses runners and MCP |
 
 Mention resolution is restricted to the exploration audience. It cannot add people
 to that audience. Removed members cannot replay consumed invitation links to regain
-access. Search, downloads, exports, and inbox views use the same current checks.
+access. Search, downloads, exports, inbox digests, agent audit timelines, and
+project outcome ledgers use the same current checks. Restricted explorations the
+caller cannot open never appear in counts, timelines, or cursors, and unreported
+token/cost metrics are marked incomplete (`≥`) rather than fabricated as zero.
 
 CLI/MCP messages are attributed to the authenticated person's **delegated client**
 and labeled `via CLI` or `via MCP`. Native runner/model responses have the actual
@@ -345,6 +356,19 @@ SSO/OIDC, verified email, remote HTTP MCP authorization, A2A interoperability,
 OS-isolated execution, large binary/S3 storage, automatic GitHub writes, and arbitrary
 private-session resumption are extension points, not shipped claims.
 
+## Anchored artifact comments
+
+Comments attach to one immutable `ArtifactVersion`, optionally anchored to a validated
+1-based line range with a server-captured, redacted excerpt (`quote`, at most 500
+characters). Commenting and `@mentions` only notify within the exploration's current
+audience and never create a work request or task. Turning a comment into work is always an
+explicit human promotion (`POST /v1/artifact-comments/{id}/promote`) routed through the
+standard `submit_request` path, preserving recipient checks, idempotency, and exact
+approval boundaries while freezing `source_comment`
+(`{id, artifact_id, path, sha256, line_start, line_end, quote, author_id}`) into
+`task.manifest` and agent context. Comment mutations refuse runner credentials and MCP
+clients; MCP exposes only read-only `list_artifact_comments`.
+
 ## Drafting work from a discussion
 
 Discussion-to-work is opt-in per click: `POST /v1/workspaces/{id}/request-draft` sends
@@ -450,3 +474,20 @@ Project capability descriptors are immutable versions. Both catalog and version 
 require current project membership; publication requires project-owner authority.
 Discovery and stable external launch links confer no runner, provider or facility
 authority. See the [native workbench guide](opencode-desktop.md).
+
+## Local-to-group promotion
+
+Work started in a local SQLite database (personal sidecar or standalone local install)
+graduates to a team hub only through an explicit, previewed promotion bundle
+(`POST /v1/projects/{id}/promotions/preview` followed by `POST /v1/projects/{id}/promotions`
+with `Idempotency-Key` and `preview_sha256`). Promotion links
+(`(project_id, source_instance_id, source_workspace_id)`) and resumable receipts
+(`(promoter_id, idempotency_key)`) guarantee zero-duplicate retries and incremental
+checkpoint appends. Local human identities map to the authenticated hub user; local agents
+map only to hub agents owned by that user or create new owner-scoped hub agents with safe
+manual defaults for `connector`, `opencode`, and `acp` modes. Every promoted checkpoint
+records immutable `local_origin` provenance, local decisions never confer team acceptance,
+promoted evidence preserves its bounded trust label, and credentials, runner tokens, and
+private sessions are excluded on both client and server. See
+[Start local, share with your group](local-to-group.md) and
+[ADR 0013](adr/0013-local-to-group-promotion.md).

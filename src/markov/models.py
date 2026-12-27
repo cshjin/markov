@@ -17,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
     false,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -49,6 +50,9 @@ class User(Record, Base):
     name: Mapped[str] = mapped_column(String(100))
     password_hash: Mapped[str] = mapped_column(Text)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    preferences: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'")
+    )
 
 
 class Team(Record, Base):
@@ -215,6 +219,7 @@ class Checkpoint(Record, ProjectScoped, Base):
     parent_id: Mapped[str | None] = mapped_column(ForeignKey("checkpoints.id"))
     manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
     manifest_sha256: Mapped[str] = mapped_column(String(64))
+    local_origin: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True, default=None)
 
 
 class ArtifactVersion(Record, ProjectScoped, Base):
@@ -228,6 +233,29 @@ class ArtifactVersion(Record, ProjectScoped, Base):
     sha256: Mapped[str] = mapped_column(String(64))
     size: Mapped[int] = mapped_column(Integer)
     mode: Mapped[str] = mapped_column(String(8), default="100644")
+
+
+class ArtifactComment(Record, ProjectScoped, Base):
+    """An anchored human comment on one immutable artifact version; never starts work implicitly."""
+
+    __tablename__ = "artifact_comments"
+    __table_args__ = (
+        UniqueConstraint("author_id", "idempotency_key"),
+        Index("ix_artifact_comments_artifact_created", "artifact_id", "created_at"),
+    )
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    checkpoint_id: Mapped[str | None] = mapped_column(ForeignKey("checkpoints.id"), index=True)
+    artifact_id: Mapped[str] = mapped_column(ForeignKey("artifact_versions.id"), index=True)
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    line_start: Mapped[int | None] = mapped_column(Integer)
+    line_end: Mapped[int | None] = mapped_column(Integer)
+    quote: Mapped[str | None] = mapped_column(String(500))
+    body: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="open")
+    resolved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    resolved_at: Mapped[float | None] = mapped_column(Float)
+    idempotency_key: Mapped[str | None] = mapped_column(String(100))
+    payload_sha256: Mapped[str | None] = mapped_column(String(64))
 
 
 class WorkRequest(Record, ProjectScoped, Base):
@@ -254,6 +282,12 @@ class WorkRequest(Record, ProjectScoped, Base):
     )
     standing_request_version_id: Mapped[str | None] = mapped_column(
         ForeignKey("standing_request_versions.id")
+    )
+    source_comment_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "artifact_comments.id", use_alter=True, name="fk_work_requests_source_comment_id"
+        ),
+        index=True,
     )
     idempotency_key: Mapped[str] = mapped_column(String(100))
     payload_sha256: Mapped[str] = mapped_column(String(64))
@@ -356,8 +390,8 @@ class Evidence(Record, ProjectScoped, Base):
     __tablename__ = "evidence"
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
     checkpoint_id: Mapped[str] = mapped_column(ForeignKey("checkpoints.id"))
-    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), index=True)
-    attempt_id: Mapped[str] = mapped_column(ForeignKey("attempts.id"))
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), index=True, nullable=True)
+    attempt_id: Mapped[str | None] = mapped_column(ForeignKey("attempts.id"), nullable=True)
     kind: Mapped[str] = mapped_column(String(30))
     trust: Mapped[str] = mapped_column(String(30))
     details: Mapped[dict[str, Any]] = mapped_column(JSON)
@@ -698,6 +732,48 @@ class ProjectStandingCounter(Base):
     __tablename__ = "project_standing_counters"
     project_id: Mapped[str] = mapped_column(String(32), ForeignKey("projects.id"), primary_key=True)
     updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class PromotionLink(Record, ProjectScoped, Base):
+    """Links one local exploration to one hub exploration for incremental, deduplicated promotion."""
+
+    __tablename__ = "promotion_links"
+    __table_args__ = (UniqueConstraint("project_id", "source_instance_id", "source_workspace_id"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    promoter_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    source_instance_id: Mapped[str] = mapped_column(String(100), index=True)
+    source_workspace_id: Mapped[str] = mapped_column(String(100), index=True)
+    agent_map: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    promoted_checkpoint_map: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    promoted_decision_map: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    promoted_evidence_map: Mapped[dict[str, str]] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time, index=True)
+
+
+class PromotionReceipt(Record, ProjectScoped, Base):
+    """Idempotent, resumable receipt for one local-to-group promotion request."""
+
+    __tablename__ = "promotion_receipts"
+    __table_args__ = (UniqueConstraint("promoter_id", "idempotency_key"),)
+    promoter_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(100))
+    link_id: Mapped[str | None] = mapped_column(
+        ForeignKey("promotion_links.id"), index=True, nullable=True
+    )
+    workspace_id: Mapped[str | None] = mapped_column(
+        ForeignKey("workspaces.id"), index=True, nullable=True
+    )
+    payload_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20), default="in_progress")
+    summary: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time, index=True)
+
+
+@event.listens_for(Checkpoint, "before_update")
+def _checkpoints_are_immutable(mapper: Any, connection: Any, target: Checkpoint) -> None:
+    raise ValueError(
+        "Checkpoints and their provenance are immutable; publish a new checkpoint instead."
+    )
 
 
 @event.listens_for(SkillVersion, "before_update")

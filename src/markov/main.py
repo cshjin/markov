@@ -24,12 +24,14 @@ from markov.api import (
     brief,
     campaigns,
     capabilities,
+    comments,
     event_feed,
     facility_jobs,
     figures,
     fleets,
     pairings,
     projects,
+    promotions,
     research,
     research_execution,
     research_links,
@@ -251,6 +253,7 @@ def create_app(
         auth.router,
         projects.router,
         workspaces.router,
+        comments.router,
         brief.router,
         agents.router,
         fleets.router,
@@ -267,6 +270,7 @@ def create_app(
         capabilities.router,
         skills.router,
         standing.router,
+        promotions.router,
     ]:
         app.include_router(router)
 

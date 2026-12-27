@@ -103,6 +103,8 @@ def allowed_sources(manifest: dict[str, Any]) -> set[str]:
     allowed |= {f"response:{r['request_id']}" for r in manifest.get("human_responses", [])}
     allowed |= {f"research:{r['id']}" for r in manifest.get("research_refs", [])}
     allowed |= {f"annotation:{r['id']}" for r in manifest.get("research_annotations", [])}
+    if manifest.get("source_comment") and manifest["source_comment"].get("id"):
+        allowed.add(f"comment:{manifest['source_comment']['id']}")
     return allowed
 
 
