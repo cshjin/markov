@@ -28,6 +28,7 @@ from markov.collaboration import (
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
+from markov.git_refs import build_git_binding
 from markov.insights import inbox_digest
 from markov.models import (
     Agent,
@@ -62,6 +63,7 @@ from markov.policy import (
     artifact_access,
     can_see_workspace,
     fleet_access,
+    git_binding_access,
     project_access,
     require_comment_mutation_client,
     visible_projects,
@@ -72,6 +74,7 @@ from markov.providers import ModelError, suggest_request
 from markov.realtime import broker
 from markov.schemas import (
     DecisionCreate,
+    GitBindingUpdate,
     MessageCreate,
     PublishDraft,
     RequestCreate,
@@ -89,6 +92,7 @@ from markov.views import (
     record,
     task_view,
     task_views,
+    workspace_view,
 )
 
 router = APIRouter(prefix="/v1", tags=["shared work"])
@@ -124,7 +128,7 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
     from markov.standing import workspace_standing_requests
 
     return {
-        "workspace": record(workspace),
+        "workspace": workspace_view(workspace),
         "promotion": workspace_promotion_summary(db, workspace),
         "checkpoints": [checkpoint_view(db, cp) for cp in checkpoints],
         "messages": [message_view(db, m) for m in reversed(messages)],
@@ -170,6 +174,95 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
         "standing_requests": workspace_standing_requests(db, user.id, workspace.id, limit=100),
         "principals": principals(db, workspace),
     }
+
+
+@router.patch("/workspaces/{workspace_id}/git-binding")
+def update_workspace_git_binding(
+    workspace_id: str,
+    data: GitBindingUpdate,
+    user: Human,
+    db: DB,
+    request: Request,
+) -> dict:
+    workspace = git_binding_access(
+        db, user.id, workspace_id, request.headers.get("x-markov-client")
+    )
+    db.refresh(workspace, with_for_update=True)
+    if workspace.status == "archived":
+        raise Problem(
+            409,
+            "WORKSPACE_ARCHIVED",
+            "Reopen this exploration before changing its Git repository binding.",
+        )
+    previous = workspace.git_binding
+    now = time.time()
+    if data.clear:
+        if any(
+            value is not None and value != ""
+            for value in (data.repo_url, data.branch, data.commit, data.subdir)
+        ):
+            raise Problem(
+                422,
+                "INVALID_GIT_BINDING",
+                "Cannot combine clear=true with repository fields.",
+            )
+        workspace.git_binding = None
+        workspace.version += 1
+        workspace.updated_at = now
+        emit(
+            db,
+            workspace,
+            "workspace.git_binding_updated",
+            "Unbound Git repository from exploration",
+            user.id,
+            refs={
+                "action": "cleared",
+                "provider": None,
+                "owner_repo": None,
+                "branch": None,
+                "commit": None,
+                "subdir": None,
+            },
+        )
+        return workspace_view(workspace)
+
+    if not data.repo_url:
+        raise Problem(422, "INVALID_GIT_URL", "Repository URL is required.")
+    binding = build_git_binding(
+        repo_url=data.repo_url,
+        branch=data.branch,
+        commit=data.commit,
+        subdir=data.subdir,
+        updated_by=user.id,
+        updated_at=now,
+    )
+    workspace.git_binding = binding
+    workspace.version += 1
+    workspace.updated_at = now
+    label = binding["owner_repo"] or binding["repo_url"]
+    ref_parts = [
+        part
+        for part in (binding["branch"], binding["commit"][:7] if binding["commit"] else None)
+        if part
+    ]
+    suffix = f" ({' · '.join(ref_parts)})" if ref_parts else ""
+    summary = f"Bound Git repository: {label}{suffix}"[:500]
+    emit(
+        db,
+        workspace,
+        "workspace.git_binding_updated",
+        summary,
+        user.id,
+        refs={
+            "action": "bound" if previous is None else "updated",
+            "provider": binding["provider"],
+            "owner_repo": binding["owner_repo"],
+            "branch": binding["branch"],
+            "commit": binding["commit"],
+            "subdir": binding["subdir"],
+        },
+    )
+    return workspace_view(workspace)
 
 
 @router.post("/workspaces/{workspace_id}/messages", status_code=201)

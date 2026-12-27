@@ -613,6 +613,8 @@ def preview_proposed_edit_draft(
         )
         for artifact in current_artifacts
     ]
+    raw_git_branch = base_manifest.get("git_branch")
+    raw_git_dirty = base_manifest.get("git_dirty")
     snapshot = Snapshot(
         title=title,
         summary=summary,
@@ -620,6 +622,8 @@ def preview_proposed_edit_draft(
         deleted_paths=list(verified_deleted_paths),
         repository=str(base_manifest.get("repository") or "")[:500],
         base_commit=str(base_manifest.get("base_commit") or ""),
+        git_branch=raw_git_branch if isinstance(raw_git_branch, str) and raw_git_branch else None,
+        git_dirty=raw_git_dirty if isinstance(raw_git_dirty, bool) else None,
         coverage=coverage,
         findings=[str(item) for item in (base_manifest.get("findings") or [])][:20],
         risks=[str(item) for item in (base_manifest.get("risks") or [])][:20],

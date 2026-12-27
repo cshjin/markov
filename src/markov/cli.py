@@ -61,6 +61,7 @@ from markov.config import Settings, format_settings_error, get_settings
 from markov.db import Database
 from markov.drift import describe
 from markov.errors import Problem
+from markov.git_refs import inspect_local_git
 from markov.migration import upgrade_database
 from markov.runner import load_recipes, run_profile
 from markov.schemas import FleetDelegationCreate, FleetPolicy, Snapshot
@@ -810,6 +811,90 @@ def create_workspace(
                     "goal": goal,
                     "visibility": "restricted" if private else "project",
                 },
+            )
+        )
+
+
+@workspace_app.command("bind-git")
+def bind_workspace_git(
+    workspace_id: str,
+    repo: Annotated[
+        str | None,
+        typer.Option("--repo", help="Git repository URL (GitHub, GitLab, or generic HTTPS/SSH)."),
+    ] = None,
+    branch: Annotated[str | None, typer.Option("--branch", help="Git branch name.")] = None,
+    commit: Annotated[
+        str | None, typer.Option("--commit", help="Git commit SHA (7–40 hex characters).")
+    ] = None,
+    subdir: Annotated[
+        str | None,
+        typer.Option("--subdir", help="Optional relative subdirectory inside the repository."),
+    ] = None,
+    from_local: Annotated[
+        Path | None,
+        typer.Option(
+            "--from-local",
+            help="Auto-inspect a local Git repository (for example `.`) and bind its sanitized remote, branch, commit, and subdir.",
+        ),
+    ] = None,
+    clear: Annotated[
+        bool, typer.Option("--clear", help="Unbind the Git repository from this exploration.")
+    ] = False,
+) -> None:
+    """Bind or clear a Git/GitHub repository reference on an exploration (stores zero credentials)."""
+    if clear:
+        if any(value is not None for value in (repo, branch, commit, subdir, from_local)):
+            raise ClientError(
+                "Do not combine --clear with --repo, --branch, --commit, --subdir, or --from-local."
+            )
+        with MarkovClient() as client:
+            output(
+                client.call(
+                    "PATCH",
+                    f"/workspaces/{quote(workspace_id, safe='')}/git-binding",
+                    {"clear": True},
+                )
+            )
+        return
+
+    resolved_repo = repo
+    resolved_branch = branch
+    resolved_commit = commit
+    resolved_subdir = subdir
+    if from_local is not None:
+        info = inspect_local_git(from_local)
+        if not info["is_git_repo"]:
+            raise ClientError(f"{from_local} is not inside a Git working tree.")
+        if not resolved_repo:
+            resolved_repo = info["repo_url"]
+        if resolved_branch is None:
+            resolved_branch = info["branch"]
+        if resolved_commit is None:
+            resolved_commit = info["commit"]
+        if resolved_subdir is None:
+            resolved_subdir = info["subdir"]
+        if not resolved_repo:
+            raise ClientError(
+                "No supported origin remote URL was found in the local Git repository. Pass --repo URL explicitly."
+            )
+
+    if not resolved_repo:
+        raise ClientError("Specify --repo URL, --from-local PATH, or --clear.")
+
+    payload: dict[str, Any] = {"repo_url": resolved_repo}
+    if resolved_branch is not None:
+        payload["branch"] = resolved_branch
+    if resolved_commit is not None:
+        payload["commit"] = resolved_commit
+    if resolved_subdir is not None:
+        payload["subdir"] = resolved_subdir
+
+    with MarkovClient() as client:
+        output(
+            client.call(
+                "PATCH",
+                f"/workspaces/{quote(workspace_id, safe='')}/git-binding",
+                payload,
             )
         )
 
@@ -1645,14 +1730,37 @@ def checkpoint_preview(
     snapshot = capture_snapshot(
         root, file or [], title=title, summary=summary, deleted_paths=delete
     )
-    _, manifest, warnings = prepare_snapshot(snapshot, _load_settings())
-    write_private_json(out, snapshot.model_dump())
+    body, manifest, warnings = prepare_snapshot(snapshot, _load_settings())
+    write_private_json(out, body)
     table = Table(title="Selected snapshot — local preview")
     for column in ["Path", "Bytes", "SHA-256"]:
         table.add_column(column)
     for selected in manifest["files"]:
         table.add_row(selected["path"], str(selected["size"]), selected["sha256"][:16])
     console.print(table)
+    git_bits = [
+        bit
+        for bit in (
+            f"repo {snapshot.repository}" if snapshot.repository else "",
+            f"branch {snapshot.git_branch}" if snapshot.git_branch else "",
+            f"commit {snapshot.base_commit[:7]}" if snapshot.base_commit else "",
+        )
+        if bit
+    ]
+    if git_bits:
+        console.print(f"Git metadata: {' · '.join(git_bits)}", markup=False)
+    if snapshot.git_dirty:
+        console.print(
+            "Note: local working tree has uncommitted changes (git_dirty=true). "
+            "Snapshot files may differ from the remote commit; Markov never pushes to or assumes local commits exist on GitHub.",
+            style="yellow",
+            markup=False,
+        )
+    elif snapshot.base_commit:
+        console.print(
+            "Note: Git baseline recorded from your local repository only; Markov does not push commits or verify remote state.",
+            markup=False,
+        )
     for warning in warnings:
         console.print(warning, style="yellow", markup=False)
     console.print(f"Saved private preview: {out}. Inspect it before `markov checkpoint publish`.")

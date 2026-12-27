@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { ArrowRight, Check, MessageSquare } from 'lucide-react'
 import {
@@ -22,6 +22,8 @@ import {
   SectionHeading,
 } from './components'
 import { useApp } from './context'
+import { GitFileLinkBar } from './GitBinding'
+import type { ResolvedGitContext } from './gitRefs'
 import { useAction } from './hooks'
 import type { Artifact, ArtifactComment, WorkspaceState } from './types'
 
@@ -30,12 +32,16 @@ const PAGE_SIZE = 50
 export function ArtifactComments({
   artifact,
   state,
+  gitContext,
+  selectedLines,
   onPromote,
   onOpenTask,
   onOpenRequest,
 }: {
   artifact: Artifact
   state: WorkspaceState
+  gitContext?: ResolvedGitContext | null
+  selectedLines?: { start: number; end: number } | null
   onPromote: (comment: ArtifactComment) => void
   onOpenTask: (taskId: string) => void
   onOpenRequest: (requestId: string) => void
@@ -46,6 +52,24 @@ export function ArtifactComments({
   const [lineEnd, setLineEnd] = useState('')
   const [body, setBody] = useState('')
   const submitKey = useRef(idempotency())
+  const prevSelected = useRef<{ start: number; end: number } | null | undefined>(undefined)
+
+  useEffect(() => {
+    if (prevSelected.current === undefined) {
+      prevSelected.current = selectedLines ?? null
+      if (!selectedLines) return
+    }
+    if (selectedLines) {
+      setLineStart(String(selectedLines.start))
+      setLineEnd(String(selectedLines.end))
+      submitKey.current = idempotency()
+    } else if (prevSelected.current) {
+      setLineStart('')
+      setLineEnd('')
+      submitKey.current = idempotency()
+    }
+    prevSelected.current = selectedLines ?? null
+  }, [selectedLines])
 
   const query = useInfiniteQuery({
     queryKey: ['artifact-comments', artifact.id, filter],
@@ -151,6 +175,17 @@ export function ArtifactComments({
                       {comment.status === 'resolved' ? 'Resolved' : 'Open'}
                     </Badge>
                   </div>
+
+                  {gitContext && comment.line_start != null && (
+                    <GitFileLinkBar
+                      gitContext={gitContext}
+                      path={artifact.path}
+                      lineStart={comment.line_start}
+                      lineEnd={comment.line_end}
+                      compact
+                      linkStyle="comment"
+                    />
+                  )}
 
                   {comment.quote && (
                     <blockquote className="artifact-comment-quote">

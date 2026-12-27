@@ -4,9 +4,9 @@ import os
 import stat
 import subprocess
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 from markov.config import Settings
+from markov.git_refs import inspect_local_git, strip_git_url_credentials
 from markov.schemas import Snapshot, SnapshotFile
 from markov.security import sha256
 from markov.snapshots import prepare_snapshot, safe_path
@@ -62,10 +62,7 @@ def git_value(root: Path, *args: str) -> str:
 
 
 def safe_repository_url(url: str) -> str:
-    if url.startswith(("http://", "https://")):
-        parsed = urlsplit(url)
-        return urlunsplit((parsed.scheme, parsed.hostname or "", parsed.path, "", ""))
-    return url
+    return strip_git_url_credentials(url)
 
 
 def capture_snapshot(
@@ -81,7 +78,8 @@ def capture_snapshot(
     root = root.resolve(strict=True)
     if not root.is_dir():
         raise CaptureError("The capture root must be a project directory.")
-    base_before = git_value(root, "rev-parse", "HEAD")
+    git_before = inspect_local_git(root)
+    base_before = git_before["commit"] or ""
     files = []
     hashes = {}
     for relative in paths:
@@ -122,15 +120,18 @@ def capture_snapshot(
     for path in deletions:
         if checked_file(root, path).exists():
             raise CaptureError(f"A deleted path reappeared during capture: {path}")
-    if git_value(root, "rev-parse", "HEAD") != base_before:
+    git_after = inspect_local_git(root)
+    if (git_after["commit"] or "") != base_before:
         raise CaptureError("The Git baseline changed during capture. Pause writers and retry.")
     snapshot = Snapshot(
         title=title,
         summary=summary,
         files=files,
         deleted_paths=deletions,
-        repository=safe_repository_url(git_value(root, "config", "--get", "remote.origin.url")),
+        repository=git_after["repo_url"] or "",
         base_commit=base_before,
+        git_branch=git_after["branch"],
+        git_dirty=bool(git_after["dirty"]) if git_after["is_git_repo"] else None,
         coverage="selected_files" if files or deletions else "document_only",
     )
     prepare_snapshot(snapshot, config)

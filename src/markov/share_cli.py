@@ -402,6 +402,16 @@ def build_promotion_bundle(
                     "deleted_paths": list(manifest.get("deleted_paths") or []),
                     "repository": str(manifest.get("repository") or ""),
                     "base_commit": str(manifest.get("base_commit") or ""),
+                    **(
+                        {"git_branch": str(manifest["git_branch"])}
+                        if isinstance(manifest.get("git_branch"), str) and manifest["git_branch"]
+                        else {}
+                    ),
+                    **(
+                        {"git_dirty": manifest["git_dirty"]}
+                        if isinstance(manifest.get("git_dirty"), bool)
+                        else {}
+                    ),
                     "coverage": str(manifest.get("coverage") or "selected_files"),
                     "findings": list(manifest.get("findings") or []),
                     "risks": list(manifest.get("risks") or []),

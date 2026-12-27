@@ -38,6 +38,9 @@ import {
   Status,
 } from './components'
 import { DiffViewer } from './DiffViewer'
+import { GitFileLinkBar } from './GitBinding'
+import { resolveEffectiveGitContext } from './gitRefs'
+import type { ResolvedGitContext } from './gitRefs'
 import { useAction, useToast } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
@@ -62,6 +65,7 @@ function isResultSummaryInput(input: { path: string; source_task_id?: string | n
 export function TaskDrawer({
   taskId,
   workspaceId,
+  workspaceState,
   onClose,
   onPublish,
   onPreviewDraft,
@@ -71,6 +75,7 @@ export function TaskDrawer({
 }: {
   taskId: string
   workspaceId?: string
+  workspaceState?: WorkspaceState
   onClose: () => void
   onPublish: (task: Task) => void
   onPreviewDraft?: (preview: ProposedEditDraftPreview, task: Task) => void
@@ -149,6 +154,17 @@ export function TaskDrawer({
   }
   const canManage = isOwner || task?.requester_id === me.user.id
   const foreignWorkspace = Boolean(workspaceId && task && task.workspace_id !== workspaceId)
+  const taskWorkspaceBinding =
+    workspaceState && task && workspaceState.workspace.id === task.workspace_id
+      ? workspaceState.workspace.git_binding
+      : project?.workspaces.find((w) => w.id === task?.workspace_id)?.git_binding
+  const taskCheckpoint =
+    (workspaceState && task && workspaceState.workspace.id === task.workspace_id
+      ? workspaceState.checkpoints.find((c) => c.id === task.checkpoint_id)
+      : undefined) ??
+    task?.checkpoint_git ??
+    null
+  const taskGit = resolveEffectiveGitContext(taskWorkspaceBinding, taskCheckpoint)
   const failureDiagnostic =
     task?.status === 'failed'
       ? task.evidence?.find((item) => item.kind === 'failure_diagnostic')
@@ -279,6 +295,14 @@ export function TaskDrawer({
                       <ArrowRight size={13} />
                     </button>
                   </div>
+                  <GitFileLinkBar
+                    gitContext={taskGit}
+                    path={sourceComment.path}
+                    lineStart={sourceComment.line_start}
+                    lineEnd={sourceComment.line_end}
+                    compact
+                    linkStyle={sourceComment.line_start != null ? 'comment' : 'file'}
+                  />
                   {sourceComment.quote && (
                     <blockquote className="artifact-comment-quote">
                       <pre>{sourceComment.quote}</pre>
@@ -311,6 +335,14 @@ export function TaskDrawer({
                       <ArrowRight size={13} />
                     </button>
                   </div>
+                  <GitFileLinkBar
+                    gitContext={taskGit}
+                    path={sectionTarget.path}
+                    lineStart={sectionTarget.line_start}
+                    lineEnd={sectionTarget.line_end}
+                    compact
+                    linkStyle="comment"
+                  />
                   {sectionTarget.base_excerpt && (
                     <blockquote className="artifact-comment-quote">
                       <pre>{sectionTarget.base_excerpt}</pre>
@@ -794,6 +826,7 @@ export function TaskDrawer({
                   <ProposedEditPanel
                     task={task}
                     proposedEdit={task.result.proposed_edit}
+                    gitContext={taskGit}
                     foreignWorkspace={foreignWorkspace}
                     onArtifact={onArtifact}
                     onPreviewDraft={onPreviewDraft}
@@ -1088,12 +1121,14 @@ export function TaskDrawer({
 function ProposedEditPanel({
   task,
   proposedEdit,
+  gitContext,
   foreignWorkspace,
   onArtifact,
   onPreviewDraft,
 }: {
   task: Task
   proposedEdit: ProposedEdit
+  gitContext: ResolvedGitContext | null
   foreignWorkspace: boolean
   onArtifact: (id: string) => void
   onPreviewDraft?: (preview: ProposedEditDraftPreview, task: Task) => void
@@ -1160,6 +1195,14 @@ function ProposedEditPanel({
         <Badge tone="blue">{rangeLabel}</Badge>
         <code className="muted">{proposedEdit.base_sha256.slice(0, 8)}</code>
       </div>
+      <GitFileLinkBar
+        gitContext={gitContext}
+        path={proposedEdit.path}
+        lineStart={proposedEdit.line_start}
+        lineEnd={proposedEdit.line_end}
+        compact
+        linkStyle="comment"
+      />
       {proposedEdit.rationale && (
         <p className="proposed-edit-rationale">{proposedEdit.rationale}</p>
       )}

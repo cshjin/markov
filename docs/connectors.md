@@ -47,7 +47,33 @@ markov checkpoint publish --workspace WORKSPACE_ID
 
 Use repeated `--delete relative/path` for selected deletions. Unselected/untracked
 files are not swept up automatically. Binary/LFS/submodule capture is not supported.
-GitHub is not written by these operations.
+`markov checkpoint preview` automatically captures a sanitized local Git remote URL
+(credentials stripped), current `git_branch`, `base_commit`, and `git_dirty` flag into
+the snapshot metadata, disclosing when uncommitted local changes exist. GitHub is never
+written by these operations.
+
+## Bind a Git or GitHub repository to an exploration
+
+Bind an explicit Git, GitHub, or GitLab repository reference (or inspect a local checkout
+with `--from-local .`) so checkpoints, artifact viewers, anchored comments, and task panels
+display deterministic `path@commit#L10-L18` references and clickable GitHub/GitLab deep links:
+
+```bash
+markov workspace bind-git WORKSPACE_ID \
+  --repo https://github.com/ORG/REPO \
+  --branch main \
+  --commit a1b2c3d4e5f6 \
+  --subdir packages/scheduler
+
+markov workspace bind-git WORKSPACE_ID --from-local .
+markov workspace bind-git WORKSPACE_ID --clear
+```
+
+Embedded credentials (`https://user:token@...`), query strings, fragments, and unsafe schemes
+are refused (`422 INVALID_GIT_URL`); `--from-local` strips any credentials from `origin`
+before sending the sanitized remote URL. Binding requires exploration-owner or project-owner
+authority and refuses archived explorations, runner credentials, and MCP clients. See
+[Exploration Git and GitHub bindings](api.md#exploration-git-and-github-bindings).
 
 ## Promote a local exploration to a team hub
 

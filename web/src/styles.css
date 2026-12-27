@@ -9443,3 +9443,218 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* Issue #102: Exploration Git & GitHub repository binding and line-level references */
+.git-header-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  margin: -10px 0 18px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.git-header-bar-empty {
+  background: #fbfaf6;
+}
+.git-header-empty-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.git-header-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+}
+.git-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.git-repo-link {
+  font-size: 13px;
+  font-weight: 580;
+}
+.git-repo-code {
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--surface-2);
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--rule);
+}
+.git-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.git-ref-chip code {
+  font-size: 11px;
+  color: var(--ink);
+}
+#root .git-external-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #164873;
+  font-weight: 550;
+  text-decoration: underline;
+  text-decoration-color: #9bb8d3;
+  text-underline-offset: 2px;
+}
+#root .git-external-link:hover {
+  color: #0e3352;
+  text-decoration-color: #0e3352;
+}
+.git-file-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: #fbfaf6;
+  font-size: 12px;
+}
+.git-file-bar-compact {
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: #f7f6f0;
+  font-size: 11px;
+}
+.git-file-ref {
+  font-size: 11px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 2px 6px;
+  overflow-wrap: anywhere;
+}
+.git-blob-link {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.git-file-bar-compact .git-blob-link {
+  font-size: 11px;
+}
+.git-clear-lines {
+  font-size: 11px;
+  color: #3f4a45;
+  text-decoration: underline;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.git-clear-lines:hover {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+.artifact-git-header {
+  margin: -10px 0 14px;
+}
+.git-dirty-callout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 14px;
+  padding: 9px 12px;
+  border: 1px solid #f0dca8;
+  border-radius: 7px;
+  background: #fffcf2;
+}
+.git-dialog-actions {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.git-dialog-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+.source-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-top: 1px solid #f4f2ea;
+}
+.source-file-row:first-child {
+  border-top: 0;
+}
+.source-file-button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  padding: 12px 0;
+  flex: 1;
+  min-width: 0;
+}
+.source-file-button > div {
+  flex: 1;
+  min-width: 0;
+}
+.source-file-button:hover strong {
+  color: var(--ink);
+}
+.source-file-button > svg {
+  color: #616966;
+}
+.source-file-external {
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.source-file-external:hover {
+  background: var(--blue-soft);
+}
+.artifact-line-no-btn {
+  display: inline-block;
+  width: 100%;
+  padding: 0 4px 0 0;
+  border-radius: 3px;
+  font: inherit;
+  color: #3f4a45;
+  text-align: right;
+  cursor: pointer;
+}
+.artifact-line-no-btn:hover {
+  background: #eceae0;
+  color: var(--ink);
+}
+.artifact-code-line-selected {
+  background: #e9f3df;
+  border-radius: 3px;
+}
+.artifact-code-line-selected .artifact-line-no-btn {
+  color: #173e35;
+  font-weight: 650;
+}
+@media (max-width: 680px) {
+  .source-file-button > code {
+    display: none;
+  }
+}

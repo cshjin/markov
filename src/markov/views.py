@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from markov.config import Settings
 from markov.drift import drift_summary, input_drift, task_drift
 from markov.fleets import effective_policy
+from markov.git_refs import format_git_binding_view
 from markov.models import (
     Agent,
     Approval,
@@ -64,6 +65,12 @@ def message_view(db: Session, message: Message) -> dict[str, Any]:
 
 def user_view(user: User) -> dict[str, Any]:
     return record(user, exclude={"password_hash", "preferences"})
+
+
+def workspace_view(workspace: Workspace) -> dict[str, Any]:
+    data = record(workspace)
+    data["git_binding"] = format_git_binding_view(workspace.git_binding)
+    return data
 
 
 def artifact_view(artifact: ArtifactVersion, *, content: bool = False) -> dict[str, Any]:
@@ -236,9 +243,28 @@ def task_view(
                 "objection_disputes": disputes(db, task)
                 if (task.result or {}).get("ledger")
                 else [],
+                "checkpoint_git": _checkpoint_git_summary(checkpoint),
             }
         )
     return result
+
+
+def _checkpoint_git_summary(checkpoint: Checkpoint | None) -> dict[str, Any] | None:
+    if not checkpoint or not isinstance(checkpoint.manifest, dict):
+        return None
+    manifest = checkpoint.manifest
+    repository = str(manifest.get("repository") or "")
+    base_commit = str(manifest.get("base_commit") or "")
+    git_branch = manifest.get("git_branch")
+    git_dirty = manifest.get("git_dirty")
+    if not repository and not base_commit and not git_branch and git_dirty is None:
+        return None
+    return {
+        "repository": repository,
+        "base_commit": base_commit,
+        "git_branch": git_branch if isinstance(git_branch, str) else None,
+        "git_dirty": git_dirty if isinstance(git_dirty, bool) else None,
+    }
 
 
 def collaboration_view(manifest: dict[str, Any]) -> dict[str, Any]:

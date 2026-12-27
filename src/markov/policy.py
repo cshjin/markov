@@ -823,6 +823,45 @@ def slack_workspace_bind_access(
     return workspace
 
 
+def require_git_binding_client(client_header: str | None) -> None:
+    """MCP clients cannot bind, edit, or clear exploration Git repository references."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients cannot bind or change exploration Git repositories.",
+        )
+
+
+def git_binding_access(
+    db: Session,
+    user_id: str,
+    workspace_id: str,
+    client_header: str | None,
+) -> Workspace:
+    """Authorize binding or clearing a Git repository on an exploration.
+
+    Checks exploration read access first so outsiders and removed members receive 404.
+    Refuses MCP clients (403), requires exploration owner or active project owner (403),
+    and rejects archived explorations (409).
+    """
+    workspace = workspace_access(db, user_id, workspace_id)
+    require_git_binding_client(client_header)
+    if workspace.owner_id != user_id and not _is_active_project_owner(db, user_id, workspace):
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "Only the exploration owner or project owner can manage Git repository bindings.",
+        )
+    if workspace.status == "archived":
+        raise Problem(
+            409,
+            "WORKSPACE_ARCHIVED",
+            "Reopen this exploration before changing its Git repository binding.",
+        )
+    return workspace
+
+
 def slack_binding_manage_access(
     db: Session,
     user_id: str,

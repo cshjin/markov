@@ -123,6 +123,14 @@ class WorkspaceUpdate(Input):
     member_ids: list[str] | None = Field(default=None, max_length=100)
 
 
+class GitBindingUpdate(Input):
+    clear: bool = False
+    repo_url: str | None = Field(default=None, max_length=500)
+    branch: str | None = Field(default=None, max_length=200)
+    commit: str | None = Field(default=None, max_length=64)
+    subdir: str | None = Field(default=None, max_length=300)
+
+
 Capability = Annotated[
     str,
     StringConstraints(
@@ -316,6 +324,8 @@ class Snapshot(Input):
     deleted_paths: list[str] = Field(default_factory=list, max_length=100)
     repository: str = Field(default="", max_length=500)
     base_commit: str = Field(default="", pattern=r"^([0-9a-fA-F]{7,64})?$")
+    git_branch: str | None = Field(default=None, max_length=200)
+    git_dirty: bool | None = None
     coverage: Literal["selected_files", "document_only"] = "selected_files"
     findings: list[str] = Field(default_factory=list, max_length=20)
     risks: list[str] = Field(default_factory=list, max_length=20)

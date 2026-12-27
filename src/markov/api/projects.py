@@ -42,7 +42,7 @@ from markov.schemas import (
     WorkspaceUpdate,
 )
 from markov.security import sha256
-from markov.views import agent_view, record, task_views
+from markov.views import agent_view, record, task_views, workspace_view
 
 router = APIRouter(prefix="/v1", tags=["projects"])
 
@@ -122,7 +122,7 @@ def project_detail(project_id: str, user: Human, db: DB, config: Config) -> dict
         "team": record(team),
         "members": members,
         "agents": agents,
-        "workspaces": [record(w) for w in workspaces],
+        "workspaces": [workspace_view(w) for w in workspaces],
         "tasks": task_views(db, tasks),
     }
 
@@ -286,7 +286,7 @@ def create_workspace(project_id: str, data: WorkspaceCreate, user: Human, db: DB
         ),
     )
     emit(db, workspace, "workspace.created", f"Started exploration: {workspace.title}", user.id)
-    return record(workspace)
+    return workspace_view(workspace)
 
 
 @router.patch("/workspaces/{workspace_id}")
@@ -319,4 +319,4 @@ def update_workspace(
     )
     # A narrower audience immediately removes resource access. Unclaimed work can
     # remain queued; claimed work is fenced on its next heartbeat/result call.
-    return record(workspace)
+    return workspace_view(workspace)

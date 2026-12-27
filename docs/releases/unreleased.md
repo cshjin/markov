@@ -253,6 +253,27 @@ without changing the frozen-input, human-acceptance model.
     jobs whose monitoring runner was revoked. Adds `markov agent suspend` and
     `markov project emergency-stop`, confirmation + receipt dialogs (with external HPC/facility
     job warnings) on **People & agents**, and governance event rendering in `AgentAuditDialog`.
+- **Exploration Git and GitHub repository binding with branch, commit, and line-level links**
+  ([#102](https://github.com/cshjin/markov/issues/102)): explorations can bind a
+  credential-free Git, GitHub, or GitLab repository reference (`workspaces.git_binding`,
+  migration `0023`) via `PATCH /v1/workspaces/{id}/git-binding` (or `{"clear": true}` to
+  unbind) and `markov workspace bind-git` (`--repo`, `--branch`, `--commit`, `--subdir`,
+  `--from-local`, `--clear`). Pure URL normalization (`src/markov/git_refs.py`) auto-detects
+  `github`, `gitlab`, and `generic` remotes, refuses embedded credentials, query strings,
+  fragments, whitespace, control characters, and unsafe schemes (`422 INVALID_GIT_URL`),
+  validates safe Git branches, 7–40 hex commit SHAs, and relative POSIX subdirs, and builds
+  deterministic `path@commit#L10-L18` labels plus exact GitHub/GitLab blob, commit, branch,
+  and line URLs (never generating broken web URLs for generic remotes). Authorization checks
+  `workspace_access` first (`404` outsiders/removed members), requires exploration or active
+  project owner (`403`), refuses MCP and runner credentials (`403`), rejects archived
+  explorations (`409`), and emits audited `workspace.git_binding_updated` events.
+  `markov checkpoint preview` auto-captures credential-stripped `repository`, `git_branch`,
+  `base_commit`, and `git_dirty` into snapshot metadata (omitted when unset so legacy
+  manifest hashes stay unchanged) and discloses dirty working trees honestly. The browser
+  adds a header Git bar & binding modal, clickable line numbers in the artifact viewer that
+  pre-fill comment ranges and update line-level GitHub/GitLab links, line links on anchored
+  comments, and exact Git refs + links in `TaskDrawer` (`source_comment`, `section_target`,
+  and `proposed_edit`).
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -296,6 +317,8 @@ without changing the frozen-input, human-acceptance model.
 - Migration `0022` adds `slack_link_codes`, `slack_identities`, `slack_channel_bindings`,
   `slack_deliveries`, and `slack_thread_links` for Slack app v1 identity linking, channel
   bindings, durable retry deduplication, and threaded task updates.
+- Migration `0023` adds nullable `workspaces.git_binding` (`JSON`) for credential-free
+  exploration Git/GitHub/GitLab repository bindings (branch, commit, optional subdir).
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

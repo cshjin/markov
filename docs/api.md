@@ -49,7 +49,8 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/projects/{id}/capabilities` | Owner publishes a new immutable application descriptor version |
 | `GET /v1/capabilities/{id}` | Read an exact descriptor under current project membership |
 | `POST /v1/projects/{id}/workspaces` | Create an exploration |
-| `GET /v1/workspaces/{id}` | Shared state with bounded recent history |
+| `GET /v1/workspaces/{id}` | Shared state with bounded recent history and `workspace.git_binding` |
+| `PATCH /v1/workspaces/{id}/git-binding` | Bind, update, or clear (`{"clear": true}`) a credential-free Git/GitHub repository reference (exploration or project owner; refuses archived, runners, and MCP) |
 | `GET /v1/search?project_id=…&q=…` | Literal, case-insensitive search of authorized shared work |
 | `GET /v1/messages/{id}` | Read a specific shared message, including older history |
 | `POST /v1/workspaces/{id}/checkpoint-drafts` | Author-only preview |
@@ -100,6 +101,33 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/slack/commands` | HMAC-signed Slack `/markov` slash command webhook (off-loop DB, durable retry dedup) |
 | `POST /v1/slack/events` | HMAC-signed Slack Events API webhook (discussion-only `@mentions`; never creates tasks) |
 | `POST /v1/slack/interactions` | HMAC-signed Slack interactive actions webhook (version-bound Approve/Decline buttons) |
+
+## Exploration Git and GitHub bindings
+
+Explorations can store a credential-free Git repository reference (`workspaces.git_binding`,
+exposed on `GET /v1/workspaces/{id}`, project workspace lists, and
+`GET /v1/workspaces/{id}/export`) to produce deterministic branch, commit, and line-level
+references without writing to GitHub or storing any Git credentials.
+
+- `PATCH /v1/workspaces/{id}/git-binding` accepts `{repo_url, branch?, commit?, subdir?}` or
+  `{"clear": true}`. Authorization checks `workspace_access` first (`404` for outsiders,
+  removed members, or hidden restricted explorations), refuses runner credentials and MCP
+  clients (`403`), requires the exploration owner or an active project owner (`403`), and
+  rejects archived explorations (`409 WORKSPACE_ARCHIVED`).
+- Repository URLs accept `https://`, `ssh://`, and SCP-style `git@host:path` remotes and
+  auto-detect `provider` (`github`, `gitlab`, or `generic`). Embedded credentials
+  (`https://user:token@...`), query strings, fragments, whitespace, control characters, and
+  unsafe schemes (`javascript:`, `file:`, `http:`, etc.) are rejected with
+  `422 INVALID_GIT_URL`. Safe Git branch names (`422 INVALID_GIT_BRANCH`), 7–40 hex commit
+  SHAs (`422 INVALID_GIT_COMMIT`), and safe relative POSIX subdirectories
+  (`422 INVALID_GIT_SUBDIR`) are validated server-side.
+- Updates emit an audited `workspace.git_binding_updated` event carrying sanitized non-secret
+  references only (`action`, `provider`, `owner_repo`, `branch`, `commit`, `subdir`).
+- Checkpoint snapshots (`POST /v1/workspaces/{id}/checkpoint-drafts` and
+  `markov checkpoint preview`) also accept optional `git_branch` and `git_dirty` metadata
+  alongside `repository` and `base_commit` (omitted from legacy manifests when unset so
+  earlier manifest hashes stay unchanged). When `git_dirty` is `true`, the UI and CLI
+  disclose that snapshot files may differ from the remote commit.
 
 ## Anchored artifact comments
 

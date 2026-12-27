@@ -49,7 +49,7 @@ from markov.schemas import Body, Capability, Handle, Input, Name, Snapshot, Snap
 from markov.security import canonical_hash, sha256
 from markov.snapshots import prepare_snapshot, redact_secrets
 from markov.tasks import scope_fields
-from markov.views import checkpoint_view, record
+from markov.views import checkpoint_view, record, workspace_view
 
 SourceId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Sha256Hex = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
@@ -183,6 +183,8 @@ class PromotionCheckpointItem(Input):
     deleted_paths: list[str] = Field(default_factory=list, max_length=100)
     repository: str = Field(default="", max_length=500)
     base_commit: str = Field(default="", pattern=r"^([0-9a-fA-F]{7,64})?$")
+    git_branch: str | None = Field(default=None, max_length=200)
+    git_dirty: bool | None = None
     coverage: Literal["selected_files", "document_only"] = "selected_files"
     findings: list[str] = Field(default_factory=list, max_length=20)
     risks: list[str] = Field(default_factory=list, max_length=20)
@@ -763,6 +765,8 @@ def _validate_and_prepare_bundle(
             deleted_paths=item.deleted_paths,
             repository=item.repository,
             base_commit=item.base_commit,
+            git_branch=item.git_branch,
+            git_dirty=item.git_dirty,
             coverage=item.coverage,
             findings=item.findings,
             risks=item.risks,
@@ -785,6 +789,8 @@ def _validate_and_prepare_bundle(
             deleted_paths=item.deleted_paths,
             repository=item.repository,
             base_commit=item.base_commit,
+            git_branch=item.git_branch,
+            git_dirty=item.git_dirty,
             coverage=item.coverage,
             findings=item.findings,
             risks=item.risks,
@@ -1650,7 +1656,7 @@ def execute_promotion(
         **summary,
         "receipt": record(receipt),
         "link": promotion_link_view(db, link),
-        "workspace": record(workspace),
+        "workspace": workspace_view(workspace),
         "replayed": False,
         "resumed": resumed,
     }

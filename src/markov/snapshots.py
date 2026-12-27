@@ -12,6 +12,7 @@ from markov.config import Settings
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
+from markov.git_refs import validate_git_branch
 from markov.models import ArtifactVersion, Checkpoint, CheckpointDraft, Task
 from markov.policy import workspace_access
 from markov.schemas import Snapshot
@@ -145,9 +146,18 @@ def prepare_snapshot(
     snapshot: Snapshot, settings: Settings
 ) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     body = snapshot.model_dump()
+    clean_branch = validate_git_branch(body.get("git_branch"))
+    if clean_branch is None:
+        body.pop("git_branch", None)
+    else:
+        body["git_branch"] = clean_branch
+    if body.get("git_dirty") is None:
+        body.pop("git_dirty", None)
     seen: set[str] = set()
     total = len(snapshot.summary.encode())
     warnings = secret_warnings(snapshot.summary, "summary")
+    if body.get("repository"):
+        warnings.extend(secret_warnings(str(body["repository"]), "repository"))
     manifest_files = []
     for file in body["files"]:
         file["path"] = safe_path(file["path"])
