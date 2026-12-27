@@ -67,6 +67,14 @@ class _DiagnosticFailure(Problem):
         self.diagnostic = diagnostic
 
 
+def _safe_provenance_str(value: Any, limit: int = 200) -> str | None:
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned:
+            return cleaned[:limit]
+    return None
+
+
 def _aggregate_metadata(primary: ModelReply, calls: list[dict[str, Any]]) -> dict[str, Any]:
     metadata = dict(primary.metadata)
     metadata["calls"] = calls
@@ -283,6 +291,13 @@ class HostedWorker:
                         "AGENT_PAUSED",
                         "A peer's delegation changed before the collaboration could finish.",
                     )
+            safe_provenance = dict(provenance or {})
+            if "model" in safe_provenance:
+                safe_provenance["model"] = _safe_provenance_str(safe_provenance["model"], 200)
+            if "model_profile" in safe_provenance:
+                safe_provenance["model_profile"] = _safe_provenance_str(
+                    safe_provenance["model_profile"], 64
+                )
             message = persist(
                 db,
                 Message(
@@ -300,7 +315,7 @@ class HostedWorker:
                         "mode": "shared_context",
                         "attempt_id": attempt_id,
                         "collaboration_mode": (task.manifest or {}).get("collaboration_mode"),
-                        **(provenance or {}),
+                        **safe_provenance,
                     },
                 ),
             )

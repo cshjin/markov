@@ -81,6 +81,7 @@ export interface PublicModelProfile {
   key: string
   label: string
   model_name: string
+  provider: 'openai' | 'mock'
   max_tokens: number
 }
 export interface PublicConfig {

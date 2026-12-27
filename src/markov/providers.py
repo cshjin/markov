@@ -458,9 +458,15 @@ async def analyze(
             input_tokens * effective.model_input_price_per_million
             + output_tokens * effective.model_output_price_per_million
         ) / 1_000_000
+    raw_model = body.get("model")
+    reported_model = (
+        raw_model.strip()[:200]
+        if isinstance(raw_model, str) and raw_model.strip()
+        else effective.model_name
+    )
     metadata = {
         "provider": "openai",
-        "model": body.get("model", effective.model_name),
+        "model": reported_model,
         "model_name": effective.model_name,
         "model_profile": profile_key,
         "agent_id": agent["id"],

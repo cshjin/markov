@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
+from pydantic_settings.sources import EnvSettingsSource
 
 MODEL_PROFILE_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{1,63}$")
 RESERVED_MODEL_PROFILE_KEYS = frozenset({"default"})
@@ -42,7 +43,11 @@ def _deep_update(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]
 
 
 class _ReplaceModelProfilesSource(PydanticBaseSettingsSource):
-    """Combine settings sources so `model_profiles` uses replacement, never cross-source merging."""
+    """Combine settings sources so `model_profiles` uses replacement, never cross-source merging.
+
+    Evaluates sources from highest to lowest priority and skips parsing lower-priority
+    `MARKOV_MODEL_PROFILES` values once a higher-priority source defines `model_profiles`.
+    """
 
     def __init__(
         self,
@@ -56,11 +61,39 @@ class _ReplaceModelProfilesSource(PydanticBaseSettingsSource):
         return None, field_name, False
 
     def __call__(self) -> dict[str, Any]:
-        merged: dict[str, Any] = {}
-        for source in reversed(self._sources):
+        resolved_profiles = False
+        per_source: list[dict[str, Any]] = []
+        for source in self._sources:
+            if resolved_profiles:
+                if isinstance(source, EnvSettingsSource):
+                    source.env_vars = {
+                        key: val
+                        for key, val in source.env_vars.items()
+                        if key.casefold() != "markov_model_profiles"
+                    }
+                orig_get = source.get_field_value
+
+                def _skip_model_profiles(
+                    field: Any,
+                    field_name: str,
+                    _orig: Any = orig_get,
+                ) -> tuple[Any, str, bool]:
+                    if field_name == "model_profiles":
+                        return None, field_name, False
+                    return _orig(field, field_name)
+
+                source.get_field_value = _skip_model_profiles  # type: ignore[method-assign]
             data = source()
+            if data and "model_profiles" in data:
+                if resolved_profiles:
+                    data = {key: val for key, val in data.items() if key != "model_profiles"}
+                else:
+                    resolved_profiles = True
             if data:
-                merged = _deep_update(merged, data)
+                per_source.append(data)
+        merged: dict[str, Any] = {}
+        for data in reversed(per_source):
+            merged = _deep_update(merged, data)
         return merged
 
 
@@ -254,6 +287,12 @@ class Settings(BaseSettings):
         }
         return self.model_copy(update=update)
 
+    def has_real_model_profile(self) -> bool:
+        """Whether any configured hosted model profile calls a non-mock endpoint."""
+        return any(
+            self.resolve_model_profile(key).model_provider != "mock" for key in self.model_profiles
+        )
+
     def public_model_profiles(self) -> list[dict[str, Any]]:
         """Safe public metadata for GET /v1/config; never exposes api_key or base_url."""
         items: list[dict[str, Any]] = []
@@ -264,6 +303,7 @@ class Settings(BaseSettings):
                     "key": key,
                     "label": profile.label or effective.model_name,
                     "model_name": effective.model_name,
+                    "provider": effective.model_provider,
                     "max_tokens": effective.model_max_tokens,
                 }
             )

@@ -643,7 +643,7 @@ instance defaults. Requests, users, and manifests can never supply model endpoin
 keys.
 
 `GET /v1/config` returns only safe profile metadata as `model_profiles`:
-`[{key, label, model_name, max_tokens}]` — never `api_key` or `base_url`.
+`[{key, label, model_name, provider, max_tokens}]` — never `api_key` or `base_url`.
 
 `POST /v1/agents` and `PATCH /v1/agents/{id}` accept `model_profile` (a configured key or
 `null` for the instance default) on `execution_mode: "hosted"` agents only

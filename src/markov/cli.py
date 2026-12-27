@@ -247,7 +247,7 @@ def access_notes(settings: Settings, port: int, url: str) -> list[str]:
         if settings.allow_registration:
             spend = (
                 ""
-                if settings.model_provider == "mock"
+                if settings.model_provider == "mock" and not settings.has_real_model_profile()
                 else " and use the configured model through their own agents"
             )
             notes.append(
@@ -270,8 +270,23 @@ def print_access(settings: Settings, host: str, port: int) -> None:
         )
     rows.append(("Terminal client", f"markov login --url {url}", ""))
     endpoint = f"{settings.model_name} at {public_url(settings.model_base_url)}"
+    real_profiles = [
+        key
+        for key in settings.model_profiles
+        if settings.resolve_model_profile(key).model_provider != "mock"
+    ]
     if settings.model_provider == "mock":
-        rows.append(("Hosted agents", "Deterministic mock adapter; no model is called.", ""))
+        if real_profiles:
+            rows.append(
+                (
+                    "Hosted agents",
+                    "Instance default uses deterministic mock adapter; named profile(s) "
+                    f"({', '.join(real_profiles)}) call configured real model endpoint(s).",
+                    "",
+                )
+            )
+        else:
+            rows.append(("Hosted agents", "Deterministic mock adapter; no model is called.", ""))
     elif not settings.embedded_worker:
         rows.append(("Hosted agents", f"{endpoint}, called by a separate `markov worker`.", ""))
     else:

@@ -285,6 +285,7 @@ def test_public_config_never_leaks_api_keys_or_base_urls(tmp_path):
                     "key": "gemma",
                     "label": "Gemma 4 31B (ALCF)",
                     "model_name": "google/gemma-4-31B-it",
+                    "provider": "mock",
                     "max_tokens": 16384,
                 }
             ]
@@ -2404,3 +2405,234 @@ def test_l2_cli_task_approve_shows_all_frozen_hosted_seats(tmp_path):
         thread.join(timeout=10)
         sock.close()
         db.close()
+
+
+# ---------------------------------------------------------------------------
+# 8. PR #89 Re-Review Regression Tests
+# ---------------------------------------------------------------------------
+
+
+def test_m7_re_sqlite_migration_fk_violation_rolls_back_and_restores_fk_pragma(tmp_path):
+    """M7: PRAGMA foreign_key_check runs before commit so FK violations roll back cleanly."""
+    import sqlite3
+
+    db_path = tmp_path / "fk_rollback.db"
+    db = Database(f"sqlite:///{db_path}")
+    try:
+        cfg = migration_config()
+        with db.engine.connect() as conn:
+            cfg.attributes["connection"] = conn
+            command.upgrade(cfg, "0017")
+        # Introduce a dangling FK row directly with FK off before running 0018.
+        raw = sqlite3.connect(db_path)
+        try:
+            raw.execute("PRAGMA foreign_keys=OFF")
+            raw.execute(
+                "INSERT INTO agents (id, created_at, tenant_id, project_id, owner_id, name, handle, "
+                "description, instructions, tagline, capabilities, execution_mode, policy, paused) "
+                "VALUES ('bad-a', 1.0, 'missing-t', 'missing-p', 'missing-u', 'Bad', 'bad', '', '', '', '[]', 'hosted', 'auto', 0)"
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        with pytest.raises(RuntimeError, match="foreign key violations"):
+            upgrade_database(db.engine)
+
+        # Revision and schema MUST have rolled back to 0017, and PRAGMA foreign_keys MUST be 1!
+        with db.engine.connect() as conn:
+            assert conn.scalar(text("PRAGMA foreign_keys")) == 1
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == "0017"
+        assert "model_profile" not in {c["name"] for c in inspect(db.engine).get_columns("agents")}
+    finally:
+        db.close()
+
+
+def test_m1_re_upstream_non_string_model_falls_back_cleanly_in_metadata_and_provenance(
+    tmp_path, monkeypatch
+):
+    """Re-review M1: Non-string upstream body['model'] falls back to configured model_name."""
+    settings = _profile_settings(
+        tmp_path,
+        {
+            "lead_p": {"model_name": "model-lead-clean", "max_tokens": 4096},
+            "chal_p": {"model_name": "model-chal-clean", "max_tokens": 4096},
+        },
+        model_provider="openai",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        ctx = json.loads(body["messages"][1]["content"])
+        collab = ctx.get("collaboration") or {}
+        if collab.get("role") == "challenger":
+            bad_model: object = ["bad-list"]
+            content = json.dumps(
+                {
+                    "summary": "Critique.",
+                    "citations": ["proposal.md"],
+                    "unknowns": [],
+                    "objections": [],
+                }
+            )
+        else:
+            bad_model = {"bad": 1}
+            content = json.dumps(
+                {
+                    "summary": "Draft or synthesis.",
+                    "citations": ["proposal.md"],
+                    "unknowns": [],
+                    **({"dispositions": []} if collab.get("mode") == "synthesize" else {}),
+                }
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "bad-model-resp",
+                "model": bad_model,
+                "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 10},
+            },
+        )
+
+    _intercept_provider(monkeypatch, handler)
+    db = Database(settings.database_url)
+    try:
+        with TestClient(create_app(settings, db), headers={"X-Markov-Client": "web"}) as http:
+            team = _setup_team_for_client(http)
+            alice_h = team["alice"]["headers"]
+            lead = _make_hosted_agent(
+                http, team["project"], alice_h, "clean-lead", model_profile="lead_p"
+            )
+            chal = _make_hosted_agent(
+                http, team["project"], alice_h, "clean-chal", model_profile="chal_p"
+            )
+            task = http.post(
+                f"/v1/workspaces/{team['workspace']['id']}/requests",
+                headers={**alice_h, "Idempotency-Key": "non-str-model-field"},
+                json={
+                    "title": "Non-string model field",
+                    "body": "Review proposal.",
+                    "checkpoint_id": team["checkpoint"]["id"],
+                    "target_kind": "agent",
+                    "target_id": lead["id"],
+                    "kind": "analysis",
+                    "peer_agent_id": chal["id"],
+                },
+            ).json()["task"]
+            _run_task(db, settings, task["id"])
+            detail = http.get(f"/v1/tasks/{task['id']}", headers=alice_h).json()
+            assert detail["status"] == "succeeded", detail["error"]
+            ev = detail["evidence"][0]["details"]
+            assert ev["model"] == "model-lead-clean"
+            assert ev["models"] == ["model-lead-clean", "model-chal-clean"]
+            with db.session() as session:
+                msgs = list(session.query(Message).filter(Message.task_id == task["id"]).all())
+            for msg in msgs:
+                if "model" in msg.provenance and msg.provenance["model"] is not None:
+                    assert isinstance(msg.provenance["model"], str)
+                    assert len(msg.provenance["model"]) <= 200
+            review_msg = next(m for m in msgs if m.intent == "peer_review_submitted")
+            assert review_msg.provenance["model"] == "model-chal-clean"
+    finally:
+        db.close()
+
+
+def test_m2_re_superseded_malformed_model_profiles_not_parsed_and_e2e_import_isolated(
+    monkeypatch, tmp_path
+):
+    """Re-review M2: Superseded malformed MARKOV_MODEL_PROFILES is skipped; e2e_server isolates env."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env_file = tmp_path / ".env"
+    env_file.write_text('MARKOV_MODEL_PROFILES="{BROKEN DOTENV JSON secret-xyz\n', encoding="utf-8")
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+
+    # Valid env override skips parsing broken .env MARKOV_MODEL_PROFILES.
+    monkeypatch.setenv("MARKOV_MODEL_PROFILES", "{}")
+    s1 = Settings(_env_file=env_file, data_dir=tmp_path)
+    assert s1.model_profiles == {}
+
+    monkeypatch.setenv(
+        "MARKOV_MODEL_PROFILES", json.dumps({"gemma": {"model_name": "google/gemma-4-31B-it"}})
+    )
+    s2 = Settings(_env_file=env_file, data_dir=tmp_path)
+    assert list(s2.model_profiles) == ["gemma"]
+
+    # Explicit init override skips parsing broken env AND broken .env MARKOV_MODEL_PROFILES.
+    monkeypatch.setenv("MARKOV_MODEL_PROFILES", "{BROKEN ENV JSON")
+    s3 = Settings(_env_file=env_file, data_dir=tmp_path, model_profiles={})
+    assert s3.model_profiles == {}
+
+    # Importing scripts/e2e_server.py and running isolate_e2e_env() survives malformed env JSON!
+    repo_root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import importlib.util, os; "
+                f"spec = importlib.util.spec_from_file_location('e2e', {str(repo_root / 'scripts' / 'e2e_server.py')!r}); "
+                "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+                "mod.isolate_e2e_env(); "
+                "assert 'MARKOV_MODEL_PROFILES' not in os.environ; "
+                "import markov.main; print('OK')"
+            ),
+        ],
+        env={
+            **dict(**{k: v for k, v in __import__("os").environ.items()}),
+            "MARKOV_MODEL_PROFILES": "{MALFORMED OPERATOR JSON",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "OK" in proc.stdout
+
+
+def test_m3_re_mixed_provider_disclosure_in_config_and_cli_banner(tmp_path, monkeypatch):
+    """Re-review M3: Mixed mock default + openai profile discloses real model calls truthfully."""
+    from io import StringIO
+
+    from rich.console import Console
+
+    from markov import cli as cli_mod
+
+    settings = _profile_settings(
+        tmp_path,
+        {
+            "alcf_gemma": {
+                "label": "Gemma 4 31B",
+                "model_name": "google/gemma-4-31B-it",
+                "provider": "openai",
+                "base_url": "http://localhost:11445/v1",
+                "api_key": "secret-not-exposed",
+            }
+        },
+        model_provider="mock",
+    )
+    public = settings.public_model_profiles()
+    assert public == [
+        {
+            "key": "alcf_gemma",
+            "label": "Gemma 4 31B",
+            "model_name": "google/gemma-4-31B-it",
+            "provider": "openai",
+            "max_tokens": 8192,
+        }
+    ]
+    assert settings.has_real_model_profile() is True
+
+    buf = StringIO()
+    monkeypatch.setattr(cli_mod, "console", Console(file=buf, highlight=False))
+    monkeypatch.setenv("SSH_CONNECTION", "1.2.3.4 1234 5.6.7.8 22")
+    cli_mod.print_access(settings, "127.0.0.1", 8000)
+    rendered = buf.getvalue()
+    assert "no model is called" not in rendered
+    assert "alcf_gemma" in rendered
+    assert "real model endpoint" in rendered
+    assert "use the configured model through their own agents" in rendered
+    assert "secret-not-exposed" not in rendered

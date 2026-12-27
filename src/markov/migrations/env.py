@@ -47,10 +47,19 @@ def migrate(connection: Connection) -> None:
         target_metadata=target_metadata,
         compare_type=True,
         render_as_batch=is_sqlite,
+        transactional_ddl=True,
     )
     try:
         with context.begin_transaction():
+            if is_sqlite:
+                dbapi_conn = connection.connection.dbapi_connection
+                if dbapi_conn is not None and not getattr(dbapi_conn, "in_transaction", False):
+                    connection.exec_driver_sql("BEGIN")
             context.run_migrations()
+            if is_sqlite:
+                violations = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    raise RuntimeError(f"Migration left foreign key violations: {violations[:5]}")
         if not outer_tx and connection.in_transaction():
             connection.commit()
     except BaseException:

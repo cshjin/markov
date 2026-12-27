@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api, ApiError, bytes, fullDate, idempotency, patch, personName, post } from '../api'
+import { hasAvailableModelProfile } from '../agents'
 import { HANDLE_PATTERN } from '../patterns'
 import {
   Avatar,
@@ -897,6 +898,7 @@ function FleetDelegationModal({
   const eligible = fleet.members.filter(
     (agent) =>
       !agent.paused &&
+      (kind !== 'analysis' || hasAvailableModelProfile(agent)) &&
       state.principals.some(
         (person) => person.kind === 'agent' && person.id === agent.id && !person.paused,
       ),

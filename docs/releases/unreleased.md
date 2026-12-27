@@ -98,7 +98,7 @@ without changing the frozen-input, human-acceptance model.
 - **Per-agent hosted model profiles and per-requester acceptance policy**
   ([#82](https://github.com/cshjin/markov/issues/82)): operators can define allowlisted
   hosted model profiles in `MARKOV_MODEL_PROFILES` (inheriting omitted defaults, exposing
-  only `{key, label, model_name, max_tokens}` via `GET /v1/config`, never URLs or API keys).
+  only `{key, label, model_name, provider, max_tokens}` via `GET /v1/config`, never URLs or API keys).
   Hosted agents bind an optional `model_profile`, frozen per seat (`agent`, `peer`,
   `gap_finder`, `roundtable`) into task manifests so multi-seat peer reviews and roundtables
   can call different hosted models while preserving `shared_context` trust and recording
