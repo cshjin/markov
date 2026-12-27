@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
 
 from conftest import register
+from sqlalchemy import event as sa_event
 from sqlalchemy import select
 from test_execution import claim, enroll
 from test_studio_campaigns import campaign as create_science_campaign
@@ -29,11 +31,15 @@ from markov.models import (
     Project,
     ProjectMember,
     ResearchRun,
+    RunAttempt,
     Runner,
     StandingRequest,
     Task,
     WorkRequest,
 )
+from markov.research_execution import expire_run_leases
+from markov.runner import OutboundRunner
+from markov.schemas import ResultPayload
 from markov.standing import evaluate_standing_requests
 from markov.tasks import claim_task, expire_leases
 
@@ -1718,3 +1724,398 @@ def test_cli_agent_suspend_and_project_emergency_stop(
     assert ks_text.exit_code == 0, ks_text.output
     assert "Emergency stop activated" in ks_text.output
     assert "Second confirmation stop" in ks_text.output
+
+
+# ---------------------------------------------------------------------------
+# 5. Follow-up hardening regressions (distinct campaign selection, collecting
+#    facility reconciliation, OutboundRunner AGENT_PAUSED, lease-expiry order)
+# ---------------------------------------------------------------------------
+
+
+def test_claim_skips_stale_campaign_with_105_ready_runs(client, team, database):
+    """A stale campaign with >100 ready runs must NEVER starve a newer eligible campaign."""
+    alice = team["alice"]["headers"]
+    ws_id = team["workspace"]["id"]
+    tenant_id = team["project"]["tenant_id"]
+    project_id = team["project"]["id"]
+    alice_id = team["alice"]["user"]["id"]
+
+    items, runner, pairing, stale_plan = create_science_campaign(
+        client, team, count=1, approve=True
+    )
+    spec_id = items["spec"]["id"]
+
+    # Insert 104 additional ready ResearchRun + BudgetReservation rows into stale_plan -> 105 total!
+    with database.session(write=True) as db:
+        for i in range(104):
+            run = ResearchRun(
+                tenant_id=tenant_id,
+                project_id=project_id,
+                workspace_id=ws_id,
+                spec_id=spec_id,
+                requester_id=alice_id,
+                title=f"Stale bulk run {i}",
+                idempotency_key=f"stale-bulk-{stale_plan['id']}-{i}",
+                payload_sha256=f"{i:064x}",
+                status="ready",
+            )
+            db.add(run)
+            db.flush()
+            db.add(
+                BudgetReservation(
+                    tenant_id=tenant_id,
+                    project_id=project_id,
+                    workspace_id=ws_id,
+                    campaign_id=stale_plan["id"],
+                    run_id=run.id,
+                    estimates={"cpu_seconds": 1},
+                )
+            )
+
+    # Pause & resume the pairing so stale_plan's frozen pairing_version=1 is now stale (pairing is v3)
+    assert (
+        client.post(
+            f"/v1/pairings/{pairing['id']}/pause",
+            headers={**alice, "If-Match": str(pairing["version"])},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/v1/pairings/{pairing['id']}/resume",
+            headers={**alice, "If-Match": str(pairing["version"] + 1)},
+        ).status_code
+        == 200
+    )
+
+    # Propose & approve a fresh valid campaign on pairing v3
+    fresh_res = client.post(
+        f"/v1/workspaces/{ws_id}/research/campaigns",
+        headers=alice,
+        json={
+            "title": "Fresh post-105 campaign",
+            "pairing_id": pairing["id"],
+            "runs": [{"spec_id": spec_id, "estimates": {"cpu_seconds": 1}}],
+            "budget_limits": {"cpu_seconds": 1},
+            "expires_at": time.time() + 1800,
+        },
+    )
+    assert fresh_res.status_code == 201, fresh_res.text
+    fresh_plan = fresh_res.json()
+    approved_fresh = client.post(
+        f"/v1/research/campaigns/{fresh_plan['id']}/approve",
+        headers=alice,
+        json={"manifest_sha256": fresh_plan["manifest_sha256"]},
+    )
+    assert approved_fresh.status_code == 200, approved_fresh.text
+    fresh_run_id = approved_fresh.json()["runs"][0]["id"]
+
+    claimed = client.post("/v1/runner/research/claim", headers=runner["headers"])
+    assert claimed.status_code == 200, claimed.text
+    assert claimed.json()["run"] is not None
+    assert claimed.json()["run"]["id"] == fresh_run_id
+
+
+def test_facility_job_reconciliation_after_terminal_observation_while_collecting(
+    client, team, tmp_path, database
+):
+    """Owner can reconcile a collecting run when the Slurm monitor was revoked after COMPLETED observation."""
+    alice = team["alice"]["headers"]
+    project_id = team["project"]["id"]
+
+    _, runner, _, _ = facility_plan(client, team, tmp_path)
+    work = prepared_job(client, runner)
+    job = work["job"]
+    route = f"/v1/runner/facility/jobs/{job['id']}"
+
+    assert client.post(
+        route + "/begin-submission",
+        headers=runner["headers"],
+        json={"manifest_sha256": job["manifest_sha256"]},
+    ).json()["may_submit"]
+
+    # Runner reports terminal COMPLETED observation (with usage) -> job is completed, run is collecting!
+    observed = client.post(
+        route + "/observations",
+        headers=runner["headers"],
+        json={
+            "operation_id": job["operation_id"],
+            "scheduler_id": "554433",
+            "raw_state": "COMPLETED",
+            "observed_at": time.time(),
+            "usage": {"node_hours": 0.4},
+        },
+    )
+    assert observed.status_code == 200, observed.text
+    completed_job = observed.json()
+    assert completed_job["status"] == "completed"
+    assert completed_job["collection_status"] == "pending"
+
+    with database.session() as db:
+        db_run = db.get(ResearchRun, completed_job["run_id"])
+        assert db_run is not None and db_run.status == "collecting"
+
+    # While monitor runner is STILL active, reconciling a collecting job is refused (409)
+    assert (
+        client.post(
+            f"/v1/research/facility-jobs/{job['id']}/reconcile",
+            headers={**alice, "If-Match": str(completed_job["version"])},
+            json={"outcome": "failed", "note": "Should fail while monitor is active"},
+        ).status_code
+        == 409
+    )
+
+    # Project kill switch revokes the monitoring runner before outputs are collected
+    ks = client.post(
+        f"/v1/projects/{project_id}/kill-switch",
+        headers=alice,
+        json={"reason": "Revoke monitor before output collection"},
+    )
+    assert ks.status_code == 200, ks.text
+    assert ks.json()["revoked_runners"] == 1
+
+    # Owner reconciles the collecting run cleanly, preserving already-settled usage!
+    reconciled = client.post(
+        f"/v1/research/facility-jobs/{job['id']}/reconcile",
+        headers={**alice, "If-Match": str(completed_job["version"])},
+        json={"outcome": "failed", "note": "Outputs unreachable after monitor revocation"},
+    )
+    assert reconciled.status_code == 200, reconciled.text
+    body = reconciled.json()
+    assert body["status"] == "failed"
+    assert body["collection_status"] == "not_collected"
+
+    with database.session() as db:
+        db_run = db.get(ResearchRun, completed_job["run_id"])
+        assert db_run is not None and db_run.status == "failed"
+        db_attempt = db.get(RunAttempt, completed_job["attempt_id"])
+        assert db_attempt is not None and db_attempt.execution_status == "failed"
+        reservation = db.scalar(
+            select(BudgetReservation).where(BudgetReservation.run_id == db_run.id)
+        )
+        assert reservation is not None and reservation.status == "settled"
+        assert reservation.actual == {"node_hours": 0.4}
+
+    # Once run is terminal, a second reconcile attempt is cleanly refused (409)
+    assert (
+        client.post(
+            f"/v1/research/facility-jobs/{job['id']}/reconcile",
+            headers={**alice, "If-Match": str(body["version"])},
+            json={"outcome": "cancelled", "note": "Already closed"},
+        ).status_code
+        == 409
+    )
+
+
+def test_outbound_runner_handles_agent_paused_on_heartbeat_and_result_cleanly(
+    client, team, config, database, http_server, tmp_path, monkeypatch
+):
+    """OutboundRunner handles 409 AGENT_PAUSED via /cancelled without ever writing a bogus /failure."""
+    alice = team["alice"]["headers"]
+    ws_id = team["workspace"]["id"]
+    cp_id = team["checkpoint"]["id"]
+    agent_id = team["agent"]["id"]
+
+    outbox_root = tmp_path / "runner-cfg"
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(outbox_root))
+
+    enrolled = enroll(client, team, name="Graceful connector")
+    profile = {
+        "url": http_server,
+        "runner_id": enrolled["runner"]["id"],
+        "token": enrolled["token"],
+        "adapter": "openai",
+    }
+
+    async def _run_cases() -> None:
+        runner = OutboundRunner(profile, config)
+        try:
+            # Case A: suspend_agent(revoke_runners=False) hits during /heartbeat -> task becomes cancelled!
+            req_a = _file_task(client, alice, ws_id, cp_id, agent_id, "Heartbeat pause-cancel")
+            work_a = claim(client, enrolled)
+            work_a["lease_seconds"] = 1.5  # heartbeat fires after 0.5s
+            assert work_a["task"]["id"] == req_a["task"]["id"]
+
+            async def _perform_a(_work: dict) -> ResultPayload:
+                resp = client.post(
+                    f"/v1/agents/{agent_id}/suspend",
+                    headers=alice,
+                    json={"reason": "Graceful heartbeat stop", "revoke_runners": False},
+                )
+                assert resp.status_code == 200, resp.text
+                await asyncio.sleep(5)
+                raise AssertionError("Should have been cancelled on AGENT_PAUSED heartbeat")
+
+            monkeypatch.setattr(runner, "perform", _perform_a)
+            res_a = await runner.process(work_a)
+            assert res_a["status"] == "cancelled"
+
+            with database.session() as db:
+                t_a = db.get(Task, req_a["task"]["id"])
+                assert t_a is not None and t_a.status == "cancelled"
+            assert list((outbox_root / "runner-outbox").glob("*.json")) == []
+
+            # Case B: suspend_agent(revoke_runners=False) hits right before /result -> task becomes cancelled!
+            assert (
+                client.patch(
+                    f"/v1/agents/{agent_id}", headers=alice, json={"paused": False}
+                ).status_code
+                == 200
+            )
+            req_b = _file_task(client, alice, ws_id, cp_id, agent_id, "Result pause-cancel")
+            work_b = claim(client, enrolled)
+            assert work_b["task"]["id"] == req_b["task"]["id"]
+
+            async def _perform_b(_work: dict) -> ResultPayload:
+                resp = client.post(
+                    f"/v1/agents/{agent_id}/suspend",
+                    headers=alice,
+                    json={"reason": "Graceful result stop", "revoke_runners": False},
+                )
+                assert resp.status_code == 200, resp.text
+                return ResultPayload(
+                    summary="Finished right as suspension arrived.",
+                    citations=["checkpoint"],
+                    unknowns=[],
+                    evidence={"provider": "openai", "model": "test-model"},
+                )
+
+            monkeypatch.setattr(runner, "perform", _perform_b)
+            res_b = await runner.process(work_b)
+            assert res_b["status"] == "cancelled"
+
+            with database.session() as db:
+                t_b = db.get(Task, req_b["task"]["id"])
+                assert t_b is not None and t_b.status == "cancelled"
+            assert list((outbox_root / "runner-outbox").glob("*.json")) == []
+
+            # Case C: agent is ONLY paused via PATCH (NOT cancelled) during /heartbeat ->
+            # runner exits cleanly without writing /failure, leaving task running for reconciliation/resume!
+            assert (
+                client.patch(
+                    f"/v1/agents/{agent_id}", headers=alice, json={"paused": False}
+                ).status_code
+                == 200
+            )
+            req_c = _file_task(client, alice, ws_id, cp_id, agent_id, "Pause without cancel")
+            work_c = claim(client, enrolled)
+            work_c["lease_seconds"] = 1.5
+            assert work_c["task"]["id"] == req_c["task"]["id"]
+
+            async def _perform_c(_work: dict) -> ResultPayload:
+                resp = client.patch(f"/v1/agents/{agent_id}", headers=alice, json={"paused": True})
+                assert resp.status_code == 200, resp.text
+                await asyncio.sleep(5)
+                raise AssertionError("Should have stopped on AGENT_PAUSED heartbeat")
+
+            monkeypatch.setattr(runner, "perform", _perform_c)
+            res_c = await runner.process(work_c)
+            assert res_c["status"] == "paused"
+
+            with database.session() as db:
+                t_c = db.get(Task, req_c["task"]["id"])
+                assert t_c is not None and t_c.status == "running"
+            assert list((outbox_root / "runner-outbox").glob("*.json")) == []
+        finally:
+            await runner.http.aclose()
+
+    asyncio.run(_run_cases())
+
+
+def test_expire_run_leases_locks_campaigns_in_deterministic_id_order(client, team, database):
+    """expire_run_leases locks all affected campaigns in Campaign.id ASC order before ResearchRuns."""
+    alice = team["alice"]["headers"]
+    ws_id = team["workspace"]["id"]
+
+    items, runner, pairing, plan_1 = create_science_campaign(client, team, count=1, approve=True)
+    # Create & approve a second campaign on the same pairing
+    p2_res = client.post(
+        f"/v1/workspaces/{ws_id}/research/campaigns",
+        headers=alice,
+        json={
+            "title": "Second comparison for lease ordering",
+            "pairing_id": pairing["id"],
+            "runs": [{"spec_id": items["spec"]["id"], "estimates": {"cpu_seconds": 1}}],
+            "budget_limits": {"cpu_seconds": 1},
+            "expires_at": time.time() + 1800,
+        },
+    )
+    assert p2_res.status_code == 201, p2_res.text
+    plan_2 = p2_res.json()
+    approved_2 = client.post(
+        f"/v1/research/campaigns/{plan_2['id']}/approve",
+        headers=alice,
+        json={"manifest_sha256": plan_2["manifest_sha256"]},
+    )
+    assert approved_2.status_code == 200, approved_2.text
+    plan_2 = approved_2.json()
+
+    # Create two expired running attempts directly so RunAttempt.id order is opposite Campaign.id order!
+    high_campaign, low_campaign = (
+        (plan_1, plan_2) if plan_1["id"] > plan_2["id"] else (plan_2, plan_1)
+    )
+    high_run_id = high_campaign["runs"][0]["id"]
+    low_run_id = low_campaign["runs"][0]["id"]
+    past = time.time() - 30
+    with database.session(write=True) as db:
+        for att_id, run_id in (("0" * 31 + "1", high_run_id), ("f" * 31 + "9", low_run_id)):
+            run = db.get(ResearchRun, run_id)
+            assert run is not None
+            run.status = "running"
+            run.epoch = 1
+            att = RunAttempt(
+                id=att_id,
+                tenant_id=run.tenant_id,
+                project_id=run.project_id,
+                workspace_id=run.workspace_id,
+                run_id=run.id,
+                spec_id=run.spec_id,
+                runner_id=runner["runner"]["id"],
+                pairing_id=pairing["id"],
+                epoch=1,
+                reason="Lease expiry ordering test",
+                origin="owner_managed",
+                execution_status="running",
+                lease_expires_at=past,
+            )
+            db.add(att)
+            db.flush()
+            run.current_attempt_id = att.id
+
+    executed_sql: list[str] = []
+
+    def _capture(_conn, _cursor, statement, _params, _ctx, _many):
+        executed_sql.append(statement)
+
+    sa_event.listen(database.engine, "before_cursor_execute", _capture)
+    try:
+        with database.session(write=True) as db:
+            expire_run_leases(db)
+    finally:
+        sa_event.remove(database.engine, "before_cursor_execute", _capture)
+
+    # Confirm campaigns were queried with deterministic ORDER BY campaigns.id BEFORE research_runs!
+    campaign_idx = next(
+        (
+            i
+            for i, sql in enumerate(executed_sql)
+            if "FROM campaigns" in sql and "ORDER BY campaigns.id" in sql
+        ),
+        None,
+    )
+    run_idx = next(
+        (
+            i
+            for i, sql in enumerate(executed_sql)
+            if "FROM research_runs" in sql and "ORDER BY research_runs.id" in sql
+        ),
+        None,
+    )
+    assert campaign_idx is not None and run_idx is not None and campaign_idx < run_idx
+
+    with database.session() as db:
+        for run_id in (high_run_id, low_run_id):
+            r = db.get(ResearchRun, run_id)
+            assert r is not None and r.status == "reconciliation_required"
+            att = db.get(RunAttempt, r.current_attempt_id)
+            assert att is not None and att.execution_status == "unknown"

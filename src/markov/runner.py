@@ -281,6 +281,29 @@ class OutboundRunner:
                     submitted = await self.call(cancel_route, cancel_payload)
                     outbox.unlink(missing_ok=True)
                     return submitted
+            if error.status == 409 and error.code == "AGENT_PAUSED" and route.endswith("/result"):
+                cancel_sub = self._cancelled_fallback(route, payload)
+                if cancel_sub is not None:
+                    cancel_route, cancel_payload = cancel_sub
+                    try:
+                        submitted = await self.call(cancel_route, cancel_payload)
+                    except ClientError as cancel_error:
+                        if cancel_error.status == 409:
+                            # Agent was paused without cancelling this task: keep the saved /result
+                            # outbox entry intact (never fabricate /failure) and exit cleanly.
+                            return {"id": route.split("/")[2], "status": "paused"}
+                        if cancel_error.status == 0 or cancel_error.status >= 500:
+                            write_private_json(
+                                outbox,
+                                {
+                                    "route": cancel_route,
+                                    "payload": cancel_payload,
+                                    "runner_id": self.runner_id,
+                                },
+                            )
+                        raise
+                    outbox.unlink(missing_ok=True)
+                    return submitted
             raise
         outbox.unlink(missing_ok=True)
         return submitted
@@ -296,6 +319,16 @@ class OutboundRunner:
             try:
                 await self.call(data["route"], data["payload"])
             except ClientError as error:
+                if error.status == 409 and error.code == "AGENT_PAUSED":
+                    cancel_sub = self._cancelled_fallback(data["route"], data["payload"])
+                    if cancel_sub is not None:
+                        cancel_route, cancel_payload = cancel_sub
+                        try:
+                            await self.call(cancel_route, cancel_payload)
+                        except ClientError:
+                            continue
+                        entry_path.unlink(missing_ok=True)
+                    continue
                 if error.status == 409 and error.code == "CANCELLATION_REQUESTED":
                     cancel_sub = self._cancelled_fallback(data["route"], data["payload"])
                     if cancel_sub is not None:
@@ -384,6 +417,8 @@ class OutboundRunner:
         route: str,
         epoch: int,
         interval: float,
+        *,
+        renew_lease: bool = True,
     ) -> None:
         """Keep renewing the lease while awaiting bounded cancellation/drift teardown."""
         if not job.done():
@@ -392,12 +427,27 @@ class OutboundRunner:
             done, _ = await asyncio.wait({job}, timeout=interval)
             if done:
                 break
-            with contextlib.suppress(ClientError):
-                await self.call(
-                    route + "/heartbeat", {"epoch": epoch, "drift_cursor": self.drift_cursor}
-                )
+            if renew_lease:
+                with contextlib.suppress(ClientError):
+                    await self.call(
+                        route + "/heartbeat", {"epoch": epoch, "drift_cursor": self.drift_cursor}
+                    )
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await job
+
+    async def _ack_cancel_if_paused(
+        self, attempt_id: str, route: str, epoch: int
+    ) -> dict[str, Any]:
+        """Try narrowly scoped /cancelled after AGENT_PAUSED; never fabricate a /failure."""
+        try:
+            return await self.submit_with_outbox(attempt_id, route + "/cancelled", {"epoch": epoch})
+        except ClientError as cancel_error:
+            if cancel_error.status == 409:
+                # Task was paused without cancellation_requested (or lease fenced); drop the
+                # unaccepted /cancelled outbox entry and exit cleanly so reconciliation stays intact.
+                (config_dir() / "runner-outbox" / f"{attempt_id}.json").unlink(missing_ok=True)
+                return {"id": route.split("/")[2], "status": "paused"}
+            raise
 
     async def process(self, work: dict[str, Any]) -> dict[str, Any]:
         task_id = work["task"]["id"]
@@ -406,7 +456,12 @@ class OutboundRunner:
         route = f"/tasks/{task_id}/attempts/{attempt_id}"
         heartbeat_interval = max(0.5, work["lease_seconds"] / 3)
         self.drift_notice, self.drift_cursor = "", None
-        lease = await self.call(route + "/ack", {"epoch": epoch})
+        try:
+            lease = await self.call(route + "/ack", {"epoch": epoch})
+        except ClientError as ack_error:
+            if ack_error.status == 409 and ack_error.code == "AGENT_PAUSED":
+                return await self._ack_cancel_if_paused(attempt_id, route, epoch)
+            raise
         if lease["cancellation_requested"]:
             return await self.submit_with_outbox(attempt_id, route + "/cancelled", {"epoch": epoch})
         if drift := self.observe_drift(lease):
@@ -415,6 +470,7 @@ class OutboundRunner:
         # Phase A: execute the task and renew the lease (including during bounded teardown).
         submission: tuple[str, dict[str, Any]] | None = None
         cancelled_ack = False
+        paused_stop = False
         reraise: BaseException | None = None
         job = asyncio.create_task(self.perform(work))
         try:
@@ -427,6 +483,12 @@ class OutboundRunner:
                         route + "/heartbeat", {"epoch": epoch, "drift_cursor": self.drift_cursor}
                     )
                 except ClientError as hb_error:
+                    if hb_error.status == 409 and hb_error.code == "AGENT_PAUSED":
+                        await self._await_teardown(
+                            job, route, epoch, heartbeat_interval, renew_lease=False
+                        )
+                        paused_stop = True
+                        break
                     if job.done() and (hb_error.status == 0 or hb_error.status >= 500):
                         # The job finished while a transient heartbeat failed: preserve its
                         # completed outcome in the outbox instead of discarding it!
@@ -447,7 +509,7 @@ class OutboundRunner:
                         },
                     )
                     break
-            if not cancelled_ack and submission is None:
+            if not cancelled_ack and not paused_stop and submission is None:
                 result = job.result()
                 submission = (
                     route + "/result",
@@ -476,7 +538,9 @@ class OutboundRunner:
                 failure_payload["evidence"] = error.evidence
             submission = (route + "/failure", failure_payload)
         except ClientError as error:
-            if (
+            if error.status == 409 and error.code == "AGENT_PAUSED":
+                paused_stop = True
+            elif (
                 error.status == 0
                 or error.status >= 500
                 or error.code
@@ -488,8 +552,9 @@ class OutboundRunner:
                 }
             ):
                 raise
-            submission = (route + "/failure", {"epoch": epoch, "error": str(error)[:2000]})
-            reraise = error
+            else:
+                submission = (route + "/failure", {"epoch": epoch, "error": str(error)[:2000]})
+                reraise = error
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -511,6 +576,8 @@ class OutboundRunner:
         # saved /result (or /failure) outbox entry with a synthetic /failure payload.
         if cancelled_ack:
             return await self.submit_with_outbox(attempt_id, route + "/cancelled", {"epoch": epoch})
+        if paused_stop:
+            return await self._ack_cancel_if_paused(attempt_id, route, epoch)
         assert submission is not None
         sub_route, sub_payload = submission
         if reraise is not None:

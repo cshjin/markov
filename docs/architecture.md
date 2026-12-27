@@ -241,12 +241,15 @@ atomic database transaction (`src/markov/governance.py`):
   `POST /v1/runner/pairings/{id}/stopped`) while all claim/heartbeat/result routes remain
   blocked with `409 AGENT_PAUSED`. Already-submitted external facility jobs (e.g. Slurm) may
   continue running on the external scheduler; if their monitoring runner was revoked, the job
-  owner can reconcile active (`submitted`, `queued`, `running`, `held`) jobs explicitly while
-  preserving honest unknown-usage budget settlement.
+  owner can reconcile active (`submitted`, `queued`, `running`, `held`) jobs or uncollected
+  (`collecting`/non-terminal) runs explicitly while preserving observed or unknown-usage
+  budget settlement.
 - **Lock ordering** is strictly acyclic across all writers (including PostgreSQL implicit
   `FOR KEY SHARE` foreign-key checks): `Project` (`FOR NO KEY UPDATE`, serializing concurrent
-  agent and standing-request creation against emergency stops) → `ProjectStandingCounter` /
-  `StandingRequestQuota` → `StandingRequest` (by ID) → `Campaign` (by ID) → `Pairing` (by ID)
+  agent, standing-request, pairing, and campaign creation/approval/resume against suspension
+  and emergency stops) → `ProjectStandingCounter` /
+  `StandingRequestQuota` → `StandingRequest` (by ID) → `Campaign` (by ID, including in
+  `expire_run_leases`) → `Pairing` (by ID)
   → `Fleet` → `Agent` (by ID) → `Runner` (by ID) → `Credential`/`Enrollment` (by ID) →
   `Task` (by ID) → `Approval` → `Workspace` (`FOR NO KEY UPDATE` / FK `FOR KEY SHARE`) →
   `ResearchRun`/`RunAttempt`/`FacilityJob` → `EventSeq` at commit. Governance never acquires

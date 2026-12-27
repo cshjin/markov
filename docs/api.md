@@ -798,9 +798,10 @@ narrowly scoped stop-acknowledgement routes (`POST /v1/tasks/{id}/attempts/{atte
 and `POST /v1/runner/pairings/{id}/stopped`) while claims, heartbeats, and result submissions
 remain blocked with `409 AGENT_PAUSED`. Already-submitted external facility jobs (such as Slurm
 jobs) may continue running on the external scheduler; if their monitoring runner was revoked,
-the job owner can reconcile active (`submitted`, `queued`, `running`, `held`) jobs via
-`POST /v1/research/facility-jobs/{id}/reconcile` while preserving unknown-usage budget
-settlement. Both `agent.suspended` and `project.kill_switch_activated` appear in
+the job owner can reconcile active (`submitted`, `queued`, `running`, `held`) jobs as well as
+terminal scheduler observations whose linked run is still non-terminal (such as `collecting`)
+via `POST /v1/research/facility-jobs/{id}/reconcile` while preserving settled or unknown-usage
+budget accounting. Both `agent.suspended` and `project.kill_switch_activated` appear in
 `GET /v1/agents/{id}/audit` with sanitized project-level details and redacted reasons.
 
 ## History and interpretation

@@ -52,25 +52,61 @@ def experiment_package(db: Session, user_id: str, run: ResearchRun) -> dict[str,
 
 
 def expire_run_leases(db: Session) -> None:
-    candidates = list(
-        db.scalars(
-            select(RunAttempt)
+    now = time.time()
+    rows = list(
+        db.execute(
+            select(
+                RunAttempt.id,
+                RunAttempt.run_id,
+                BudgetReservation.campaign_id,
+            )
+            .outerjoin(BudgetReservation, BudgetReservation.run_id == RunAttempt.run_id)
             .where(
-                RunAttempt.lease_expires_at < time.time(),
+                RunAttempt.lease_expires_at < now,
                 RunAttempt.execution_status == "running",
                 RunAttempt.result_id.is_(None),
             )
             .order_by(RunAttempt.id)
         )
     )
-    for attempt in candidates:
-        reservation = db.scalar(
-            select(BudgetReservation).where(BudgetReservation.run_id == attempt.run_id)
+    if not rows:
+        return
+
+    # Lock all affected campaigns in deterministic Campaign.id ASC order BEFORE any
+    # ResearchRun or RunAttempt lock, matching governance's Campaign.id ASC order.
+    campaign_ids = sorted({row.campaign_id for row in rows if row.campaign_id is not None})
+    if campaign_ids:
+        list(
+            db.scalars(
+                select(Campaign)
+                .where(Campaign.id.in_(campaign_ids))
+                .order_by(Campaign.id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
         )
-        if reservation:
-            db.get(Campaign, reservation.campaign_id, with_for_update=True, populate_existing=True)
-        run = db.get(ResearchRun, attempt.run_id, with_for_update=True, populate_existing=True)
-        db.refresh(attempt, with_for_update=True)
+
+    run_ids = sorted({row.run_id for row in rows})
+    locked_runs = {
+        run.id: run
+        for run in db.scalars(
+            select(ResearchRun)
+            .where(ResearchRun.id.in_(run_ids))
+            .order_by(ResearchRun.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    }
+
+    attempt_ids = sorted({row.id for row in rows})
+    for attempt in db.scalars(
+        select(RunAttempt)
+        .where(RunAttempt.id.in_(attempt_ids))
+        .order_by(RunAttempt.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ):
+        run = locked_runs.get(attempt.run_id)
         if (
             not run
             or run.current_attempt_id != attempt.id
@@ -97,35 +133,36 @@ def expire_run_leases(db: Session) -> None:
 
 def _select_research_campaign_id(db: Session, runner: Runner) -> str | None:
     """Pick one active campaign for this runner, skipping stale pairings when a valid one exists."""
+    has_ready_run = (
+        select(BudgetReservation.id)
+        .join(ResearchRun, ResearchRun.id == BudgetReservation.run_id)
+        .where(
+            BudgetReservation.campaign_id == Campaign.id,
+            ResearchRun.status == "ready",
+        )
+        .exists()
+    )
     rows = list(
         db.execute(
             select(
                 Campaign.id,
                 Campaign.pairing_id,
                 Campaign.manifest,
-                Campaign.created_at,
             )
-            .join(BudgetReservation, BudgetReservation.campaign_id == Campaign.id)
-            .join(ResearchRun, ResearchRun.id == BudgetReservation.run_id)
             .where(
                 Campaign.owner_id == runner.owner_id,
                 Campaign.status == "active",
                 Campaign.manifest["runner_id"].as_string() == runner.id,
-                ResearchRun.status == "ready",
+                has_ready_run,
             )
             .order_by(Campaign.created_at, Campaign.id)
-            .limit(100)
         )
     )
     if not rows:
         return None
-    seen: set[str] = set()
     first_id: str | None = None
     now = time.time()
     for row in rows:
-        if row.id in seen:
-            continue
-        seen.add(row.id)
         if first_id is None:
             first_id = str(row.id)
         pairing = db.get(Pairing, row.pairing_id)

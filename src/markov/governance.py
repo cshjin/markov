@@ -412,7 +412,11 @@ def suspend_agent(
     clean_reason = _sanitize_reason(data.reason)
     visible_ws: dict[str, bool] = {}
 
-    # 1. Lock active standing requests BEFORE Agent so we never invert StandingEvaluator's lock order.
+    # 1. Serialize against concurrent standing-request creation/resumption, pairing creation,
+    #    and campaign approval via Level-1 Project FOR NO KEY UPDATE lock.
+    lock_project_no_key_update(db, project.id)
+
+    # 2. Lock active standing requests BEFORE Agent so we never invert StandingEvaluator's lock order.
     locked_rules = (
         _lock_active_standing_requests(db, project) if data.pause_standing_requests else []
     )

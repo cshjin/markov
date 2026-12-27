@@ -11,6 +11,7 @@ from markov.events import emit
 from markov.models import Agent, Pairing, Runner, WorkingCopy, Workspace
 from markov.policy import (
     active_runner,
+    lock_project_no_key_update,
     lock_runner_identity,
     pairing_access,
     project_access,
@@ -115,13 +116,14 @@ def preview_pairing(data: PairingPreview, user: Human, db: DB) -> dict:
 @router.post("/pairings", status_code=201)
 def create_pairing(data: PairingCreate, user: Human, db: DB) -> dict:
     # Check read access unlocked first so outsiders receive 404 before locking rows.
-    workspace_access(db, user.id, data.workspace_id)
+    space_preview = workspace_access(db, user.id, data.workspace_id)
     copy = working_copy_access(db, user.id, data.working_copy_id)
     runner_preview = db.get(Runner, copy.runner_id)
     if not runner_preview or runner_preview.owner_id != user.id:
         raise Problem(404, "NOT_FOUND", "The execution endpoint is unavailable.")
-    # Lock Agent -> Runner BEFORE Workspace to prevent PostgreSQL lock cycles against
-    # governance/execution writers that lock Agent -> Runner before referencing Workspace.
+    # Lock Project (FOR NO KEY UPDATE) -> Agent -> Runner -> Workspace to match global lock order
+    # and serialize against concurrent suspension or project emergency stop.
+    lock_project_no_key_update(db, space_preview.project_id)
     db.scalar(
         select(Agent)
         .where(Agent.id == runner_preview.agent_id)
