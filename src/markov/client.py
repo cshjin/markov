@@ -213,3 +213,18 @@ class MarkovClient:
         if roundtable:
             data["roundtable_agent_ids"] = [resolve_agent(name)["id"] for name in roundtable]
         return self.post(f"/workspaces/{workspace_id}/requests", data, key=key or str(uuid.uuid4()))
+
+    def dispute_objection(
+        self,
+        task_id: str,
+        objection_id: str,
+        note: str,
+        *,
+        key: str | None = None,
+    ) -> dict[str, Any]:
+        """Record a disagreement with a disposition, sending a fresh or retried Idempotency-Key."""
+        return self.post(
+            f"/tasks/{task_id}/objections/{objection_id}/disputes",
+            {"note": note},
+            key=key or str(uuid.uuid4()),
+        )

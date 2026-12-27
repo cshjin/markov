@@ -18,6 +18,7 @@ from markov.objections import (
     REPAIR_CONTRACT,
     ROLE_INSTRUCTIONS,
     SEAT_LABELS,
+    incomplete_ledger_diagnostic,
     normalize_dispositions,
     normalize_objections,
     seats,
@@ -39,6 +40,50 @@ from markov.tasks import (
 )
 
 logger = logging.getLogger("markov.worker")
+
+
+class _DiagnosticFailure(Problem):
+    """A task failure carrying bounded diagnostic metadata for human inspection."""
+
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        reason: str,
+        diagnostic: dict[str, Any],
+    ) -> None:
+        super().__init__(status, code, message)
+        self.reason = reason
+        self.diagnostic = diagnostic
+
+
+def _aggregate_metadata(primary: ModelReply, calls: list[dict[str, Any]]) -> dict[str, Any]:
+    metadata = dict(primary.metadata)
+    metadata["calls"] = calls
+    metadata["rounds"] = len(calls)
+    metadata["input_tokens"] = (
+        sum(c["input_tokens"] for c in calls)
+        if all(isinstance(c.get("input_tokens"), int) for c in calls)
+        else None
+    )
+    metadata["output_tokens"] = (
+        sum(c["output_tokens"] for c in calls)
+        if all(isinstance(c.get("output_tokens"), int) for c in calls)
+        else None
+    )
+    metadata["cost_usd"] = (
+        sum(c["cost_usd"] for c in calls)
+        if all(c.get("cost_usd") is not None for c in calls)
+        else None
+    )
+    metadata["duration_seconds"] = (
+        sum(c["duration_seconds"] for c in calls)
+        if all(type(c.get("duration_seconds")) in {int, float} for c in calls)
+        else None
+    )
+    return metadata
 
 
 def package_peer_ids(task: Task) -> list[str]:
@@ -340,30 +385,7 @@ class HostedWorker:
             )
             calls.append(final.metadata)
             primary = final
-        metadata = dict(primary.metadata)
-        metadata["calls"] = calls
-        metadata["rounds"] = len(calls)
-        metadata["input_tokens"] = (
-            sum(c["input_tokens"] for c in calls)
-            if all(isinstance(c.get("input_tokens"), int) for c in calls)
-            else None
-        )
-        metadata["output_tokens"] = (
-            sum(c["output_tokens"] for c in calls)
-            if all(isinstance(c.get("output_tokens"), int) for c in calls)
-            else None
-        )
-        metadata["cost_usd"] = (
-            sum(c["cost_usd"] for c in calls)
-            if all(c.get("cost_usd") is not None for c in calls)
-            else None
-        )
-        metadata["duration_seconds"] = (
-            sum(c["duration_seconds"] for c in calls)
-            if all(type(c.get("duration_seconds")) in {int, float} for c in calls)
-            else None
-        )
-        primary.result.evidence = metadata
+        primary.result.evidence = _aggregate_metadata(primary, calls)
         return primary
 
     async def _critique(
@@ -506,13 +528,25 @@ class HostedWorker:
             dispositions.extend(item for item in repaired if item["objection_id"] in missing)
             missing = [i for i in missing if i not in {d["objection_id"] for d in repaired}]
         if missing:
-            raise Problem(
+            metadata = _aggregate_metadata(final, calls)
+            diagnostic = incomplete_ledger_diagnostic(
+                final.result.summary,
+                objections=objections,
+                dispositions=dispositions,
+                missing=missing,
+                problems=problems,
+                seats=outcomes,
+                metadata=metadata,
+            )
+            raise _DiagnosticFailure(
                 422,
                 "INCOMPLETE_LEDGER",
                 "The synthesis gave no usable disposition for "
                 + ", ".join(missing)
                 + (f" ({'; '.join(problems)})" if problems else "")
                 + "; an objection is never dropped silently. The result was not published.",
+                reason="incomplete_ledger",
+                diagnostic=diagnostic,
             )
         # What was dropped or recorded comes first, so the 40-item limit never hides it.
         final.result.unknowns = [*dict.fromkeys(notes), *final.result.unknowns][:40]
@@ -587,12 +621,31 @@ class HostedWorker:
                     inbox_kind="human_request",
                 )
 
-    def _fail(self, runner_id: str, task_id: str, attempt_id: str, epoch: int, error: str) -> None:
+    def _fail(
+        self,
+        runner_id: str,
+        task_id: str,
+        attempt_id: str,
+        epoch: int,
+        error: str,
+        *,
+        reason: str | None = None,
+        diagnostic: dict[str, Any] | None = None,
+    ) -> None:
         with self.database.session(write=True) as db:
             runner = db.get(Runner, runner_id)
             if runner:
                 with contextlib.suppress(Problem):
-                    fail_attempt(db, runner, task_id, attempt_id, epoch, error)
+                    fail_attempt(
+                        db,
+                        runner,
+                        task_id,
+                        attempt_id,
+                        epoch,
+                        error,
+                        reason=reason,
+                        diagnostic=diagnostic,
+                    )
 
     async def run_claimed(
         self, runner_id: str, task_id: str, attempt_id: str, epoch: int, package: dict[str, Any]
@@ -627,7 +680,18 @@ class HostedWorker:
                 attempt_id,
                 type(error).__name__,
             )
-            await asyncio.to_thread(self._fail, runner_id, task_id, attempt_id, epoch, str(error))
+            reason = error.reason if isinstance(error, _DiagnosticFailure) else None
+            diagnostic = error.diagnostic if isinstance(error, _DiagnosticFailure) else None
+            await asyncio.to_thread(
+                self._fail,
+                runner_id,
+                task_id,
+                attempt_id,
+                epoch,
+                str(error),
+                reason=reason,
+                diagnostic=diagnostic,
+            )
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -3982,7 +3982,7 @@ input[type='checkbox'] {
 .inline-error {
   background: #fff4ef;
   border: 1px solid #eed6c7;
-  color: #ad7451;
+  color: #7a3f1d;
   padding: 12px 14px;
   font-size: 11px;
   line-height: 1.8;
@@ -8130,4 +8130,34 @@ body {
 }
 .dispute-form {
   margin-top: 8px;
+}
+.carried-objections .warning-callout {
+  margin: 8px 0;
+  color: #6b4e12;
+}
+#root .carried-source-link {
+  margin-left: auto;
+  font-size: 11px;
+  color: #315c40;
+  text-decoration: underline;
+}
+.failure-diagnostic {
+  margin-top: 10px;
+  color: #3f4a44;
+}
+.failure-diagnostic summary {
+  color: #5c3822;
+  font-weight: 600;
+}
+.failure-diagnostic .diagnostic-preview {
+  margin-top: 8px;
+  padding: 10px;
+  background: #fff;
+  border: 1px solid #eed6c7;
+  border-radius: 5px;
+  color: #2f3a34;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
 }

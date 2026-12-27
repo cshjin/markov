@@ -151,6 +151,8 @@ def prompt_context(
     if manifest.get("open_objections"):
         # A follow-up carries the objections its source left open or a person disputed.
         context["open_objections"] = manifest["open_objections"]
+    if manifest.get("open_objections_omitted"):
+        context["open_objections_omitted"] = manifest["open_objections_omitted"]
     if skills:
         # Versioned team methods. Delivering one is not evidence that the model followed it.
         context["skill_guidance"] = (

@@ -1,5 +1,6 @@
 """Frozen delegation, atomic claims, lease fencing, and explicit reconciliation."""
 
+import json
 import time
 from typing import Any
 
@@ -30,10 +31,15 @@ from markov.models import (
     new_id,
 )
 from markov.objections import (
+    MAX_DIAGNOSTIC_PREVIEW,
+    MAX_DIAGNOSTIC_PROBLEM_CHARS,
+    MAX_DIAGNOSTIC_PROBLEMS,
     allowed_sources,
+    carry_objections,
     critique_agent_ids,
+    dispute_events_for,
+    dispute_view,
     redacted,
-    unresolved,
     validate_ledger,
 )
 from markov.policy import (
@@ -320,6 +326,30 @@ def make_task(
             f"{settings.context_max_chars} characters. Ask the agent's owner to make one "
             "optional or pin a smaller version, or raise MARKOV_CONTEXT_MAX_CHARS.",
         )
+    watched_sources = set(source_task_ids)
+    if previous_task:
+        watched_sources.add(previous_task.id)
+        if not (previous_task.result or {}).get("ledger"):
+            watched_sources.update(
+                str(item["source_task_id"])
+                for item in (previous_task.manifest or {}).get("open_objections", [])
+                if item.get("source_task_id")
+            )
+    dispute_events = (
+        dispute_events_for(db, workspace.id, sorted(watched_sources)) if watched_sources else []
+    )
+    dispute_cursor = max((event.seq for event in dispute_events if event.seq > 0), default=0)
+    if previous_task:
+        previous_disputes = [
+            dispute_view(event)
+            for event in dispute_events
+            if event.refs.get("task_id") == previous_task.id
+        ]
+        open_objections, open_objections_omitted = carry_objections(
+            db, previous_task, found=previous_disputes
+        )
+    else:
+        open_objections, open_objections_omitted = [], 0
     manifest = {
         "schema_version": "1.0",
         "task_id": task_id,
@@ -400,7 +430,9 @@ def make_task(
         ],
         # Critique seats must raise structured objections, each answered by the synthesis.
         "objection_protocol": "1.0" if peer or gap_finder else None,
-        "open_objections": unresolved(db, previous_task) if previous_task else [],
+        "open_objections": open_objections,
+        **({"open_objections_omitted": open_objections_omitted} if open_objections_omitted else {}),
+        **({"dispute_cursor": dispute_cursor} if watched_sources else {}),
         # Exact skill versions, resolved once: publishing a new version never changes this task.
         "skills": skills,
         "inputs": [
@@ -1085,6 +1117,7 @@ def fail_attempt(
     *,
     cancelled: bool = False,
     reason: str | None = None,
+    diagnostic: dict[str, Any] | None = None,
 ) -> Task:
     task, attempt, workspace = check_lease(db, runner, task_id, attempt_id, epoch)
     if cancelled and task.status != "cancellation_requested":
@@ -1100,6 +1133,44 @@ def fail_attempt(
             "The runner stopped because this task's inputs changed after they were frozen. "
             f"Nothing was rerun. {error}"
         )
+    elif reason and not cancelled:
+        refs["reason"] = reason
+    if diagnostic and not cancelled:
+        details = dict(diagnostic)
+        if isinstance(details.get("discarded_summary_preview"), str):
+            details["discarded_summary_preview"] = redact_secrets(
+                details["discarded_summary_preview"]
+            )[:MAX_DIAGNOSTIC_PREVIEW]
+        if isinstance(details.get("problems"), list):
+            details["problems"] = [
+                redact_secrets(str(item))[:MAX_DIAGNOSTIC_PROBLEM_CHARS]
+                for item in details["problems"][:MAX_DIAGNOSTIC_PROBLEMS]
+            ]
+        # Reject NaN/Infinity before storing, matching ResultPayload validation.
+        json.dumps(details, allow_nan=False, ensure_ascii=False)
+        trust = (
+            "synthetic"
+            if details.get("provider") == "mock"
+            else ("shared_context" if runner.adapter == "hosted" else "self_reported")
+        )
+        evidence = persist(
+            db,
+            Evidence(
+                **scope_fields(workspace),
+                checkpoint_id=task.checkpoint_id,
+                task_id=task.id,
+                attempt_id=attempt.id,
+                kind="failure_diagnostic",
+                trust=trust,
+                details=details,
+                sha256=canonical_hash(details),
+            ),
+        )
+        refs["evidence_id"] = evidence.id
+        if "missing_objection_ids" in details:
+            refs["missing_objection_ids"] = details["missing_objection_ids"]
+        if "raised_objections" in details:
+            refs["raised_objections"] = details["raised_objections"]
     task.status = "cancelled" if cancelled else "failed"
     task.error = redact_secrets(error)[:2000]
     task.finished_at = time.time()

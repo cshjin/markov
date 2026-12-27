@@ -25,6 +25,7 @@ from markov.models import (
     WorkRequest,
     Workspace,
 )
+from markov.objections import MAX_CARRIED
 
 SCHEMA_VERSION = "1.0"
 MAX_ITEMS = 50
@@ -35,6 +36,7 @@ RELEVANT_EVENTS = (
     "decision.recorded",
     "request.answered",
     "result.reviewed",
+    "objection.disputed",
 )
 # Material items first, and file items last within each group, so the item limit
 # never hides decisions, answers or reviews.
@@ -46,6 +48,7 @@ ORDER = {
             "decision_added",
             "response_added",
             "source_review_changed",
+            "objection_disputed",
             "input_removed",
             "input_changed",
             "input_not_selected",
@@ -133,6 +136,11 @@ def describe(drift: dict[str, Any] | None) -> str:
 
 def _basis_sequence(task: Task) -> int:
     return int(task.manifest.get("checkpoint", {}).get("sequence") or 0)
+
+
+def _objection_sort_key(identifier: str) -> tuple[int, str]:
+    suffix = identifier.removeprefix("obj-")
+    return (int(suffix), identifier) if suffix.isdigit() else (10**9, identifier)
 
 
 class _Exploration:
@@ -228,6 +236,12 @@ class _Exploration:
             for prior in task.manifest.get("prior_results", [])
             if prior.get("task_id")
         }
+        for task in tasks:
+            if task.manifest.get("source_task_id"):
+                source_ids.add(str(task.manifest["source_task_id"]))
+            for item in task.manifest.get("open_objections", []):
+                if item.get("source_task_id"):
+                    source_ids.add(str(item["source_task_id"]))
         self.sources = (
             {
                 row.id: row
@@ -240,6 +254,18 @@ class _Exploration:
             if source_ids
             else {}
         )
+        self.disputes_on: dict[str, list[Any]] = defaultdict(list)
+        if source_ids:
+            for row in db.execute(
+                select(Event.id, Event.seq, Event.created_at, Event.refs)
+                .where(
+                    Event.workspace_id == workspace_id,
+                    Event.kind == "objection.disputed",
+                    Event.refs["task_id"].as_string().in_(source_ids),
+                )
+                .order_by(Event.seq, Event.created_at, Event.id)
+            ):
+                self.disputes_on[str((row.refs or {}).get("task_id"))].append(row)
 
     def frozen_heads(self, tasks: list[Task]) -> dict[str, tuple[str, int]]:
         """The exploration's current checkpoint when each task was frozen."""
@@ -319,6 +345,7 @@ class _Exploration:
             *self.decision_items(task),
             *self.response_items(task),
             *self.source_items(task),
+            *self.objection_items(task),
         ]
         items.sort(key=lambda item: (not item["material"], ORDER[item["code"]]))
         head_id, head_sequence = self.heads[task.id]
@@ -498,4 +525,99 @@ class _Exploration:
                     "current_review_status": source.review_status,
                 }
             )
+        return items
+
+    def objection_items(self, task: Task) -> list[dict[str, Any]]:
+        """Objections on frozen source results (or carried objections) disputed after freezing."""
+        manifest = task.manifest or {}
+        direct: set[str] = {
+            str(prior["task_id"])
+            for prior in manifest.get("prior_results", [])
+            if prior.get("task_id")
+        }
+        if manifest.get("source_task_id"):
+            direct.add(str(manifest["source_task_id"]))
+        inherited: dict[str, set[str]] = defaultdict(set)
+        frozen_counts: dict[tuple[str, str], int] = {}
+        carried = manifest.get("open_objections")
+        for item in carried or []:
+            source_id = item.get("source_task_id")
+            objection_id = item.get("id")
+            if not source_id or not objection_id:
+                continue
+            frozen_counts[(str(source_id), str(objection_id))] = int(
+                item.get("dispute_count", len(item.get("disputes", [])))
+            )
+            if str(source_id) not in direct:
+                inherited[str(source_id)].add(str(objection_id))
+        watched_sources = direct | set(inherited)
+        if not watched_sources:
+            return []
+        cursor = manifest.get("dispute_cursor")
+        items: list[dict[str, Any]] = []
+        for source_id in sorted(watched_sources):
+            events = self.disputes_on.get(source_id)
+            if not events:
+                continue
+            by_objection: dict[str, list[Any]] = defaultdict(list)
+            for row in events:
+                oid = str((row.refs or {}).get("objection_id") or "")
+                if not oid:
+                    continue
+                if source_id not in direct and oid not in inherited[source_id]:
+                    continue
+                by_objection[oid].append(row)
+            source = self.sources.get(source_id)
+            title = source.title if source else ""
+            for oid in sorted(by_objection, key=_objection_sort_key):
+                group = by_objection[oid]
+                if cursor is not None:
+                    added = [
+                        row
+                        for row in group
+                        if (
+                            row.seq > int(cursor)
+                            if row.seq > 0
+                            else row.created_at > task.created_at
+                        )
+                    ]
+                elif (source_id, oid) in frozen_counts:
+                    # Legacy manifest without dispute_cursor: skip already-frozen disputes.
+                    added = group[frozen_counts[(source_id, oid)] :]
+                elif (
+                    carried is not None
+                    and source_id == manifest.get("source_task_id")
+                    and len(carried) < MAX_CARRIED
+                    and not manifest.get("open_objections_omitted")
+                ):
+                    # Legacy manifest with complete open_objections: an objection absent from
+                    # open_objections had zero disputes when this follow-up was frozen.
+                    added = list(group)
+                else:
+                    # Older manifest without open_objections, or truncated/pool source.
+                    added = [row for row in group if row.created_at > task.created_at]
+                if not added:
+                    continue
+                latest = added[-1]
+                refs = latest.refs or {}
+                count = len(added)
+                label = title or source_id[:8]
+                items.append(
+                    {
+                        "code": "objection_disputed",
+                        "material": True,
+                        "task_id": source_id,
+                        "title": title,
+                        "objection_id": oid,
+                        "status": refs.get("status"),
+                        "severity": refs.get("severity"),
+                        "disputes": count,
+                        "event_id": latest.id,
+                        "summary": (
+                            f"Objection {oid} on {label} received {count} new "
+                            f"{'disagreement' if count == 1 else 'disagreements'} "
+                            "after this task was frozen."
+                        ),
+                    }
+                )
         return items

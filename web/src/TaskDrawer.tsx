@@ -31,7 +31,7 @@ import { useAction } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
 import { DriftPanel } from './InputDrift'
-import { ObjectionLedger } from './Objections'
+import { CarriedObjections, ObjectionLedger } from './Objections'
 import { SaveReviewAsSkill, SkillReceipt } from './pages/Skills'
 import type { CriterionAssessment, Task, WorkRequest, WorkspaceState } from './types'
 
@@ -90,6 +90,10 @@ export function TaskDrawer({
     owner === me.user.id ||
     project?.workspaces.find((w) => w.id === task?.workspace_id)?.owner_id === me.user.id
   const canManage = isOwner || task?.requester_id === me.user.id
+  const failureDiagnostic =
+    task?.status === 'failed'
+      ? task.evidence?.find((item) => item.kind === 'failure_diagnostic')
+      : undefined
   return (
     <Dialog title="The handoff, in detail." onClose={onClose} drawer>
       {taskQuery.isPending ? (
@@ -225,6 +229,7 @@ export function TaskDrawer({
                 </p>
               </section>
             )}
+            <CarriedObjections task={task} />
             {task.status === 'approval_required' && (
               <section className="approval-panel">
                 <div className="approval-title">
@@ -336,9 +341,55 @@ export function TaskDrawer({
                 <strong>
                   {task.failure_reason === 'inputs_drifted'
                     ? 'Stopped because its inputs changed'
-                    : 'Execution note'}
+                    : task.failure_reason === 'incomplete_ledger'
+                      ? 'Result not published — incomplete objection ledger'
+                      : 'Execution note'}
                 </strong>
                 <p>{task.error}</p>
+                {failureDiagnostic && (
+                  <details className="raw-details failure-diagnostic">
+                    <summary>
+                      Inspect unpublished synthesis diagnostic (
+                      {failureDiagnostic.details.raised_objections ?? 0} raised,{' '}
+                      {failureDiagnostic.details.missing_objection_ids?.length ?? 0} unanswered)
+                    </summary>
+                    <p className="muted text-small">
+                      Not published as a result and never carried as evidence. Shown only to
+                      diagnose why the objection ledger failed.
+                    </p>
+                    {!!failureDiagnostic.details.missing_objection_ids?.length && (
+                      <p>
+                        Missing dispositions:{' '}
+                        {failureDiagnostic.details.missing_objection_ids.map((id, index) => (
+                          <span key={id}>
+                            {index > 0 && ', '}
+                            <code>{id}</code>
+                          </span>
+                        ))}
+                      </p>
+                    )}
+                    {!!failureDiagnostic.details.problems?.length && (
+                      <ul>
+                        {failureDiagnostic.details.problems.map((problem) => (
+                          <li key={problem}>{problem}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {failureDiagnostic.details.discarded_summary_preview && (
+                      <>
+                        <pre className="diagnostic-preview">
+                          {failureDiagnostic.details.discarded_summary_preview}
+                        </pre>
+                        {failureDiagnostic.details.discarded_summary_truncated && (
+                          <small className="muted">
+                            Preview clipped from {failureDiagnostic.details.discarded_summary_chars}{' '}
+                            characters.
+                          </small>
+                        )}
+                      </>
+                    )}
+                  </details>
+                )}
               </div>
             )}
             {task.result && (
@@ -469,6 +520,12 @@ export function TaskDrawer({
                 {task.evidence.map((evidence) => (
                   <div key={evidence.id}>
                     <dl className="definition-list">
+                      {evidence.kind === 'failure_diagnostic' && (
+                        <>
+                          <dt>Record</dt>
+                          <dd>Failure diagnostic (unpublished)</dd>
+                        </>
+                      )}
                       <dt>Origin</dt>
                       <dd>{evidence.trust.replaceAll('_', ' ')}</dd>
                       {evidence.details.model && (

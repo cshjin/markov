@@ -432,22 +432,29 @@ def dispute_view(event: Event) -> dict[str, Any]:
     }
 
 
+def dispute_events_for(db: Session, workspace_id: str, task_ids: list[str]) -> list[Event]:
+    """Dispute events for several tasks of one exploration, in commit order."""
+    if not task_ids:
+        return []
+    return list(
+        db.scalars(
+            select(Event)
+            .where(
+                Event.workspace_id == workspace_id,
+                Event.kind == "objection.disputed",
+                Event.refs["task_id"].as_string().in_(task_ids),
+            )
+            .order_by(Event.seq, Event.created_at, Event.id)
+        )
+    )
+
+
 def disputes_for(
     db: Session, workspace_id: str, task_ids: list[str]
 ) -> dict[str, list[dict[str, Any]]]:
     """Disagreements for several tasks of one exploration, in one query."""
     found: dict[str, list[dict[str, Any]]] = {}
-    if not task_ids:
-        return found
-    for event in db.scalars(
-        select(Event)
-        .where(
-            Event.workspace_id == workspace_id,
-            Event.kind == "objection.disputed",
-            Event.refs["task_id"].as_string().in_(task_ids),
-        )
-        .order_by(Event.created_at, Event.id)
-    ):
+    for event in dispute_events_for(db, workspace_id, task_ids):
         found.setdefault(str(event.refs.get("task_id")), []).append(dispute_view(event))
     return found
 
@@ -456,17 +463,21 @@ def disputes_for(
 MAX_CARRIED = 20
 NOTES_PER_OBJECTION = 3
 NOTE_CHARS = 1000
+MAX_DIAGNOSTIC_PREVIEW = 1500
+MAX_DIAGNOSTIC_PROBLEMS = 20
+MAX_DIAGNOSTIC_PROBLEM_CHARS = 300
 
 
-def unresolved(
+def carry_objections(
     db: Session, task: Task, found: list[dict[str, Any]] | None = None
-) -> list[dict[str, Any]]:
-    """Objections a follow-up must carry: still open, or disputed by a person.
+) -> tuple[list[dict[str, Any]], int]:
+    """Objections a follow-up must carry (bounded) and how many were omitted.
 
     A source without a ledger passes on what it inherited, so a plain follow-up in the
     middle of a chain does not lose them. Notes are clipped and counted.
     """
     carried: list[dict[str, Any]] = []
+    omitted = 0
     ledger = (task.result or {}).get("ledger")
     if ledger:
         statuses = {item["objection_id"]: item for item in ledger["dispositions"]}
@@ -500,4 +511,69 @@ def unresolved(
             if key not in seen:
                 seen.add(key)
                 carried.append(inherited)
-    return carried[:MAX_CARRIED]
+        omitted += int((task.manifest or {}).get("open_objections_omitted") or 0)
+    omitted += max(0, len(carried) - MAX_CARRIED)
+    return carried[:MAX_CARRIED], omitted
+
+
+def unresolved(
+    db: Session, task: Task, found: list[dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """Objections a follow-up must carry: still open, or disputed by a person."""
+    carried, _ = carry_objections(db, task, found=found)
+    return carried
+
+
+def incomplete_ledger_diagnostic(
+    summary: str | None,
+    *,
+    objections: list[dict[str, Any]],
+    dispositions: list[dict[str, Any]],
+    missing: list[str],
+    problems: list[str],
+    seats: list[dict[str, Any]],
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Bounded, redacted diagnostic for a failed INCOMPLETE_LEDGER synthesis.
+
+    Preserved only as failure provenance so a human reviewer can see what was produced
+    and which dispositions were missing; never published as a result or evidence of work.
+    """
+    from markov.snapshots import redact_secrets
+
+    # Redact before slicing so a credential split across the truncation boundary cannot leak.
+    cleaned = redact_secrets(summary or "").strip()
+    truncated = len(cleaned) > MAX_DIAGNOSTIC_PREVIEW
+    preview = cleaned[: MAX_DIAGNOSTIC_PREVIEW - 1].rstrip() + "…" if truncated else cleaned
+    cleaned_problems = [
+        redact_secrets(item).strip()[:MAX_DIAGNOSTIC_PROBLEM_CHARS]
+        for item in problems[:MAX_DIAGNOSTIC_PROBLEMS]
+        if str(item).strip()
+    ]
+    metrics = {
+        key: metadata.get(key)
+        for key in (
+            "provider",
+            "model",
+            "rounds",
+            "input_tokens",
+            "output_tokens",
+            "cost_usd",
+            "duration_seconds",
+        )
+        if metadata and key in metadata
+    }
+    return {
+        **metrics,
+        "reason": "incomplete_ledger",
+        "error_code": "INCOMPLETE_LEDGER",
+        "published": False,
+        "raised_objections": len(objections),
+        "usable_dispositions": len(dispositions),
+        "missing_objection_ids": list(missing)[:30],
+        "problems": cleaned_problems,
+        "seats": seats[:2],
+        "discarded_summary_preview": preview,
+        "discarded_summary_truncated": truncated,
+        "discarded_summary_chars": len(cleaned),
+    }

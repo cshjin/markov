@@ -113,6 +113,18 @@ function DriftItem({
           {reviewLabel(item.frozen_review_status)}.
         </>
       )
+    case 'objection_disputed':
+      return (
+        <>
+          Objection <code>{item.objection_id}</code>
+          {item.severity ? ` (${item.severity})` : ''} on source result{' '}
+          <Link to={`/explorations/${workspaceId}?task=${item.task_id}`}>
+            “{item.title || item.task_id?.slice(0, 8)}”
+          </Link>{' '}
+          received {plural(item.disputes ?? 1, 'new disagreement')}
+          {item.status ? ` on its ${item.status} disposition` : ''} after this task was frozen.
+        </>
+      )
   }
 }
 

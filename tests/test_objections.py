@@ -363,8 +363,81 @@ def test_a_missing_disposition_fails_the_task_visibly(client, team, database, co
     patch_analyze(monkeypatch, forgetful)
     detail, _, _ = reviewed_task(client, team, database, config)
     assert detail["status"] == "failed" and detail["result"] is None
+    assert detail["failure_reason"] == "incomplete_ledger"
+    assert detail["artifacts"] == []
     assert "obj-1, obj-2, obj-3" in detail["error"]
     assert "never dropped silently" in detail["error"]
+    assert len(detail["evidence"]) == 1
+    diagnostic = detail["evidence"][0]
+    assert diagnostic["kind"] == "failure_diagnostic"
+    assert diagnostic["trust"] == "synthetic"
+    details = diagnostic["details"]
+    assert details["error_code"] == "INCOMPLETE_LEDGER"
+    assert details["published"] is False
+    assert details["raised_objections"] == 3
+    assert details["usable_dispositions"] == 0
+    assert details["missing_objection_ids"] == ["obj-1", "obj-2", "obj-3"]
+    assert details["discarded_summary_preview"]
+    assert details["rounds"] == 5
+
+
+def test_incomplete_ledger_diagnostic_is_bounded_redacted_and_never_published(
+    client, team, database, config, monkeypatch
+):
+    from markov.models import Event
+    from markov.objections import MAX_DIAGNOSTIC_PREVIEW
+
+    secret_early = "sk-" + "A" * 40
+    secret_boundary = "sk-" + "B" * 40
+    prefix = "Revised synthesis preview. " + ("x" * (MAX_DIAGNOSTIC_PREVIEW - 40))
+
+    def broken(reply, collaboration):
+        if collaboration.get("mode") == "synthesize":
+            reply.result.summary = f"{prefix} {secret_boundary} tail {secret_early}"
+            # Keep only obj-3; obj-1 is malformed and obj-2 is missing.
+            reply.extra["dispositions"] = [
+                {"objection_id": "obj-1", "status": "addressed"},
+                {"objection_id": "obj-3", "status": "open", "rationale": "Needs a test."},
+            ]
+        if collaboration.get("mode") == "dispositions":
+            reply.extra["dispositions"] = [
+                {"objection_id": "obj-1", "status": "addressed"},
+            ]
+
+    patch_analyze(monkeypatch, broken)
+    detail, _, _ = reviewed_task(client, team, database, config)
+    assert detail["status"] == "failed" and detail["result"] is None
+    assert detail["failure_reason"] == "incomplete_ledger"
+    assert detail["artifacts"] == []
+    assert secret_early not in detail["error"] and secret_boundary not in detail["error"]
+    assert len(detail["evidence"]) == 1
+    diagnostic = detail["evidence"][0]
+    assert diagnostic["kind"] == "failure_diagnostic"
+    assert diagnostic["trust"] == "synthetic"
+    details = diagnostic["details"]
+    assert details["published"] is False
+    assert details["raised_objections"] == 3
+    assert details["usable_dispositions"] == 1
+    assert details["missing_objection_ids"] == ["obj-1", "obj-2"]
+    assert details["problems"] == ["obj-1: addressed without the revised passage"]
+    assert details["discarded_summary_truncated"] is True
+    assert len(details["discarded_summary_preview"]) <= MAX_DIAGNOSTIC_PREVIEW
+    assert details["discarded_summary_preview"].endswith("…")
+    assert secret_early not in str(diagnostic) and secret_boundary not in str(diagnostic)
+    with database.session() as db:
+        result_messages = list(
+            db.query(Message).filter(Message.task_id == detail["id"], Message.intent == "result")
+        )
+        failed_event = (
+            db.query(Event)
+            .filter(Event.kind == "task.failed", Event.refs["task_id"].as_string() == detail["id"])
+            .one()
+        )
+    assert result_messages == []
+    assert failed_event.refs["reason"] == "incomplete_ledger"
+    assert failed_event.refs["evidence_id"] == diagnostic["id"]
+    assert failed_event.refs["missing_objection_ids"] == ["obj-1", "obj-2"]
+    assert failed_event.refs["raised_objections"] == 3
 
 
 def test_one_repair_call_recovers_missing_or_malformed_dispositions(
@@ -844,3 +917,117 @@ def test_manifests_frozen_before_the_collaboration_mode_keep_their_pattern():
     }
     assert collaboration_view({"roundtable": [{"id": "r"}]})["mode"] == "roundtable"
     assert collaboration_view({}) == {"mode": "solo", "roles": ["lead"]}
+
+
+def test_dispute_idempotency_replay_conflict_scoping_and_client(
+    client, team, database, config, http_server
+):
+    from markov.client import ClientError, MarkovClient
+
+    detail, _, _ = reviewed_task(client, team, database, config)
+    task_id = detail["id"]
+    route = f"/v1/tasks/{task_id}/objections"
+    key = "dispute-retry-key-001"
+    bob_headers = {**team["bob"]["headers"], "Idempotency-Key": key}
+    first = client.post(f"{route}/obj-2/disputes", headers=bob_headers, json={"note": "Disagree."})
+    assert first.status_code == 201, first.text
+    replay = client.post(f"{route}/obj-2/disputes", headers=bob_headers, json={"note": "Disagree."})
+    assert replay.status_code == 201, replay.text
+    assert replay.json() == first.json()
+
+    # Same key + different note returns 409 IDEMPOTENCY_CONFLICT.
+    diff_note = client.post(
+        f"{route}/obj-2/disputes", headers=bob_headers, json={"note": "Changed my note."}
+    )
+    assert diff_note.status_code == 409
+    assert diff_note.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+    # Same key + different objection returns 409 IDEMPOTENCY_CONFLICT.
+    diff_obj = client.post(
+        f"{route}/obj-3/disputes", headers=bob_headers, json={"note": "Disagree."}
+    )
+    assert diff_obj.status_code == 409
+    assert diff_obj.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+    # A different person may use the same key independently.
+    alice = client.post(
+        f"{route}/obj-2/disputes",
+        headers={**team["alice"]["headers"], "Idempotency-Key": key},
+        json={"note": "Alice disagrees too."},
+    )
+    assert alice.status_code == 201, alice.text
+    assert alice.json()["id"] != first.json()["id"]
+
+    # Invalid keys are rejected; missing keys remain backwards-compatible.
+    for bad in ("short", "        "):
+        invalid = client.post(
+            f"{route}/obj-2/disputes",
+            headers={**team["bob"]["headers"], "Idempotency-Key": bad},
+            json={"note": "x"},
+        )
+        assert invalid.status_code == 422
+        assert invalid.json()["error"]["code"] == "INVALID_IDEMPOTENCY_KEY"
+    no_key = client.post(
+        f"{route}/obj-2/disputes", headers=team["bob"]["headers"], json={"note": "No key."}
+    )
+    assert no_key.status_code == 201
+
+    # MarkovClient sends an Idempotency-Key and retains it when a caller retries with the key.
+    with MarkovClient(http_server, team["bob"]["token"]) as mc:
+        retry_key = "client-dispute-retry-001"
+        one = mc.dispute_objection(task_id, "obj-1", "Client disagreement.", key=retry_key)
+        two = mc.dispute_objection(task_id, "obj-1", "Client disagreement.", key=retry_key)
+        assert one == two
+        with pytest.raises(ClientError) as err:
+            mc.dispute_objection(task_id, "obj-1", "Different client note.", key=retry_key)
+        assert err.value.status == 409 and err.value.code == "IDEMPOTENCY_CONFLICT"
+        auto_one = mc.dispute_objection(task_id, "obj-3", "Fresh automatic key 1.")
+        auto_two = mc.dispute_objection(task_id, "obj-3", "Fresh automatic key 2.")
+        assert auto_one["id"] != auto_two["id"]
+
+    # Exactly the non-replayed disputes were recorded (first, alice, no_key, one, auto_one, auto_two).
+    after = client.get(f"/v1/tasks/{task_id}", headers=team["bob"]["headers"]).json()
+    assert len(after["objection_disputes"]) == 6
+
+
+def test_carried_open_objections_record_omissions_without_false_drift(
+    client, team, database, config, monkeypatch
+):
+    import markov.drift as drift_module
+    import markov.objections as objections_module
+
+    detail, _, _ = reviewed_task(client, team, database, config)
+    task_id = detail["id"]
+    for oid in ("obj-1", "obj-2"):
+        client.post(
+            f"/v1/tasks/{task_id}/objections/{oid}/disputes",
+            headers=team["bob"]["headers"],
+            json={"note": f"Disputing {oid} before follow-up."},
+        ).raise_for_status()
+    # All 3 objections are now unresolved; cap carrying at 1 so 2 are omitted.
+    monkeypatch.setattr(objections_module, "MAX_CARRIED", 1)
+    monkeypatch.setattr(drift_module, "MAX_CARRIED", 1)
+    first = create_request(client, team, title="Truncated carry", source_task_id=task_id).json()[
+        "task"
+    ]
+    assert [o["id"] for o in first["manifest"]["open_objections"]] == ["obj-1"]
+    assert first["manifest"]["open_objections_omitted"] == 2
+    # Pre-existing disputes on omitted objections must NOT trigger false drift.
+    assert first["input_drift"]["items"] == [] and first["input_drift"]["material"] is False
+    run(database, config, first["id"])
+    # A plain follow-up passes on both the carried objection and the omission count.
+    second = create_request(client, team, title="Second hop", source_task_id=first["id"]).json()[
+        "task"
+    ]
+    assert [o["id"] for o in second["manifest"]["open_objections"]] == ["obj-1"]
+    assert second["manifest"]["open_objections_omitted"] == 2
+    # A new dispute on an omitted objection AFTER freezing DOES trigger material drift on `first`.
+    client.post(
+        f"/v1/tasks/{task_id}/objections/obj-2/disputes",
+        headers=team["alice"]["headers"],
+        json={"note": "Later disagreement on obj-2."},
+    ).raise_for_status()
+    drifted = client.get(f"/v1/tasks/{first['id']}", headers=team["bob"]["headers"]).json()
+    assert drifted["input_drift"]["material"] is True
+    assert drifted["input_drift"]["counts"] == {"objection_disputed": 1}
+    assert drifted["input_drift"]["items"][0]["objection_id"] == "obj-2"
