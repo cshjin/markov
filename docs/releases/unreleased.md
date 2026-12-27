@@ -49,10 +49,15 @@ without changing the frozen-input, human-acceptance model.
   have a challenger and an optional gap-finder seat (also available on roundtables).
   Critique seats return structured objections against a quoted claim, a frozen input or
   an acceptance condition, and the synthesis must answer each one (addressed, rejected
-  or open); a missing answer fails the task instead of being dropped. The ledger is
-  stored with the result and shown beside the acceptance conditions with open or
-  rejected blockers called out. People can record disagreement as an append-only event,
-  follow-ups freeze the unresolved objections, and the exploration brief lists them.
+  or open); a missing answer after the bounded repair call fails the task instead of
+  being dropped, preserving a bounded, redacted failure diagnostic without publishing
+  a result or raising trust. The ledger is stored with the result and shown beside the
+  acceptance conditions with open or rejected blockers called out. People can record
+  disagreement as an append-only event (with optional `Idempotency-Key` support for
+  safe retries), follow-ups freeze the unresolved objections and display them in the
+  task drawer (with omission counts when truncated), disputes recorded after freezing
+  surface as `objection_disputed` material input drift, and the exploration brief lists
+  open or disputed objections.
 - The discussion drafter no longer holds a write session while the model answers; on
   SQLite that blocked every other write for the length of the model call. It also
   accepts a compliant draft from a real model: answers without a `summary` key were

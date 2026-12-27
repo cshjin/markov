@@ -3,12 +3,19 @@ import time
 from fastapi import APIRouter
 from sqlalchemy import select
 
-from markov.api.dependencies import DB, Config, Endpoint, Human, Version
+from markov.api.dependencies import (
+    DB,
+    Config,
+    Endpoint,
+    Human,
+    OptionalIdempotencyKey,
+    Version,
+)
 from markov.db import persist
 from markov.drift import changed_since, drift_summary, event_cursor, task_drift
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
-from markov.models import Agent, Message, Task, WorkRequest
+from markov.models import Agent, Event, Message, Task, WorkRequest
 from markov.objections import dispute_view
 from markov.policy import (
     can_see_workspace,
@@ -145,13 +152,20 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
 
 @router.post("/tasks/{task_id}/objections/{objection_id}/disputes", status_code=201)
 def dispute_disposition(
-    task_id: str, objection_id: str, data: ObjectionDispute, user: Human, db: DB
+    task_id: str,
+    objection_id: str,
+    data: ObjectionDispute,
+    user: Human,
+    db: DB,
+    key: OptionalIdempotencyKey,
 ) -> dict:
     """Record a person's disagreement with how the synthesis disposed of an objection.
 
-    Append-only: it never changes the published result or its ledger.
+    Append-only: it never changes the published result or its ledger. When an
+    `Idempotency-Key` header is supplied (scoped to the actor and task), retries with
+    the same payload return the existing disagreement without recording a duplicate event.
     """
-    task = db.get(Task, task_id)
+    task = db.scalar(select(Task).where(Task.id == task_id).with_for_update())
     if not task:
         raise not_found()
     workspace = workspace_access(db, user.id, task.workspace_id)
@@ -170,20 +184,46 @@ def dispute_disposition(
     )
     if not objection or not disposition:
         raise not_found()
+    digest = canonical_hash({"task_id": task.id, "objection_id": objection_id, "note": data.note})
+    if key is not None:
+        existing = db.scalar(
+            select(Event)
+            .where(
+                Event.workspace_id == task.workspace_id,
+                Event.kind == "objection.disputed",
+                Event.actor_id == user.id,
+                Event.refs["task_id"].as_string() == task.id,
+                Event.refs["idempotency_key"].as_string() == key,
+            )
+            .order_by(Event.seq, Event.created_at, Event.id)
+            .limit(1)
+        )
+        if existing:
+            if existing.refs.get("payload_sha256") != digest:
+                raise Problem(
+                    409,
+                    "IDEMPOTENCY_CONFLICT",
+                    "An idempotency key cannot be reused for a different disagreement on this task.",
+                )
+            return dispute_view(existing)
+    refs: dict[str, object] = {
+        "task_id": task.id,
+        "objection_id": objection_id,
+        "status": disposition["status"],
+        "severity": objection["severity"],
+        "note": data.note,
+        "result_sha256": canonical_hash(task.result),
+    }
+    if key is not None:
+        refs["idempotency_key"] = key
+        refs["payload_sha256"] = digest
     event = emit(
         db,
         workspace,
         "objection.disputed",
         f"Disputed the {disposition['status']} {objection_id} on {task.title}",
         user.id,
-        refs={
-            "task_id": task.id,
-            "objection_id": objection_id,
-            "status": disposition["status"],
-            "severity": objection["severity"],
-            "note": data.note,
-            "result_sha256": canonical_hash(task.result),
-        },
+        refs=refs,
         notify=[
             ("human", recipient)
             for recipient in sorted(reviewers - {user.id})

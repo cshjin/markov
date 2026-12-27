@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+import math
 import platform
 import time
 from typing import Any
@@ -18,6 +19,7 @@ from markov.objections import (
     REPAIR_CONTRACT,
     ROLE_INSTRUCTIONS,
     SEAT_LABELS,
+    incomplete_ledger_diagnostic,
     normalize_dispositions,
     normalize_objections,
     seats,
@@ -39,6 +41,74 @@ from markov.tasks import (
 )
 
 logger = logging.getLogger("markov.worker")
+
+
+class _DiagnosticFailure(Problem):
+    """A task failure carrying bounded diagnostic metadata for human inspection."""
+
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        reason: str,
+        diagnostic: dict[str, Any],
+    ) -> None:
+        super().__init__(status, code, message)
+        self.reason = reason
+        self.diagnostic = diagnostic
+
+
+def _aggregate_metadata(primary: ModelReply, calls: list[dict[str, Any]]) -> dict[str, Any]:
+    metadata = dict(primary.metadata)
+    metadata["calls"] = calls
+    metadata["rounds"] = len(calls)
+    metadata["input_tokens"] = (
+        sum(c["input_tokens"] for c in calls)
+        if all(type(c.get("input_tokens")) is int and c["input_tokens"] >= 0 for c in calls)
+        else None
+    )
+    metadata["output_tokens"] = (
+        sum(c["output_tokens"] for c in calls)
+        if all(type(c.get("output_tokens")) is int and c["output_tokens"] >= 0 for c in calls)
+        else None
+    )
+    metadata["cost_usd"] = (
+        sum(c["cost_usd"] for c in calls)
+        if all(
+            type(c.get("cost_usd")) in {int, float}
+            and math.isfinite(c["cost_usd"])
+            and c["cost_usd"] >= 0
+            for c in calls
+        )
+        else None
+    )
+    metadata["duration_seconds"] = (
+        sum(c["duration_seconds"] for c in calls)
+        if all(
+            type(c.get("duration_seconds")) in {int, float}
+            and math.isfinite(c["duration_seconds"])
+            and c["duration_seconds"] >= 0
+            for c in calls
+        )
+        else None
+    )
+    return metadata
+
+
+def _relevant_problems(
+    initial: list[str], repaired_problems: list[str], missing: list[str]
+) -> list[str]:
+    """Keep and deduplicate problems relevant to objections that are still missing."""
+    missing_set = set(missing)
+    kept: list[str] = []
+    for item in [*initial, *repaired_problems]:
+        prefix, sep, _ = item.partition(":")
+        if sep and prefix.startswith("obj-") and prefix not in missing_set:
+            continue
+        kept.append(item)
+    return list(dict.fromkeys(kept))
 
 
 def package_peer_ids(task: Task) -> list[str]:
@@ -340,30 +410,7 @@ class HostedWorker:
             )
             calls.append(final.metadata)
             primary = final
-        metadata = dict(primary.metadata)
-        metadata["calls"] = calls
-        metadata["rounds"] = len(calls)
-        metadata["input_tokens"] = (
-            sum(c["input_tokens"] for c in calls)
-            if all(isinstance(c.get("input_tokens"), int) for c in calls)
-            else None
-        )
-        metadata["output_tokens"] = (
-            sum(c["output_tokens"] for c in calls)
-            if all(isinstance(c.get("output_tokens"), int) for c in calls)
-            else None
-        )
-        metadata["cost_usd"] = (
-            sum(c["cost_usd"] for c in calls)
-            if all(c.get("cost_usd") is not None for c in calls)
-            else None
-        )
-        metadata["duration_seconds"] = (
-            sum(c["duration_seconds"] for c in calls)
-            if all(type(c.get("duration_seconds")) in {int, float} for c in calls)
-            else None
-        )
-        primary.result.evidence = metadata
+        primary.result.evidence = _aggregate_metadata(primary, calls)
         return primary
 
     async def _critique(
@@ -475,44 +522,78 @@ class HostedWorker:
         )
         calls.append(final.metadata)
         identifiers = [item["id"] for item in objections]
-        dispositions, problems, answered = normalize_dispositions(
+        dispositions, initial_problems, answered = normalize_dispositions(
             final.extra.get("dispositions"), identifiers
         )
         notes.extend(answered)
         missing = [i for i in identifiers if i not in {d["objection_id"] for d in dispositions}]
+        problems = list(initial_problems)
         if missing:
             # One bounded repair within the same round: answers only, the text stays final.
-            repair = await analyze(
-                self.settings,
-                package,
-                collaboration={
-                    "mode": "dispositions",
-                    "instruction": (
-                        "Your revised summary is final. Answer only these objections, by id, "
-                        "against it. Do not rewrite the summary."
-                    ),
-                    "summary": final.result.summary,
-                    "objections": [item for item in objections if item["id"] in missing],
-                    "problems": problems,
-                    "disposition_contract": REPAIR_CONTRACT,
-                },
-            )
-            calls.append(repair.metadata)
-            repaired, problems, answered = normalize_dispositions(
-                repair.extra.get("dispositions"), identifiers
-            )
-            notes.extend(answered)
-            # A repair often repeats every answer; only the missing ones are taken from it.
-            dispositions.extend(item for item in repaired if item["objection_id"] in missing)
-            missing = [i for i in missing if i not in {d["objection_id"] for d in repaired}]
+            try:
+                repair = await analyze(
+                    self.settings,
+                    package,
+                    collaboration={
+                        "mode": "dispositions",
+                        "instruction": (
+                            "Your revised summary is final. Answer only these objections, by id, "
+                            "against it. Do not rewrite the summary."
+                        ),
+                        "summary": final.result.summary,
+                        "objections": [item for item in objections if item["id"] in missing],
+                        "problems": problems,
+                        "disposition_contract": REPAIR_CONTRACT,
+                    },
+                )
+            except ModelError as repair_error:
+                problems = list(dict.fromkeys([*problems, f"repair call failed: {repair_error}"]))
+            else:
+                calls.append(repair.metadata)
+                already_answered = set(identifiers) - set(missing)
+                raw_repair = repair.extra.get("dispositions")
+                # A repair often repeats every answer; ignore already-satisfied objections so
+                # repeating them adds neither false notes nor false problems.
+                filtered_repair = (
+                    [
+                        item
+                        for item in raw_repair
+                        if not (
+                            isinstance(item, dict)
+                            and str(item.get("objection_id") or "").strip().lower()
+                            in already_answered
+                        )
+                    ]
+                    if isinstance(raw_repair, list)
+                    else raw_repair
+                )
+                repaired, repair_problems, answered = normalize_dispositions(
+                    filtered_repair, missing
+                )
+                notes.extend(answered)
+                dispositions.extend(repaired)
+                missing = [i for i in missing if i not in {d["objection_id"] for d in repaired}]
+                problems = _relevant_problems(initial_problems, repair_problems, missing)
         if missing:
-            raise Problem(
+            metadata = _aggregate_metadata(final, calls)
+            diagnostic = incomplete_ledger_diagnostic(
+                final.result.summary,
+                objections=objections,
+                dispositions=dispositions,
+                missing=missing,
+                problems=problems,
+                seats=outcomes,
+                metadata=metadata,
+            )
+            raise _DiagnosticFailure(
                 422,
                 "INCOMPLETE_LEDGER",
                 "The synthesis gave no usable disposition for "
                 + ", ".join(missing)
                 + (f" ({'; '.join(problems)})" if problems else "")
                 + "; an objection is never dropped silently. The result was not published.",
+                reason="incomplete_ledger",
+                diagnostic=diagnostic,
             )
         # What was dropped or recorded comes first, so the 40-item limit never hides it.
         final.result.unknowns = [*dict.fromkeys(notes), *final.result.unknowns][:40]
@@ -587,12 +668,31 @@ class HostedWorker:
                     inbox_kind="human_request",
                 )
 
-    def _fail(self, runner_id: str, task_id: str, attempt_id: str, epoch: int, error: str) -> None:
+    def _fail(
+        self,
+        runner_id: str,
+        task_id: str,
+        attempt_id: str,
+        epoch: int,
+        error: str,
+        *,
+        reason: str | None = None,
+        diagnostic: dict[str, Any] | None = None,
+    ) -> None:
         with self.database.session(write=True) as db:
             runner = db.get(Runner, runner_id)
             if runner:
                 with contextlib.suppress(Problem):
-                    fail_attempt(db, runner, task_id, attempt_id, epoch, error)
+                    fail_attempt(
+                        db,
+                        runner,
+                        task_id,
+                        attempt_id,
+                        epoch,
+                        error,
+                        reason=reason,
+                        diagnostic=diagnostic,
+                    )
 
     async def run_claimed(
         self, runner_id: str, task_id: str, attempt_id: str, epoch: int, package: dict[str, Any]
@@ -627,7 +727,18 @@ class HostedWorker:
                 attempt_id,
                 type(error).__name__,
             )
-            await asyncio.to_thread(self._fail, runner_id, task_id, attempt_id, epoch, str(error))
+            reason = error.reason if isinstance(error, _DiagnosticFailure) else None
+            diagnostic = error.diagnostic if isinstance(error, _DiagnosticFailure) else None
+            await asyncio.to_thread(
+                self._fail,
+                runner_id,
+                task_id,
+                attempt_id,
+                epoch,
+                str(error),
+                reason=reason,
+                diagnostic=diagnostic,
+            )
         except asyncio.CancelledError:
             raise
         except Exception:

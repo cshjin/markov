@@ -135,8 +135,9 @@ The manifest records the exploration's current checkpoint at freezing, so a requ
 that deliberately uses an older checkpoint drifts only when something newer is
 published. Drift covers inputs changed in, deleted from or left out of the current
 checkpoint, superseded decisions, decisions and human answers recorded on the frozen
-checkpoint after freezing, and a different human review of a frozen prior or pool
-result (one hop). Each item is material or informational. Drift is computed from the
+checkpoint after freezing, a different human review of a frozen prior or pool
+result (one hop), and later human disagreements (`objection.disputed`) on frozen
+source results or carried objections. Each item is material or informational. Drift is computed from the
 task's own exploration under the reader's current access; runner credentials receive a
 summary without titles or paths. Lease renewal returns that summary, skipping the
 computation when nothing relevant happened since the previous renewal, so a runner may
@@ -211,7 +212,8 @@ having raised none. The synthesis then returns one **disposition** per objection
 Answers to objections nobody raised, and exact duplicates, are dropped with a note. If
 any objection is left without a usable answer, the lead gets one bounded repair call
 that asks only for the missing answers; if that fails too, the result is not published
-and the task fails with the objection IDs and the reasons. The ledger is
+and the task fails with the objection IDs and the reasons, preserving only a bounded,
+redacted failure diagnostic in the attempt's provenance without raising trust. The ledger is
 stored with the immutable result; checks are structural, never semantic, and the
 ledger never raises evidence trust. The intermediate messages retain each seat's
 attribution and role. The agents may use the same configured model; role separation is
@@ -234,7 +236,8 @@ exploration brief lists them until the result is accepted. A follow-up without c
 seats passes them on, so a plain step in a chain does not lose them. A follow-up with
 its own critique round does not pass on what it inherited: its seats see those
 objections and raise again whatever the new draft still leaves unanswered. What a follow-up
-carries is bounded: at most 20 objections, each with its latest three dispute notes
+carries is bounded: at most 20 objections (recording `open_objections_omitted` when
+more exist), each with its latest three dispute notes
 clipped to 1,000 characters and a count of all of them. Ledger text is redacted like
 the result's summary.
 

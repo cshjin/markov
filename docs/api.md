@@ -55,6 +55,7 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `GET /v1/tasks/{id}` | Frozen criteria/inputs, readiness, attempts, evidence and latest review |
 | `POST /v1/approvals/{id}/resolve` | Named owner's exact approval/decline |
 | `POST /v1/tasks/{id}/review` | Human acceptance or changes requested |
+| `POST /v1/tasks/{id}/objections/{objection_id}/disputes` | Append-only disagreement with an objection disposition (optional `Idempotency-Key`) |
 | `POST /v1/tasks/{id}/cancel` | Immediate cancellation or request a stop |
 | `POST /v1/tasks/{id}/reconcile` | Owner records an uncertain outcome |
 | `GET /v1/workspaces/{id}/export` | Complete observable history and contents |
@@ -398,6 +399,7 @@ request made now would receive.
 | `decision_added` | Yes, unless it and the decision now in effect accept the task's checkpoint | A decision recorded on the frozen checkpoint after freezing, with the decision now in effect if it was later superseded |
 | `response_added` | Yes | A human answer completed on the frozen checkpoint after freezing. Decision answers appear as decisions, and a task's own question does not count |
 | `source_review_changed` | Only when changes are requested | A frozen prior or pool result received a different human review (one hop only) |
+| `objection_disputed` | Yes | An objection on a frozen source result (or a carried open objection) received a new human disagreement after freezing |
 | `input_removed` | Yes | A checkpoint published after freezing explicitly deleted a frozen input (`deleted_in_sequence`), and no later one restored it |
 | `input_changed` | Yes | The current content of a frozen input differs from what the task used and from what was current when it was frozen |
 | `input_not_selected` | No | A newer checkpoint left a frozen input out without deleting it |
@@ -598,16 +600,32 @@ optional `seats` list records each critique seat's outcome (`structured`, `raise
 `rejected_blockers`, `unlocated_passages` (addressed objections whose quoted passage is
 not in the published summary) and `seats`. Ledger text is redacted like the summary.
 The manifest's `max_agent_rounds` counts every model call the pattern can make,
-including one repair call that asks the lead only for missing dispositions.
+including one repair call that asks the lead only for missing dispositions. If the
+repair still leaves any objection without a usable disposition, the task fails with
+`failure_reason: "incomplete_ledger"` and `result: null`, while preserving a bounded,
+redacted `failure_diagnostic` evidence record (`error_code: "INCOMPLETE_LEDGER"`,
+`published: false`, raised/usable counts, `missing_objection_ids`, disposition problems
+and a clipped preview of the discarded synthesis) in task detail and exploration
+exports without publishing a result, listing it in the workspace Evidence tab, or
+raising trust.
 
 `POST /v1/tasks/{id}/objections/{objection_id}/disputes` with `{"note": "…"}` records
 a person's disagreement with a disposition as an `objection.disputed` event. The
 requester, the exploration owner and the agent owner can do this; it never changes the
-result. Task detail lists them as `objection_disputes`. A request with
+result. Supplying an optional `Idempotency-Key` header (8–100 characters), scoped to
+the actor and task, makes retries safe: an identical retry by the same person on the
+same task and objection returns the existing dispute without creating a duplicate
+event, while reusing the key on the same task with a different objection or note
+returns `409 IDEMPOTENCY_CONFLICT`. Omitting the header remains supported. Task
+detail lists recorded disagreements as `objection_disputes`. A request with
 `source_task_id` freezes that result's open or disputed objections into its manifest
 as `open_objections` (at most 20, each with its latest three dispute notes clipped to
-1,000 characters and a `dispute_count`), and the agent receives them with its context.
-A source without critique seats also passes on what it inherited. A source with its own
+1,000 characters and a `dispute_count`, plus `open_objections_omitted` when more than
+20 were unresolved) and records `dispute_cursor` so only disputes recorded after
+freezing surface as `objection_disputed` input drift. The agent receives carried
+objections with its context, and the browser shows them in the task drawer.
+A source without critique seats also passes on what it inherited (including any
+`open_objections_omitted` count). A source with its own
 critique round does not: its seats received the inherited objections and raised again
 whatever its draft still left unanswered. Task views include `collaboration`
 (`{mode, roles}`), so lists show the pattern without the manifest.
