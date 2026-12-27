@@ -55,6 +55,36 @@ def test_annotation_directly_hands_exact_research_state_to_agent(client, team, d
     assert stale["possibly_stale"] and old["id"] in stale["superseded_input_ids"]
     task_after = client.get(f"/v1/tasks/{task['id']}", headers=headers).json()
     assert task_after["manifest_sha256"] == task["manifest_sha256"]
+    # Directly superseding a frozen figure or adding a post-freeze annotation surfaces input drift
+    # while leaving the frozen manifest and hash untouched.
+    revised_plot = figure(
+        client,
+        team,
+        items,
+        [result["result"]["id"]],
+        previous_id=plot["id"],
+        chart="line",
+    )
+    later_annotation = client.post(
+        f"/v1/research/figures/{plot['id']}/annotations",
+        headers={**team["alice"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "body": "Follow-up convergence observation after handoff.",
+            "selection": {"kind": "points", "result_ids": [result["result"]["id"]]},
+        },
+    )
+    assert later_annotation.status_code == 201, later_annotation.text
+    drifted = client.get(f"/v1/tasks/{task['id']}", headers=headers).json()
+    assert drifted["manifest_sha256"] == task["manifest_sha256"]
+    assert drifted["input_drift"]["material"] is True
+    assert drifted["input_drift"]["counts"] == {
+        "research_annotation_added": 1,
+        "research_publication_superseded": 1,
+    }
+    assert drifted["input_drift"]["items"][0]["current_id"] == revised_plot["id"]
+    assert (
+        drifted["input_drift"]["items"][1]["latest_annotation_id"] == later_annotation.json()["id"]
+    )
 
 
 def test_research_checkpoint_preserves_decisions_and_explicit_scope(client, team):

@@ -21,6 +21,8 @@ from markov.models import (
     Decision,
     Event,
     EventSeq,
+    FigureAnnotation,
+    ResearchPublication,
     Task,
     WorkRequest,
     Workspace,
@@ -37,6 +39,9 @@ RELEVANT_EVENTS = (
     "request.answered",
     "result.reviewed",
     "objection.disputed",
+    "research.dependency.possibly_stale",
+    "research.decision.published",
+    "research.figure.annotated",
 )
 # Material items first, and file items last within each group, so the item limit
 # never hides decisions, answers or reviews.
@@ -49,6 +54,8 @@ ORDER = {
             "response_added",
             "source_review_changed",
             "objection_disputed",
+            "research_publication_superseded",
+            "research_annotation_added",
             "input_removed",
             "input_changed",
             "input_not_selected",
@@ -153,6 +160,43 @@ def _watched_source_ids(task: Task) -> set[str]:
     for item in manifest.get("open_objections", []):
         if item.get("source_task_id"):
             ids.add(str(item["source_task_id"]))
+    return ids
+
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
+def _non_negative_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value >= 0 else None
+
+
+def _watched_figure_ids(task: Task) -> set[str]:
+    manifest = task.manifest if isinstance(task.manifest, dict) else {}
+    ids: set[str] = set()
+    raw_refs = manifest.get("research_refs")
+    if isinstance(raw_refs, list):
+        for ref in raw_refs:
+            if (
+                isinstance(ref, dict)
+                and ref.get("kind") == "figure"
+                and isinstance(ref.get("id"), str)
+                and ref["id"]
+            ):
+                ids.add(ref["id"])
+    raw_annotations = manifest.get("research_annotations")
+    if isinstance(raw_annotations, list):
+        for item in raw_annotations:
+            if (
+                isinstance(item, dict)
+                and isinstance(item.get("figure_id"), str)
+                and item["figure_id"]
+            ):
+                ids.add(item["figure_id"])
     return ids
 
 
@@ -291,6 +335,90 @@ class _Exploration:
             ):
                 if row.task_id:
                     self.disputes_on[str(row.task_id)].append(row)
+        watched_pub_keys: set[tuple[str, str]] = set()
+        watched_figure_ids: set[str] = set()
+        annotation_cursors: list[int | None] = []
+        for task in tasks:
+            manifest = task.manifest if isinstance(task.manifest, dict) else {}
+            raw_refs = manifest.get("research_refs")
+            if isinstance(raw_refs, list):
+                for ref in raw_refs:
+                    if (
+                        isinstance(ref, dict)
+                        and isinstance(ref.get("kind"), str)
+                        and ref["kind"]
+                        and isinstance(ref.get("key"), str)
+                        and ref["key"]
+                        and _positive_int(ref.get("version")) is not None
+                    ):
+                        watched_pub_keys.add((ref["kind"], ref["key"]))
+            figures = _watched_figure_ids(task)
+            if figures:
+                watched_figure_ids.update(figures)
+                annotation_cursors.append(_non_negative_int(manifest.get("annotation_cursor")))
+        self.latest_publications: dict[tuple[str, str], Any] = {}
+        self.publications_by_id: dict[str, Any] = {}
+        if watched_pub_keys or watched_figure_ids:
+            # Workspace-scoped batch load avoids N+1 queries and unbounded IN (...) lists
+            # under SQLite's 999-parameter limit.
+            for pub in db.execute(
+                select(
+                    ResearchPublication.id,
+                    ResearchPublication.kind,
+                    ResearchPublication.key,
+                    ResearchPublication.version,
+                    ResearchPublication.title,
+                    ResearchPublication.created_at,
+                )
+                .where(ResearchPublication.workspace_id == workspace_id)
+                .order_by(ResearchPublication.version, ResearchPublication.id)
+            ):
+                self.publications_by_id[pub.id] = pub
+                pair = (pub.kind, pub.key)
+                current = self.latest_publications.get(pair)
+                if current is None or pub.version > current.version:
+                    self.latest_publications[pair] = pub
+        self.annotations_on: dict[str, list[Any]] = defaultdict(list)
+        self.annotation_event_seq: dict[str, tuple[int, str]] = {}
+        if watched_figure_ids:
+            # Push the lowest frozen annotation_cursor into SQL when every watching task has
+            # one; legacy or malformed cursors still scan only committed (seq > 0) rows.
+            min_annotation_cursor = (
+                min(cursor for cursor in annotation_cursors if cursor is not None)
+                if annotation_cursors and all(cursor is not None for cursor in annotation_cursors)
+                else 0
+            )
+            for ann_event in db.execute(
+                select(
+                    Event.id,
+                    Event.seq,
+                    Event.refs["annotation_id"].as_string().label("annotation_id"),
+                )
+                .where(
+                    Event.workspace_id == workspace_id,
+                    Event.kind == "research.figure.annotated",
+                    Event.seq > 0,
+                    Event.seq > min_annotation_cursor,
+                )
+                .order_by(Event.seq, Event.created_at, Event.id)
+            ):
+                if ann_event.annotation_id:
+                    self.annotation_event_seq[str(ann_event.annotation_id)] = (
+                        int(ann_event.seq),
+                        ann_event.id,
+                    )
+            for ann in db.execute(
+                select(
+                    FigureAnnotation.id,
+                    FigureAnnotation.figure_id,
+                    FigureAnnotation.author_id,
+                    FigureAnnotation.created_at,
+                )
+                .where(FigureAnnotation.workspace_id == workspace_id)
+                .order_by(FigureAnnotation.created_at, FigureAnnotation.id)
+            ):
+                if ann.figure_id in watched_figure_ids:
+                    self.annotations_on[ann.figure_id].append(ann)
 
     def frozen_heads(self, tasks: list[Task]) -> dict[str, tuple[str, int]]:
         """The exploration's current checkpoint when each task was frozen."""
@@ -371,6 +499,8 @@ class _Exploration:
             *self.response_items(task),
             *self.source_items(task),
             *self.objection_items(task),
+            *self.research_publication_items(task),
+            *self.research_annotation_items(task),
         ]
         items.sort(key=lambda item: (not item["material"], ORDER[item["code"]]))
         head_id, head_sequence = self.heads[task.id]
@@ -644,4 +774,129 @@ class _Exploration:
                         ),
                     }
                 )
+        return items
+
+    def research_publication_items(self, task: Task) -> list[dict[str, Any]]:
+        """Frozen research publication refs superseded after this task froze its inputs."""
+        manifest = task.manifest if isinstance(task.manifest, dict) else {}
+        raw_refs = manifest.get("research_refs")
+        if not isinstance(raw_refs, list):
+            return []
+        raw_baselines = manifest.get("research_baselines")
+        baselines = raw_baselines if isinstance(raw_baselines, dict) else None
+        frozen_by_family: dict[tuple[str, str], int] = {}
+        for ref in raw_refs:
+            if not isinstance(ref, dict):
+                continue
+            kind = ref.get("kind")
+            key = ref.get("key")
+            frozen_version = _positive_int(ref.get("version"))
+            if not isinstance(kind, str) or not kind or not isinstance(key, str) or not key:
+                continue
+            if frozen_version is None:
+                continue
+            pair = (kind, key)
+            if pair not in frozen_by_family or frozen_version > frozen_by_family[pair]:
+                frozen_by_family[pair] = frozen_version
+        items: list[dict[str, Any]] = []
+        for (kind, key), frozen_version in sorted(frozen_by_family.items()):
+            latest = self.latest_publications.get((kind, key))
+            if not latest or latest.version <= frozen_version:
+                continue
+            recorded_baseline = (
+                _positive_int(baselines.get(f"{kind}:{key}")) if baselines is not None else None
+            )
+            if recorded_baseline is not None:
+                if latest.version <= max(frozen_version, recorded_baseline):
+                    continue
+            elif latest.created_at <= task.created_at:
+                # Legacy manifests without research_baselines: only later publications drift.
+                continue
+            kind_label = kind.replace("_", " ")
+            label = latest.title or key
+            items.append(
+                {
+                    "code": "research_publication_superseded",
+                    "material": True,
+                    "kind": kind,
+                    "key": key,
+                    "frozen_version": frozen_version,
+                    "current_version": latest.version,
+                    "current_id": latest.id,
+                    "title": latest.title,
+                    "summary": (
+                        f"Research {kind_label} {label} ({key}) advanced from "
+                        f"v{frozen_version} to v{latest.version}."
+                    ),
+                }
+            )
+        return items
+
+    def research_annotation_items(self, task: Task) -> list[dict[str, Any]]:
+        """Figure annotations created on frozen figure refs after this task froze its inputs."""
+        manifest = task.manifest if isinstance(task.manifest, dict) else {}
+        watched_figures = _watched_figure_ids(task)
+        if not watched_figures:
+            return []
+        raw_annotations = manifest.get("research_annotations")
+        frozen_ids = (
+            {
+                item["id"]
+                for item in raw_annotations
+                if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
+            }
+            if isinstance(raw_annotations, list)
+            else set()
+        )
+        cursor = _non_negative_int(manifest.get("annotation_cursor"))
+        items: list[dict[str, Any]] = []
+        for figure_id in sorted(watched_figures):
+            annotations = self.annotations_on.get(figure_id)
+            if not annotations:
+                continue
+            added: list[Any] = []
+            for row in annotations:
+                if row.id in frozen_ids:
+                    continue
+                event_info = self.annotation_event_seq.get(row.id)
+                if event_info is None:
+                    continue  # Pre-cursor or uncommitted (negative seq) event.
+                seq, _ = event_info
+                if cursor is not None:
+                    if seq > cursor:
+                        added.append(row)
+                elif row.created_at > task.created_at:
+                    added.append(row)
+            if not added:
+                continue
+            latest = max(
+                added,
+                key=lambda row: (self.annotation_event_seq[row.id][0], row.created_at, row.id),
+            )
+            _, latest_event_id = self.annotation_event_seq[latest.id]
+            pub = self.publications_by_id.get(figure_id)
+            title = pub.title if pub else ""
+            key = pub.key if pub else ""
+            version = pub.version if pub else None
+            label = title or key or figure_id[:8]
+            count = len(added)
+            version_suffix = f" (v{version})" if version is not None else ""
+            items.append(
+                {
+                    "code": "research_annotation_added",
+                    "material": True,
+                    "figure_id": figure_id,
+                    "key": key,
+                    "version": version,
+                    "title": title,
+                    "annotations": count,
+                    "latest_annotation_id": latest.id,
+                    "event_id": latest_event_id,
+                    "summary": (
+                        f"Figure {label}{version_suffix} received {count} new "
+                        f"{'annotation' if count == 1 else 'annotations'} "
+                        "after this task was frozen."
+                    ),
+                }
+            )
         return items

@@ -5,7 +5,7 @@ import time
 from pathlib import PurePosixPath
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from markov.acp_contract import (
@@ -33,10 +33,12 @@ from markov.models import (
     Attempt,
     Checkpoint,
     Decision,
+    Event,
     Evidence,
     Fleet,
     InboxItem,
     Message,
+    ResearchPublication,
     Runner,
     StandingRequestVersion,
     Task,
@@ -587,6 +589,49 @@ def make_task(
         data.research_publication_ids,
         data.source_annotation_id,
     )
+    research_families = {
+        (str(ref["kind"]), str(ref["key"]))
+        for ref in research_refs
+        if ref.get("kind") and ref.get("key")
+    }
+    research_baselines: dict[str, int] = {}
+    if research_families:
+        # Record the exploration's highest version per referenced (kind, key) at freeze time so
+        # deliberately selecting an older publication version only drifts on later publications.
+        for kind, key, max_version in db.execute(
+            select(
+                ResearchPublication.kind,
+                ResearchPublication.key,
+                func.max(ResearchPublication.version),
+            )
+            .where(ResearchPublication.workspace_id == workspace.id)
+            .group_by(ResearchPublication.kind, ResearchPublication.key)
+        ):
+            if (kind, key) in research_families and max_version is not None:
+                research_baselines[f"{kind}:{key}"] = int(max_version)
+        for ref in research_refs:
+            if ref.get("kind") and ref.get("key") and ref.get("version") is not None:
+                family = f"{ref['kind']}:{ref['key']}"
+                research_baselines[family] = max(
+                    research_baselines.get(family, 0), int(ref["version"])
+                )
+    watched_figures = {
+        str(ref["id"]) for ref in research_refs if ref.get("kind") == "figure" and ref.get("id")
+    } | {str(item["figure_id"]) for item in research_annotations if item.get("figure_id")}
+    # Only committed (seq > 0) figure annotation events enter annotation_cursor so a
+    # same-transaction pending annotation can never diverge between freezing and drift.
+    annotation_cursor = (
+        db.scalar(
+            select(func.max(Event.seq)).where(
+                Event.workspace_id == workspace.id,
+                Event.kind == "research.figure.annotated",
+                Event.seq > 0,
+            )
+        )
+        or 0
+        if watched_figures
+        else 0
+    )
     from markov.skills import freeze_skills
 
     if data.skill_ids and operation["kind"] == "recipe":
@@ -706,6 +751,7 @@ def make_task(
         "source_task_id": data.source_task_id,
         "prior_results": prior_results,
         "research_refs": research_refs,
+        **({"research_baselines": research_baselines} if research_baselines else {}),
         "research_annotations": research_annotations,
         "agent": frozen_agent,
         "peer": frozen_peer,
@@ -732,6 +778,7 @@ def make_task(
         "open_objections": open_objections,
         **({"open_objections_omitted": open_objections_omitted} if open_objections_omitted else {}),
         **({"dispute_cursor": dispute_cursor} if watched_sources else {}),
+        **({"annotation_cursor": annotation_cursor} if watched_figures else {}),
         # Exact skill versions, resolved once: publishing a new version never changes this task.
         "skills": skills,
         "inputs": [
