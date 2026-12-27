@@ -89,7 +89,7 @@ MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:n
 MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:desktop
 ```
 
-The Node contracts exercise decoded native IPC with real HTTP services (14 tests), and
+The Node contracts exercise decoded native IPC with real HTTP services (16 tests), and
 cover the Markov home/migration, the host shell environment sanitizer and the import
 scanner/writer (a custom `OPENCODE_DB`, Antigravity's real summaries, temporary-copy
 cleanup and Windows path identity). The native transport scenario uses an isolated real
