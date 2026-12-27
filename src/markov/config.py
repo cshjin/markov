@@ -5,8 +5,8 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 MODEL_PROFILE_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{1,63}$")
 RESERVED_MODEL_PROFILE_KEYS = frozenset({"default"})
@@ -16,6 +16,54 @@ class UnknownModelProfileError(KeyError):
     """Raised when a requested model profile key is not configured on this server."""
 
 
+def format_settings_error(error: ValidationError) -> str:
+    """Format a Pydantic ValidationError using only locations and messages (never input values)."""
+    parts: list[str] = []
+    for item in error.errors(include_url=False, include_input=False):
+        loc = ".".join(str(segment) for segment in item.get("loc", ())) or "settings"
+        msg = str(item.get("msg") or "Invalid value")
+        parts.append(f"{loc}: {msg}")
+    return "; ".join(parts) or "Invalid Markov configuration."
+
+
+def _deep_update(base: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in update.items():
+        if (
+            key != "model_profiles"
+            and key in merged
+            and isinstance(merged[key], dict)
+            and isinstance(value, dict)
+        ):
+            merged[key] = _deep_update(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+class _ReplaceModelProfilesSource(PydanticBaseSettingsSource):
+    """Combine settings sources so `model_profiles` uses replacement, never cross-source merging."""
+
+    def __init__(
+        self,
+        settings_cls: type[BaseSettings],
+        sources: tuple[PydanticBaseSettingsSource, ...],
+    ) -> None:
+        super().__init__(settings_cls)
+        self._sources = sources
+
+    def get_field_value(self, field: Any, field_name: str) -> tuple[Any, str, bool]:
+        return None, field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        merged: dict[str, Any] = {}
+        for source in reversed(self._sources):
+            data = source()
+            if data:
+                merged = _deep_update(merged, data)
+        return merged
+
+
 class ModelProfileConfig(BaseModel):
     """One server-configured hosted model profile (ADR 0002).
 
@@ -23,13 +71,13 @@ class ModelProfileConfig(BaseModel):
     server configuration; omitted fields inherit from the instance default.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     label: str | None = Field(default=None, min_length=1, max_length=120)
     model_name: str = Field(min_length=1, max_length=200)
     provider: Literal["openai", "mock"] | None = None
     base_url: str | None = Field(default=None, min_length=1, max_length=2000)
-    api_key: str | None = None
+    api_key: str | None = Field(default=None, repr=False)
     timeout_seconds: int | None = Field(default=None, ge=5, le=1800)
     max_tokens: int | None = Field(default=None, ge=256, le=32768)
     input_price_per_million: float | None = Field(default=None, ge=0)
@@ -55,8 +103,28 @@ class ModelProfileConfig(BaseModel):
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="MARKOV_", env_file=".env", extra="ignore", env_ignore_empty=True
+        env_prefix="MARKOV_",
+        env_file=".env",
+        extra="ignore",
+        env_ignore_empty=True,
+        hide_input_in_errors=True,
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (
+            _ReplaceModelProfilesSource(
+                settings_cls,
+                (init_settings, env_settings, dotenv_settings, file_secret_settings),
+            ),
+        )
 
     def __init__(self, **values: Any) -> None:
         # pydantic-settings uses dotenv_values(), which bypasses python-dotenv's
@@ -90,7 +158,7 @@ class Settings(BaseSettings):
     model_provider: Literal["openai", "mock"] = "openai"
     model_base_url: str = "http://localhost:11445/v1"
     model_name: str = "muse-spark-bf16"
-    model_api_key: str = ""
+    model_api_key: str = Field(default="", repr=False)
     model_timeout_seconds: int = Field(default=180, ge=5, le=1800)
     model_max_tokens: int = Field(default=8192, ge=256, le=32768)
     model_input_price_per_million: float | None = Field(default=None, ge=0)

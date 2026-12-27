@@ -415,25 +415,80 @@ export function TaskDrawer({
                     </div>
                   </div>
                 )}
-                <dl className="definition-list">
-                  <dt>Approved by</dt>
-                  <dd>{personName(task.approval!.approver_id, project?.members ?? [])}</dd>
-                  {task.operation === 'analyze' && task.manifest?.agent?.model_name && (
+                {(() => {
+                  const frozenSeats: {
+                    role: string
+                    handle?: string
+                    model_profile?: string | null
+                    model_name?: string | null
+                    max_output_tokens?: number | null
+                  }[] = []
+                  if (task.operation === 'analyze' && task.manifest) {
+                    if (task.manifest.agent) {
+                      frozenSeats.push({ role: 'lead', ...task.manifest.agent })
+                    }
+                    for (const member of task.manifest.roundtable ?? []) {
+                      frozenSeats.push({ role: 'independent', ...member })
+                    }
+                    if (task.manifest.peer) {
+                      frozenSeats.push({ role: 'challenger', ...task.manifest.peer })
+                    }
+                    if (task.manifest.gap_finder) {
+                      frozenSeats.push({ role: 'gap_finder', ...task.manifest.gap_finder })
+                    }
+                  }
+                  const hostedSeats = frozenSeats.filter(
+                    (seat) => Boolean(seat.model_name) || Boolean(seat.model_profile),
+                  )
+                  return (
                     <>
-                      <dt>Hosted model</dt>
-                      <dd>
-                        {task.manifest.agent.model_profile
-                          ? `${task.manifest.agent.model_profile} · `
-                          : ''}
-                        {task.manifest.agent.model_name}
-                      </dd>
+                      <dl className="definition-list">
+                        <dt>Approved by</dt>
+                        <dd>{personName(task.approval!.approver_id, project?.members ?? [])}</dd>
+                        {hostedSeats.length === 1 && (
+                          <>
+                            <dt>Hosted model</dt>
+                            <dd>
+                              {hostedSeats[0].model_profile
+                                ? `${hostedSeats[0].model_profile} · `
+                                : ''}
+                              {hostedSeats[0].model_name ?? 'Instance default'}
+                              {typeof hostedSeats[0].max_output_tokens === 'number'
+                                ? ` (${hostedSeats[0].max_output_tokens} max tokens)`
+                                : ''}
+                            </dd>
+                          </>
+                        )}
+                        <dt>Time limit</dt>
+                        <dd>{task.manifest?.limits.max_runtime_seconds}s</dd>
+                        <dt>Valid until</dt>
+                        <dd>{fullDate(task.approval!.expires_at)}</dd>
+                      </dl>
+                      {hostedSeats.length > 1 && (
+                        <div className="seat-model-calls" aria-label="Frozen collaboration seats">
+                          <h4>Frozen collaboration seats</h4>
+                          <ul>
+                            {hostedSeats.map((seat, index) => (
+                              <li key={`${index}:${seat.role}:${seat.handle ?? ''}`}>
+                                <span>
+                                  <strong>{seat.role}</strong>
+                                  {seat.handle ? ` · @${seat.handle}` : ''}
+                                </span>
+                                <code>
+                                  {seat.model_profile ? `${seat.model_profile} · ` : 'default · '}
+                                  {seat.model_name ?? 'unknown'}
+                                  {typeof seat.max_output_tokens === 'number'
+                                    ? ` · ${seat.max_output_tokens} max tokens`
+                                    : ''}
+                                </code>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                     </>
-                  )}
-                  <dt>Time limit</dt>
-                  <dd>{task.manifest?.limits.max_runtime_seconds}s</dd>
-                  <dt>Valid until</dt>
-                  <dd>{fullDate(task.approval!.expires_at)}</dd>
-                </dl>
+                  )
+                })()}
                 <div className="hash-box">
                   <span>EXACT ACTION MANIFEST</span>
                   <code>{task.manifest_sha256}</code>
@@ -727,102 +782,132 @@ export function TaskDrawer({
             {!!task.evidence?.length && (
               <section className="task-evidence">
                 <h3>Execution provenance</h3>
-                {task.evidence.map((evidence) => (
-                  <div key={evidence.id}>
-                    <dl className="definition-list">
-                      {evidence.kind === 'failure_diagnostic' && (
-                        <>
-                          <dt>Record</dt>
-                          <dd>Failure diagnostic (unpublished)</dd>
-                        </>
-                      )}
-                      <dt>Origin</dt>
-                      <dd>{evidence.trust.replaceAll('_', ' ')}</dd>
-                      {typeof evidence.details.model === 'string' && evidence.details.model && (
-                        <>
-                          <dt>Model</dt>
-                          <dd>
-                            {typeof evidence.details.model_profile === 'string' &&
-                            evidence.details.model_profile
-                              ? `${evidence.details.model_profile} · `
-                              : ''}
-                            {evidence.details.model}
-                          </dd>
-                        </>
-                      )}
-                      {Array.isArray(evidence.details.models) &&
-                        evidence.details.models.length > 1 && (
+                {task.evidence.map((evidence) => {
+                  const safeModels = Array.isArray(evidence.details.models)
+                    ? evidence.details.models.filter(
+                        (item): item is string => typeof item === 'string' && !!item,
+                      )
+                    : []
+                  const safeCalls = Array.isArray(evidence.details.calls)
+                    ? evidence.details.calls.filter(
+                        (item): item is NonNullable<typeof item> =>
+                          typeof item === 'object' && item !== null && !Array.isArray(item),
+                      )
+                    : []
+                  return (
+                    <div key={evidence.id}>
+                      <dl className="definition-list">
+                        {evidence.kind === 'failure_diagnostic' && (
+                          <>
+                            <dt>Record</dt>
+                            <dd>Failure diagnostic (unpublished)</dd>
+                          </>
+                        )}
+                        <dt>Origin</dt>
+                        <dd>{evidence.trust.replaceAll('_', ' ')}</dd>
+                        {typeof evidence.details.model === 'string' && evidence.details.model && (
+                          <>
+                            <dt>Model</dt>
+                            <dd>
+                              {typeof evidence.details.model_profile === 'string' &&
+                              evidence.details.model_profile
+                                ? `${evidence.details.model_profile} · `
+                                : ''}
+                              {evidence.details.model}
+                            </dd>
+                          </>
+                        )}
+                        {safeModels.length > 1 && (
                           <>
                             <dt>Models used</dt>
-                            <dd>{evidence.details.models.join(', ')}</dd>
+                            <dd>{safeModels.join(', ')}</dd>
                           </>
                         )}
-                      <dt>Runtime</dt>
-                      <dd>
-                        {typeof evidence.details.duration_seconds === 'number' &&
-                        Number.isFinite(evidence.details.duration_seconds)
-                          ? `${evidence.details.duration_seconds.toFixed(1)}s`
-                          : 'Not reported'}
-                      </dd>
-                      <dt>Token usage</dt>
-                      <dd>
-                        {typeof evidence.details.input_tokens === 'number' &&
-                        Number.isFinite(evidence.details.input_tokens)
-                          ? evidence.details.input_tokens
-                          : '—'}{' '}
-                        in /{' '}
-                        {typeof evidence.details.output_tokens === 'number' &&
-                        Number.isFinite(evidence.details.output_tokens)
-                          ? evidence.details.output_tokens
-                          : '—'}{' '}
-                        out
-                      </dd>
-                      <dt>Reported cost</dt>
-                      <dd>
-                        {typeof evidence.details.cost_usd === 'number' &&
-                        Number.isFinite(evidence.details.cost_usd)
-                          ? `$${evidence.details.cost_usd.toFixed(4)}`
-                          : 'Unknown'}
-                      </dd>
-                      {typeof evidence.details.exit_code === 'number' &&
-                        Number.isFinite(evidence.details.exit_code) && (
-                          <>
-                            <dt>Exit code</dt>
-                            <dd>{evidence.details.exit_code}</dd>
-                          </>
-                        )}
-                    </dl>
-                    {Array.isArray(evidence.details.calls) && evidence.details.calls.length > 0 && (
-                      <div className="seat-model-calls" aria-label="Seat model provenance">
-                        <h4>Seat model provenance</h4>
-                        <ul>
-                          {evidence.details.calls.map((call, index) => (
-                            <li
-                              key={`${index}:${call.agent_id ?? ''}:${call.role ?? ''}:${call.stage ?? ''}`}
-                            >
-                              <span>
-                                <strong>{call.role ?? 'lead'}</strong>
-                                {call.stage ? ` (${call.stage})` : ''}
-                                {call.agent_handle ? ` · @${call.agent_handle}` : ''}
-                              </span>
-                              <code>
-                                {call.model_profile ? `${call.model_profile} · ` : ''}
-                                {call.model ?? 'unknown'}
-                              </code>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    <details className="raw-details">
-                      <summary>
-                        Inspect execution record
-                        <ArrowRight size={13} />
-                      </summary>
-                      <pre>{JSON.stringify(evidence.details, null, 2)}</pre>
-                    </details>
-                  </div>
-                ))}
+                        <dt>Runtime</dt>
+                        <dd>
+                          {typeof evidence.details.duration_seconds === 'number' &&
+                          Number.isFinite(evidence.details.duration_seconds)
+                            ? `${evidence.details.duration_seconds.toFixed(1)}s`
+                            : 'Not reported'}
+                        </dd>
+                        <dt>Token usage</dt>
+                        <dd>
+                          {typeof evidence.details.input_tokens === 'number' &&
+                          Number.isFinite(evidence.details.input_tokens)
+                            ? evidence.details.input_tokens
+                            : '—'}{' '}
+                          in /{' '}
+                          {typeof evidence.details.output_tokens === 'number' &&
+                          Number.isFinite(evidence.details.output_tokens)
+                            ? evidence.details.output_tokens
+                            : '—'}{' '}
+                          out
+                        </dd>
+                        <dt>Reported cost</dt>
+                        <dd>
+                          {typeof evidence.details.cost_usd === 'number' &&
+                          Number.isFinite(evidence.details.cost_usd)
+                            ? `$${evidence.details.cost_usd.toFixed(4)}`
+                            : 'Unknown'}
+                        </dd>
+                        {typeof evidence.details.exit_code === 'number' &&
+                          Number.isFinite(evidence.details.exit_code) && (
+                            <>
+                              <dt>Exit code</dt>
+                              <dd>{evidence.details.exit_code}</dd>
+                            </>
+                          )}
+                      </dl>
+                      {safeCalls.length > 0 && (
+                        <div className="seat-model-calls" aria-label="Seat model provenance">
+                          <h4>Seat model provenance</h4>
+                          <ul>
+                            {safeCalls.map((call, index) => {
+                              const role =
+                                typeof call.role === 'string' && call.role ? call.role : 'lead'
+                              const stage =
+                                typeof call.stage === 'string' && call.stage ? call.stage : ''
+                              const handle =
+                                typeof call.agent_handle === 'string' && call.agent_handle
+                                  ? call.agent_handle
+                                  : ''
+                              const profile =
+                                typeof call.model_profile === 'string' && call.model_profile
+                                  ? call.model_profile
+                                  : ''
+                              const model =
+                                typeof call.model === 'string' && call.model
+                                  ? call.model
+                                  : 'unknown'
+                              return (
+                                <li
+                                  key={`${index}:${typeof call.agent_id === 'string' ? call.agent_id : ''}:${role}:${stage}`}
+                                >
+                                  <span>
+                                    <strong>{role}</strong>
+                                    {stage ? ` (${stage})` : ''}
+                                    {handle ? ` · @${handle}` : ''}
+                                  </span>
+                                  <code>
+                                    {profile ? `${profile} · ` : ''}
+                                    {model}
+                                  </code>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                      <details className="raw-details">
+                        <summary>
+                          Inspect execution record
+                          <ArrowRight size={13} />
+                        </summary>
+                        <pre>{JSON.stringify(evidence.details, null, 2)}</pre>
+                      </details>
+                    </div>
+                  )
+                })}
               </section>
             )}
             {!!task.attempts?.length && (

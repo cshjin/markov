@@ -73,6 +73,13 @@ def _aggregate_metadata(primary: ModelReply, calls: list[dict[str, Any]]) -> dic
     metadata["models"] = list(
         dict.fromkeys(c["model"] for c in calls if isinstance(c.get("model"), str) and c["model"])
     )
+    providers = list(
+        dict.fromkeys(
+            c["provider"] for c in calls if isinstance(c.get("provider"), str) and c["provider"]
+        )
+    )
+    if providers:
+        metadata["providers"] = providers
     metadata["rounds"] = len(calls)
     metadata["input_tokens"] = (
         sum(c["input_tokens"] for c in calls)
@@ -263,18 +270,19 @@ class HostedWorker:
                 )
             owner_id = recipient_access(db, workspace, "agent", actor["id"])
             recipient_access(db, workspace, "agent", recipient["id"])
-            agent = db.get(Agent, actor["id"])
-            is_secondary = agent is not None and agent.id != task.agent_id
-            if (
-                not agent
-                or agent.paused
-                or (is_secondary and not agent_auto_accepts(agent, task.requester_id))
-            ):
-                raise Problem(
-                    409,
-                    "AGENT_PAUSED",
-                    "A peer's delegation changed before the collaboration could finish.",
-                )
+            for principal in (actor, recipient):
+                seat_agent = db.get(Agent, principal["id"], populate_existing=True)
+                is_secondary = seat_agent is not None and seat_agent.id != task.agent_id
+                if (
+                    not seat_agent
+                    or seat_agent.paused
+                    or (is_secondary and not agent_auto_accepts(seat_agent, task.requester_id))
+                ):
+                    raise Problem(
+                        409,
+                        "AGENT_PAUSED",
+                        "A peer's delegation changed before the collaboration could finish.",
+                    )
             message = persist(
                 db,
                 Message(
@@ -454,6 +462,14 @@ class HostedWorker:
                     "model_profile": primary.metadata.get("model_profile"),
                 },
             )
+            await asyncio.to_thread(
+                self._check_secondary_seats,
+                runner_id,
+                task_id,
+                attempt_id,
+                epoch,
+                [peer],
+            )
             review = await analyze(
                 self.settings,
                 package,
@@ -536,6 +552,14 @@ class HostedWorker:
                     "model_profile": draft.metadata.get("model_profile"),
                 },
             )
+        await asyncio.to_thread(
+            self._check_secondary_seats,
+            runner_id,
+            task_id,
+            attempt_id,
+            epoch,
+            [seat["agent"] for seat in critics],
+        )
         reviews = await asyncio.gather(
             *(
                 analyze(

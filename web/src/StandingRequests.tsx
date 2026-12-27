@@ -25,7 +25,7 @@ import {
   Status,
 } from './components'
 import { useApp } from './context'
-import { autoAcceptsFor } from './agents'
+import { autoAcceptsFor, hasAvailableModelProfile } from './agents'
 import { useToast } from './hooks'
 import type {
   ProjectState,
@@ -603,6 +603,7 @@ function StandingRequestForm({
       agent.id !== targetId &&
       agent.execution_mode === 'hosted' &&
       autoAcceptsFor(agent, me.user.id) &&
+      hasAvailableModelProfile(agent) &&
       !agent.paused,
   )
   const seatOption = (agentId: string) => {
@@ -610,9 +611,11 @@ function StandingRequestForm({
     if (owned) {
       const note = owned.paused
         ? 'paused'
-        : owned.execution_mode !== 'hosted' || !autoAcceptsFor(owned, me.user.id)
-          ? 'unavailable'
-          : null
+        : !hasAvailableModelProfile(owned)
+          ? 'model profile unavailable'
+          : owned.execution_mode !== 'hosted' || !autoAcceptsFor(owned, me.user.id)
+            ? 'unavailable'
+            : null
       return { id: owned.id, handle: owned.handle, name: owned.name, note }
     }
     const principal = state.principals.find((p) => p.id === agentId)
@@ -660,6 +663,13 @@ function StandingRequestForm({
     isHostedAnalysis &&
     ((collabMode === 'peer' && !effectivePeer && !effectiveGapFinder) ||
       (collabMode === 'roundtable' && !effectiveRoundtable.length))
+  const unavailableModelSeat =
+    kind === 'analysis'
+      ? [targetId, effectivePeer, effectiveGapFinder, ...effectiveRoundtable]
+          .filter(Boolean)
+          .map((id) => ownAgents.find((a) => a.id === id))
+          .find((a) => a && !hasAvailableModelProfile(a))
+      : undefined
   const isOneShot = ONE_SHOT.includes(triggerKind)
 
   const save = useMutation({
@@ -862,8 +872,15 @@ function StandingRequestForm({
               Select your agent
             </option>
             {ownAgents.map((agent) => (
-              <option key={agent.id} value={agent.id}>
+              <option
+                key={agent.id}
+                value={agent.id}
+                disabled={kind === 'analysis' && !hasAvailableModelProfile(agent)}
+              >
                 @{agent.handle} · {agent.name}
+                {kind === 'analysis' && !hasAvailableModelProfile(agent)
+                  ? ' (model profile unavailable)'
+                  : ''}
               </option>
             ))}
           </select>
@@ -1116,6 +1133,16 @@ function StandingRequestForm({
         )}
       </div>
 
+      {unavailableModelSeat && (
+        <div className="warning-callout" role="alert">
+          <p>
+            @{unavailableModelSeat.handle} is bound to model profile “
+            {unavailableModelSeat.model_profile}”, which is unavailable on this server. Update that
+            agent’s profile on People &amp; agents or choose another agent.
+          </p>
+        </div>
+      )}
+
       <div className="dialog-actions">
         <Button type="button" variant="secondary" onClick={onBack}>
           Cancel
@@ -1129,6 +1156,7 @@ function StandingRequestForm({
             !title.trim() ||
             !body.trim() ||
             patternIncomplete ||
+            Boolean(unavailableModelSeat) ||
             (kind === 'experiment' && !selectedRecipe)
           }
         >

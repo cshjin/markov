@@ -22,9 +22,20 @@ export function policyLabel(agent: Pick<Agent, 'policy' | 'execution_mode'>): st
   return 'Manual approval for every request'
 }
 
+/** Whether a hosted agent's bound model profile is currently available on this server. */
+export function hasAvailableModelProfile(
+  agent: Pick<Agent, 'execution_mode' | 'model_profile' | 'model_profile_available'>,
+): boolean {
+  return (
+    agent.execution_mode !== 'hosted' ||
+    !agent.model_profile ||
+    agent.model_profile_available !== false
+  )
+}
+
 /**
  * Whether an agent can take an analysis request (see runner_matches_task).
- * Hosted agents always can. Requests to an opencode agent run natively, so only its
+ * Hosted agents can when their bound model profile is available. Requests to an opencode agent run natively, so only its
  * opencode runners can claim them; ACP agents use acp runners with an acp_read profile;
  * other agents need an openai runner. An agent without an active runner can be asked
  * too (or shown with its ACP profile state). An agent whose active runners only compute
@@ -32,7 +43,7 @@ export function policyLabel(agent: Pick<Agent, 'policy' | 'execution_mode'>): st
  */
 export function canAnalyze(agent: Agent): boolean {
   if (agent.paused) return false
-  if (agent.execution_mode === 'hosted') return true
+  if (agent.execution_mode === 'hosted') return hasAvailableModelProfile(agent)
   const active = agent.runners.filter((runner) => runner.status === 'active')
   if (agent.execution_mode === 'acp') {
     return (

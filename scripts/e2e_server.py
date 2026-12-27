@@ -31,15 +31,17 @@ def main() -> None:
         else (Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else None)
     )
     port = _e2e_port()
-    default_profiles = {
+    fixture_profiles = {
         "gemma": {
             "label": "Gemma 4 31B (ALCF)",
             "model_name": "google/gemma-4-31B-it",
+            "provider": "mock",
             "max_tokens": 16384,
         },
         "qwen": {
             "label": "Qwen3 235B (ALCF)",
             "model_name": "Qwen/Qwen3-235B-A22B",
+            "provider": "mock",
             "max_tokens": 12288,
         },
     }
@@ -50,11 +52,7 @@ def main() -> None:
             data_dir=Path(directory),
             demo_enabled=True,
             model_provider="mock",
-            **(
-                {}
-                if os.environ.get("MARKOV_MODEL_PROFILES", "").strip()
-                else {"model_profiles": default_profiles}
-            ),
+            model_profiles=fixture_profiles,
             embedded_worker=True,
             worker_poll_seconds=0.2,
             app_url=f"http://127.0.0.1:{port}",

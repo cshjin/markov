@@ -17,8 +17,9 @@ from markov.config import ModelProfileConfig, Settings, UnknownModelProfileError
 from markov.db import Database
 from markov.main import create_app
 from markov.migration import migration_config, upgrade_database
-from markov.models import Agent, Message
+from markov.models import Agent, Message, WorkRequest
 from markov.providers import ModelError, analyze
+from markov.schemas import ResultPayload
 from markov.worker import HostedWorker
 
 
@@ -1141,7 +1142,7 @@ def test_owner_only_policy_lead_approval_and_recipes(client, team, database, con
         ).status_code
         == 200
     )
-    bob_queued = client.post(
+    bob_queued_body = client.post(
         f"/v1/workspaces/{team['workspace']['id']}/requests",
         headers={**bob_h, "Idempotency-Key": "tighten-before-claim"},
         json={
@@ -1152,8 +1153,11 @@ def test_owner_only_policy_lead_approval_and_recipes(client, team, database, con
             "target_id": agent["id"],
             "kind": "analysis",
         },
-    ).json()["task"]
+    ).json()
+    bob_queued = bob_queued_body["task"]
+    bob_req_id = bob_queued_body["request"]["id"]
     assert bob_queued["status"] == "queued"
+    assert bob_queued_body["request"]["status"] == "accepted"
     assert (
         client.patch(
             f"/v1/agents/{agent['id']}", headers=alice_h, json={"policy": "owner_only"}
@@ -1165,6 +1169,10 @@ def test_owner_only_policy_lead_approval_and_recipes(client, team, database, con
     after_tick = client.get(f"/v1/tasks/{bob_queued['id']}", headers=alice_h).json()
     assert after_tick["status"] == "approval_required"
     assert after_tick["approval"]["approver_id"] == team["alice"]["user"]["id"]
+    # M3: WorkRequest.status must update transactionally inside create_approval().
+    with database.session() as db:
+        req_row = db.get(WorkRequest, bob_req_id)
+        assert req_row is not None and req_row.status == "approval_required"
 
 
 def test_owner_only_policy_fleets_and_standing_requests(client, team, database, config):
@@ -1631,6 +1639,8 @@ def test_migration_0018_upgrade_and_downgrade(tmp_path):
         assert "model_profile" in cols_18
         assert cols_18["model_profile"]["nullable"] is True
         with db.engine.begin() as conn:
+            # M7: PRAGMA foreign_keys MUST be restored to 1 outside the migration transaction!
+            assert conn.scalar(text("PRAGMA foreign_keys")) == 1
             assert conn.scalar(text("SELECT model_profile FROM agents WHERE id = 'a1'")) is None
             conn.execute(
                 text(
@@ -1645,11 +1655,752 @@ def test_migration_0018_upgrade_and_downgrade(tmp_path):
         cols_down = {c["name"] for c in inspect(db.engine).get_columns("agents")}
         assert "model_profile" not in cols_down
         with db.engine.connect() as conn:
+            assert conn.scalar(text("PRAGMA foreign_keys")) == 1
             assert conn.execute(text("PRAGMA foreign_key_check")).all() == []
             assert conn.scalar(text("SELECT policy FROM agents WHERE id = 'a1'")) == "manual"
 
-        # Re-upgrade to head cleanly.
+        # Re-upgrade to head cleanly and verify PRAGMA foreign_keys stays 1.
         upgrade_database(db.engine)
+        with db.engine.connect() as conn:
+            assert conn.scalar(text("PRAGMA foreign_keys")) == 1
         assert "model_profile" in {c["name"] for c in inspect(db.engine).get_columns("agents")}
     finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# 7. PR #89 Review Regression Tests (H1-H4, M1-M8, L1-L3)
+# ---------------------------------------------------------------------------
+
+
+def test_h1_frozen_model_name_enforced_for_default_and_renamed_profiles(tmp_path, monkeypatch):
+    """H1: Both named profile renames AND instance-default model changes fail visibly in readiness & execution."""
+    settings_v1 = _profile_settings(
+        tmp_path,
+        {"gemma": {"model_name": "google/gemma-4-31B-it", "max_tokens": 8192}},
+        model_provider="openai",
+        model_name="default-v1",
+    )
+    settings_v2 = _profile_settings(
+        tmp_path,
+        {"gemma": {"model_name": "google/gemma-5-99B-it", "max_tokens": 8192}},
+        model_provider="openai",
+        model_name="default-v2",
+    )
+    db = Database(settings_v1.database_url)
+    try:
+        with TestClient(create_app(settings_v1, db), headers={"X-Markov-Client": "web"}) as http:
+            team = _setup_team_for_client(http)
+            alice_h = team["alice"]["headers"]
+            default_agent = _make_hosted_agent(http, team["project"], alice_h, "default-lead")
+            named_agent = _make_hosted_agent(
+                http, team["project"], alice_h, "named-lead", model_profile="gemma"
+            )
+            t_default = http.post(
+                f"/v1/workspaces/{team['workspace']['id']}/requests",
+                headers={**alice_h, "Idempotency-Key": "h1-default"},
+                json={
+                    "title": "Default model task",
+                    "body": "Analyze proposal.",
+                    "checkpoint_id": team["checkpoint"]["id"],
+                    "target_kind": "agent",
+                    "target_id": default_agent["id"],
+                    "kind": "analysis",
+                },
+            ).json()["task"]
+            t_named = http.post(
+                f"/v1/workspaces/{team['workspace']['id']}/requests",
+                headers={**alice_h, "Idempotency-Key": "h1-named"},
+                json={
+                    "title": "Named profile task",
+                    "body": "Analyze proposal.",
+                    "checkpoint_id": team["checkpoint"]["id"],
+                    "target_kind": "agent",
+                    "target_id": named_agent["id"],
+                    "kind": "analysis",
+                },
+            ).json()["task"]
+
+        called = 0
+
+        def fail_if_called(request):
+            nonlocal called
+            called += 1
+            return httpx.Response(500, text="must not call upstream")
+
+        _intercept_provider(monkeypatch, fail_if_called)
+
+        with TestClient(create_app(settings_v2, db), headers={"X-Markov-Client": "web"}) as http:
+            # Readiness catches BOTH changed instance default AND renamed named profile!
+            assert (
+                http.get(f"/v1/tasks/{t_default['id']}", headers=alice_h).json()["readiness"][
+                    "code"
+                ]
+                == "model_profile_unavailable"
+            )
+            assert (
+                http.get(f"/v1/tasks/{t_named['id']}", headers=alice_h).json()["readiness"]["code"]
+                == "model_profile_unavailable"
+            )
+
+            # Worker fails BOTH visibly without calling upstream!
+            worker = HostedWorker(db, settings_v2)
+            claimed = worker.tick()
+            assert {item[1] for item in claimed} == {t_default["id"], t_named["id"]}
+            for item in claimed:
+                asyncio.run(worker.run_claimed(*item))
+            d_fail = http.get(f"/v1/tasks/{t_default['id']}", headers=alice_h).json()
+            n_fail = http.get(f"/v1/tasks/{t_named['id']}", headers=alice_h).json()
+            assert d_fail["status"] == "failed" and "instance default" in d_fail["error"]
+            assert n_fail["status"] == "failed" and "profile 'gemma'" in n_fail["error"]
+            assert called == 0
+
+        # Legacy manifest without model_name remains backwards-compatible!
+        legacy_pkg = {
+            "manifest": {
+                "goal": "Legacy task",
+                "workspace": {"id": "w1", "title": "W", "goal": "G"},
+                "checkpoint": {
+                    "id": "c1",
+                    "sequence": 1,
+                    "title": "C1",
+                    "summary": "S",
+                    "sha256": "h",
+                },
+                "decisions": [],
+                "constraints": ["shared_only"],
+                "output_contract": [],
+                "agent": {"id": "a1", "name": "Legacy", "handle": "legacy", "instructions": ""},
+                "limits": {"context_max_chars": 10000, "max_output_tokens": 1000},
+            },
+            "sources": [],
+            "omitted": [],
+        }
+        mock_v2 = settings_v2.model_copy(update={"model_provider": "mock"})
+        reply = asyncio.run(analyze(mock_v2, legacy_pkg))
+        assert reply.metadata["model"] == "deterministic-v1"
+    finally:
+        db.close()
+
+
+def test_h2_hosted_analysis_cannot_be_claimed_by_outbound_openai_connector(tmp_path):
+    """H2: Hosted analysis freezes operation.runtime='hosted' and refuses outbound openai runners."""
+    settings = _profile_settings(
+        tmp_path,
+        {"gemma": {"model_name": "google/gemma-4-31B-it", "max_tokens": 16384}},
+        model_provider="mock",
+    )
+    db = Database(settings.database_url)
+    try:
+        with TestClient(create_app(settings, db), headers={"X-Markov-Client": "web"}) as http:
+            team = _setup_team_for_client(http)
+            alice_h = team["alice"]["headers"]
+            hosted_agent = _make_hosted_agent(
+                http, team["project"], alice_h, "hosted-bound", model_profile="gemma"
+            )
+            # Enroll an outbound openai connector runner on that hosted agent identity.
+            enr = http.post(f"/v1/agents/{hosted_agent['id']}/enrollments", headers=alice_h).json()
+            conn_runner = http.post(
+                "/v1/runners/enroll",
+                json={
+                    "enrollment_token": enr["enrollment_token"],
+                    "name": "Outbound OpenAI",
+                    "platform": "Linux",
+                    "adapter": "openai",
+                },
+            ).json()
+
+            created = http.post(
+                f"/v1/workspaces/{team['workspace']['id']}/requests",
+                headers={**alice_h, "Idempotency-Key": "h2-hosted-runtime"},
+                json={
+                    "title": "Hosted bound analysis",
+                    "body": "Must run on hosted worker only.",
+                    "checkpoint_id": team["checkpoint"]["id"],
+                    "target_kind": "agent",
+                    "target_id": hosted_agent["id"],
+                    "kind": "analysis",
+                },
+            )
+            assert created.status_code == 201, created.text
+            task = created.json()["task"]
+            assert task["manifest"]["operation"]["runtime"] == "hosted"
+
+            # Outbound openai runner MUST NOT claim this hosted task!
+            stolen = http.post(
+                f"/v1/runners/{conn_runner['runner']['id']}/claim",
+                headers={"Authorization": f"Bearer {conn_runner['token']}"},
+            )
+            assert stolen.status_code == 200
+            assert stolen.json()["task"] is None
+
+            # HostedWorker DOES claim and run it cleanly.
+            _run_task(db, settings, task["id"])
+            assert (
+                http.get(f"/v1/tasks/{task['id']}", headers=alice_h).json()["status"] == "succeeded"
+            )
+
+            # Meanwhile a connector-mode agent's openai runner still claims normally.
+            connector_agent = http.post(
+                "/v1/agents",
+                headers=alice_h,
+                json={
+                    "project_id": team["project"]["id"],
+                    "name": "Connector Agent",
+                    "handle": "conn-agent",
+                    "execution_mode": "connector",
+                },
+            ).json()
+            enr2 = http.post(
+                f"/v1/agents/{connector_agent['id']}/enrollments", headers=alice_h
+            ).json()
+            conn2 = http.post(
+                "/v1/runners/enroll",
+                json={
+                    "enrollment_token": enr2["enrollment_token"],
+                    "name": "Connector Runner",
+                    "platform": "Linux",
+                    "adapter": "openai",
+                },
+            ).json()
+            c_task = http.post(
+                f"/v1/workspaces/{team['workspace']['id']}/requests",
+                headers={**alice_h, "Idempotency-Key": "h2-connector-ok"},
+                json={
+                    "title": "Connector analysis",
+                    "body": "Run on connector.",
+                    "checkpoint_id": team["checkpoint"]["id"],
+                    "target_kind": "agent",
+                    "target_id": connector_agent["id"],
+                    "kind": "analysis",
+                },
+            ).json()["task"]
+            assert "runtime" not in c_task["manifest"]["operation"]
+            claimed = http.post(
+                f"/v1/runners/{conn2['runner']['id']}/claim",
+                headers={"Authorization": f"Bearer {conn2['token']}"},
+            ).json()
+            assert claimed["task"]["id"] == c_task["id"]
+    finally:
+        db.close()
+
+
+def test_h3_critique_policy_tightening_during_review_request_blocks_secondary_call(
+    client, team, database, config, monkeypatch
+):
+    """H3: Tightening a critique seat during peer_review_requested stops analyze() from firing."""
+    import markov.worker as worker_module
+
+    alice_h = team["alice"]["headers"]
+    bob_h = team["bob"]["headers"]
+    bob_lead = _make_hosted_agent(client, team["project"], bob_h, "h3-lead", policy="auto")
+    alice_chal = _make_hosted_agent(client, team["project"], alice_h, "h3-chal", policy="auto")
+    alice_gap = _make_hosted_agent(client, team["project"], alice_h, "h3-gap", policy="auto")
+
+    created = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/requests",
+        headers={**bob_h, "Idempotency-Key": "h3-tighten-between-messages"},
+        json={
+            "title": "H3 race check",
+            "body": "Check secondary seat policy immediately before critique calls.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": bob_lead["id"],
+            "kind": "analysis",
+            "peer_agent_id": alice_chal["id"],
+            "gap_finder_agent_id": alice_gap["id"],
+        },
+    )
+    assert created.status_code == 201
+    task_id = created.json()["task"]["id"]
+
+    orig_msg = HostedWorker._collaboration_message
+    orig_analyze = worker_module.analyze
+    secondary_calls = 0
+
+    def tighten_after_first_request(self, *args, **kwargs):
+        result = orig_msg(self, *args, **kwargs)
+        # Immediately after the first peer_review_requested message commits, Alice tightens gap_finder!
+        if args[7] == "peer_review_requested" and args[5]["id"] == alice_chal["id"]:
+            with database.session(write=True) as db:
+                db.get(Agent, alice_gap["id"]).policy = "owner_only"
+        return result
+
+    async def spy_analyze(settings, package, *, persona=None, collaboration=None):
+        nonlocal secondary_calls
+        if persona is not None:
+            secondary_calls += 1
+        return await orig_analyze(settings, package, persona=persona, collaboration=collaboration)
+
+    monkeypatch.setattr(HostedWorker, "_collaboration_message", tighten_after_first_request)
+    monkeypatch.setattr(worker_module, "analyze", spy_analyze)
+
+    _run_task(database, config, task_id)
+    failed = client.get(f"/v1/tasks/{task_id}", headers=bob_h).json()
+    assert failed["status"] == "failed"
+    assert failed["result"] is None
+    assert "delegation changed" in failed["error"]
+    assert secondary_calls == 0
+
+
+def test_h4_config_validation_errors_and_doctor_never_leak_secrets(monkeypatch, tmp_path):
+    """H4: Invalid MARKOV_MODEL_PROFILES with secrets never leaks api_key in ValidationError or doctor."""
+    secret = "super-secret-profile-key-" + secrets.token_hex(12)
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    runner = CliRunner()
+
+    # Case 1: Valid JSON, invalid profile field (bad base_url) alongside a secret api_key.
+    monkeypatch.setenv(
+        "MARKOV_MODEL_PROFILES",
+        json.dumps(
+            {
+                "gemma": {
+                    "model_name": "google/gemma-4-31B-it",
+                    "base_url": "ftp://invalid.example",
+                    "api_key": secret,
+                }
+            }
+        ),
+    )
+    with pytest.raises(ValidationError) as exc:
+        Settings(_env_file=None, data_dir=tmp_path)
+    assert secret not in str(exc.value)
+
+    get_settings.cache_clear()
+    try:
+        doc = runner.invoke(cli_app, ["doctor"])
+        assert doc.exit_code != 0
+        assert secret not in doc.output
+        assert secret not in repr(doc.exception)
+    finally:
+        get_settings.cache_clear()
+
+    # Case 2: Malformed JSON containing a secret api_key.
+    monkeypatch.setenv(
+        "MARKOV_MODEL_PROFILES",
+        f'{{"gemma":{{"model_name":"x","api_key":"{secret}"',
+    )
+    get_settings.cache_clear()
+    try:
+        doc2 = runner.invoke(cli_app, ["doctor"])
+        assert doc2.exit_code != 0
+        assert secret not in doc2.output
+        assert secret not in repr(doc2.exception)
+    finally:
+        get_settings.cache_clear()
+
+    # Case 3: repr() of Settings and ModelProfileConfig hides api keys.
+    monkeypatch.delenv("MARKOV_MODEL_PROFILES", raising=False)
+    safe = _profile_settings(
+        tmp_path,
+        {"gemma": {"model_name": "google/gemma-4-31B-it", "api_key": secret}},
+        model_api_key="root-" + secret,
+    )
+    assert secret not in repr(safe)
+    assert secret not in repr(safe.model_profiles["gemma"])
+
+
+def test_m1_model_profiles_replace_across_env_and_dotenv_without_merging(monkeypatch, tmp_path):
+    """M1: Env MARKOV_MODEL_PROFILES completely replaces .env MARKOV_MODEL_PROFILES (no deep merge)."""
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        'MARKOV_MODEL_PROFILES=\'{"prof_a":{"model_name":"dotenv-a","api_key":"dotenv-secret"}}\'\n',
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+
+    # Without env override, .env profile 'prof_a' loads.
+    monkeypatch.delenv("MARKOV_MODEL_PROFILES", raising=False)
+    from_dotenv = Settings(_env_file=env_file, data_dir=tmp_path)
+    assert list(from_dotenv.model_profiles) == ["prof_a"]
+    assert from_dotenv.model_profiles["prof_a"].api_key == "dotenv-secret"
+
+    # MARKOV_MODEL_PROFILES='{}' in env clears .env completely!
+    monkeypatch.setenv("MARKOV_MODEL_PROFILES", "{}")
+    cleared = Settings(_env_file=env_file, data_dir=tmp_path)
+    assert cleared.model_profiles == {}
+
+    # Partial override in env replaces .env completely (does not keep 'prof_a').
+    monkeypatch.setenv("MARKOV_MODEL_PROFILES", json.dumps({"prof_b": {"model_name": "env-b"}}))
+    replaced = Settings(_env_file=env_file, data_dir=tmp_path)
+    assert list(replaced.model_profiles) == ["prof_b"]
+    assert "prof_a" not in replaced.model_profiles
+
+    # Same key in env replaces .env entry without inheriting .env's api_key!
+    monkeypatch.setenv("MARKOV_MODEL_PROFILES", json.dumps({"prof_a": {"model_name": "env-a"}}))
+    overridden = Settings(_env_file=env_file, data_dir=tmp_path, model_api_key="instance-key")
+    assert overridden.model_profiles["prof_a"].model_name == "env-a"
+    assert overridden.model_profiles["prof_a"].api_key is None
+    assert overridden.resolve_model_profile("prof_a").model_api_key == "instance-key"
+
+
+def test_m2_e2e_fixture_profiles_isolated_from_operator_env(monkeypatch, tmp_path):
+    """M2: Passing fixture profiles replaces any operator MARKOV_MODEL_PROFILES and forces mock."""
+    monkeypatch.setenv(
+        "MARKOV_MODEL_PROFILES",
+        json.dumps(
+            {
+                "real_prod": {
+                    "model_name": "gpt-prod",
+                    "provider": "openai",
+                    "base_url": "https://prod.example.invalid/v1",
+                }
+            }
+        ),
+    )
+    fixture_profiles = {
+        "gemma": {
+            "label": "Gemma 4 31B (ALCF)",
+            "model_name": "google/gemma-4-31B-it",
+            "provider": "mock",
+            "max_tokens": 16384,
+        },
+        "qwen": {
+            "label": "Qwen3 235B (ALCF)",
+            "model_name": "Qwen/Qwen3-235B-A22B",
+            "provider": "mock",
+            "max_tokens": 12288,
+        },
+    }
+    settings = Settings(
+        _env_file=None,
+        data_dir=tmp_path,
+        model_provider="mock",
+        model_profiles=fixture_profiles,
+    )
+    assert set(settings.model_profiles) == {"gemma", "qwen"}
+    assert "real_prod" not in settings.model_profiles
+    assert settings.resolve_model_profile("gemma").model_provider == "mock"
+    assert settings.resolve_model_profile("qwen").model_provider == "mock"
+
+
+def test_m4_hosted_clarification_continuation_survives_removed_model_profile(tmp_path, monkeypatch):
+    """M4: Answering a hosted agent's clarification persists with continuation_notice if profile was removed."""
+    import markov.worker as worker_module
+    from markov.providers import ModelReply
+
+    profiles = {"gemma": {"model_name": "google/gemma-4-31B-it", "max_tokens": 8192}}
+    settings_with = _profile_settings(tmp_path, profiles, model_provider="mock")
+    settings_without = _profile_settings(tmp_path, {}, model_provider="mock")
+    db = Database(settings_with.database_url)
+    try:
+        orig_analyze = worker_module.analyze
+
+        async def ask_owner(settings, package, *, persona=None, collaboration=None):
+            reply = await orig_analyze(
+                settings, package, persona=persona, collaboration=collaboration
+            )
+            return ModelReply(
+                reply.result,
+                reply.metadata,
+                human_question="Which clock source should be assumed?",
+            )
+
+        monkeypatch.setattr(worker_module, "analyze", ask_owner)
+        with TestClient(create_app(settings_with, db), headers={"X-Markov-Client": "web"}) as http:
+            team = _setup_team_for_client(http)
+            alice_h = team["alice"]["headers"]
+            agent = _make_hosted_agent(
+                http, team["project"], alice_h, "gemma-clarify", model_profile="gemma"
+            )
+            t1 = http.post(
+                f"/v1/workspaces/{team['workspace']['id']}/requests",
+                headers={**alice_h, "Idempotency-Key": "m4-initial"},
+                json={
+                    "title": "Ask clarification",
+                    "body": "Analyze timing assumptions.",
+                    "checkpoint_id": team["checkpoint"]["id"],
+                    "target_kind": "agent",
+                    "target_id": agent["id"],
+                    "kind": "analysis",
+                },
+            ).json()["task"]
+            _run_task(db, settings_with, t1["id"])
+            ws = http.get(f"/v1/workspaces/{team['workspace']['id']}", headers=alice_h).json()
+            clarification = next(
+                r
+                for r in ws["requests"]
+                if r["target_kind"] == "human" and r["task_id"] == t1["id"]
+            )
+
+        # Restart server WITHOUT "gemma" profile and answer the clarification!
+        with TestClient(
+            create_app(settings_without, db), headers={"X-Markov-Client": "web"}
+        ) as http:
+            resolved = http.post(
+                f"/v1/requests/{clarification['id']}/resolve",
+                headers=alice_h,
+                json={
+                    "response": "Use monotonic UTC.",
+                    "outcome": "answered",
+                    "continue_agent": True,
+                },
+            )
+            assert resolved.status_code == 200, resolved.text
+            body = resolved.json()
+            assert body["status"] == "completed"
+            assert body["response"] == "Use monotonic UTC."
+            assert "continuation_notice" in body
+            assert "gemma" in body["continuation_notice"]
+            ws_after = http.get(f"/v1/workspaces/{team['workspace']['id']}", headers=alice_h).json()
+            assert any(ev["kind"] == "task.continuation_skipped" for ev in ws_after["events"])
+    finally:
+        db.close()
+
+
+def test_m5_mixed_provider_incomplete_ledger_diagnostic_keeps_synthetic_trust(
+    tmp_path, monkeypatch
+):
+    """M5: If any seat in a failed synthesis used mock, failure_diagnostic trust MUST be synthetic."""
+    settings = _profile_settings(
+        tmp_path,
+        {
+            "lead_real": {
+                "model_name": "real-lead-model",
+                "provider": "openai",
+                "base_url": "http://lead.invalid/v1",
+                "max_tokens": 4096,
+            },
+            "chal_mock": {
+                "model_name": "mock-chal-model",
+                "provider": "mock",
+                "max_tokens": 4096,
+            },
+        },
+        model_provider="openai",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        ctx = json.loads(body["messages"][1]["content"])
+        mode = (ctx.get("collaboration") or {}).get("mode")
+        if mode in {"synthesize", "dispositions"}:
+            # Deliberately omit dispositions so INCOMPLETE_LEDGER triggers!
+            content = json.dumps(
+                {
+                    "summary": "Incomplete synthesis without dispositions.",
+                    "citations": ["proposal.md"],
+                    "unknowns": [],
+                    "dispositions": [],
+                }
+            )
+        else:
+            content = json.dumps(
+                {
+                    "summary": "Lead draft from real provider.",
+                    "citations": ["proposal.md"],
+                    "unknowns": [],
+                }
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "r-m5",
+                "model": body["model"],
+                "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 50},
+            },
+        )
+
+    _intercept_provider(monkeypatch, handler)
+    db = Database(settings.database_url)
+    try:
+        with TestClient(create_app(settings, db), headers={"X-Markov-Client": "web"}) as http:
+            team = _setup_team_for_client(http)
+            alice_h = team["alice"]["headers"]
+            lead = _make_hosted_agent(
+                http, team["project"], alice_h, "m5-lead", model_profile="lead_real"
+            )
+            chal = _make_hosted_agent(
+                http, team["project"], alice_h, "m5-chal", model_profile="chal_mock"
+            )
+            created = http.post(
+                f"/v1/workspaces/{team['workspace']['id']}/requests",
+                headers={**alice_h, "Idempotency-Key": "m5-mixed-diag"},
+                json={
+                    "title": "Mixed provider incomplete ledger",
+                    "body": "Test mixed provider diagnostic trust.",
+                    "checkpoint_id": team["checkpoint"]["id"],
+                    "target_kind": "agent",
+                    "target_id": lead["id"],
+                    "kind": "analysis",
+                    "peer_agent_id": chal["id"],
+                },
+            )
+            assert created.status_code == 201, created.text
+            task_id = created.json()["task"]["id"]
+            _run_task(db, settings, task_id)
+            detail = http.get(f"/v1/tasks/{task_id}", headers=alice_h).json()
+            assert detail["status"] == "failed"
+            assert detail["failure_reason"] == "incomplete_ledger"
+            diag = detail["evidence"][0]
+            assert diag["kind"] == "failure_diagnostic"
+            assert diag["trust"] == "synthetic"
+            assert "mock" in diag["details"]["providers"]
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize(
+    "bad_calls",
+    [
+        "not-a-list",
+        [123],
+        [{"model": {"nested": "bad"}}],
+        [{"input_tokens": -5}],
+        [{"cost_usd": -0.1}],
+        [{"rerun": "yes"}],
+        [{"model": "m"}] * 21,
+    ],
+)
+def test_m6_result_payload_validates_evidence_calls_shape(bad_calls):
+    with pytest.raises(ValidationError):
+        ResultPayload(summary="Answer", evidence={"calls": bad_calls})
+
+
+def test_m8_studio_preview_configured_model_parses_model_profiles_json(monkeypatch, tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "studio_preview.py"
+    spec = importlib.util.spec_from_file_location("studio_preview_mod", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MARKOV_MODEL_PROVIDER", "openai")
+    monkeypatch.setenv("MARKOV_MODEL_NAME", "muse-spark-bf16")
+    monkeypatch.setenv(
+        "MARKOV_MODEL_PROFILES",
+        json.dumps({"gemma": {"model_name": "google/gemma-4-31B-it", "max_tokens": 16384}}),
+    )
+    parsed = mod.configured_model()
+    assert isinstance(parsed["model_profiles"], dict)
+    built = Settings(_env_file=None, data_dir=tmp_path, **parsed)
+    assert built.resolve_model_profile("gemma").model_name == "google/gemma-4-31B-it"
+
+    monkeypatch.setenv("MARKOV_MODEL_PROFILES", "{invalid-json")
+    with pytest.raises(SystemExit):
+        mod.configured_model()
+
+
+def test_l1_doctor_probes_openai_profile_even_when_default_is_mock(tmp_path, monkeypatch):
+    """Low #1: markov doctor probes non-mock profiles even when instance default is mock."""
+    settings = _profile_settings(
+        tmp_path,
+        {
+            "real_prof": {
+                "label": "Real Profile",
+                "model_name": "google/gemma-4-31B-it",
+                "provider": "openai",
+                "base_url": "http://real-alcf.invalid/v1",
+            },
+            "mock_prof": {
+                "model_name": "fixture/model",
+                "provider": "mock",
+            },
+        },
+        model_provider="mock",
+    )
+    probed_urls: list[str] = []
+
+    def fake_get(url, **kwargs):
+        probed_urls.append(url)
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "google/gemma-4-31B-it"}]},
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr("markov.cli.get_settings", lambda: settings)
+    monkeypatch.setattr("markov.cli.httpx.get", fake_get)
+    result = CliRunner().invoke(cli_app, ["doctor"])
+    assert result.exit_code == 0, result.output
+    assert probed_urls == ["http://real-alcf.invalid/v1/models"]
+    assert "Profile 'real_prof' (google/gemma-4-31B-it) is available." in result.output
+    assert "Profile 'mock_prof' (fixture/model): deterministic mock adapter." in result.output
+
+
+def test_l2_cli_task_approve_shows_all_frozen_hosted_seats(tmp_path):
+    """Low #2: markov task approve displays every frozen collaboration seat's model metadata."""
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    settings = _profile_settings(
+        tmp_path,
+        {
+            "gemma": {"model_name": "google/gemma-4-31B-it", "max_tokens": 16384},
+            "qwen": {"model_name": "Qwen/Qwen3-235B", "max_tokens": 12288},
+        },
+        model_provider="mock",
+    )
+    db = Database(settings.database_url)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    app = create_app(settings, db)
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started and thread.is_alive() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert server.started
+    try:
+        with TestClient(app, headers={"X-Markov-Client": "web"}) as http:
+            team = _setup_team_for_client(http)
+            alice_h = team["alice"]["headers"]
+            bob_h = team["bob"]["headers"]
+            lead = _make_hosted_agent(
+                http,
+                team["project"],
+                alice_h,
+                "l2-lead",
+                policy="owner_only",
+                model_profile="gemma",
+            )
+            chal = _make_hosted_agent(
+                http,
+                team["project"],
+                alice_h,
+                "l2-chal",
+                policy="auto",
+                model_profile="qwen",
+            )
+            created = http.post(
+                f"/v1/workspaces/{team['workspace']['id']}/requests",
+                headers={**bob_h, "Idempotency-Key": "l2-approve-preview"},
+                json={
+                    "title": "Approve multi-seat hosted review",
+                    "body": "Review proposal with gemma + qwen.",
+                    "checkpoint_id": team["checkpoint"]["id"],
+                    "target_kind": "agent",
+                    "target_id": lead["id"],
+                    "kind": "analysis",
+                    "peer_agent_id": chal["id"],
+                },
+            )
+            assert created.status_code == 201, created.text
+            task_id = created.json()["task"]["id"]
+
+        res = CliRunner().invoke(
+            cli_app,
+            ["task", "approve", task_id, "--yes"],
+            env={"MARKOV_URL": f"http://127.0.0.1:{port}", "MARKOV_TOKEN": team["alice"]["token"]},
+        )
+        assert res.exit_code == 0, res.output
+        assert '"role": "lead"' in res.output
+        assert '"role": "challenger"' in res.output
+        assert '"model_profile": "gemma"' in res.output
+        assert '"model_profile": "qwen"' in res.output
+        assert "16384" in res.output
+        assert "12288" in res.output
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+        sock.close()
         db.close()

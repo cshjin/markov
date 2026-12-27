@@ -16,21 +16,30 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import httpx
 import uvicorn
 
 
-def configured_model() -> dict[str, str]:
+def configured_model() -> dict[str, Any]:
     """MARKOV_MODEL_* settings from the environment, then ./.env; never the mock."""
     from dotenv import dotenv_values
 
     values = {**dotenv_values(".env"), **os.environ}
-    model = {
+    model: dict[str, Any] = {
         key.removeprefix("MARKOV_").lower(): value
         for key, value in values.items()
         if key.startswith("MARKOV_MODEL_") and value
     }
+    if "model_profiles" in model and isinstance(model["model_profiles"], str):
+        try:
+            parsed = json.loads(model["model_profiles"])
+        except ValueError as error:
+            raise SystemExit("MARKOV_MODEL_PROFILES must be a valid JSON object.") from error
+        if not isinstance(parsed, dict):
+            raise SystemExit("MARKOV_MODEL_PROFILES must be a JSON object.")
+        model["model_profiles"] = parsed
     if model.setdefault("model_provider", "openai") != "openai":
         raise SystemExit(
             "--model configured resolved to the mock adapter. Set MARKOV_MODEL_PROVIDER=openai "
@@ -63,7 +72,11 @@ def main() -> None:
         else:
             root = Path(".markov/studio-preview").resolve()
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        model = configured_model() if args.model == "configured" else {"model_provider": "mock"}
+        model = (
+            configured_model()
+            if args.model == "configured"
+            else {"model_provider": "mock", "model_profiles": {}}
+        )
         os.environ["PYTHON_DOTENV_DISABLED"] = "1"
         os.environ["MARKOV_CLIENT_CONFIG_DIR"] = str(root / "client")
 

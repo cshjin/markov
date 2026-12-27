@@ -21,6 +21,7 @@ from markov.policy import (
     fleet_member_access,
     workspace_access,
 )
+from markov.providers import ModelError, resolve_seat_settings
 from markov.security import canonical_hash
 from markov.tasks import (
     EXECUTION_LOCK_OPERATIONS,
@@ -182,12 +183,13 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
         ):
             if not isinstance(seat, dict):
                 continue
-            profile_key = seat.get("model_profile")
-            if profile_key is not None and profile_key not in settings.model_profiles:
+            try:
+                resolve_seat_settings(settings, seat)
+            except ModelError as error:
                 return observation(
                     "model_profile_unavailable",
-                    f"Frozen model profile '{profile_key}' is no longer configured on this server.",
-                    "Ask the server operator to restore the profile, or update the agent's model profile and create a new request.",
+                    str(error),
+                    "Ask the server operator to restore the configured model or profile, or update the agent and create a new request.",
                 )
     runners = list(db.scalars(select(Runner).where(Runner.agent_id == agent.id)))
     if task.operation in {"recipe", *ACP_OPERATIONS}:

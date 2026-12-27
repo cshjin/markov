@@ -18,6 +18,8 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 import httpx
 import typer
 from dotenv import set_key
+from pydantic import ValidationError
+from pydantic_settings import SettingsError
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.table import Table
@@ -50,7 +52,7 @@ from markov.client import (
     read_private_json,
     write_private_json,
 )
-from markov.config import Settings, get_settings
+from markov.config import Settings, format_settings_error, get_settings
 from markov.db import Database
 from markov.drift import describe
 from markov.errors import Problem
@@ -103,6 +105,20 @@ def output(data: Any) -> None:
     console.print_json(json.dumps(data, ensure_ascii=False))
 
 
+def _load_settings() -> Settings:
+    """Load Settings and format any configuration errors without echoing secret values."""
+    try:
+        return get_settings()
+    except ValidationError as error:
+        raise ClientError(f"Invalid configuration: {format_settings_error(error)}") from None
+    except SettingsError as error:
+        cause = type(error.__cause__).__name__ if error.__cause__ else "parse error"
+        raise ClientError(
+            f"Invalid configuration: could not parse environment or .env setting ({cause}). "
+            "Check MARKOV_MODEL_PROFILES JSON syntax."
+        ) from None
+
+
 @app.callback(invoke_without_command=True)
 def options(version: Annotated[bool, typer.Option("--version", is_eager=True)] = False) -> None:
     if version:
@@ -141,7 +157,7 @@ def initialize(demo: bool | None) -> None:
     if demo is not None:
         set_key(str(env), "MARKOV_DEMO_ENABLED", "true" if demo else "false", quote_mode="never")
     get_settings.cache_clear()
-    settings = get_settings()
+    settings = _load_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     database = Database(settings.database_url)
     try:
@@ -302,7 +318,7 @@ def serve(host: HostOption = None, port: PortOption = None, reload: bool = False
     """Serve the built web app and API, with the optional embedded hosted worker."""
     import uvicorn
 
-    settings = get_settings()
+    settings = _load_settings()
     host = settings.host if host is None else host
     port = settings.port if port is None else port
     sock = None
@@ -325,7 +341,7 @@ def serve(host: HostOption = None, port: PortOption = None, reload: bool = False
             # Child processes (uvicorn --reload) inherit the same, explicit environment.
             os.environ.update(overrides)
             get_settings.cache_clear()
-        print_access(get_settings(), host, port)
+        print_access(_load_settings(), host, port)
         if sock is None:
             uvicorn.run(
                 "markov.main:app", host=bare_host(host), port=port, reload=True, access_log=False
@@ -347,7 +363,7 @@ def up(
 ) -> None:
     """One command: create .env if needed, migrate, build the web app if needed, and serve."""
     initialize(demo)
-    settings = get_settings()
+    settings = _load_settings()
     host = settings.host if host is None else host
     port = settings.port if port is None else port
     if port_in_use(host, port):
@@ -367,7 +383,7 @@ def up(
 @app.command()
 def migrate() -> None:
     """Apply the explicit database migration chain."""
-    database = Database(get_settings().database_url)
+    database = Database(_load_settings().database_url)
     try:
         upgrade_database(database.engine)
     finally:
@@ -384,7 +400,7 @@ def seed(
     """Seed the optional demo. Existing example data is never overwritten."""
     if not demo:
         raise ClientError("Use --demo and enable MARKOV_DEMO_ENABLED, or run `markov init --demo`.")
-    settings = get_settings()
+    settings = _load_settings()
     database = Database(settings.database_url)
     try:
         upgrade_database(database.engine)
@@ -396,7 +412,7 @@ def seed(
 @app.command()
 def worker() -> None:
     """Run hosted analysis and lease recovery as a separate process."""
-    settings = get_settings()
+    settings = _load_settings()
     database = Database(settings.database_url)
     upgrade_database(database.engine)
     try:
@@ -988,21 +1004,44 @@ def task_approve(
         task = client.get(f"/tasks/{task_id}")
         if not task.get("approval") or task["status"] != "approval_required":
             raise ClientError("This task has no pending approval.")
+        manifest = task["manifest"]
+        raw_seats: list[tuple[str, dict[str, Any]]] = []
+        if isinstance(manifest.get("agent"), dict):
+            raw_seats.append(("lead", manifest["agent"]))
+        for member in manifest.get("roundtable") or []:
+            if isinstance(member, dict):
+                raw_seats.append(("independent", member))
+        if isinstance(manifest.get("peer"), dict):
+            raw_seats.append(("challenger", manifest["peer"]))
+        if isinstance(manifest.get("gap_finder"), dict):
+            raw_seats.append(("gap_finder", manifest["gap_finder"]))
+        hosted_seats = [
+            {
+                "role": role,
+                "handle": seat.get("handle"),
+                "model_profile": seat.get("model_profile"),
+                "model_name": seat.get("model_name"),
+                "max_output_tokens": seat.get("max_output_tokens"),
+            }
+            for role, seat in raw_seats
+            if seat.get("model_name") is not None or seat.get("model_profile") is not None
+        ]
         output(
             {
                 "title": task["title"],
-                "operation": task["manifest"]["operation"],
-                "inputs": task["manifest"]["inputs"],
+                "operation": manifest["operation"],
+                **({"seats": hosted_seats} if hosted_seats else {}),
+                "inputs": manifest["inputs"],
                 "skills": [
                     {
                         "handle": s["handle"],
                         "sequence": s["sequence"],
                         "imported": s.get("provenance", {}).get("kind") == "imported",
                     }
-                    for s in task["manifest"].get("skills", [])
+                    for s in manifest.get("skills", [])
                 ],
-                "acceptance_criteria": task["manifest"].get("acceptance_criteria", []),
-                "limits": task["manifest"]["limits"],
+                "acceptance_criteria": manifest.get("acceptance_criteria", []),
+                "limits": manifest["limits"],
                 "manifest_sha256": task["manifest_sha256"],
                 "input_drift": describe(task.get("input_drift")) or None,
             }
@@ -1058,7 +1097,7 @@ def checkpoint_preview(
     snapshot = capture_snapshot(
         root, file or [], title=title, summary=summary, deleted_paths=delete
     )
-    _, manifest, warnings = prepare_snapshot(snapshot, get_settings())
+    _, manifest, warnings = prepare_snapshot(snapshot, _load_settings())
     write_private_json(out, snapshot.model_dump())
     table = Table(title="Selected snapshot — local preview")
     for column in ["Path", "Bytes", "SHA-256"]:
@@ -1328,7 +1367,7 @@ def desktop_service(data_dir: Annotated[Path, typer.Option()]) -> None:
 @app.command()
 def doctor() -> None:
     """Inspect local configuration and probe the configured model catalog."""
-    settings = get_settings()
+    settings = _load_settings()
     console.print(f"Python {platform.python_version()} · Markov {__version__}")
     console.print(f"Model: {settings.model_name} ({settings.model_provider})")
     if settings.model_profiles:
@@ -1348,21 +1387,27 @@ def doctor() -> None:
             )
     console.print(f"Storage: {make_url(settings.database_url).get_backend_name()}")
     if settings.model_provider == "mock":
-        console.print("Deterministic mock adapter enabled; no real model call will be made.")
-        return
-    status = model_status(settings, timeout=15)
-    if status == "unreachable":
-        raise ClientError(
-            "Cannot read the model catalog. Check MARKOV_MODEL_BASE_URL and credentials."
+        console.print(
+            "Deterministic mock adapter enabled for instance default; no real model call will be made for default-profile agents."
         )
-    console.print(
-        "[green]Configured model is available.[/green]"
-        if status == "available"
-        else "Endpoint reachable; the model was not listed in its catalog."
-    )
+    else:
+        status = model_status(settings, timeout=15)
+        if status == "unreachable":
+            raise ClientError(
+                "Cannot read the model catalog. Check MARKOV_MODEL_BASE_URL and credentials."
+            )
+        console.print(
+            "[green]Configured model is available.[/green]"
+            if status == "available"
+            else "Endpoint reachable; the model was not listed in its catalog."
+        )
     for key in settings.model_profiles:
         effective = settings.resolve_model_profile(key)
         if effective.model_provider == "mock":
+            console.print(
+                f"Profile '{key}' ({effective.model_name}): deterministic mock adapter.",
+                markup=False,
+            )
             continue
         p_status = model_status(effective, timeout=15)
         if p_status == "available":
@@ -1383,7 +1428,7 @@ def doctor() -> None:
 @app.command()
 def backup(out: Path = Path("backups")) -> None:
     """Create a consistent SQLite backup, including all artifact contents."""
-    parsed = make_url(get_settings().database_url)
+    parsed = make_url(_load_settings().database_url)
     if (
         parsed.get_backend_name() != "sqlite"
         or not parsed.database
@@ -1422,6 +1467,22 @@ def export_api(out: Path = Path("docs/openapi.json")) -> None:
 def main() -> None:
     try:
         app()
+    except ValidationError as error:
+        console.print(
+            f"Error: Invalid configuration: {format_settings_error(error)}",
+            style="red",
+            markup=False,
+        )
+        raise SystemExit(1) from None
+    except SettingsError as error:
+        cause = type(error.__cause__).__name__ if error.__cause__ else "parse error"
+        console.print(
+            f"Error: Invalid configuration: could not parse environment or .env setting ({cause}). "
+            "Check MARKOV_MODEL_PROFILES JSON syntax.",
+            style="red",
+            markup=False,
+        )
+        raise SystemExit(1) from None
     except (ClientError, CaptureError, Problem, ValueError) as error:
         console.print(f"Error: {error}", style="red", markup=False)
         raise SystemExit(1) from None

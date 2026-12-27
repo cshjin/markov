@@ -687,12 +687,50 @@ class ResultPayload(Input):
         for key in ("model", "model_profile", "provider", "response_id", "stdout", "stderr"):
             if value.get(key) is not None and not isinstance(value[key], str):
                 raise ValueError(f"{key} must be text or null")
-        for key in ("argv", "models"):
+        for key in ("argv", "models", "providers"):
             if key in value and (
                 not isinstance(value[key], list)
                 or not all(isinstance(item, str) for item in value[key])
             ):
                 raise ValueError(f"{key} must be an array of strings")
+        if "calls" in value:
+            calls = value["calls"]
+            if not isinstance(calls, list) or len(calls) > 20:
+                raise ValueError("calls must be an array of at most 20 objects")
+            for call in calls:
+                if not isinstance(call, dict):
+                    raise ValueError("each entry in calls must be an object")
+                for str_key in (
+                    "provider",
+                    "model",
+                    "model_name",
+                    "model_profile",
+                    "agent_id",
+                    "agent_handle",
+                    "role",
+                    "stage",
+                    "response_id",
+                ):
+                    if call.get(str_key) is not None and not isinstance(call[str_key], str):
+                        raise ValueError(f"calls[].{str_key} must be text or null")
+                for num_key in ("duration_seconds", "cost_usd"):
+                    metric = call.get(num_key)
+                    if metric is not None and (type(metric) not in {int, float} or metric < 0):
+                        raise ValueError(f"calls[].{num_key} must be a non-negative number or null")
+                for int_key in ("input_tokens", "output_tokens", "context_chars"):
+                    metric = call.get(int_key)
+                    if metric is not None and (type(metric) is not int or metric < 0):
+                        raise ValueError(
+                            f"calls[].{int_key} must be a non-negative integer or null"
+                        )
+                if "rerun" in call and not isinstance(call["rerun"], bool):
+                    raise ValueError("calls[].rerun must be a boolean")
+                for list_key in ("omitted", "skills_included"):
+                    if list_key in call and (
+                        not isinstance(call[list_key], list)
+                        or not all(isinstance(item, dict) for item in call[list_key])
+                    ):
+                        raise ValueError(f"calls[].{list_key} must be an array of objects")
         for key in ("omitted", "skills_included"):
             # What reached the model is shown to reviewers; it must keep its shape.
             if key in value and (

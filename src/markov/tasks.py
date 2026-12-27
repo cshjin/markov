@@ -393,6 +393,12 @@ def make_task(
             "profile": "shared_only",
             "protocol": "v2.2.5-stateless-generation",
         }
+    elif operation["kind"] == "analyze" and agent.execution_mode == "hosted":
+        operation = {
+            "kind": "analyze",
+            "runtime": "hosted",
+            "profile": "shared_only",
+        }
     if data.peer_agent_id:
         peer = agent_access(db, request.requester_id, data.peer_agent_id)
         workspace_access(db, peer.owner_id, workspace.id)
@@ -825,6 +831,9 @@ def create_approval(db: Session, workspace: Workspace, task: Task, owner_id: str
         )
     task.status = "approval_required"
     task.version += 1
+    work_request = db.get(WorkRequest, task.request_id)
+    if work_request is not None:
+        work_request.status = "approval_required"
     emit(
         db,
         workspace,
@@ -1079,12 +1088,19 @@ def runner_matches_task(runner: Runner, task: Task) -> bool:
         return task.operation != "acp_execute" or profile.get("policy") == operation.get("policy")
     if runner.adapter == "acp":
         return False
-    native = task.manifest.get("operation", {}).get("runtime") == "opencode"
+    op = task.manifest.get("operation") or {}
+    runtime = op.get("runtime")
+    native = runtime == "opencode"
     if native != (runner.adapter == "opencode"):
         return False
-    return "analyze" in runner.capabilities and (
-        not secondary_agent_ids(task) or runner.adapter == "hosted"
+    hosted_only = (
+        runtime == "hosted"
+        or bool(secondary_agent_ids(task))
+        or (task.manifest.get("agent") or {}).get("model_profile") is not None
     )
+    if hosted_only and runner.adapter != "hosted":
+        return False
+    return "analyze" in runner.capabilities
 
 
 def needs_current_approval(
@@ -1304,6 +1320,22 @@ def renew_lease(
     }
 
 
+def _analysis_trust(details: dict[str, Any], runner_adapter: str) -> str:
+    """Derive truthful evidence trust for analysis results and failure diagnostics."""
+    providers = details.get("providers")
+    has_mock = (
+        details.get("provider") == "mock"
+        or (isinstance(providers, list) and "mock" in providers)
+        or any(
+            isinstance(call, dict) and call.get("provider") == "mock"
+            for call in (details.get("calls") or [])
+        )
+    )
+    if has_mock:
+        return "synthetic"
+    return "shared_context" if runner_adapter == "hosted" else "self_reported"
+
+
 def submit_result(
     db: Session,
     runner: Runner,
@@ -1398,15 +1430,7 @@ def submit_result(
     else:
         payload["validation_status"] = "not_run"
         evidence_kind = "analysis"
-        has_mock = evidence_details.get("provider") == "mock" or any(
-            isinstance(call, dict) and call.get("provider") == "mock"
-            for call in (evidence_details.get("calls") or [])
-        )
-        trust = (
-            "synthetic"
-            if has_mock
-            else ("shared_context" if runner.adapter == "hosted" else "self_reported")
-        )
+        trust = _analysis_trust(evidence_details, runner.adapter)
     published_files: list[dict[str, Any]] = []
     if submitted_files:
         if len(submitted_files) > ACP_MAX_FILES:
@@ -1722,11 +1746,7 @@ def fail_attempt(
                 "published": False,
                 "diagnostic_unavailable": True,
             }
-        trust = (
-            "synthetic"
-            if details.get("provider") == "mock"
-            else ("shared_context" if runner.adapter == "hosted" else "self_reported")
-        )
+        trust = _analysis_trust(details, runner.adapter)
         diag_evidence = persist(
             db,
             Evidence(

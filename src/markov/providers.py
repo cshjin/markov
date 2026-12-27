@@ -284,14 +284,10 @@ def resolve_seat_settings(settings: Settings, seat: dict[str, Any]) -> Settings:
             "is no longer configured on this server. No substitute model was called."
         ) from error
     frozen_model = seat.get("model_name")
-    if (
-        profile_key is not None
-        and isinstance(frozen_model, str)
-        and frozen_model
-        and effective.model_name != frozen_model
-    ):
+    if isinstance(frozen_model, str) and frozen_model and effective.model_name != frozen_model:
+        label = f"profile '{profile_key}'" if profile_key is not None else "instance default"
         raise ModelError(
-            f"Frozen model '{frozen_model}' for profile '{profile_key}' on "
+            f"Frozen model '{frozen_model}' for {label} on "
             f"@{seat.get('handle', 'agent')} no longer matches configured model "
             f"'{effective.model_name}'. No substitute model was called."
         )

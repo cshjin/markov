@@ -606,33 +606,25 @@ def resolve_request_with_notice(
                         ],
                     )
 
-                if agent.execution_mode == "acp":
-                    try:
-                        with db.begin_nested():
-                            follow_up = submit_request(
-                                db,
-                                user_id,
-                                workspace.id,
-                                _build_continuation(),
-                                f"human-reply:{request.id}",
-                                settings,
-                            )
-                    except (Problem, ValidationError) as error:
-                        follow_up = None
-                        detail = (
-                            error.message
-                            if isinstance(error, Problem)
-                            else "Invalid continuation request."
+                try:
+                    with db.begin_nested():
+                        follow_up = submit_request(
+                            db,
+                            user_id,
+                            workspace.id,
+                            _build_continuation(),
+                            f"human-reply:{request.id}",
+                            settings,
                         )
-                        continuation_notice = f"Your answer was recorded, but no continuation task was filed: {detail}"
-                else:
-                    follow_up = submit_request(
-                        db,
-                        user_id,
-                        workspace.id,
-                        _build_continuation(),
-                        f"human-reply:{request.id}",
-                        settings,
+                except (Problem, ValidationError) as error:
+                    follow_up = None
+                    detail = (
+                        error.message
+                        if isinstance(error, Problem)
+                        else "Invalid continuation request."
+                    )
+                    continuation_notice = (
+                        f"Your answer was recorded, but no continuation task was filed: {detail}"
                     )
                 if follow_up is not None:
                     emit(

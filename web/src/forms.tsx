@@ -23,7 +23,7 @@ import { Badge, Button, CopyButton, Dialog, Field, Form, Loading, Markdown } fro
 import { useAction, useToast } from './hooks'
 import { useQueryClient } from '@tanstack/react-query'
 import { useApp } from './context'
-import { autoAcceptsFor, canAnalyze } from './agents'
+import { autoAcceptsFor, canAnalyze, hasAvailableModelProfile } from './agents'
 import type {
   Artifact,
   Checkpoint,
@@ -339,12 +339,13 @@ export function NewRequestModal({
   const selectedTarget = targetOptions.find((p) => p.id === target)
   const effectiveTarget = selectedTarget ? target : ''
   const agent = agents.find((a) => a.id === effectiveTarget)
-  // Peers must be hosted, auto-accept for this requester, active, and differ from the lead.
+  // Peers must be hosted, auto-accept for this requester, have an available profile, be active, and differ from the lead.
   const eligiblePeers = agents.filter(
     (a) =>
       a.id !== effectiveTarget &&
       a.execution_mode === 'hosted' &&
       autoAcceptsFor(a, me.user.id) &&
+      hasAvailableModelProfile(a) &&
       !a.paused,
   )
   const eligibleKey = eligiblePeers.map((a) => a.id).join(',')
@@ -904,7 +905,11 @@ export function NewRequestModal({
                 : kind === 'experiment'
                   ? 'This task waits for its agent owner to approve the frozen action manifest.'
                   : isAcpAgent
-                    ? 'Frozen files are materialized in a fresh temporary directory on the owner’s runner. Read-only by policy and detection, not OS isolation.'
+                    ? `${
+                        agent && !autoAcceptsFor(agent, me.user.id)
+                          ? 'This request will wait for the agent owner’s exact approval before running. '
+                          : ''
+                      }Frozen files are materialized in a fresh temporary directory on the owner’s runner. Read-only by policy and detection, not OS isolation.`
                     : `${
                         agent && !autoAcceptsFor(agent, me.user.id)
                           ? 'This request will wait for the agent owner’s exact approval before running. '

@@ -713,6 +713,13 @@ def sanitize_failure_diagnostic(diagnostic: dict[str, Any]) -> dict[str, Any]:
         details["provider"] = _bounded_str(
             diagnostic.get("provider"), MAX_DIAGNOSTIC_PROVIDER_CHARS
         )
+    if "providers" in diagnostic:
+        raw_providers = diagnostic.get("providers")
+        details["providers"] = [
+            cleaned
+            for item in (raw_providers if isinstance(raw_providers, list) else [])[:10]
+            if (cleaned := _bounded_str(item, MAX_DIAGNOSTIC_PROVIDER_CHARS)) is not None
+        ]
     if "model" in diagnostic:
         details["model"] = _bounded_str(diagnostic.get("model"), MAX_DIAGNOSTIC_MODEL_CHARS)
     for key in ("rounds", "input_tokens", "output_tokens"):
@@ -801,6 +808,7 @@ def incomplete_ledger_diagnostic(
         key: metadata.get(key)
         for key in (
             "provider",
+            "providers",
             "model",
             "rounds",
             "input_tokens",
@@ -812,6 +820,16 @@ def incomplete_ledger_diagnostic(
         )
         if metadata and key in metadata
     }
+    if metadata and "providers" not in metrics and isinstance(metadata.get("calls"), list):
+        call_providers = list(
+            dict.fromkeys(
+                c["provider"]
+                for c in metadata["calls"]
+                if isinstance(c, dict) and isinstance(c.get("provider"), str) and c["provider"]
+            )
+        )
+        if call_providers:
+            metrics["providers"] = call_providers
     return sanitize_failure_diagnostic(
         {
             **metrics,
