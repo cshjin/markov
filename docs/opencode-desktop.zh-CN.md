@@ -5,8 +5,8 @@ Agent 会话、模型和工具仍由内置的 OpenCode 引擎运行；界面上�
 MarkovStudio 的；协作直接使用服务器在浏览器中显示的同一套 Markov 界面。
 
 总追踪为 [#40](https://github.com/cshjin/markov/issues/40)，Windows 试用反馈见
-[#48](https://github.com/cshjin/markov/issues/48)。上游固定为 OpenCode **v2.4.2**
-（`fc31a485317970bcf6be7b431a9830aaef875731`）及对应的插件 / 客户端 SDK。
+[#48](https://github.com/cshjin/markov/issues/48)。上游固定为 OpenCode **v2.5.1**
+（`d98c6c183c72d0f9aa66108721b2a27c04936df2`）及对应的插件 / 客户端 SDK。
 
 [English guide](opencode-desktop.md) ·
 [Windows 客户端试用](windows-client.zh-CN.md) ·
@@ -123,7 +123,7 @@ OpenCode 设置不会决定 MarkovStudio 读取什么。
 MIT 署名和开源许可。MarkovStudio 注册自己的 `markovstudio://` 协议，不再占用或替换系统中
 已安装 OpenCode 的 `opencode://`。
 
-内置的 OpenCode 2.4.2 引擎从 `<home>/engine/config/opencode/opencode.json(c)` 读取配置，
+内置的 OpenCode 2.5.1 引擎从 `<home>/engine/config/opencode/opencode.json(c)` 读取配置，
 已有的模型提供商、模型、MCP、skill、主题和快捷键设置继续有效，格式见
 [OpenCode V2 文档](https://opencode.ai/v2/docs)。可以用首页的导入功能引入已有的 OpenCode
 配置，也可以直接把文件放在这里。引擎 CLI 以 `opencode-cli` 随应用提供，MarkovStudio 不会在
@@ -156,7 +156,10 @@ Windows x64 在 PowerShell 中运行同一个构建脚本并加 `--target zip`�
 固定版本、增量构建和下游改动的维护方式（覆盖规则、品牌资源和锁定文件）见
 [英文构建指南](opencode-desktop.md#build-and-open)。
 
-MarkovStudio 跟随 OpenCode V2 最新的稳定版；换到新的大版本另行决定。做桌面端改动或
+MarkovStudio 跟随 Electron 线上最新的兼容 OpenCode V2 稳定版（`v2.6.0` 以下）；
+`v2.6.0` 起上游桌面端改为 Rust/Rune 重写并移除了 Electron 与 `@opencode/plugin/gui`，
+迁移到 Rune 线与换到新的大版本一样属于独立的架构迁移（见
+[#76](https://github.com/cshjin/markov/issues/76)）。做桌面端改动或
 发布之前，先运行 `uv run python scripts/versions.py --upstream`。如果固定的版本已经
 落后，先单独开一个 pull request 升级 `desktop/upstream.json`，步骤见
 [英文指南](opencode-desktop.md#following-opencode-releases)。
@@ -221,8 +224,11 @@ runner、Slurm、版本化图表、共享知识，以及项目所有者登记的
 
 个人研究服务把 `identity.json` 和 `personal.sqlite3` 放在 `<home>/personal/`（Linux 为
 `~/.markov/personal/`，Windows 为 `%USERPROFILE%\.markov\personal\`）。会话关联、加密
-凭据和结果投递使用 `<home>/desktop/` 中的应用 profile（`drafts.sqlite`）。备份前先关闭桌面，
-并保留整个数据目录，尤其是身份标记和个人数据库。
+凭据和结果投递使用 `<home>/desktop/` 中的应用 profile（`drafts.sqlite`）。关闭桌面后，本地
+会话引擎默认仍在后台运行；为了得到 SQLite 一致的数据目录备份，请先在 **设置 → 通用** 中关闭
+**Keep running in the background** 后退出（或先停止本地引擎 / 对
+`engine/data/opencode/opencode.db` 执行 `sqlite3 ... ".backup ..."`），并保留整个数据目录，
+尤其是身份标记和个人数据库。
 
 ## 自动检查与人工验收
 
@@ -257,7 +263,10 @@ Link to my session，用 Use in my session 附加已发表的 checkpoint，能�
 
 上一个原生候选版本是 `v0.2.0a5-windows-preview.1`（`383375c`，内置 2.2.5 版
 引擎）；更早的浏览器 / CLI 预览保留在 `studio/v0.2` 的 `3f68425`。代码回退与恢复旧数据库
-是不同操作，已发表的研究状态和新的桌面 profile 应保留。2.4.2 构建首次启动时会把 Markov
-主目录中的引擎数据库向前迁移，2.2.5 引擎之后可能无法打开，因此试用新构建前请先备份
-`~/.markov`（Windows 上为 `%USERPROFILE%\.markov`）。旧版本保存的会话关联和服务器条目会被沿用；旧的
-按窗口选择改为全局位置，并从 Local 开始。
+是不同操作，已发表的研究状态和新的桌面 profile 应保留。2.4.2 迁移与 2.5.1 升级（在
+2.4.2 基础上又新增 11 个向前单向 SQLite 引擎迁移）都会把 Markov 主目录中的引擎数据库
+向前迁移，较早版本（2.2.5 或 2.4.2）的引擎之后可能无法打开，因此从 2.2.5 或 2.4.2 试用
+2.5.1 构建前请先备份 `~/.markov`（Windows 上为 `%USERPROFILE%\.markov`；关闭桌面后本地
+引擎默认仍在后台运行，请先关闭后台运行选项后退出，或停止引擎 / 使用 `sqlite3 ... ".backup ..."`
+以保证 SQLite 备份一致）。旧版本保存的
+会话关联和服务器条目会被沿用；旧的按窗口选择改为全局位置，并从 Local 开始。

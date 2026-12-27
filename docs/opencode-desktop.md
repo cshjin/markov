@@ -7,7 +7,7 @@ same Markov interface that a server shows in a browser.
 
 Implementation tracking: [#40](https://github.com/cshjin/markov/issues/40); Windows trial
 feedback: [#48](https://github.com/cshjin/markov/issues/48). Upstream: OpenCode
-**v2.4.2**, commit `fc31a485317970bcf6be7b431a9830aaef875731`, with the matching
+**v2.5.1**, commit `d98c6c183c72d0f9aa66108721b2a27c04936df2`, with the matching
 published plugin/client SDKs. The GUI extension API is explicitly experimental and
 version-pinned.
 
@@ -139,7 +139,7 @@ never claims or replaces an installed OpenCode's `opencode://` handler.
 
 ## Engine configuration
 
-The bundled OpenCode 2.4.2 engine reads its configuration from
+The bundled OpenCode 2.5.1 engine reads its configuration from
 `<home>/engine/config/opencode/opencode.json(c)`, so provider, model, MCP, skill, theme
 and keybind settings keep working. Their formats are documented in the
 [OpenCode V2 documentation](https://opencode.ai/v2/docs). Import an existing OpenCode
@@ -191,10 +191,10 @@ distribution. Install subsequent MarkovStudio builds explicitly.
 For an incremental source build, prepare with
 `uv run python scripts/prepare_opencode.py --source SOURCE`, run
 `bun install --frozen-lockfile` in that source, and build the pinned engine from source:
-`cd packages/cli && OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.4.2
+`cd packages/cli && OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.5.1
 OPENCODE_TARGET=linux-x64-baseline bun run script/build.ts --skip-web-ui` (use
 `windows-x64-baseline` on Windows). Then run
-`OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.4.2 bun run build` in `packages/desktop`; it
+`OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.5.1 bun run build` in `packages/desktop`; it
 copies the built engine and its version.
 Point `MARKOV_DESKTOP_BACKEND_COMMAND` at a JSON argv array such as
 `["/absolute/path/to/markov/.venv/bin/python", "-m", "markov.cli"]` when launching
@@ -230,8 +230,12 @@ authoritative sources retain explicit extensions for Node contract tests.
 
 ### Following OpenCode releases
 
-MarkovStudio follows the newest stable OpenCode V2 release. Moving to a new major
-version is a separate decision. Check the pin before desktop work or a release:
+MarkovStudio follows the newest compatible stable OpenCode V2 release on the Electron line
+(below `v2.6.0`). OpenCode `v2.6.0` replaced the Electron/SolidJS desktop and
+`@opencode/plugin/gui` SDK with a Rust/Rune rewrite, so moving to the Rune line — like
+moving to a new major version — is a separate architectural migration (tracked in
+[#76](https://github.com/cshjin/markov/issues/76)) rather than a pin bump. Check the pin
+before desktop work or a release:
 
 ```bash
 uv run python scripts/versions.py --upstream
@@ -246,8 +250,8 @@ the description in `desktop/package.json`, Bun in the Windows workflow, the Abou
 fallback, the native runner's `ENGINE_VERSION` (it refuses any other engine release),
 the desktop guides, `desktop/README.md`, `docs/testing.md` and the runtime matrix in
 `docs/adapters/runtime-capabilities.md`. Release notes and the Windows trial page keep
-the version their build shipped, and so does the rollback note above, which describes
-the 2.4.2 migration itself.
+the version their build shipped, and so does the rollback note below, which describes
+the 2.2.5/2.4.2 engine-database migrations.
 
 ## A research handoff
 
@@ -332,8 +336,11 @@ be registered this way. That is a launch descriptor, not a Bohrium API adapter.
 The personal research service keeps `identity.json` and `personal.sqlite3` under
 `<home>/personal/` (on Linux, `~/.markov/personal/`; on Windows,
 `%USERPROFILE%\.markov\personal\`). Bindings, encrypted credentials and the result
-outbox use the app profile under `<home>/desktop/` (`drafts.sqlite`). Close the desktop
-before backing up that home. Preserve both the identity marker and the personal
+outbox use the app profile under `<home>/desktop/` (`drafts.sqlite`). Closing the desktop
+leaves the local session engine running in the background by default; before copying that
+home for a SQLite-consistent backup, turn off **Settings → General → Keep running in the
+background** and quit (or stop the engine / back up `engine/data/opencode/opencode.db` with
+`sqlite3 ... ".backup ..."`). Preserve both the identity marker and the personal
 database. A second owner process is rejected;
 EOF on the owning private pipe shuts down the service and revokes its temporary
 credential.
@@ -440,8 +447,11 @@ The previous native candidate is the `v0.2.0a5-windows-preview.1` release (`3833
 which bundles the 2.2.5 engine; the earlier browser/CLI preview remains at `3f68425`
 on `studio/v0.2`. Switching back is a code rollback. Keep the newer desktop profile and
 published server database intact; restoring an older database is a separate recovery
-decision. The first launch of a 2.4.2 build moves the engine database in the Markov home
-forward, and the 2.2.5 engine may not open it afterwards, so back up `~/.markov`
-(`%USERPROFILE%\.markov` on Windows) before trying a newer build. Saved session links and
-server entries from the earlier preview are reused; its per-window selection becomes the
-global location, starting with Local.
+decision. Both the 2.4.2 migration and the 2.5.1 upgrade (which adds 11 further
+forward-only SQLite engine migrations) move the engine database in the Markov home
+forward so an earlier engine (`2.2.5` or `2.4.2`) may not open it afterwards; back up
+`~/.markov` (`%USERPROFILE%\.markov` on Windows) before trying a newer build — turning off
+**Settings → General → Keep running in the background** before quitting (or stopping the
+engine / running `sqlite3 ... ".backup ..."`) so the SQLite engine database is not copied
+while live. Saved session links and server entries from the earlier preview are reused;
+its per-window selection becomes the global location, starting with Local.

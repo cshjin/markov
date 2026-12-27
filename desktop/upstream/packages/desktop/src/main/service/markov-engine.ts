@@ -77,12 +77,14 @@ export async function ensureEnginePort(engine: MarkovEngine): Promise<void> {
  * XDG directories, and nothing outside MarkovStudio changes.
  */
 export function markovEngine(home = process.env.MARKOV_HOME): MarkovEngine | undefined {
-  if (!home) return undefined
+  const trimmed = home?.trim()
 
-  const root = path.join(home, "engine")
+  if (!trimmed) return undefined
+
+  const root = path.join(trimmed, "engine")
 
   return {
-    home,
+    home: trimmed,
     root,
     file: path.join(root, "state", "opencode", "service.json"),
     env: {
@@ -91,4 +93,26 @@ export function markovEngine(home = process.env.MARKOV_HOME): MarkovEngine | und
       OPENCODE_DB: path.join(root, "data", "opencode", "opencode.db"),
     },
   }
+}
+
+/**
+ * Resolves MarkovStudio's isolated engine unless an unpackaged development override (reused server,
+ * isolated dev server, local server channel) or a test root that cleared MARKOV_HOME owns routing.
+ * Packaged builds always manage MarkovStudio's own engine when MARKOV_HOME is set.
+ */
+export function activeMarkovEngine(input: {
+  readonly packaged: boolean
+  readonly env?: NodeJS.ProcessEnv
+}): MarkovEngine | undefined {
+  const env = input.env ?? process.env
+
+  if (!input.packaged) {
+    if (env.OPENCODE_DESKTOP_SERVER_CHANNEL === "local") return undefined
+    if (env.OPENCODE_DESKTOP_REUSE_SERVER === "1") return undefined
+    if (env.OPENCODE_DESKTOP_ISOLATED_SERVER === "1") return undefined
+  }
+
+  const home = env.MARKOV_HOME?.trim()
+
+  return home ? markovEngine(home) : undefined
 }
