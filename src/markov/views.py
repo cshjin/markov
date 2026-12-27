@@ -50,17 +50,99 @@ def attachment_view(attachment: MessageAttachment) -> dict[str, Any]:
     }
 
 
-def message_view(db: Session, message: Message) -> dict[str, Any]:
+def _fetch_attachment_metadata(db: Session, attachment_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Fetch attachment metadata columns only, never loading MessageAttachment.data blobs."""
+    unique_ids = list(dict.fromkeys(attachment_ids))
+    if not unique_ids:
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for offset in range(0, len(unique_ids), 400):
+        chunk = unique_ids[offset : offset + 400]
+        rows = db.execute(
+            select(
+                MessageAttachment.id,
+                MessageAttachment.filename,
+                MessageAttachment.content_type,
+                MessageAttachment.size,
+                MessageAttachment.sha256,
+            ).where(MessageAttachment.id.in_(chunk))
+        ).mappings()
+        for row in rows:
+            result[str(row["id"])] = {
+                "id": row["id"],
+                "filename": row["filename"],
+                "content_type": row["content_type"],
+                "size": row["size"],
+                "sha256": row["sha256"],
+            }
+    return result
+
+
+def message_view(
+    db: Session,
+    message: Message,
+    *,
+    reply_count: int | None = None,
+    attachments_map: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     attachments = []
     if message.attachment_ids:
-        attachments = [
-            attachment_view(attachment)
-            for attachment in db.scalars(
-                select(MessageAttachment).where(MessageAttachment.id.in_(message.attachment_ids))
+        metadata = (
+            attachments_map
+            if attachments_map is not None
+            else _fetch_attachment_metadata(db, message.attachment_ids)
+        )
+        attachments = [metadata[aid] for aid in message.attachment_ids if aid in metadata]
+    if reply_count is None:
+        reply_count = int(
+            db.scalar(
+                select(func.count(Message.id)).where(
+                    Message.parent_message_id == message.id,
+                    Message.workspace_id == message.workspace_id,
+                    Message.project_id == message.project_id,
+                    Message.tenant_id == message.tenant_id,
+                )
             )
-        ]
-        attachments.sort(key=lambda item: message.attachment_ids.index(item["id"]))
-    return {**record(message), "attachments": attachments}
+            or 0
+        )
+    return {**record(message), "reply_count": reply_count, "attachments": attachments}
+
+
+def message_views(db: Session, messages: Iterable[Message]) -> list[dict[str, Any]]:
+    """Batch message serialization: fetches reply counts and attachment metadata without N+1 or blob loads."""
+    items = list(messages)
+    if not items:
+        return []
+    ids = [m.id for m in items]
+    ws_ids = {m.workspace_id for m in items}
+    project_ids = {m.project_id for m in items}
+    tenant_ids = {m.tenant_id for m in items}
+    counts: dict[str, int] = {}
+    for offset in range(0, len(ids), 400):
+        chunk = ids[offset : offset + 400]
+        for parent_id, cnt in db.execute(
+            select(Message.parent_message_id, func.count(Message.id))
+            .where(
+                Message.parent_message_id.in_(chunk),
+                Message.workspace_id.in_(ws_ids),
+                Message.project_id.in_(project_ids),
+                Message.tenant_id.in_(tenant_ids),
+            )
+            .group_by(Message.parent_message_id)
+        ):
+            if parent_id is not None:
+                counts[parent_id] = int(cnt)
+    all_attachment_ids = [aid for m in items for aid in (m.attachment_ids or [])]
+    attachments_map = _fetch_attachment_metadata(db, all_attachment_ids)
+    return [
+        message_view(
+            db,
+            m,
+            reply_count=counts.get(m.id, 0),
+            attachments_map=attachments_map,
+        )
+        for m in items
+    ]
 
 
 def user_view(user: User) -> dict[str, Any]:

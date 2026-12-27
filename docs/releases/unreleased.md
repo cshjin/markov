@@ -253,27 +253,49 @@ without changing the frozen-input, human-acceptance model.
     jobs whose monitoring runner was revoked. Adds `markov agent suspend` and
     `markov project emergency-stop`, confirmation + receipt dialogs (with external HPC/facility
     job warnings) on **People & agents**, and governance event rendering in `AgentAuditDialog`.
+- **Threaded discussions with collapsible branches and reply trace**
+  ([#101](https://github.com/cshjin/markov/issues/101)):
+  - Adds nullable, indexed `messages.parent_message_id` (`REFERENCES messages(id)`,
+    migration `0023`, SQLite + PostgreSQL compatible, backfilling same-exploration legacy
+    `reply_to` links) and optional `parent_message_id` on `MessageCreate` and `RequestCreate`
+    while preserving existing idempotency payload hashes when omitted.
+  - Enforces exact `(tenant_id, project_id, workspace_id)` scoping (`404 NOT_FOUND` across
+    explorations or projects) and cycle protection on reply creation.
+  - Automatically nests task results, hosted peer-review drafts/critiques, roundtable
+    answers, hosted/runner clarification messages, and fleet child delegations under their
+    originating request message, and links human answers from `resolve_request` under the
+    request's originating message (with optional continuations nested under the answer).
+  - Returns `parent_message_id` and batched `reply_count` across `GET /v1/workspaces/{id}`,
+    `GET /v1/workspaces/{id}/messages`, `GET /v1/messages/{id}`, and exploration exports
+    (`GET /v1/workspaces/{id}/export`).
+  - Adds Reddit-style collapsible discussion trees in the browser (`Threaded` [default] /
+    `Chronological` toggle, vertical clickable thread rails, `[−] Collapse thread` /
+    `[+ N replies]` controls, bounded visual indentation depth, compact **Reply** buttons
+    with dismissible composer reply banner supporting both Message and Ask an agent/person
+    modes, and graceful `"Replying to earlier message"` handling for paginated windows),
+    plus `--reply-to <message_id>` on `markov say`, `markov ask`, and `markov request`.
 - **Exploration Git and GitHub repository binding with branch, commit, and line-level links**
   ([#102](https://github.com/cshjin/markov/issues/102)): explorations can bind a
   credential-free Git, GitHub, or GitLab repository reference (`workspaces.git_binding`,
-  migration `0023`) via `PATCH /v1/workspaces/{id}/git-binding` (or `{"clear": true}` to
-  unbind) and `markov workspace bind-git` (`--repo`, `--branch`, `--commit`, `--subdir`,
-  `--from-local`, `--clear`). Pure URL normalization (`src/markov/git_refs.py`) auto-detects
-  `github`, `gitlab`, and `generic` remotes, refuses embedded credentials, query strings,
-  fragments, whitespace, control characters, and unsafe schemes (`422 INVALID_GIT_URL`),
-  validates safe Git branches, 7–40 hex commit SHAs, and relative POSIX subdirs, and builds
-  deterministic `path@commit#L10-L18` labels plus exact GitHub/GitLab blob, commit, branch,
-  and line URLs (never generating broken web URLs for generic remotes). Authorization checks
-  `workspace_access` first (`404` outsiders/removed members), requires exploration or active
-  project owner (`403`), refuses MCP and runner credentials (`403`), rejects archived
-  explorations (`409`), and emits audited `workspace.git_binding_updated` events.
-  `markov checkpoint preview` auto-captures credential-stripped `repository`, `git_branch`,
-  `base_commit`, and `git_dirty` into snapshot metadata (omitted when unset so legacy
-  manifest hashes stay unchanged) and discloses dirty working trees honestly. The browser
-  adds a header Git bar & binding modal, clickable line numbers in the artifact viewer that
-  pre-fill comment ranges and update line-level GitHub/GitLab links, line links on anchored
-  comments, and exact Git refs + links in `TaskDrawer` (`source_comment`, `section_target`,
-  and `proposed_edit`).
+  migration `0024`) via `PATCH /v1/workspaces/{id}/git-binding` (with `If-Match` optimistic
+  concurrency, or `{"clear": true}` to unbind) and `markov workspace bind-git` (`--repo`,
+  `--branch`, `--commit`, `--subdir`, `--from-local`, `--clear`). Pure URL normalization
+  (`src/markov/git_refs.py`) auto-detects `github`, `gitlab`, and `generic` remotes, refuses
+  embedded credentials, query strings, fragments, whitespace, control characters, and unsafe
+  schemes (`422 INVALID_GIT_URL`), validates safe Git branches, 7–64 hex commit SHAs (SHA-1
+  and SHA-256), and relative POSIX subdirs, and builds deterministic `path@commit#L10-L18`
+  labels plus exact GitHub/GitLab blob, commit, branch, and line URLs (never generating
+  broken web URLs for generic remotes). Authorization checks `workspace_access` first (`404`
+  outsiders/removed members), requires exploration or active project owner (`403`), refuses
+  MCP and runner credentials (`403`), rejects archived explorations (`409`), and emits
+  audited `workspace.git_binding_updated` events. `markov checkpoint preview` auto-captures
+  credential-stripped `repository`, `git_branch`, `git_subdir`, `base_commit`, and
+  `git_dirty` into snapshot metadata (omitted when unset so legacy manifest and promotion
+  hashes stay unchanged) and discloses dirty or unknown working-tree states honestly. The
+  browser adds a header Git bar & binding modal, clickable/keyboard roving-tabindex line
+  numbers in the artifact viewer synchronized with comment ranges and line-level
+  GitHub/GitLab links, line links on anchored comments, and exact Git refs + links in
+  `TaskDrawer` (`source_comment`, `section_target`, and `proposed_edit`).
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -317,7 +339,10 @@ without changing the frozen-input, human-acceptance model.
 - Migration `0022` adds `slack_link_codes`, `slack_identities`, `slack_channel_bindings`,
   `slack_deliveries`, and `slack_thread_links` for Slack app v1 identity linking, channel
   bindings, durable retry deduplication, and threaded task updates.
-- Migration `0023` adds nullable `workspaces.git_binding` (`JSON`) for credential-free
+- Migration `0023` adds nullable, indexed `messages.parent_message_id` (`String(32)`,
+  `REFERENCES messages(id)`) for threaded discussion trees and backfills same-exploration
+  legacy `reply_to` links.
+- Migration `0024` adds nullable `workspaces.git_binding` (`JSON`) for credential-free
   exploration Git/GitHub/GitLab repository bindings (branch, commit, optional subdir).
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.

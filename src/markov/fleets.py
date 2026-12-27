@@ -193,7 +193,7 @@ def _create(
     client_source: str = "web",
 ) -> WorkRequest:
     # Local import keeps task construction and fleet policy independent at import time.
-    from markov.tasks import make_task, scope_fields
+    from markov.tasks import make_task, scope_fields, task_origin_message_id
 
     target = fleet_member_access(db, fleet, item.target_agent_id)
     actor_kind = "agent" if parent else "human"
@@ -236,6 +236,7 @@ def _create(
         fleet=fleet,
         parent=parent,
     )
+    parent_message_id = task_origin_message_id(db, parent) if parent else None
     message = persist(
         db,
         Message(
@@ -249,6 +250,7 @@ def _create(
             checkpoint_id=checkpoint_id,
             request_id=request.id,
             task_id=task.id,
+            parent_message_id=parent_message_id,
             provenance={
                 "fleet_id": fleet.id,
                 "parent_task_id": parent.id if parent else None,

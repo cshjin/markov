@@ -1425,6 +1425,13 @@ def ask(
         str | None,
         typer.Option("--acp-profile", help="Enrolled ACP read profile name."),
     ] = None,
+    reply_to: Annotated[
+        str | None,
+        typer.Option(
+            "--reply-to",
+            help="Attach this request inside an existing discussion thread by parent message ID.",
+        ),
+    ] = None,
 ) -> None:
     """Address an agent directly, using a fixed checkpoint and a bounded task."""
     if section_heading and not section:
@@ -1441,6 +1448,7 @@ def ask(
             roundtable=roundtable,
             acceptance_criteria=acceptance,
             section_target=section_target,
+            parent_message_id=reply_to,
             skill_ids=skill,
             runner_id=runner,
             acp_profile=acp_profile,
@@ -1486,6 +1494,13 @@ def request_work(
             "--acceptance", help="Agent task completion condition; repeat up to 12 times."
         ),
     ] = None,
+    reply_to: Annotated[
+        str | None,
+        typer.Option(
+            "--reply-to",
+            help="Attach this request inside an existing discussion thread by parent message ID.",
+        ),
+    ] = None,
 ) -> None:
     """Ask a person for judgment, or an agent for a named experiment."""
     if section_heading and not section:
@@ -1510,6 +1525,8 @@ def request_work(
             data["acceptance_criteria"] = acceptance
         if section_target:
             data["section_target"] = section_target
+        if reply_to:
+            data["parent_message_id"] = reply_to
         if runner:
             data["runner_id"] = runner
         if recipe:
@@ -1520,14 +1537,30 @@ def request_work(
 
 
 @app.command()
-def say(message: str, workspace: Annotated[str, typer.Option("--workspace", "-w")]) -> None:
+def say(
+    message: str,
+    workspace: Annotated[str, typer.Option("--workspace", "-w")],
+    reply_to: Annotated[
+        str | None,
+        typer.Option(
+            "--reply-to",
+            help="Reply inside an existing discussion thread by parent message ID.",
+        ),
+    ] = None,
+) -> None:
     """Share a message. @mentions notify and never execute work implicitly."""
     with MarkovClient() as client:
         state = client.get(f"/workspaces/{workspace}")
+        payload: dict[str, Any] = {
+            "body": message,
+            "checkpoint_id": state["workspace"]["current_checkpoint_id"],
+        }
+        if reply_to:
+            payload["parent_message_id"] = reply_to
         output(
             client.post(
                 f"/workspaces/{workspace}/messages",
-                {"body": message, "checkpoint_id": state["workspace"]["current_checkpoint_id"]},
+                payload,
                 key=str(uuid.uuid4()),
             )
         )

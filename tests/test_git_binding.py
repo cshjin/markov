@@ -996,19 +996,19 @@ def test_cli_workspace_bind_git_from_local_version_and_clear(
 
 
 # ---------------------------------------------------------------------------
-# 8. Migration 0023 upgrade & downgrade round trip
+# 8. Migration 0024 upgrade & downgrade round trip
 # ---------------------------------------------------------------------------
 
 
-def test_migration_0023_upgrade_and_downgrade(tmp_path):
-    db = Database(f"sqlite:///{tmp_path / 'mig23.db'}")
+def test_migration_0024_upgrade_and_downgrade(tmp_path):
+    db = Database(f"sqlite:///{tmp_path / 'mig24.db'}")
     try:
         cfg = migration_config()
         with db.engine.begin() as conn:
             cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "0022")
-        cols_22 = {c["name"] for c in inspect(db.engine).get_columns("workspaces")}
-        assert "git_binding" not in cols_22
+            command.upgrade(cfg, "0023")
+        cols_23 = {c["name"] for c in inspect(db.engine).get_columns("workspaces")}
+        assert "git_binding" not in cols_23
 
         with db.engine.begin() as conn:
             conn.execute(
@@ -1038,9 +1038,9 @@ def test_migration_0023_upgrade_and_downgrade(tmp_path):
             )
 
         upgrade_database(db.engine)
-        cols_23 = {c["name"]: c for c in inspect(db.engine).get_columns("workspaces")}
-        assert "git_binding" in cols_23
-        assert cols_23["git_binding"]["nullable"] is True
+        cols_24 = {c["name"]: c for c in inspect(db.engine).get_columns("workspaces")}
+        assert "git_binding" in cols_24
+        assert cols_24["git_binding"]["nullable"] is True
 
         with db.engine.begin() as conn:
             assert conn.scalar(text("PRAGMA foreign_keys")) == 1
@@ -1052,7 +1052,7 @@ def test_migration_0023_upgrade_and_downgrade(tmp_path):
 
         with db.engine.begin() as conn:
             cfg.attributes["connection"] = conn
-            command.downgrade(cfg, "0022")
+            command.downgrade(cfg, "0023")
         cols_after = {c["name"] for c in inspect(db.engine).get_columns("workspaces")}
         assert "git_binding" not in cols_after
         with db.engine.connect() as conn:

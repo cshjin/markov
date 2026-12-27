@@ -415,6 +415,23 @@ SSO/OIDC, verified email, remote HTTP MCP authorization, A2A interoperability,
 OS-isolated execution, large binary/S3 storage, automatic GitHub writes, and arbitrary
 private-session resumption are extension points, not shipped claims.
 
+## Threaded discussions
+
+Discussion messages form a strict per-exploration forest via nullable, indexed
+`messages.parent_message_id` (`REFERENCES messages(id)`, migration `0023`). Creating a
+message or work request with `parent_message_id` verifies that the parent exists in the
+exact same `(tenant_id, project_id, workspace_id)` (`404` otherwise) and checks the
+ancestor chain against cycles. Agent collaboration outputs (peer-review drafts,
+challenger and gap-finder critiques, roundtable answers, final results, clarifications,
+and fleet child delegations) automatically parent to their originating request message,
+and human request answers automatically parent to the request's originating message (with
+optional agent continuations nesting beneath the answer). Replies remain discussion
+structure only: replying or `@mentioning` never starts work implicitly. In the browser,
+the Discussion tab defaults to a Reddit-style collapsible tree with bounded visual
+indentation, clickable vertical thread rails, inline reply targeting for both messages and
+explicit requests, graceful top-level handling for parents outside a paginated window, and
+a one-click switch to flat Chronological view.
+
 ## Anchored artifact comments
 
 Comments attach to one immutable `ArtifactVersion`, optionally anchored to a validated

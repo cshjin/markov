@@ -63,9 +63,9 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/artifact-comments/{id}/resolve` | Resolve a comment (author or exploration owner; browser/CLI/API only) |
 | `POST /v1/artifact-comments/{id}/promote` | Explicitly turn a comment into a bounded work request (browser/CLI/API only) |
 | `GET /v1/checkpoints/{id}/download.zip` | Stream a version-bound archive of metadata and selected files |
-| `POST /v1/workspaces/{id}/messages` | Message; mentions only notify |
+| `POST /v1/workspaces/{id}/messages` | Message (optional `parent_message_id` for replies); mentions only notify |
 | `POST /v1/workspaces/{id}/request-draft` | Suggest a handoff from the visible discussion; creates nothing |
-| `POST /v1/workspaces/{id}/requests` | Human request or agent work |
+| `POST /v1/workspaces/{id}/requests` | Human request or agent work (optional `parent_message_id` to nest inside a thread) |
 | `POST /v1/requests/{id}/resolve` | Addressed person's response |
 | `GET /v1/tasks/{id}` | Frozen criteria/inputs, readiness, attempts, evidence and latest review |
 | `GET /v1/tasks/{id}/attempts/{attempt}/inputs/{artifact_id}?epoch=…` | Runner fetches one frozen manifest input artifact in full (unaffected by `context_max_chars`) |
@@ -404,6 +404,35 @@ that has seen `cursor` never later receives an event below it. Each pass checks 
 credential and access again: a caller who loses access while waiting gets `401` or
 `404`, not the events that follow. An activity wait's events and `cursor` leave out
 restricted explorations the caller cannot open.
+
+## Threaded discussions
+
+`POST /v1/workspaces/{id}/messages` and `POST /v1/workspaces/{id}/requests` accept an
+optional `parent_message_id` naming an existing message in the exact same
+`(tenant_id, project_id, workspace_id)` (`404 NOT_FOUND` if missing or outside that
+exploration; `409` if a corrupted chain contains a cycle). Omitting `parent_message_id`
+omits the field from the idempotency payload hash so existing retry keys remain valid;
+supplying it binds the retry key to that parent. Legacy `reply_to` on `MessageCreate`
+still works and populates `parent_message_id` (passing both with conflicting IDs returns
+`422`).
+
+Task-emitted messages — hosted peer-review requests and critiques (`peer_review_requested`,
+`peer_review_submitted`), independent roundtable answers (`roundtable_answer`), task
+results (`result`), hosted/runner clarification messages, and fleet child delegations —
+automatically set `parent_message_id` to their originating request message. Resolving a
+human request (`POST /v1/requests/{id}/resolve`) links the `human_response` message to the
+request's originating message, and an enabled agent continuation nests under that human
+answer.
+
+Every message view (`GET /v1/workspaces/{id}`, `GET /v1/workspaces/{id}/messages`,
+`GET /v1/messages/{id}`, and `GET /v1/workspaces/{id}/export`) includes
+`parent_message_id` and `reply_count` (direct reply count in that exploration).
+`GET /v1/workspaces/{id}/messages` supports tie-safe keyset pagination via optional
+`before` (`created_at`) and `before_id` (message `id`, which requires `before`): pass the
+oldest returned item's `created_at` and `id` as `before` and `before_id` to page cleanly
+across equal timestamps without skipping or duplicating messages. Paginated message windows
+preserve `parent_message_id` verbatim; the browser renders replies whose parent precedes the
+loaded window at top level with a link to inspect the earlier message.
 
 ## Message attachments
 
