@@ -654,13 +654,14 @@ does not include unrelated explorations or fleet task histories.
   stores the preference in `users.preferences` so hiding or restoring the setup card persists
   across browsers and desktop restarts instead of relying on local storage.
 - **Grouped "Today" inbox digest.** `GET /v1/inbox` stays unchanged for backwards compatibility.
-  `GET /v1/inbox/digest` (optional `project_id`, `limit` 1–100, default 25) groups open,
-  unresolved items into four buckets—`needs_approval` (`approval`), `needs_decision`
-  (`human_request`, `blocked`), `awaiting_review` (`result_review`, or `result` for a succeeded
-  unreviewed task), and `fyi` (everything else)—each returning `{count, items, truncated}`,
-  plus `totals: {open, actionable, unread}`. Every item is re-checked against current project
-  membership and `can_see_workspace`. Reviewing a task resolves its open `result`/`result_review`
-  inbox notices.
+  `GET /v1/inbox/digest` (optional `project_id`, `bucket`, `offset` >= 0, `limit` 1–100,
+  default 25) groups open, unresolved items into four buckets—`needs_approval` (`approval`),
+  `needs_decision` (`human_request`, `blocked`), `awaiting_review` (`result_review`, or
+  `result` for a succeeded unreviewed task), and `fyi` (everything else)—each returning
+  `{count, offset, items, truncated, has_more, next_offset}`, plus `totals: {open, actionable,
+  unread}`. Passing `bucket` and `offset` paginates through all open items in one bucket without
+  an upper item cap. Every item is re-checked against current project membership and visible
+  explorations. Reviewing a task resolves its open `result`/`result_review` inbox notices.
 - **Per-agent audit timeline.** `GET /v1/agents/{id}/audit?limit=50&cursor=…` (`limit`
   capped at 200) requires `agent_access` (`404` for outsiders or removed members). Project-level
   lifecycle events (agent creation, delegation/policy/pause updates, runner enrollment and

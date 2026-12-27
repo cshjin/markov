@@ -410,7 +410,7 @@ export function AgentAuditDialog({
     >
       {audit.isPending ? (
         <Loading text="Loading authorized audit timeline…" />
-      ) : audit.error && !firstPage ? (
+      ) : audit.isError || audit.error ? (
         <ErrorState error={audit.error} retry={() => void audit.refetch()} />
       ) : firstPage ? (
         <div className="audit-drawer">
@@ -504,11 +504,6 @@ export function AgentAuditDialog({
             <Empty icon={ClipboardList} title="No audit events yet.">
               Lifecycle updates and tasks in explorations you can open will appear here.
             </Empty>
-          )}
-          {audit.isFetchNextPageError && (
-            <div className="inline-error" role="alert">
-              {audit.error instanceof Error ? audit.error.message : 'Unable to load older entries.'}
-            </div>
           )}
           {audit.hasNextPage && (
             <div className="audit-more">

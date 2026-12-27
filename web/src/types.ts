@@ -954,8 +954,11 @@ export interface InboxItem extends RecordBase {
 }
 export interface InboxDigestBucket {
   count: number
+  offset: number
   items: InboxItem[]
   truncated: boolean
+  has_more: boolean
+  next_offset: number | null
 }
 export interface InboxDigest {
   needs_approval: InboxDigestBucket

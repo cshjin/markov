@@ -18,7 +18,18 @@ from markov.cli import app as cli_app
 from markov.db import Database
 from markov.insights import _encode_cursor
 from markov.migration import migration_config, upgrade_database
-from markov.models import Approval, Attempt, Event, EventSeq, Evidence, InboxItem, Task, new_id
+from markov.models import (
+    Approval,
+    Attempt,
+    Event,
+    EventSeq,
+    Evidence,
+    InboxItem,
+    Task,
+    User,
+    Workspace,
+    new_id,
+)
 from markov.security import canonical_hash
 from markov.tasks import expire_leases
 
@@ -1308,21 +1319,31 @@ def test_outcomes_usage_safe_numeric_overflow_tiny_cost_and_floor_rounding(
     assert tiny_out["usage"]["cost_usd"] == 4e-07
     assert tiny_out["usage"]["incomplete_usage"] is False
 
-    # 2) Lower-bound >= formatting floors downward — never overstates ($0.00006 != >= $0.0001)
+    # 2) Lower-bound >= formatting floors downward — never overstates ($0.00006 or $0.0000999999996 != >= $0.0001)
     assert _format_cost(0.00006, lower_bound=True) == "≥ $0.000060"
+    assert _format_cost(0.0000999999996, lower_bound=True) == "≥ $0.000099"
     assert _format_cost(0.00019, lower_bound=True) == "≥ $0.0001"
     assert _format_cost(0.0000004, lower_bound=True) == "≥ $0.00000040"
     assert _format_cost(0.0000004, lower_bound=False) != "$0.0000"
+    # Huge float 1e308 must never trigger decimal.InvalidOperation in CLI
+    assert _format_cost(1e308, lower_bound=True) == "cost unreported"
+    assert _format_cost(1e308, lower_bound=False) == "cost unreported"
 
-    # Also verify via CLI end-to-end with $0.00006 + 1 unreported task
-    submit_with_cost("Sixty microdollars", 0.0000596)  # total = 0.00006
+    # End-to-end check with $0.0000999999996 + 1 unreported task: server must NOT round up to 0.0001
+    submit_with_cost(
+        "Near-boundary cost", 0.0000995999996
+    )  # 0.0000004 + 0.0000995999996 = 0.0000999999996
     submit_with_cost("Unreported cost", None)
+    boundary_out = client.get(f"/v1/projects/{project_id}/outcomes", headers=alice).json()
+    assert boundary_out["usage"]["incomplete_usage"] is True
+    assert boundary_out["usage"]["cost_usd"] is not None
+    assert boundary_out["usage"]["cost_usd"] < 0.0001
     monkeypatch.setenv("MARKOV_URL", http_server)
     monkeypatch.setenv("MARKOV_TOKEN", team["alice"]["token"])
     monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "cli-floor"))
     cli_res = CliRunner().invoke(cli_app, ["project", "outcomes", "--project", project_id])
     assert cli_res.exit_code == 0, cli_res.output
-    assert "≥ $0.000060" in cli_res.output
+    assert "≥ $0.000099" in cli_res.output
     assert "≥ $0.0001" not in cli_res.output
 
     # 3) Huge integer (10**400) in stored Evidence.details must never raise OverflowError
@@ -1334,10 +1355,12 @@ def test_outcomes_usage_safe_numeric_overflow_tiny_cost_and_floor_rounding(
     assert huge_res.status_code == 200, huge_res.text
     assert huge_res.json()["usage"]["incomplete_usage"] is True
 
-    # 4) Sum overflowing to inf (1e308 + 1e308) sets cost_usd=None and incomplete_usage=True
-    t_big1 = submit_with_cost("Huge float 1", 1e308)
-    t_big2 = submit_with_cost("Huge float 2", 1e308)
-    assert t_big1["id"] and t_big2["id"]
+    # 4) Single extreme float (1e308 > 1e12 ceiling) is treated as unreported rather than overflowing
+    t_huge = submit_with_cost("Extreme float 1e308", 1e308)
+    assert t_huge["id"]
+    # Also test summing two sane costs that exceed the 1e12 ceiling -> cost_usd=None, incomplete_usage=True
+    submit_with_cost("Ceiling half 1", 7e11)
+    submit_with_cost("Ceiling half 2", 7e11)
     inf_res = client.get(f"/v1/projects/{project_id}/outcomes", headers=alice)
     assert inf_res.status_code == 200, inf_res.text
     inf_usage = inf_res.json()["usage"]
@@ -1454,3 +1477,247 @@ def test_cli_escapes_rich_markup_in_audit_and_outcomes(
     outcomes_res = CliRunner().invoke(cli_app, ["project", "outcomes", "--project", project_id])
     assert outcomes_res.exit_code == 0, outcomes_res.output
     assert "Tasks created in the last 30 days" in outcomes_res.output
+
+
+def test_inbox_digest_offset_pagination_past_100_items(client, team, database):
+    """Regression test for Medium #2: offset + bucket pagination traverses >100 open items."""
+    alice = team["alice"]["headers"]
+    project_id = team["project"]["id"]
+    ws_id = team["workspace"]["id"]
+    total_seeded = 135
+
+    with database.session(write=True) as db:
+        counter = db.get(EventSeq, 1)
+        top = counter.value if counter else int(db.scalar(select(func.max(Event.seq))) or 0)
+        events = []
+        items = []
+        base_ts = time.time() - 500
+        for idx in range(1, total_seeded + 1):
+            ev_id = new_id()
+            events.append(
+                {
+                    "id": ev_id,
+                    "created_at": base_ts + idx,
+                    "tenant_id": team["project"]["tenant_id"],
+                    "project_id": project_id,
+                    "workspace_id": ws_id,
+                    "seq": top + idx,
+                    "actor_kind": "human",
+                    "actor_id": team["bob"]["user"]["id"],
+                    "kind": "message.created",
+                    "summary": f"Digest pagination notice {idx}",
+                    "refs": {},
+                }
+            )
+            items.append(
+                {
+                    "id": new_id(),
+                    "created_at": base_ts + idx,
+                    "tenant_id": team["project"]["tenant_id"],
+                    "project_id": project_id,
+                    "workspace_id": ws_id,
+                    "recipient_kind": "human",
+                    "recipient_id": team["alice"]["user"]["id"],
+                    "event_id": ev_id,
+                    "kind": "mention",
+                    "title": f"Digest pagination notice {idx}",
+                    "refs": {},
+                }
+            )
+        if counter is None:
+            db.add(EventSeq(id=1, value=top + total_seeded))
+        else:
+            counter.value = top + total_seeded
+        db.execute(insert(Event), events)
+        db.execute(insert(InboxItem), items)
+
+    collected_ids: list[str] = []
+    offset: int | None = 0
+    pages = 0
+    while offset is not None:
+        res = client.get(
+            f"/v1/inbox/digest?bucket=fyi&offset={offset}&limit=50",
+            headers=alice,
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["fyi"]["count"] == total_seeded
+        assert data["fyi"]["offset"] == offset
+        # Non-selected buckets omit items while keeping accurate counts
+        assert data["needs_approval"]["items"] == []
+        collected_ids.extend(item["id"] for item in data["fyi"]["items"])
+        offset = data["fyi"]["next_offset"]
+        pages += 1
+
+    assert pages == 3
+    assert len(collected_ids) == total_seeded
+    assert len(set(collected_ids)) == total_seeded
+
+
+def test_500_visible_and_500_hidden_workspaces_sqlite_variable_limit(client, team, database):
+    """Regression test for Medium #3: 500 visible + 500 hidden workspaces never hit SQLite's 999 var limit."""
+    alice = team["alice"]["headers"]
+    bob = team["bob"]["headers"]
+    project_id = team["project"]["id"]
+    tenant_id = team["project"]["tenant_id"]
+    agent_id = team["agent"]["id"]
+
+    now = time.time()
+    visible_batch = [
+        {
+            "id": new_id(),
+            "created_at": now,
+            "updated_at": now,
+            "tenant_id": tenant_id,
+            "project_id": project_id,
+            "owner_id": team["alice"]["user"]["id"],
+            "title": f"Visible space {i}",
+            "goal": "Public goal",
+            "status": "exploring",
+            "visibility": "project",
+            "member_ids": [],
+            "tags": [],
+            "version": 1,
+            "checkpoint_seq": 0,
+        }
+        for i in range(500)
+    ]
+    hidden_batch = [
+        {
+            "id": new_id(),
+            "created_at": now,
+            "updated_at": now,
+            "tenant_id": tenant_id,
+            "project_id": project_id,
+            "owner_id": team["alice"]["user"]["id"],
+            "title": f"Hidden secret space {i}",
+            "goal": "Restricted goal",
+            "status": "exploring",
+            "visibility": "restricted",
+            "member_ids": [],
+            "tags": [],
+            "version": 1,
+            "checkpoint_seq": 0,
+        }
+        for i in range(500)
+    ]
+    with database.session(write=True) as db:
+        db.execute(insert(Workspace), visible_batch + hidden_batch)
+
+    # Create one visible task and one hidden task to confirm counts stay exact and leak-free
+    runner = enroll(client, team)
+    req_vis = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/requests",
+        headers={**alice, "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Scale visible task",
+            "body": "Visible work.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": agent_id,
+            "kind": "analysis",
+        },
+    )
+    assert req_vis.status_code == 201
+    _complete_task(client, runner, summary="Visible done.")
+
+    hidden_ws_id = hidden_batch[0]["id"]
+    hidden_cp = _publish_checkpoint(client, alice, hidden_ws_id, "Hidden c1")
+    req_hid = client.post(
+        f"/v1/workspaces/{hidden_ws_id}/requests",
+        headers={**alice, "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Scale hidden secret task",
+            "body": "Secret work.",
+            "checkpoint_id": hidden_cp["id"],
+            "target_kind": "agent",
+            "target_id": agent_id,
+            "kind": "analysis",
+        },
+    )
+    assert req_hid.status_code == 201
+    _complete_task(client, runner, summary="Hidden done.")
+
+    # All three endpoints MUST succeed on SQLite with 501 visible + 500 hidden workspaces!
+    audit_res = client.get(f"/v1/agents/{agent_id}/audit?limit=20", headers=bob)
+    assert audit_res.status_code == 200, audit_res.text
+    audit_data = audit_res.json()
+    assert audit_data["summary"]["tasks"]["total"] == 1
+    assert "Hidden secret" not in json.dumps(audit_data)
+
+    outcomes_res = client.get(f"/v1/projects/{project_id}/outcomes?days=30", headers=bob)
+    assert outcomes_res.status_code == 200, outcomes_res.text
+    outcomes_data = outcomes_res.json()
+    assert outcomes_data["visible_explorations"] == 501
+    assert outcomes_data["tasks"]["total"] == 1
+
+    digest_res = client.get("/v1/inbox/digest", headers=bob)
+    assert digest_res.status_code == 200, digest_res.text
+    assert "Hidden secret" not in json.dumps(digest_res.json())
+
+
+def test_outcomes_can_audit_matches_agent_access_for_inactive_owner(client, team, database):
+    """Regression test for Low #5: inactive owner has can_audit=False AND audit returns 404."""
+    alice = team["alice"]["headers"]
+    bob = team["bob"]["headers"]
+    project_id = team["project"]["id"]
+
+    bob_agent = client.post(
+        "/v1/agents",
+        headers=bob,
+        json={
+            "project_id": project_id,
+            "name": "Bob inactive-owner agent",
+            "handle": "bob-inactive-agent",
+            "execution_mode": "connector",
+        },
+    ).json()
+    bob_enrollment = client.post(f"/v1/agents/{bob_agent['id']}/enrollments", headers=bob).json()
+    bob_enrolled = client.post(
+        "/v1/runners/enroll",
+        json={
+            "enrollment_token": bob_enrollment["enrollment_token"],
+            "name": "Bob runner",
+            "platform": "Linux",
+            "adapter": "openai",
+        },
+    ).json()
+    bob_runner = {
+        "runner": bob_enrolled["runner"],
+        "token": bob_enrolled["token"],
+        "headers": {"Authorization": f"Bearer {bob_enrolled['token']}"},
+    }
+    req = client.post(
+        f"/v1/workspaces/{team['workspace']['id']}/requests",
+        headers={**alice, "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "title": "Task before owner deactivation",
+            "body": "Run analysis.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": bob_agent["id"],
+            "kind": "analysis",
+        },
+    )
+    assert req.status_code == 201
+    _complete_task(client, bob_runner)
+
+    # Active owner: can_audit is True and /audit returns 200
+    assert client.get(f"/v1/agents/{bob_agent['id']}/audit", headers=alice).status_code == 200
+
+    # Deactivate Bob's User account directly (leaving ProjectMember.active=True)
+    with database.session(write=True) as db:
+        bob_user = db.get(User, team["bob"]["user"]["id"])
+        assert bob_user is not None
+        bob_user.active = False
+
+    by_agent = {
+        row["agent_id"]: row["can_audit"]
+        for row in client.get(f"/v1/projects/{project_id}/outcomes", headers=alice).json()[
+            "by_agent"
+        ]
+    }
+    assert by_agent[bob_agent["id"]] is False
+    assert client.get(f"/v1/agents/{bob_agent['id']}/audit", headers=alice).status_code == 404
+    assert by_agent[team["agent"]["id"]] is True
+    assert client.get(f"/v1/agents/{team['agent']['id']}/audit", headers=alice).status_code == 200

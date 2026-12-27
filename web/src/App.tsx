@@ -354,6 +354,7 @@ function Shell({ me }: { me: Me }) {
     [
       ['inbox'],
       ['inbox-digest'],
+      ['inbox-digest-bucket'],
       ['projects'],
       ['project'],
       ['project-outcomes'],

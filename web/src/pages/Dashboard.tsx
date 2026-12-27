@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import {
   Activity,
   ArrowRight,
@@ -650,11 +650,21 @@ function InboxRow({
 export function InboxPage() {
   const { inbox } = useApp()
   const [filter, setFilter] = useState<InboxFilter>('today')
-  const [digestLimit, setDigestLimit] = useState(25)
   const navigate = useNavigate()
+  const selectedSection = DIGEST_SECTIONS.find((section) => section.key === filter)
   const digest = useQuery({
-    queryKey: ['inbox-digest', digestLimit],
-    queryFn: () => api<InboxDigest>(`/inbox/digest?limit=${digestLimit}`),
+    queryKey: ['inbox-digest'],
+    queryFn: () => api<InboxDigest>('/inbox/digest?limit=25'),
+    refetchInterval: 30000,
+  })
+  const bucketPages = useInfiniteQuery({
+    queryKey: ['inbox-digest-bucket', selectedSection?.key ?? ''],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) =>
+      api<InboxDigest>(`/inbox/digest?bucket=${selectedSection!.key}&offset=${pageParam}&limit=25`),
+    getNextPageParam: (lastPage) =>
+      selectedSection ? (lastPage[selectedSection.key].next_offset ?? undefined) : undefined,
+    enabled: !!selectedSection,
     refetchInterval: 30000,
   })
   const readAll = useAction(() => post('/inbox/read-all'), undefined, 'Inbox marked as read.')
@@ -662,29 +672,6 @@ export function InboxPage() {
   const openItem = (item: InboxItem) => {
     markRead.mutate(item)
     navigate(inboxDestination(item))
-  }
-  const renderTruncationFooter = (shown: number, total: number, truncated: boolean) => {
-    if (!truncated) return null
-    return (
-      <div className="inbox-digest-more">
-        <span>
-          Showing {shown} of {total} open items
-        </span>
-        {digestLimit < 100 ? (
-          <Button
-            variant="secondary"
-            loading={digest.isFetching}
-            onClick={() => setDigestLimit((current) => Math.min(100, current + 25))}
-          >
-            Load more
-          </Button>
-        ) : (
-          <Button variant="ghost" onClick={() => setFilter('all')}>
-            Open All updates
-          </Button>
-        )}
-      </div>
-    )
   }
   const attention = (item: InboxItem) =>
     !item.resolved_at && ['approval', 'human_request', 'blocked'].includes(item.kind)
@@ -694,7 +681,23 @@ export function InboxPage() {
   )
   const unreadCount = inbox.filter((item) => !item.read_at).length
   const bucketData = digest.data
-  const selectedSection = DIGEST_SECTIONS.find((section) => section.key === filter)
+  const pagedBucketItems: InboxItem[] = []
+  if (selectedSection && bucketPages.data) {
+    const seenIds = new Set<string>()
+    for (const page of bucketPages.data.pages) {
+      for (const item of page[selectedSection.key].items) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id)
+          pagedBucketItems.push(item)
+        }
+      }
+    }
+  }
+  const pagedBucketTotal = selectedSection
+    ? (bucketPages.data?.pages[0]?.[selectedSection.key].count ??
+      bucketData?.[selectedSection.key].count ??
+      0)
+    : 0
 
   return (
     <div className="page inbox-page">
@@ -836,10 +839,15 @@ export function InboxPage() {
                               onOpen={openItem}
                             />
                           ))}
-                          {renderTruncationFooter(
-                            bucket.items.length,
-                            bucket.count,
-                            bucket.truncated,
+                          {bucket.has_more && (
+                            <div className="inbox-digest-more">
+                              <span>
+                                Showing {bucket.items.length} of {bucket.count} open items
+                              </span>
+                              <Button variant="secondary" onClick={() => setFilter(section.key)}>
+                                View all ({bucket.count})
+                              </Button>
+                            </div>
                           )}
                         </>
                       ) : (
@@ -855,28 +863,27 @@ export function InboxPage() {
             ) : null
           ) : selectedSection ? (
             <section className="panel inbox-list">
-              {digest.isPending ? (
+              {bucketPages.isPending ? (
                 <Loading text="Loading items…" />
-              ) : digest.error ? (
-                <ErrorState error={digest.error} retry={() => void digest.refetch()} />
-              ) : bucketData ? (
+              ) : bucketPages.isError || bucketPages.error ? (
+                <ErrorState error={bucketPages.error} retry={() => void bucketPages.refetch()} />
+              ) : bucketPages.data ? (
                 <>
                   <SectionHeading
                     title={selectedSection.title}
-                    count={bucketData[selectedSection.key].count}
+                    count={pagedBucketTotal}
                     action={
-                      bucketData[selectedSection.key].truncated ? (
+                      bucketPages.hasNextPage ? (
                         <Badge tone="neutral">
-                          Showing {bucketData[selectedSection.key].items.length} of{' '}
-                          {bucketData[selectedSection.key].count}
+                          Showing {pagedBucketItems.length} of {pagedBucketTotal}
                         </Badge>
                       ) : undefined
                     }
                   />
                   <p className="inbox-section-desc">{selectedSection.description}</p>
-                  {bucketData[selectedSection.key].items.length ? (
+                  {pagedBucketItems.length ? (
                     <>
-                      {bucketData[selectedSection.key].items.map((item) => (
+                      {pagedBucketItems.map((item) => (
                         <InboxRow
                           key={item.id}
                           item={item}
@@ -884,10 +891,19 @@ export function InboxPage() {
                           onOpen={openItem}
                         />
                       ))}
-                      {renderTruncationFooter(
-                        bucketData[selectedSection.key].items.length,
-                        bucketData[selectedSection.key].count,
-                        bucketData[selectedSection.key].truncated,
+                      {bucketPages.hasNextPage && (
+                        <div className="inbox-digest-more">
+                          <span>
+                            Showing {pagedBucketItems.length} of {pagedBucketTotal} open items
+                          </span>
+                          <Button
+                            variant="secondary"
+                            loading={bucketPages.isFetchingNextPage}
+                            onClick={() => void bucketPages.fetchNextPage()}
+                          >
+                            Load more
+                          </Button>
+                        </div>
                       )}
                     </>
                   ) : (

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import os
 import platform
 import re
@@ -11,7 +12,7 @@ import subprocess
 import time
 import uuid
 import webbrowser
-from decimal import ROUND_FLOOR, Decimal
+from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
@@ -501,18 +502,30 @@ def _format_duration(seconds: float | None) -> str:
 
 
 def _format_cost(cost: float | None, *, lower_bound: bool) -> str:
-    if cost is None:
+    if cost is None or not isinstance(cost, (int, float)) or isinstance(cost, bool):
         return "cost unreported"
-    dec = Decimal(str(cost))
+    try:
+        as_float = float(cost)
+    except (TypeError, ValueError, OverflowError):
+        return "cost unreported"
+    if not math.isfinite(as_float) or as_float < 0.0 or as_float > 1e12:
+        return "cost unreported"
+    try:
+        dec = Decimal(str(as_float))
+    except InvalidOperation:
+        return "cost unreported"
     if not lower_bound:
         if Decimal("0") < dec < Decimal("0.0001"):
-            return f"${cost:.6g}"
-        return f"${cost:.4f}"
+            return f"${as_float:.6g}"
+        return f"${as_float:.4f}"
     if dec <= Decimal("0"):
         return "≥ $0.0000"
     decimals = 4 if dec >= Decimal("0.0001") else 6 if dec >= Decimal("0.000001") else 8
     quantum = Decimal(10) ** -decimals
-    floored = dec.quantize(quantum, rounding=ROUND_FLOOR)
+    try:
+        floored = dec.quantize(quantum, rounding=ROUND_FLOOR)
+    except InvalidOperation:
+        return "cost unreported"
     return f"≥ ${floored:.{decimals}f}"
 
 

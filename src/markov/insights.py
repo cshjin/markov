@@ -1,7 +1,7 @@
 """Authorized workbench insights: grouped inbox digest, per-agent audit, and project outcomes.
 
 Every exploration-scoped record is filtered strictly through `policy.py` (`project_access`,
-`agent_access`, `workspace_access`, `visible_projects`, `visible_workspaces`). Restricted
+`agent_access`, `workspace_access`, `visible_projects`, `active_project_member_ids`). Restricted
 explorations the caller cannot open contribute neither entries nor counters, and global
 `Event.seq` values are kept internal behind opaque authorized cursors. Runner credentials
 are never queried or included.
@@ -16,6 +16,7 @@ import time
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import ColumnElement, func, or_, select, true
@@ -35,10 +36,10 @@ from markov.models import (
     Runner,
     StandingRequestFiring,
     Task,
-    User,
     Workspace,
 )
 from markov.policy import (
+    active_project_member_ids,
     agent_access,
     project_access,
     visible_projects,
@@ -64,8 +65,12 @@ FAILURE_CLASSES = (
     "other",
 )
 
+# SQLite's default SQLITE_MAX_VARIABLE_NUMBER is 999. Keep any single IN/NOT IN list
+# strictly bounded and never repeat workspace lists across subqueries.
 _MAX_IN_BIND = 400
+_MAX_WS_SQL_BIND = 200
 _MAX_SAFE_INT = 2**53
+_MAX_SAFE_COST_USD = Decimal("1000000000000")  # $1e12 ceiling keeps Decimal & JS math exact
 _HEX_ID = re.compile(r"^[0-9a-f]{32}$")
 
 # Keys allowed in sanitized audit timeline `details`. Secret/credential/instruction keys
@@ -196,21 +201,23 @@ def _workspace_sql_filter(
     *,
     include_null: bool,
 ) -> ColumnElement[bool] | None:
-    """Build a bounded-parameter SQL filter for visible workspaces.
+    """Build a strictly bounded-parameter SQL filter for visible workspaces.
 
+    Uses at most `_MAX_WS_SQL_BIND` (200) bind parameters so queries stay well under
+    SQLite's 999-variable limit; callers always verify `workspace_id in visible_ws` in Python.
     Returns None when include_null is False and no workspaces are visible (callers short-circuit).
     """
     if not visible_ids:
         return column.is_(None) if include_null else None
     if not hidden_ids:
         return true() if include_null else column.is_not(None)
-    if len(hidden_ids) <= _MAX_IN_BIND and len(hidden_ids) <= len(visible_ids):
+    if len(hidden_ids) <= _MAX_WS_SQL_BIND and len(hidden_ids) <= len(visible_ids):
         clause = column.not_in(hidden_ids)
         return or_(column.is_(None), clause) if include_null else (column.is_not(None) & clause)
-    if len(visible_ids) <= _MAX_IN_BIND:
+    if len(visible_ids) <= _MAX_WS_SQL_BIND:
         clause = column.in_(visible_ids)
         return or_(column.is_(None), clause) if include_null else clause
-    # Extreme scale (>400 visible and >400 hidden): SQL stays bounded, Python filters by set.
+    # >200 visible AND >200 hidden workspaces: emit 0 workspace bind params and filter via O(1) set.
     return true() if include_null else column.is_not(None)
 
 
@@ -284,11 +291,43 @@ def _task_counts(tasks: Sequence[Task | _TaskRow]) -> dict[str, int]:
     }
 
 
+def _digest_bucket_payload(
+    items: list[dict[str, Any]],
+    *,
+    selected: bool,
+    offset: int,
+    limit: int,
+) -> dict[str, Any]:
+    total = len(items)
+    if not selected:
+        has_more = total > 0
+        return {
+            "count": total,
+            "offset": 0,
+            "items": [],
+            "truncated": has_more,
+            "has_more": has_more,
+            "next_offset": 0 if has_more else None,
+        }
+    sliced = items[offset : offset + limit]
+    has_more = (offset + len(sliced)) < total
+    return {
+        "count": total,
+        "offset": offset,
+        "items": sliced,
+        "truncated": has_more,
+        "has_more": has_more,
+        "next_offset": (offset + len(sliced)) if has_more else None,
+    }
+
+
 def inbox_digest(
     db: Session,
     user_id: str,
     *,
     project_id: str | None = None,
+    bucket: str | None = None,
+    offset: int = 0,
     limit: int = 25,
 ) -> dict[str, Any]:
     """Grouped 'Today'-style digest of open/unresolved authorized inbox items."""
@@ -299,22 +338,32 @@ def inbox_digest(
         visible_project_ids = {p.id for p in visible_projects(db, user_id)}
         visible_ws_titles = {}
         if visible_project_ids:
-            for chunk in _chunks(sorted(visible_project_ids)):
-                for row in db.execute(
-                    select(
-                        Workspace.id,
-                        Workspace.title,
-                        Workspace.visibility,
-                        Workspace.owner_id,
-                        Workspace.member_ids,
-                    ).where(Workspace.project_id.in_(chunk))
-                ):
-                    members = row.member_ids if isinstance(row.member_ids, list) else []
-                    if row.visibility == "project" or row.owner_id == user_id or user_id in members:
-                        visible_ws_titles[row.id] = row.title
+            visible_projects_subq = (
+                select(Project.id)
+                .join(ProjectMember, ProjectMember.project_id == Project.id)
+                .join(Membership, Membership.tenant_id == Project.tenant_id)
+                .where(
+                    ProjectMember.user_id == user_id,
+                    ProjectMember.active.is_(True),
+                    Membership.user_id == user_id,
+                    Membership.active.is_(True),
+                )
+            )
+            for row in db.execute(
+                select(
+                    Workspace.id,
+                    Workspace.title,
+                    Workspace.visibility,
+                    Workspace.owner_id,
+                    Workspace.member_ids,
+                ).where(Workspace.project_id.in_(visible_projects_subq))
+            ):
+                members = row.member_ids if isinstance(row.member_ids, list) else []
+                if row.visibility == "project" or row.owner_id == user_id or user_id in members:
+                    visible_ws_titles[row.id] = row.title
 
     if not visible_project_ids:
-        empty_bucket: dict[str, Any] = {"count": 0, "items": [], "truncated": False}
+        empty_bucket = _digest_bucket_payload([], selected=True, offset=offset, limit=limit)
         return {
             "needs_approval": dict(empty_bucket),
             "needs_decision": dict(empty_bucket),
@@ -323,14 +372,11 @@ def inbox_digest(
             "totals": {"open": 0, "actionable": 0, "unread": 0},
         }
 
-    owned_agents = list(db.scalars(select(Agent.id).where(Agent.owner_id == user_id)))
-    recipient_filter: Any = (InboxItem.recipient_kind == "human") & (
-        InboxItem.recipient_id == user_id
-    )
-    if owned_agents:
-        recipient_filter = recipient_filter | (
-            (InboxItem.recipient_kind == "agent") & (InboxItem.recipient_id.in_(owned_agents))
-        )
+    # SQL subquery keeps bind parameters O(1) regardless of how many agents a person owns.
+    owned_agents_subq = select(Agent.id).where(Agent.owner_id == user_id)
+    recipient_filter: Any = (
+        (InboxItem.recipient_kind == "human") & (InboxItem.recipient_id == user_id)
+    ) | ((InboxItem.recipient_kind == "agent") & (InboxItem.recipient_id.in_(owned_agents_subq)))
     query = select(InboxItem).where(InboxItem.resolved_at.is_(None), recipient_filter)
     if project_id is not None:
         query = query.where(InboxItem.project_id == project_id)
@@ -368,7 +414,7 @@ def inbox_digest(
                         task_row.review_status,
                     )
 
-    grouped: dict[str, list[dict[str, Any]]] = {bucket: [] for bucket in DIGEST_BUCKETS}
+    grouped: dict[str, list[dict[str, Any]]] = {name: [] for name in DIGEST_BUCKETS}
     unread = 0
     for item in authorized:
         if item.read_at is None:
@@ -380,29 +426,29 @@ def inbox_digest(
             task_info = None
 
         if item.kind == "approval":
-            bucket = "needs_approval"
+            item_bucket = "needs_approval"
         elif item.kind in {"human_request", "blocked"}:
-            bucket = "needs_decision"
+            item_bucket = "needs_decision"
         elif item.kind == "result_review":
             if task_info is not None and (
                 task_info[1] != "succeeded" or task_info[2] != "unreviewed"
             ):
-                bucket = "fyi"
+                item_bucket = "fyi"
             else:
-                bucket = "awaiting_review"
+                item_bucket = "awaiting_review"
         elif item.kind == "result":
             if (
                 task_info is not None
                 and task_info[1] == "succeeded"
                 and task_info[2] == "unreviewed"
             ):
-                bucket = "awaiting_review"
+                item_bucket = "awaiting_review"
             else:
-                bucket = "fyi"
+                item_bucket = "fyi"
         else:
-            bucket = "fyi"
+            item_bucket = "fyi"
 
-        grouped[bucket].append(
+        grouped[item_bucket].append(
             {
                 **record(item),
                 "workspace_title": (
@@ -417,26 +463,14 @@ def inbox_digest(
         + len(grouped["awaiting_review"])
     )
     return {
-        "needs_approval": {
-            "count": len(grouped["needs_approval"]),
-            "items": grouped["needs_approval"][:limit],
-            "truncated": len(grouped["needs_approval"]) > limit,
-        },
-        "needs_decision": {
-            "count": len(grouped["needs_decision"]),
-            "items": grouped["needs_decision"][:limit],
-            "truncated": len(grouped["needs_decision"]) > limit,
-        },
-        "awaiting_review": {
-            "count": len(grouped["awaiting_review"]),
-            "items": grouped["awaiting_review"][:limit],
-            "truncated": len(grouped["awaiting_review"]) > limit,
-        },
-        "fyi": {
-            "count": len(grouped["fyi"]),
-            "items": grouped["fyi"][:limit],
-            "truncated": len(grouped["fyi"]) > limit,
-        },
+        name: _digest_bucket_payload(
+            grouped[name],
+            selected=(bucket is None or bucket == name),
+            offset=offset,
+            limit=limit,
+        )
+        for name in DIGEST_BUCKETS
+    } | {
         "totals": {
             "open": len(authorized),
             "actionable": actionable,
@@ -557,13 +591,12 @@ def agent_audit(
                 )
     visible_task_ids = {t.id for t in visible_tasks}
 
-    # Subqueries keep SQL bind-parameter counts O(1) regardless of task/runner volume.
+    # Subqueries carry zero workspace bind parameters so combining them in SQL never
+    # approaches SQLite's 999-variable ceiling; outer scope_filter + Python set enforce visibility.
     agent_task_subq = select(Task.id).where(
         Task.project_id == agent.project_id,
         Task.agent_id == agent.id,
     )
-    if task_ws_filter is not None:
-        agent_task_subq = agent_task_subq.where(task_ws_filter)
     agent_runner_subq = select(Runner.id).where(Runner.agent_id == agent.id)
 
     # Validate opaque pagination cursor strictly against current authorization & agent scope.
@@ -689,8 +722,8 @@ def agent_audit(
 
     matched: list[dict[str, Any]] = []
     scan_before = anchor_seq
-    # One SQL query handles every normal project; loop only continues if >400 hidden & >400 visible
-    # workspaces caused Python post-filtering to drop rows.
+    # One SQL query handles every normal project; loop only continues if >200 hidden & >200 visible
+    # workspaces caused Python post-filtering to drop restricted rows.
     batch_size = limit + 1
     while len(matched) <= limit:
         batch_query = select(
@@ -907,7 +940,8 @@ def _safe_nonneg_int(value: Any) -> int | None:
     return value
 
 
-def _safe_nonneg_float(value: Any) -> float | None:
+def _safe_nonneg_cost_decimal(value: Any) -> Decimal | None:
+    """Parse a finite, non-negative cost within `_MAX_SAFE_COST_USD`, or None if invalid."""
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         return None
     try:
@@ -916,7 +950,13 @@ def _safe_nonneg_float(value: Any) -> float | None:
         return None
     if not math.isfinite(as_float) or as_float < 0.0:
         return None
-    return as_float
+    try:
+        dec = Decimal(str(as_float))
+    except InvalidOperation:
+        return None
+    if not dec.is_finite() or dec < Decimal("0") or dec > _MAX_SAFE_COST_USD:
+        return None
+    return dec
 
 
 def _compute_usage(
@@ -935,7 +975,7 @@ def _compute_usage(
 
     total_in = 0
     total_out = 0
-    total_cost = 0.0
+    total_cost = Decimal("0")
     any_in = False
     any_out = False
     any_cost = False
@@ -946,7 +986,7 @@ def _compute_usage(
         rows = evidence_by_task.get(task.id, [])
         task_in: int | None = None
         task_out: int | None = None
-        task_cost: float | None = None
+        task_cost: Decimal | None = None
         task_invalid = False
         for details in rows:
             raw_in = details.get("input_tokens")
@@ -965,12 +1005,12 @@ def _compute_usage(
                 else:
                     task_out = (task_out or 0) + parsed_out
             if raw_cost is not None:
-                parsed_cost = _safe_nonneg_float(raw_cost)
+                parsed_cost = _safe_nonneg_cost_decimal(raw_cost)
                 if parsed_cost is None:
                     task_invalid = True
                 else:
-                    next_cost = (task_cost or 0.0) + parsed_cost
-                    if not math.isfinite(next_cost):
+                    next_cost = (task_cost or Decimal("0")) + parsed_cost
+                    if next_cost > _MAX_SAFE_COST_USD:
                         task_invalid = True
                         overflowed = True
                         task_cost = None
@@ -984,7 +1024,7 @@ def _compute_usage(
             any_out = True
         if task_cost is not None:
             next_total = total_cost + task_cost
-            if not math.isfinite(next_total):
+            if next_total > _MAX_SAFE_COST_USD:
                 overflowed = True
             else:
                 total_cost = next_total
@@ -992,15 +1032,15 @@ def _compute_usage(
         if task_invalid or task_in is None or task_out is None or task_cost is None:
             unreported += 1
 
-    final_cost: float | None = None
-    if any_cost and not overflowed and math.isfinite(total_cost):
-        # Clean IEEE-754 addition artifacts without ever rounding a small positive cost to 0.0.
-        rounded = round(total_cost, 12)
-        final_cost = total_cost if (total_cost > 0.0 and rounded == 0.0) else rounded
-    elif overflowed:
-        final_cost = None
-
     incomplete = unreported > 0 or overflowed
+    final_cost: float | None = None
+    if any_cost and not overflowed and total_cost.is_finite() and total_cost <= _MAX_SAFE_COST_USD:
+        candidate = float(total_cost)
+        if incomplete and Decimal(str(candidate)) > total_cost:
+            # Never overstate a lower-bound sum when JSON float formatting rounds upward.
+            candidate = math.nextafter(candidate, 0.0)
+        final_cost = candidate
+
     return {
         "input_tokens": total_in if any_in else None,
         "output_tokens": total_out if any_out else None,
@@ -1084,25 +1124,8 @@ def project_outcomes(
 
     cutoff = time.time() - days * 86400
 
-    # Owners whose agents pass `agent_access` (active project membership + active team membership).
-    auditable_owner_ids = set(
-        db.scalars(
-            select(ProjectMember.user_id)
-            .join(
-                Membership,
-                (Membership.tenant_id == ProjectMember.tenant_id)
-                & (Membership.user_id == ProjectMember.user_id),
-            )
-            .join(User, User.id == ProjectMember.user_id)
-            .where(
-                ProjectMember.project_id == project.id,
-                ProjectMember.tenant_id == project.tenant_id,
-                ProjectMember.active.is_(True),
-                Membership.active.is_(True),
-                User.active.is_(True),
-            )
-        )
-    )
+    # Shared policy helper guarantees exact 1:1 parity between `can_audit` and `agent_access`.
+    auditable_owner_ids = active_project_member_ids(db, project)
 
     project_agents: dict[str, tuple[str, str, str, str, str]] = {}
     for row in db.execute(
@@ -1191,12 +1214,14 @@ def project_outcomes(
     reconciled_ids: set[str] = set()
 
     if task_id_set:
-        # Subquery avoids unbounded IN (...) parameter lists on SQLite and PostgreSQL.
+        # Subquery uses O(1) bind parameters (no expanded workspace or task ID lists);
+        # Python `task_id_set` already contains ONLY visible-exploration tasks.
         window_tasks_subq = select(Task.id).where(
             Task.project_id == project.id,
-            ws_filter,
             Task.created_at >= cutoff,
         )
+        if workspace_id is not None:
+            window_tasks_subq = window_tasks_subq.where(Task.workspace_id == workspace_id)
 
         for task_id, count in db.execute(
             select(Attempt.task_id, func.count(Attempt.id))

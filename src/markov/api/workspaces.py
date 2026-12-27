@@ -1,6 +1,6 @@
 import json
 import time
-from typing import Any
+from typing import Any, Literal
 
 import anyio
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile
@@ -545,10 +545,19 @@ def get_inbox_digest(
     user: Human,
     db: DB,
     project_id: str | None = None,
+    bucket: Literal["needs_approval", "needs_decision", "awaiting_review", "fyi"] | None = None,
+    offset: int = Query(default=0, ge=0),
     limit: int = Query(default=25, ge=1, le=100),
 ) -> dict:
     """Grouped 'Today'-style digest of open authorized inbox items."""
-    return inbox_digest(db, user.id, project_id=project_id, limit=limit)
+    return inbox_digest(
+        db,
+        user.id,
+        project_id=project_id,
+        bucket=bucket,
+        offset=offset,
+        limit=limit,
+    )
 
 
 @router.post("/inbox/read-all")

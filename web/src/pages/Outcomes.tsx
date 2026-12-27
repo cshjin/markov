@@ -87,20 +87,45 @@ function formatTokens(usage: OutcomeUsage): string {
   return `${inputPart} · ${outputPart}`
 }
 
+const MAX_SAFE_COST_USD = 1e12
+
+function floorDecimalString(value: number, decimals: number): string {
+  // Exact decimal-string truncation (handles scientific notation like 4e-7) so a ≥ lower bound
+  // never rounds upward due to float scaling or epsilon nudges.
+  const raw = value.toString().toLowerCase()
+  const [coeff, expPart] = raw.split('e')
+  const exp = expPart ? Number(expPart) : 0
+  const [intRaw, fracRaw = ''] = coeff.split('.')
+  const digits = `${intRaw}${fracRaw}`
+  const point = intRaw.length + exp
+  let intPart: string
+  let fracPart: string
+  if (point <= 0) {
+    intPart = '0'
+    fracPart = '0'.repeat(-point) + digits
+  } else if (point >= digits.length) {
+    intPart = digits + '0'.repeat(point - digits.length)
+    fracPart = ''
+  } else {
+    intPart = digits.slice(0, point)
+    fracPart = digits.slice(point)
+  }
+  intPart = intPart.replace(/^0+(?=\d)/, '') || '0'
+  const truncatedFrac = fracPart.slice(0, decimals).padEnd(decimals, '0')
+  return decimals > 0 ? `${intPart}.${truncatedFrac}` : intPart
+}
+
 function formatCost(usage: OutcomeUsage): string {
   if (usage.cost_usd === null) return 'Unreported'
   const cost = usage.cost_usd
+  if (!Number.isFinite(cost) || cost < 0 || cost > MAX_SAFE_COST_USD) return 'Unreported'
   if (!usage.incomplete_usage) {
     if (cost > 0 && cost < 0.0001) return `$${cost.toPrecision(2)}`
     return `$${cost.toFixed(4)}`
   }
   if (cost <= 0) return '≥ $0.0000'
-  // Floor downward so a ≥ lower bound never overstates reported spend.
   const decimals = cost >= 0.0001 ? 4 : cost >= 0.000001 ? 6 : 8
-  const factor = 10 ** decimals
-  let scaled = Math.floor(cost * factor + 1e-12)
-  if (scaled / factor > cost) scaled = Math.floor(cost * factor)
-  return `≥ $${(scaled / factor).toFixed(decimals)}`
+  return `≥ $${floorDecimalString(cost, decimals)}`
 }
 
 export function OutcomesPage() {
