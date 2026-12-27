@@ -78,6 +78,9 @@ Full settings, budgets, and pricing options are documented in
 5. Use **Inbox** to answer a human request or approve an exact action.
 6. Review the result and choose **Use in a new checkpoint** to publish the next
    shared state.
+7. Open **Brief** to see what is settled, what is open and who owes what. Next time it
+   starts with what others changed since you last looked. **Summarize with the model**
+   adds a cited summary, labelled as not evidence.
 
 Inspect evidence and review status separately: a model's analysis does not mean
 an experiment ran, and a completed task does not mean a person accepted it.

@@ -91,6 +91,8 @@ test('exploration and research tabs follow the arrow keys', async ({ page }) => 
   const overview = page.getByRole('tab', { name: 'Overview', exact: true })
   await overview.focus()
   await page.keyboard.press('ArrowRight')
+  await expect(page.getByRole('tab', { name: 'Brief', exact: true })).toBeFocused()
+  await page.keyboard.press('ArrowRight')
   const research = page.getByRole('tab', { name: 'Research', exact: true })
   await expect(research).toBeFocused()
   await expect(research).toHaveAttribute('aria-selected', 'true')

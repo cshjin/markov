@@ -21,6 +21,7 @@ import {
   ListChecks,
   LockKeyhole,
   MessageSquare,
+  Newspaper,
   Plus,
   SearchCheck,
   Settings2,
@@ -59,10 +60,12 @@ import type { Artifact, Checkpoint, Message, Task, WorkspaceState } from '../typ
 const ResearchStudio = lazy(() =>
   import('../research/Studio').then((m) => ({ default: m.ResearchStudio })),
 )
+const BriefView = lazy(() => import('../Brief').then((m) => ({ default: m.BriefView })))
 
 // The first group is where research happens; the second holds the exact records behind it.
 const tabs = [
   { id: 'overview', label: 'Overview', icon: Compass },
+  { id: 'brief', label: 'Brief', icon: Newspaper },
   { id: 'research', label: 'Research', icon: FlaskConical },
   { id: 'discussion', label: 'Discussion', icon: MessageSquare },
   { id: 'decisions', label: 'Decisions', icon: ShieldCheck },
@@ -105,16 +108,19 @@ export function WorkspacePage() {
     if (state && state.workspace.project_id !== projectId) setProjectId(state.workspace.project_id)
   }, [state, projectId, setProjectId])
   const tab = tabs.some((t) => t.id === params.get('tab')) ? params.get('tab')! : 'overview'
-  const selectParam = (key: string, value?: string) =>
+  const selectParams = (values: Record<string, string | undefined>) =>
     setParams(
       (current) => {
         const next = new URLSearchParams(current)
-        if (value) next.set(key, value)
-        else next.delete(key)
+        for (const [key, value] of Object.entries(values)) {
+          if (value) next.set(key, value)
+          else next.delete(key)
+        }
         return next
       },
       { replace: true },
     )
+  const selectParam = (key: string, value?: string) => selectParams({ [key]: value })
   const openTask = (id: string) => selectParam('task', id)
   const openArtifact = (id: string) => selectParam('artifact', id)
   const askAgent = (agentId?: string, kind = 'analysis') => {
@@ -342,6 +348,27 @@ export function WorkspacePage() {
         {tab === 'research' && (
           <Suspense fallback={<Loading />}>
             <ResearchStudio state={state} onTask={openTask} />
+          </Suspense>
+        )}
+        {tab === 'brief' && (
+          <Suspense fallback={<Loading />}>
+            <BriefView
+              key={workspace.id}
+              workspaceId={workspace.id}
+              open={{
+                checkpoint: (id) => selectParams({ tab: 'checkpoints', checkpoint: id }),
+                decision: () => selectParams({ tab: 'decisions' }),
+                request: (id) => {
+                  // Agent work opens its task; a question for a person opens its dialog,
+                  // even when an agent asked it during a task.
+                  const request = state.requests.find((item) => item.id === id)
+                  if (request?.target_kind === 'agent' && request.task_id) openTask(request.task_id)
+                  else selectParams({ request: id })
+                },
+                task: openTask,
+                message: (id) => selectParams({ message: id }),
+              }}
+            />
           </Suspense>
         )}
         {tab === 'overview' && (

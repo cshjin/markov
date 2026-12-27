@@ -73,6 +73,53 @@ through `POST /v1/workspaces/{id}/requests` as usual, with its own idempotency k
 frozen manifest and review path. If the model is unavailable the endpoint returns
 `503 DRAFT_UNAVAILABLE`; there is no heuristic fallback that invents a handoff.
 
+## Exploration brief
+
+`GET /v1/workspaces/{id}/brief` returns a catch-up computed from current records for the
+caller; nothing is stored. It contains `exploration`, `checkpoints` (`current`,
+`accepted` and their file `difference`: `added`, `changed` and `not_in_current` paths,
+at most 20 each, with full `counts`), `decisions` (`in_effect` and `superseded`, with
+`superseded_by`), `open_requests` grouped by `addressee`, each request with a
+`readiness` reason, `awaiting_review` (succeeded and unreviewed results, with the
+`reviewer_ids` who can still read the exploration and review them), `input_drift`
+(open or unreviewed tasks whose inputs changed materially after freezing, with counts
+by kind of change but no paths), `recent_activity` (the
+latest 20 events), `principals`, `totals` and `truncated` for open requests and
+results awaiting review, and `cursor`: the position of the exploration's latest event,
+which other explorations' activity never moves.
+Human requests are `awaiting_answer`, or `addressee_access_removed` when the addressed
+person has lost access; agent requests carry the task's readiness.
+
+Add `?since=last_viewed` to include `since`: what others changed after the caller's
+marker (`total`, `counts` by event kind, the latest 100 `events`, and `changed_ids`:
+the records listed in the brief that those events touched). `?since=<position>` uses an explicit position instead. The
+caller's own actions are left out. `last_viewed` is the caller's marker, `{seq,
+viewed_at}` or `null`. `POST /v1/workspaces/{id}/viewed` with `{"cursor": <brief
+cursor>}` moves it forward; it never moves back and never past the latest event. When a
+marker is beyond the latest event (after a database restore), `since.reset` is `true`
+and everything is shown.
+
+`POST /v1/workspaces/{id}/brief/summary` with `{"since": null | "last_viewed" |
+"<position>"}` asks the configured model for a short prose summary of the same brief and
+the discussion the caller can read, trimmed to the context budget (oldest messages and
+activity first). With a `since` window, the model is told the window (`after`, `total`,
+`counts`) and leads with what changed in it. It returns `{label, text, citations, rejected_citations, cursor,
+since, omitted, model}`, where `omitted` counts what was left out of the model's
+input. Citations are written into `text` as
+`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]` or `[message:ID]`;
+every other way a model writes a reference is checked too: other capitalisation or
+spacing, several references or extra words in one bracket, and a bare `kind:ID` in
+prose or parentheses. Kept ones are rewritten canonically. Each kept one names a record in this exploration and has a
+`label`. Any other citation is
+replaced with `[citation removed]` and listed with the reason `not_in_exploration`,
+whether or not the ID exists elsewhere. The `label` is always "Model summary — not
+evidence", and control characters are removed from the model's text. Nothing is
+stored or emitted. After the model answers, the caller's credential and access are
+checked again. Without a working model the endpoint returns `503 SUMMARY_UNAVAILABLE`,
+an empty or unusable answer returns `502 SUMMARY_INVALID`, and a brief too large for
+the context budget even after trimming returns `422 BRIEF_TOO_LARGE`. See
+[ADR 0009](adr/0009-exploration-brief.md).
+
 ## Waiting for changes
 
 `GET /v1/workspaces/{id}/wait?after=<seq>&wait=25` returns `{events, cursor}` as soon

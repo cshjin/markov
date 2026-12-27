@@ -75,6 +75,20 @@ accepting the result, or request changes with a concrete note. `task status` inc
 current readiness and the next action when work is waiting for a runner, approval,
 access or an earlier execution. See the [task contract](api.md#acceptance-conditions-and-human-review).
 
+## Catch up on an exploration
+
+```bash
+markov brief WORKSPACE_ID                 # what is settled, what is open, who owes what
+markov brief WORKSPACE_ID --since-last    # plus what others changed since you last looked
+markov brief WORKSPACE_ID --since-last --mark-seen --summary
+```
+
+The brief is computed from current records each time and never stored. `--mark-seen`
+moves your own last-viewed marker, which the browser also moves when you open **Brief**.
+`--summary` adds a model summary whose citations are checked against the exploration; it
+is labelled as not evidence. `--json` prints the raw brief. MCP clients can read the same
+brief with `read_exploration_brief`.
+
 ## Share methods as skills
 
 ```bash

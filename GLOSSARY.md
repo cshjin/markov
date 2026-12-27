@@ -85,6 +85,10 @@ One execution of a task by a particular runner.
 An observation of what changed in an exploration after a task's inputs were frozen; it never changes those inputs or the result.
 _Avoid_: Stale, conflict
 
+**Exploration brief**:
+A catch-up on one exploration computed from its current records for one reader: what is settled, what is open and who owes what. It is never stored, and its optional model summary is not evidence.
+_Avoid_: Digest, report, summary
+
 **Skill**:
 A project's named, reusable method that its agents receive as text with each task; it is guidance, never evidence, code or permission.
 _Avoid_: Memory, prompt

@@ -605,6 +605,17 @@ class AgentSkill(Record, ProjectScoped, Base):
     bound_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
 
 
+class ExplorationView(Record, ProjectScoped, Base):
+    """The event position up to which one person has caught up on one exploration."""
+
+    __tablename__ = "exploration_views"
+    __table_args__ = (UniqueConstraint("workspace_id", "user_id"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer, default=0)
+    viewed_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
 @event.listens_for(SkillVersion, "before_update")
 def _skill_versions_are_immutable(mapper: Any, connection: Any, target: SkillVersion) -> None:
     raise ValueError("Skill versions are immutable; publish a new version instead.")

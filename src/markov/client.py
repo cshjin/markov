@@ -78,12 +78,19 @@ class MarkovClient:
         *,
         key: str | None = None,
         headers: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> Any:
         request_headers = headers or {}
         if key:
             request_headers = {**request_headers, "Idempotency-Key": key}
         try:
-            response = self.http.request(method, "/v1" + path, json=data, headers=request_headers)
+            response = self.http.request(
+                method,
+                "/v1" + path,
+                json=data,
+                headers=request_headers,
+                timeout=timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT,
+            )
         except httpx.HTTPError as error:
             raise ClientError(
                 f"Cannot reach Markov at {self.url}. Check the server or SSH tunnel."
@@ -107,8 +114,10 @@ class MarkovClient:
     def get(self, path: str) -> Any:
         return self.call("GET", path)
 
-    def post(self, path: str, data: Any = None, *, key: str | None = None) -> Any:
-        return self.call("POST", path, data or {}, key=key)
+    def post(
+        self, path: str, data: Any = None, *, key: str | None = None, timeout: float | None = None
+    ) -> Any:
+        return self.call("POST", path, data or {}, key=key, timeout=timeout)
 
     def close(self) -> None:
         self.http.close()

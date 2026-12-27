@@ -39,6 +39,7 @@ from markov.access import (
     tunnel_command,
     url_host,
 )
+from markov.brief_cli import brief as brief_command
 from markov.capture import CaptureError, capture_snapshot
 from markov.client import (
     ClientError,
@@ -90,6 +91,7 @@ app.add_typer(fleet_app, name="fleet")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(studio_app, name="studio")
 app.add_typer(skill_app, name="skill")
+app.command("brief")(brief_command)
 console = Console(highlight=False)
 
 
