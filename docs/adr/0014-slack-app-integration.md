@@ -91,24 +91,32 @@ which resolves the clicking Slack user's linked Markov account and calls `approv
   over `v0:{timestamp}:{raw_body}` within a 300-second replay window (`503 SLACK_NOT_CONFIGURED`
   if signing secret is unset; `401` on missing, expired, or invalid signatures). Even Slack's
   `url_verification` challenge is accepted only after signature verification.
-- **Off-loop database execution.** Inbound webhook routes read the raw request body
-  asynchronously and run all synchronous SQLAlchemy/SQLite transactions on worker threads via
-  `anyio.to_thread.run_sync` so Slack's 3-second acknowledgement window is met without blocking
-  the ASGI event loop.
-- **Durable retry deduplication.** Every command (`cmd:<trigger_id>`), event
-  (`event:<event_id>`), and interactive button click (`action:<action_ts>:<user_id>`) claims a
-  unique row in `slack_deliveries` before mutating Markov state. Slack HTTP retries return a
-  clean acknowledgement without duplicating requests, tasks, approvals, or messages. Rejected
-  attempts roll back cleanly without poisoning future valid requests.
-- **Outbound Socket Mode for HPC and firewalled hosts.** `markov slack socket` runs
-  `SlackSocketClient` over an outbound TLS WebSocket opened via `apps.connections.open` using
-  `MARKOV_SLACK_APP_TOKEN` (`xapp-…`), acknowledges envelopes immediately (`{"envelope_id": …}`),
-  and dispatches `slash_commands`, `events_api`, and `interactive` through the exact same
-  handlers as signed HTTP webhooks.
-- **Threaded outbound updates.** `SlackThreadLink` tracks the Slack channel/thread for each
-  request/task/approval. `SlackNotifier` formats concise summaries plus hub links
-  (`format_task_update_blocks`), verifies the channel binding and requester access still hold,
-  and posts updates only when task status changes.
+- **Off-loop database execution and `<3s` acknowledgement.** Inbound webhook routes read the raw
+  request body asynchronously and run all synchronous SQLAlchemy/SQLite transactions on worker
+  threads via `anyio.to_thread.run_sync`. `POST /v1/slack/events` acknowledges `event_callback`
+  payloads immediately and processes them via `BackgroundTasks`, while `/v1/slack/commands` and
+  `/v1/slack/interactions` offload outbound `chat.postMessage` delivery to `BackgroundTasks` so
+  Slack HTTP latency never stalls the webhook response.
+- **Durable retry and dual-event deduplication.** Every command (`cmd:<trigger_id>`), event
+  (`event:<team_id>:<event_id>` plus message-level `msg:<team_id>:<channel_id>:<ts>` so paired
+  `app_mention` + `message` events record at most one Markov discussion message), and interactive
+  button click (`action:<action_ts>:<user_id>`) claims a unique row in `slack_deliveries` before
+  mutating Markov state. Duplicate interactions never emit duplicate outbound Slack posts.
+  Rejected attempts roll back cleanly without poisoning future valid requests.
+- **Outbound Socket Mode for HPC and firewalled hosts.** `markov slack socket` requires both
+  `MARKOV_SLACK_APP_TOKEN` (`xapp-…`) and `MARKOV_SLACK_BOT_TOKEN` (`xoxb-…`), opens a TLS
+  WebSocket via `apps.connections.open`, acknowledges envelopes immediately (`{"envelope_id": …}`),
+  and dispatches `slash_commands`, `events_api`, and `interactive` concurrently onto a bounded
+  background task pool through the exact same handlers as signed HTTP webhooks.
+- **Multi-process safe threaded outbound updates.** `SlackThreadLink` (project-scoped with
+  `tenant_id` and `project_id`) starts with `last_notified_status = null` until the initial root
+  `chat.postMessage` succeeds and records `slack_thread_ts`. `SlackNotifier` runs in `markov serve`
+  (when embedded worker is enabled), `markov worker`, and `markov slack socket`; it filters
+  eligible unnotified/changed rows in SQL (joined with `Task` and `SlackChannelBinding` before
+  `.limit()`), acquires transactional leases (`claim_token` + `claim_expires_at`, using
+  `FOR UPDATE SKIP LOCKED` on PostgreSQL) before performing Slack HTTP I/O, and releases claims on
+  failure so approval buttons and threaded completions are never lost or double-posted across
+  processes.
 
 ### Strict credential isolation
 

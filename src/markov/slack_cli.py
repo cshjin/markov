@@ -85,26 +85,31 @@ def slack_manifest_cmd(
 def slack_socket_cmd() -> None:
     """Run the outbound Slack Socket Mode listener and threaded result notifier."""
     settings = _load_settings()
+    missing: list[str] = []
     if not settings.slack_app_token:
+        missing.append("MARKOV_SLACK_APP_TOKEN (xapp-...)")
+    if not settings.slack_bot_token:
+        missing.append("MARKOV_SLACK_BOT_TOKEN (xoxb-...)")
+    if missing:
         raise ClientError(
-            "MARKOV_SLACK_APP_TOKEN (xapp-...) is required to run Socket Mode. "
-            "Configure it in .env on the server."
+            f"{' and '.join(missing)} required to run Socket Mode. "
+            "Configure them in .env on the server."
         )
     database = Database(settings.database_url)
     upgrade_database(database.engine)
 
     async def _run() -> None:
         socket_client = SlackSocketClient(database, settings)
-        notifier = SlackNotifier(database, settings) if settings.slack_bot_token else None
-        tasks = [asyncio.create_task(socket_client.run())]
-        if notifier is not None:
-            tasks.append(asyncio.create_task(notifier.run()))
+        notifier = SlackNotifier(database, settings)
+        tasks = [
+            asyncio.create_task(socket_client.run()),
+            asyncio.create_task(notifier.run()),
+        ]
         try:
             await asyncio.gather(*tasks)
         finally:
             socket_client.stop()
-            if notifier is not None:
-                notifier.stop()
+            notifier.stop()
             for task in tasks:
                 task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

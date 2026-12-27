@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 from typing import Any, Literal
 from urllib.parse import parse_qs
 
 import anyio
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Query, Request
 from fastapi.responses import PlainTextResponse
 
 from markov.api.dependencies import DB, Config, Human
+from markov.config import Settings
+from markov.db import Database
 from markov.errors import Problem
 from markov.schemas import SlackChannelBindingCreate
 from markov.slack import (
+    SlackApiClient,
     SlackCommandOutcome,
+    SlackInteractionOutcome,
+    SlackNotifier,
     bind_channel,
     build_slack_manifest,
     build_slack_manifest_yaml,
@@ -30,12 +37,22 @@ from markov.slack import (
 )
 from markov.views import record
 
+logger = logging.getLogger("markov.slack.api")
 router = APIRouter(prefix="/v1", tags=["slack integration"])
 
 
 def _form_field(fields: dict[str, list[str]], key: str) -> str:
     values = fields.get(key)
     return values[0] if values else ""
+
+
+def _slack_api_client(request: Request, config: Settings) -> SlackApiClient | None:
+    override = getattr(request.app.state, "slack_api_client", None)
+    if override is not None:
+        return override
+    if config.slack_bot_token:
+        return SlackApiClient(config)
+    return None
 
 
 async def _verified_raw_body(request: Request, config: Config) -> bytes:
@@ -47,6 +64,59 @@ async def _verified_raw_body(request: Request, config: Config) -> bytes:
         raw,
     )
     return raw
+
+
+async def _deliver_link_background(
+    database: Database,
+    config: Settings,
+    link_id: str,
+    api_client: SlackApiClient,
+) -> None:
+    with contextlib.suppress(Exception):
+        await SlackNotifier(database, config).deliver_link(link_id, client=api_client)
+
+
+async def _process_event_background(
+    database: Database,
+    config: Settings,
+    payload: dict[str, Any],
+    raw_seed: str,
+    api_client: SlackApiClient | None,
+) -> None:
+    def _run() -> dict[str, Any]:
+        with database.session(write=True) as db:
+            return handle_slack_event(db, config, payload, raw_seed=raw_seed)
+
+    try:
+        result = await anyio.to_thread.run_sync(_run)
+    except Exception:
+        logger.warning("Background Slack event callback failed.")
+        return
+    if (
+        api_client is not None
+        and result.get("hint")
+        and result.get("channel_id")
+        and result.get("user_id")
+    ):
+        with contextlib.suppress(Exception):
+            await api_client.post_ephemeral(
+                str(result["channel_id"]),
+                str(result["user_id"]),
+                str(result["hint"]),
+            )
+
+
+async def _post_interaction_background(
+    api_client: SlackApiClient,
+    outcome: SlackInteractionOutcome,
+) -> None:
+    with contextlib.suppress(Exception):
+        await api_client.post_message(
+            outcome.channel_id,
+            outcome.text,
+            blocks=outcome.blocks,
+            thread_ts=outcome.thread_ts or None,
+        )
 
 
 @router.get("/slack/status")
@@ -70,7 +140,29 @@ def delete_slack_identity(
     return {"ok": True, "id": identity_id}
 
 
-@router.get("/slack/manifest", response_model=None)
+@router.get(
+    "/slack/manifest",
+    response_model=None,
+    responses={
+        200: {
+            "description": "Slack App manifest in JSON (with embedded YAML) or raw YAML.",
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "mode": {"type": "string", "enum": ["socket", "http"]},
+                            "app_url": {"type": "string"},
+                            "manifest": {"type": "object"},
+                            "yaml": {"type": "string"},
+                        },
+                    }
+                },
+                "application/yaml": {"schema": {"type": "string"}},
+            },
+        }
+    },
+)
 def get_slack_manifest(
     user: Human,
     config: Config,
@@ -126,9 +218,39 @@ def delete_workspace_slack_binding(
     return {"ok": True, "id": binding.id}
 
 
-@router.post("/slack/commands")
-async def slack_commands(request: Request, config: Config) -> dict[str, Any]:
-    """HMAC-verified Slack `/markov` slash command receiver; all DB work runs off the ASGI loop."""
+@router.post(
+    "/slack/commands",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/x-www-form-urlencoded": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "team_id": {"type": "string"},
+                            "channel_id": {"type": "string"},
+                            "user_id": {"type": "string"},
+                            "user_name": {"type": "string"},
+                            "command": {"type": "string"},
+                            "text": {"type": "string"},
+                            "trigger_id": {"type": "string"},
+                        },
+                    }
+                }
+            },
+        }
+    },
+)
+async def slack_commands(
+    request: Request, config: Config, background: BackgroundTasks
+) -> dict[str, Any]:
+    """HMAC-verified Slack `/markov` slash command receiver; all DB work runs off the ASGI loop.
+
+    Outbound Slack `chat.postMessage` for `ask`/`run` runs via `BackgroundTasks` (and `SlackNotifier`
+    retry claims) so the webhook acknowledges well within Slack's 3-second window and captures the
+    root message `ts` for threaded completion updates.
+    """
     raw_body = await _verified_raw_body(request, config)
     try:
         raw_text_body = raw_body.decode("utf-8")
@@ -171,12 +293,51 @@ async def slack_commands(request: Request, config: Config) -> dict[str, Any]:
             )
 
     outcome = await anyio.to_thread.run_sync(_run)
-    return outcome.to_http_payload()
+    payload = outcome.to_http_payload()
+    api_client = _slack_api_client(request, config)
+    if outcome.thread_link_id and api_client is not None:
+        # Post the canonical in-channel root message asynchronously via transactional claim
+        # so we capture its `ts` for threaded updates and never double-post in-channel.
+        payload["response_type"] = "ephemeral"
+        background.add_task(
+            _deliver_link_background,
+            database,
+            config,
+            outcome.thread_link_id,
+            api_client,
+        )
+    return payload
 
 
-@router.post("/slack/events")
-async def slack_events(request: Request, config: Config) -> dict[str, Any]:
-    """HMAC-verified Slack Events API receiver; plain @mentions never create work requests."""
+@router.post(
+    "/slack/events",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string"},
+                            "challenge": {"type": "string"},
+                            "team_id": {"type": "string"},
+                            "event_id": {"type": "string"},
+                            "event": {"type": "object"},
+                        },
+                    }
+                }
+            },
+        }
+    },
+)
+async def slack_events(
+    request: Request, config: Config, background: BackgroundTasks
+) -> dict[str, Any]:
+    """HMAC-verified Slack Events API receiver; acknowledges immediately and runs off-loop.
+
+    Plain `@mentions` record discussion only and never create work requests or tasks.
+    """
     raw_body = await _verified_raw_body(request, config)
     try:
         payload = json.loads(raw_body.decode("utf-8"))
@@ -191,16 +352,38 @@ async def slack_events(request: Request, config: Config) -> dict[str, Any]:
 
     database = request.app.state.database
     raw_seed = raw_body.decode("utf-8", errors="replace")
+    api_client = _slack_api_client(request, config)
+    background.add_task(
+        _process_event_background,
+        database,
+        config,
+        payload,
+        raw_seed,
+        api_client,
+    )
+    return {"ok": True, "accepted": True}
 
-    def _run() -> dict[str, Any]:
-        with database.session(write=True) as db:
-            return handle_slack_event(db, config, payload, raw_seed=raw_seed)
 
-    return await anyio.to_thread.run_sync(_run)
-
-
-@router.post("/slack/interactions")
-async def slack_interactions(request: Request, config: Config) -> dict[str, Any]:
+@router.post(
+    "/slack/interactions",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/x-www-form-urlencoded": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["payload"],
+                        "properties": {"payload": {"type": "string"}},
+                    }
+                }
+            },
+        }
+    },
+)
+async def slack_interactions(
+    request: Request, config: Config, background: BackgroundTasks
+) -> dict[str, Any]:
     """HMAC-verified Slack interactive action receiver for version-bound approval buttons."""
     raw_body = await _verified_raw_body(request, config)
     try:
@@ -220,9 +403,12 @@ async def slack_interactions(request: Request, config: Config) -> dict[str, Any]
 
     database = request.app.state.database
 
-    def _run() -> dict[str, Any]:
+    def _run() -> SlackInteractionOutcome:
         with database.session(write=True) as db:
-            outcome = handle_slack_interaction(db, config, payload, raw_seed=raw_payload)
-            return outcome.to_http_payload()
+            return handle_slack_interaction(db, config, payload, raw_seed=raw_payload)
 
-    return await anyio.to_thread.run_sync(_run)
+    outcome = await anyio.to_thread.run_sync(_run)
+    api_client = _slack_api_client(request, config)
+    if outcome.ok and not outcome.duplicate and outcome.channel_id and api_client is not None:
+        background.add_task(_post_interaction_background, api_client, outcome)
+    return outcome.to_http_payload()

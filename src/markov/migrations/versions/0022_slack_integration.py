@@ -67,6 +67,8 @@ def upgrade() -> None:
         "slack_thread_links",
         sa.Column("id", sa.String(length=32), primary_key=True),
         sa.Column("created_at", sa.Float(), nullable=False),
+        sa.Column("tenant_id", sa.String(length=32), sa.ForeignKey("teams.id"), nullable=False),
+        sa.Column("project_id", sa.String(length=32), sa.ForeignKey("projects.id"), nullable=False),
         sa.Column(
             "workspace_id", sa.String(length=32), sa.ForeignKey("workspaces.id"), nullable=False
         ),
@@ -80,7 +82,9 @@ def upgrade() -> None:
         sa.Column("slack_team_id", sa.String(length=64), nullable=False),
         sa.Column("slack_channel_id", sa.String(length=64), nullable=False),
         sa.Column("slack_thread_ts", sa.String(length=64), nullable=False),
-        sa.Column("last_notified_status", sa.String(length=32), nullable=False),
+        sa.Column("last_notified_status", sa.String(length=32), nullable=True),
+        sa.Column("claim_token", sa.String(length=32), nullable=True),
+        sa.Column("claim_expires_at", sa.Float(), nullable=True),
     )
 
     for table, columns in (
@@ -93,7 +97,16 @@ def upgrade() -> None:
         ("slack_deliveries", ("created_at",)),
         (
             "slack_thread_links",
-            ("created_at", "workspace_id", "request_id", "task_id", "approval_id"),
+            (
+                "created_at",
+                "tenant_id",
+                "project_id",
+                "workspace_id",
+                "request_id",
+                "task_id",
+                "approval_id",
+                "claim_expires_at",
+            ),
         ),
     ):
         for column in columns:

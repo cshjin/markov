@@ -813,7 +813,7 @@ class SlackDelivery(Record, Base):
     response_summary: Mapped[str] = mapped_column(Text, default="")
 
 
-class SlackThreadLink(Record, Base):
+class SlackThreadLink(Record, ProjectScoped, Base):
     """Tracks which Slack thread receives summary, approval, and result updates for Markov work."""
 
     __tablename__ = "slack_thread_links"
@@ -835,8 +835,14 @@ class SlackThreadLink(Record, Base):
     )
     slack_team_id: Mapped[str] = mapped_column(String(64))
     slack_channel_id: Mapped[str] = mapped_column(String(64))
-    slack_thread_ts: Mapped[str] = mapped_column(String(64))
-    last_notified_status: Mapped[str] = mapped_column(String(32), default="")
+    slack_thread_ts: Mapped[str] = mapped_column(String(64), default="")
+    last_notified_status: Mapped[str | None] = mapped_column(
+        String(32), nullable=True, default=None
+    )
+    claim_token: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None)
+    claim_expires_at: Mapped[float | None] = mapped_column(
+        Float, index=True, nullable=True, default=None
+    )
 
 
 @event.listens_for(Checkpoint, "before_update")

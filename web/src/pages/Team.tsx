@@ -1276,14 +1276,33 @@ function SlackAccountPanel({ className = '' }: { className?: string }) {
       ) : status.data ? (
         <>
           <div className="slack-status-badges">
-            <Badge tone={status.data.configured ? 'sage' : 'neutral'}>
-              {status.data.configured ? 'Server configured' : 'Server tokens not yet set'}
+            <Badge
+              tone={
+                (status.data.socket_mode ? status.data.socket_ready : status.data.http_ready)
+                  ? 'sage'
+                  : 'amber'
+              }
+            >
+              {status.data.socket_mode
+                ? status.data.socket_ready
+                  ? 'Socket Mode ready'
+                  : 'Socket Mode incomplete'
+                : status.data.http_ready
+                  ? 'HTTP webhooks ready'
+                  : 'HTTP webhooks incomplete'}
             </Badge>
             <Badge tone="blue">
-              {status.data.socket_mode ? 'Socket Mode enabled' : 'Signed HTTP webhooks'}
+              {status.data.socket_mode ? 'Socket Mode' : 'Signed HTTP webhooks'}
             </Badge>
+            {status.data.bot_configured && <Badge>Bot token configured</Badge>}
             {status.data.signing_configured && <Badge>HMAC signing active</Badge>}
           </div>
+          {status.data.missing.length > 0 && (
+            <p className="field-hint">
+              Missing on server for {status.data.socket_mode ? 'Socket Mode' : 'HTTP webhooks'}:{' '}
+              <code>{status.data.missing.join(', ')}</code>
+            </p>
+          )}
           {linkCode && (
             <div
               className="slack-code-callout"

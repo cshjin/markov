@@ -54,20 +54,39 @@ MARKOV_SLACK_APP_TOKEN=xapp-...
 MARKOV_SLACK_SOCKET_MODE=true
 ```
 
-For Socket Mode deployments, start the outbound listener alongside `markov serve`:
+For Socket Mode deployments, both `MARKOV_SLACK_APP_TOKEN` (`xapp-…`) and
+`MARKOV_SLACK_BOT_TOKEN` (`xoxb-…`) are required. Start the outbound listener alongside
+`markov serve`:
 
 ```bash
 uv run markov slack socket
 ```
 
-For public HTTPS deployments without Socket Mode, Slack posts signed webhooks directly to:
+For public HTTPS deployments without Socket Mode, both `MARKOV_SLACK_SIGNING_SECRET` and
+`MARKOV_SLACK_BOT_TOKEN` are required. Slack posts signed webhooks directly to:
 
 - `POST <MARKOV_APP_URL>/v1/slack/commands`
 - `POST <MARKOV_APP_URL>/v1/slack/events`
 - `POST <MARKOV_APP_URL>/v1/slack/interactions`
 
 Every HTTP webhook verifies `X-Slack-Signature` and `X-Slack-Request-Timestamp` in constant time
-within a 5-minute replay window and deduplicates retries durably in `slack_deliveries`.
+within a 5-minute replay window, acknowledges well inside Slack's 3-second deadline (offloading
+event processing and outbound `chat.postMessage` calls to background tasks), and deduplicates
+retries and paired `app_mention`+`message` deliveries durably in `slack_deliveries`.
+
+### Deployment ownership for threaded notifications
+
+Outbound Slack thread delivery (`SlackNotifier`) runs automatically in:
+
+- `markov serve` / `markov up` when `MARKOV_EMBEDDED_WORKER=true` and `MARKOV_SLACK_BOT_TOKEN` is set,
+- `markov worker` when `MARKOV_EMBEDDED_WORKER=false` (split API/worker deployments) and `MARKOV_SLACK_BOT_TOKEN` is set, and
+- `markov slack socket` (Socket Mode deployments).
+
+Because every outbound post acquires a short transactional lease (`claim_token` + `claim_expires_at`,
+using `FOR UPDATE SKIP LOCKED` on PostgreSQL) and records `slack_thread_ts` and
+`last_notified_status` only after `chat.postMessage` succeeds, running `markov up` alongside
+`markov slack socket` or running multiple workers never double-posts, and transient Slack API
+failures are automatically retried without losing approval buttons or thread root timestamps.
 
 ## 3. Link your Slack identity
 

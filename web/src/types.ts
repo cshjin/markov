@@ -1280,6 +1280,9 @@ export interface SlackStatus {
   bot_configured: boolean
   app_token_configured: boolean
   socket_mode: boolean
+  socket_ready: boolean
+  http_ready: boolean
+  missing: string[]
   webhook_urls: {
     commands: string
     events: string

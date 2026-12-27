@@ -8390,10 +8390,35 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Slack App manifest in JSON (with embedded YAML) or raw YAML.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "socket",
+                        "http"
+                      ]
+                    },
+                    "app_url": {
+                      "type": "string"
+                    },
+                    "manifest": {
+                      "type": "object"
+                    },
+                    "yaml": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "application/yaml": {
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -8559,8 +8584,41 @@
           "slack integration"
         ],
         "summary": "Slack Commands",
-        "description": "HMAC-verified Slack `/markov` slash command receiver; all DB work runs off the ASGI loop.",
+        "description": "HMAC-verified Slack `/markov` slash command receiver; all DB work runs off the ASGI loop.\n\nOutbound Slack `chat.postMessage` for `ask`/`run` runs via `BackgroundTasks` (and `SlackNotifier`\nretry claims) so the webhook acknowledges well within Slack's 3-second window and captures the\nroot message `ts` for threaded completion updates.",
         "operationId": "slack_commands_v1_slack_commands_post",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "properties": {
+                  "team_id": {
+                    "type": "string"
+                  },
+                  "channel_id": {
+                    "type": "string"
+                  },
+                  "user_id": {
+                    "type": "string"
+                  },
+                  "user_name": {
+                    "type": "string"
+                  },
+                  "command": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "trigger_id": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -8583,8 +8641,35 @@
           "slack integration"
         ],
         "summary": "Slack Events",
-        "description": "HMAC-verified Slack Events API receiver; plain @mentions never create work requests.",
+        "description": "HMAC-verified Slack Events API receiver; acknowledges immediately and runs off-loop.\n\nPlain `@mentions` record discussion only and never create work requests or tasks.",
         "operationId": "slack_events_v1_slack_events_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "type": {
+                    "type": "string"
+                  },
+                  "challenge": {
+                    "type": "string"
+                  },
+                  "team_id": {
+                    "type": "string"
+                  },
+                  "event_id": {
+                    "type": "string"
+                  },
+                  "event": {
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -8609,6 +8694,24 @@
         "summary": "Slack Interactions",
         "description": "HMAC-verified Slack interactive action receiver for version-bound approval buttons.",
         "operationId": "slack_interactions_v1_slack_interactions_post",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "properties": {
+                  "payload": {
+                    "type": "string"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "payload"
+                ]
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Successful Response",

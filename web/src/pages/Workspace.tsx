@@ -1061,6 +1061,9 @@ export function WorkspacePage() {
         <SlackBindingsDialog
           workspace={workspace}
           bindings={boundChannels}
+          isPending={slackBindings.isPending}
+          error={slackBindings.error}
+          onRetry={() => void slackBindings.refetch()}
           onClose={() => setSlackOpen(false)}
         />
       )}
@@ -1743,10 +1746,16 @@ function WorkspaceSettings({ state, onClose }: { state: WorkspaceState; onClose:
 function SlackBindingsDialog({
   workspace,
   bindings,
+  isPending,
+  error,
+  onRetry,
   onClose,
 }: {
   workspace: WorkspaceState['workspace']
   bindings: SlackChannelBinding[]
+  isPending: boolean
+  error: unknown
+  onRetry: () => void
   onClose: () => void
 }) {
   const [teamId, setTeamId] = useState('')
@@ -1780,7 +1789,11 @@ function SlackBindingsDialog({
       onClose={onClose}
     >
       <div className="slack-bindings-section">
-        {bindings.length > 0 ? (
+        {isPending ? (
+          <Loading text="Loading Slack channel bindings…" />
+        ) : error ? (
+          <ErrorState error={error} retry={onRetry} />
+        ) : bindings.length > 0 ? (
           <ul className="slack-binding-list" aria-label="Bound Slack channels">
             {bindings.map((binding) => (
               <li key={binding.id} className="slack-binding-row">

@@ -38,7 +38,7 @@ from urllib.parse import urlsplit
 
 import anyio
 import httpx
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -61,6 +61,7 @@ from markov.models import (
     User,
     WorkRequest,
     Workspace,
+    new_id,
 )
 from markov.policy import (
     can_see_workspace,
@@ -315,10 +316,9 @@ def _yaml_scalar(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return str(value)
-    text = str(value)
-    if not text or any(c in text for c in ":#{}[]&*!|>'\"%@`") or text != text.strip():
-        return json.dumps(text, ensure_ascii=False)
-    return text
+    # Always quote YAML string scalars so numeric/boolean-like strings (e.g. "2026")
+    # always parse back as strings in YAML 1.1 and 1.2 parsers.
+    return json.dumps(str(value), ensure_ascii=False)
 
 
 def _dump_yaml(value: Any, indent: int = 0) -> list[str]:
@@ -366,16 +366,35 @@ def build_slack_manifest_yaml(
 
 
 def slack_status_view(db: Session, user_id: str, settings: Settings) -> dict[str, Any]:
-    """Safe status response: booleans, URLs, and caller's own linked identities; zero tokens."""
+    """Safe status response: transport-specific readiness booleans, URLs, and caller's own linked identities; zero tokens."""
     identities = list_user_slack_identities(db, user_id)
+    signing_configured = bool(settings.slack_signing_secret)
+    bot_configured = bool(settings.slack_bot_token)
+    app_token_configured = bool(settings.slack_app_token)
+    socket_ready = app_token_configured and bot_configured
+    http_ready = signing_configured and bot_configured
+    missing: list[str] = []
+    if settings.slack_socket_mode:
+        if not app_token_configured:
+            missing.append("MARKOV_SLACK_APP_TOKEN")
+        if not bot_configured:
+            missing.append("MARKOV_SLACK_BOT_TOKEN")
+        configured = socket_ready
+    else:
+        if not signing_configured:
+            missing.append("MARKOV_SLACK_SIGNING_SECRET")
+        if not bot_configured:
+            missing.append("MARKOV_SLACK_BOT_TOKEN")
+        configured = http_ready
     return {
-        "configured": bool(
-            settings.slack_signing_secret or settings.slack_bot_token or settings.slack_app_token
-        ),
-        "signing_configured": bool(settings.slack_signing_secret),
-        "bot_configured": bool(settings.slack_bot_token),
-        "app_token_configured": bool(settings.slack_app_token),
+        "configured": configured,
+        "signing_configured": signing_configured,
+        "bot_configured": bot_configured,
+        "app_token_configured": app_token_configured,
         "socket_mode": bool(settings.slack_socket_mode),
+        "socket_ready": socket_ready,
+        "http_ready": http_ready,
+        "missing": missing,
         "webhook_urls": format_webhook_urls(settings.app_url),
         "identities": identities,
     }
@@ -647,6 +666,37 @@ def _approval_buttons_block(approval_id: str, manifest_sha256: str) -> dict[str,
             },
         ],
     }
+
+
+def format_human_request_blocks(
+    work_request: WorkRequest,
+    workspace: Workspace,
+    app_url: str,
+    *,
+    target_handle: str | None = None,
+    checkpoint_seq: int | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
+    url = _workspace_url(app_url, workspace.id, f"?request={work_request.id}")
+    handle_label = f"@{target_handle}" if target_handle else "teammate"
+    cp_label = f"c{checkpoint_seq}" if checkpoint_seq is not None else "frozen checkpoint"
+    text = (
+        f"Request filed for {handle_label} on {cp_label}: "
+        f"{_short_excerpt(work_request.title, 160)} — {url}"
+    )
+    blocks = [
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    f"*Human request filed* · `{handle_label}` · `{cp_label}`\n"
+                    f"*{_short_excerpt(work_request.title, 160)}*\n"
+                    f"<{url}|Answer in Markov>"
+                ),
+            },
+        }
+    ]
+    return text, blocks
 
 
 def format_task_update_blocks(
@@ -1106,14 +1156,14 @@ def handle_slack_command(
             link = persist(
                 db,
                 SlackThreadLink(
-                    workspace_id=workspace.id,
+                    **scope_fields(workspace),
                     request_id=work_request.id,
                     task_id=task.id if task else None,
                     approval_id=approval.id if approval else None,
                     slack_team_id=slack_team_id,
                     slack_channel_id=slack_channel_id,
                     slack_thread_ts=thread_ts,
-                    last_notified_status=task.status if task else work_request.status,
+                    last_notified_status=None,
                 ),
             )
             if task:
@@ -1126,24 +1176,13 @@ def handle_slack_command(
                     checkpoint_seq=cp_seq,
                 )
             else:
-                url = _workspace_url(settings.app_url, workspace.id, f"?request={work_request.id}")
-                text = (
-                    f"Request filed for @{target['handle']} on c{cp_seq}: "
-                    f"{_short_excerpt(work_request.title, 160)} — {url}"
+                text, blocks = format_human_request_blocks(
+                    work_request,
+                    workspace,
+                    settings.app_url,
+                    target_handle=target["handle"],
+                    checkpoint_seq=cp_seq,
                 )
-                blocks = [
-                    {
-                        "type": "section",
-                        "text": {
-                            "type": "mrkdwn",
-                            "text": (
-                                f"*Human request filed* · `@{target['handle']}` · `c{cp_seq}`\n"
-                                f"*{_short_excerpt(work_request.title, 160)}*\n"
-                                f"<{url}|Answer in Markov>"
-                            ),
-                        },
-                    }
-                ]
             outcome = SlackCommandOutcome(
                 response_type="in_channel",
                 text=text,
@@ -1207,14 +1246,14 @@ def handle_slack_command(
             link = persist(
                 db,
                 SlackThreadLink(
-                    workspace_id=workspace.id,
+                    **scope_fields(workspace),
                     request_id=work_request.id,
                     task_id=task.id,
                     approval_id=approval.id if approval else None,
                     slack_team_id=slack_team_id,
                     slack_channel_id=slack_channel_id,
                     slack_thread_ts=thread_ts,
-                    last_notified_status=task.status,
+                    last_notified_status=None,
                 ),
             )
             text, blocks = format_task_update_blocks(
@@ -1317,9 +1356,13 @@ def handle_slack_event(
 
     team_id = str(payload.get("team_id") or event.get("team") or "")
     event_id = str(payload.get("event_id") or "")
+    channel_id = str(event.get("channel") or "")
+    event_ts = str(event.get("ts") or "").strip()
     dedup_key = _bounded_dedup_key(
         "event",
-        event_id or f"{team_id}:{sha256(raw_seed or json.dumps(payload, sort_keys=True))[:32]}",
+        f"{team_id}:{event_id}"
+        if event_id
+        else f"{team_id}:{sha256(raw_seed or json.dumps(payload, sort_keys=True))[:32]}",
     )
 
     delivery, existing = _claim_delivery(db, dedup_key, "event")
@@ -1327,13 +1370,31 @@ def handle_slack_event(
         return {"ok": True, "duplicate": True}
     assert delivery is not None
 
+    # Slack delivers both `app_mention` and `message` for the same channel post with distinct
+    # `event_id` values but identical (team_id, channel_id, ts). Claim the message-level key
+    # too so we record at most ONE Markov discussion message per Slack post.
+    msg_delivery: SlackDelivery | None = None
+    if team_id and channel_id and event_ts:
+        msg_dedup_key = _bounded_dedup_key("msg", f"{team_id}:{channel_id}:{event_ts}")
+        msg_delivery, existing_msg = _claim_delivery(db, msg_dedup_key, "message")
+        if existing_msg is not None:
+            delivery.status = "duplicate"
+            delivery.response_summary = existing_msg.response_summary
+            db.flush()
+            return {"ok": True, "duplicate": True}
+
+    def _finish_delivery(status: str, summary: str) -> None:
+        delivery.status = status
+        delivery.response_summary = summary
+        if msg_delivery is not None:
+            msg_delivery.status = status
+            msg_delivery.response_summary = summary
+        db.flush()
+
     slack_user_id = str(event.get("user") or "")
-    channel_id = str(event.get("channel") or "")
     raw_text = str(event.get("text") or "").strip()
     if not slack_user_id or not channel_id or not raw_text:
-        delivery.status = "ignored"
-        delivery.response_summary = "empty"
-        db.flush()
+        _finish_delivery("ignored", "empty")
         return {"ok": True, "ignored": "empty"}
 
     binding = db.scalar(
@@ -1343,17 +1404,13 @@ def handle_slack_event(
         )
     )
     if not binding:
-        delivery.status = "ignored"
-        delivery.response_summary = "unbound_channel"
-        db.flush()
+        _finish_delivery("ignored", "unbound_channel")
         return {"ok": True, "ignored": "unbound_channel"}
 
     try:
         user = resolve_slack_user(db, team_id, slack_user_id)
     except Problem:
-        delivery.status = "ignored"
-        delivery.response_summary = "unlinked_user"
-        db.flush()
+        _finish_delivery("ignored", "unlinked_user")
         return {
             "ok": True,
             "ignored": "unlinked_user",
@@ -1367,30 +1424,29 @@ def handle_slack_event(
     try:
         workspace = workspace_access(db, user.id, binding.workspace_id)
     except Problem:
-        delivery.status = "ignored"
-        delivery.response_summary = "unauthorized"
-        db.flush()
+        _finish_delivery("ignored", "unauthorized")
         return {"ok": True, "ignored": "unauthorized"}
 
     body = _sanitize_slack_message_body(db, workspace, team_id, raw_text)
     if not body:
-        delivery.status = "ignored"
-        delivery.response_summary = "empty_after_sanitize"
-        db.flush()
+        _finish_delivery("ignored", "empty_after_sanitize")
         return {"ok": True, "ignored": "empty"}
 
+    message_key = (
+        slack_idempotency_key(msg_delivery.dedup_key)
+        if msg_delivery is not None
+        else slack_idempotency_key(dedup_key)
+    )
     message = send_message(
         db,
         user.id,
         workspace.id,
         MessageCreate(body=body, checkpoint_id=workspace.current_checkpoint_id),
-        slack_idempotency_key(dedup_key),
+        message_key,
         client_source="slack",
         settings=settings,
     )
-    delivery.status = "processed"
-    delivery.response_summary = f"message:{message.id}"
-    db.flush()
+    _finish_delivery("processed", f"message:{message.id}")
     return {"ok": True, "message_id": message.id}
 
 
@@ -1506,9 +1562,12 @@ def handle_slack_interaction(
             (SlackThreadLink.approval_id == approval_id) | (SlackThreadLink.task_id == task.id)
         )
     ):
-        link.last_notified_status = task.status
         if not link.slack_thread_ts and thread_ts:
             link.slack_thread_ts = thread_ts
+        if link.last_notified_status is not None or link.slack_thread_ts:
+            link.last_notified_status = task.status
+            link.claim_token = None
+            link.claim_expires_at = None
 
     delivery.status = "processed"
     delivery.response_summary = summary[:2000]
@@ -1592,8 +1651,20 @@ class SlackApiClient:
         return url
 
 
+CLAIM_LEASE_SECONDS = 60.0
+
+
 class SlackNotifier:
-    """Posts concise threaded task updates back to linked Slack threads off the event loop."""
+    """Posts concise threaded task updates back to linked Slack threads off the event loop.
+
+    Uses transactional row claims (`claim_token` + `claim_expires_at`, `FOR UPDATE SKIP LOCKED`
+    on PostgreSQL) and SQL-level status filtering before `.limit()` so:
+    - Large histories of notified tasks never starve newer tasks.
+    - Running multiple notifier processes (`markov serve`, `markov worker`, `markov slack socket`)
+      never double-posts the same status update.
+    - Transient Slack HTTP failures release claims and leave `last_notified_status` untouched so
+      root posts (with approval buttons) and threaded completion updates are retried safely.
+    """
 
     def __init__(
         self,
@@ -1601,10 +1672,12 @@ class SlackNotifier:
         settings: Settings,
         *,
         poll_seconds: float = 2.0,
+        claim_lease_seconds: float = CLAIM_LEASE_SECONDS,
     ) -> None:
         self.database = database
         self.settings = settings
         self.poll_seconds = poll_seconds
+        self.claim_lease_seconds = claim_lease_seconds
         self._stop = threading.Event()
         self._idle = threading.Event()
         self._idle.set()
@@ -1616,91 +1689,166 @@ class SlackNotifier:
     def wait_idle(self, timeout: float = 5.0) -> bool:
         return self._idle.wait(timeout=timeout)
 
-    def _collect_pending(self) -> list[dict[str, Any]]:
+    def _claim_pending(
+        self, *, link_id: str | None = None, batch_limit: int = 50
+    ) -> list[dict[str, Any]]:
         self._idle.clear()
         try:
-            with self.database.session() as db:
-                links = list(
-                    db.scalars(
-                        select(SlackThreadLink)
-                        .where(SlackThreadLink.task_id.is_not(None))
-                        .order_by(SlackThreadLink.created_at.asc())
-                        .limit(100)
-                    )
+            now = time.time()
+            with self.database.session(write=True) as db:
+                eligible_task = and_(
+                    SlackThreadLink.task_id.is_not(None),
+                    or_(
+                        SlackThreadLink.last_notified_status.is_(None),
+                        and_(
+                            Task.status.in_(NOTIFIABLE_TASK_STATUSES),
+                            SlackThreadLink.last_notified_status != Task.status,
+                        ),
+                    ),
                 )
-                pending: list[dict[str, Any]] = []
+                eligible_human_request = and_(
+                    SlackThreadLink.task_id.is_(None),
+                    SlackThreadLink.request_id.is_not(None),
+                    SlackThreadLink.last_notified_status.is_(None),
+                )
+                unclaimed = or_(
+                    SlackThreadLink.claim_expires_at.is_(None),
+                    SlackThreadLink.claim_expires_at <= now,
+                )
+                query = (
+                    select(SlackThreadLink)
+                    .join(
+                        SlackChannelBinding,
+                        and_(
+                            SlackChannelBinding.slack_team_id == SlackThreadLink.slack_team_id,
+                            SlackChannelBinding.slack_channel_id
+                            == SlackThreadLink.slack_channel_id,
+                            SlackChannelBinding.workspace_id == SlackThreadLink.workspace_id,
+                        ),
+                    )
+                    .outerjoin(Task, Task.id == SlackThreadLink.task_id)
+                    .where(
+                        or_(eligible_task, eligible_human_request),
+                        unclaimed,
+                    )
+                    .order_by(SlackThreadLink.created_at.asc(), SlackThreadLink.id.asc())
+                    .with_for_update(skip_locked=True)
+                    .limit(batch_limit)
+                )
+                if link_id is not None:
+                    query = query.where(SlackThreadLink.id == link_id)
+
+                links = list(db.scalars(query))
+                claimed: list[dict[str, Any]] = []
                 for link in links:
-                    assert link.task_id is not None
-                    binding = db.scalar(
-                        select(SlackChannelBinding).where(
-                            SlackChannelBinding.slack_team_id == link.slack_team_id,
-                            SlackChannelBinding.slack_channel_id == link.slack_channel_id,
-                            SlackChannelBinding.workspace_id == link.workspace_id,
-                        )
-                    )
-                    if not binding:
-                        continue
-                    task = db.get(Task, link.task_id)
                     workspace = db.get(Workspace, link.workspace_id)
-                    if not task or not workspace:
+                    if not workspace:
                         continue
-                    if (
-                        task.status not in NOTIFIABLE_TASK_STATUSES
-                        or task.status == link.last_notified_status
-                    ):
-                        continue
-                    if not can_see_workspace(db, task.requester_id, workspace.id):
-                        continue
-                    agent = db.get(Agent, task.agent_id)
-                    checkpoint = db.get(Checkpoint, task.checkpoint_id)
-                    approval = (
-                        db.scalar(select(Approval).where(Approval.task_id == task.id))
-                        if task.status == "approval_required"
-                        else None
-                    )
-                    text, blocks = format_task_update_blocks(
-                        task,
-                        workspace,
-                        self.settings.app_url,
-                        approval=approval,
-                        agent_handle=agent.handle if agent else None,
-                        checkpoint_seq=checkpoint.sequence if checkpoint else None,
-                    )
-                    pending.append(
+                    if link.task_id is not None:
+                        task = db.get(Task, link.task_id)
+                        if not task:
+                            continue
+                        if not can_see_workspace(db, task.requester_id, workspace.id):
+                            # Back off briefly so revoked-requester rows cannot starve active work.
+                            link.claim_token = None
+                            link.claim_expires_at = now + 300.0
+                            continue
+                        agent = db.get(Agent, task.agent_id)
+                        checkpoint = db.get(Checkpoint, task.checkpoint_id)
+                        approval = (
+                            db.scalar(select(Approval).where(Approval.task_id == task.id))
+                            if task.status == "approval_required"
+                            else None
+                        )
+                        text, blocks = format_task_update_blocks(
+                            task,
+                            workspace,
+                            self.settings.app_url,
+                            approval=approval,
+                            agent_handle=agent.handle if agent else None,
+                            checkpoint_seq=checkpoint.sequence if checkpoint else None,
+                        )
+                        target_status = task.status
+                    else:
+                        assert link.request_id is not None
+                        work_request = db.get(WorkRequest, link.request_id)
+                        if not work_request:
+                            continue
+                        if not can_see_workspace(db, work_request.requester_id, workspace.id):
+                            link.claim_token = None
+                            link.claim_expires_at = now + 300.0
+                            continue
+                        target_user = db.get(User, work_request.target_id)
+                        checkpoint = db.get(Checkpoint, work_request.checkpoint_id)
+                        text, blocks = format_human_request_blocks(
+                            work_request,
+                            workspace,
+                            self.settings.app_url,
+                            target_handle=target_user.handle if target_user else None,
+                            checkpoint_seq=checkpoint.sequence if checkpoint else None,
+                        )
+                        target_status = work_request.status
+
+                    token = new_id()
+                    link.claim_token = token
+                    link.claim_expires_at = now + self.claim_lease_seconds
+                    claimed.append(
                         {
                             "link_id": link.id,
+                            "claim_token": token,
                             "channel": link.slack_channel_id,
                             "thread_ts": link.slack_thread_ts or None,
-                            "status": task.status,
+                            "status": target_status,
                             "text": text,
                             "blocks": blocks,
                         }
                     )
-                return pending
+                return claimed
         finally:
             self._idle.set()
 
-    def _mark_notified(self, link_id: str, status: str, thread_ts: str | None) -> None:
+    def _complete_claim(
+        self, link_id: str, claim_token: str, status: str, thread_ts: str | None
+    ) -> bool:
         self._idle.clear()
         try:
             with self.database.session(write=True) as db:
-                link = db.get(SlackThreadLink, link_id)
-                if link:
-                    link.last_notified_status = status
-                    if not link.slack_thread_ts and thread_ts:
-                        link.slack_thread_ts = thread_ts
+                link = db.scalar(
+                    select(SlackThreadLink)
+                    .where(SlackThreadLink.id == link_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+                if not link or link.claim_token != claim_token:
+                    return False
+                link.last_notified_status = status
+                if not link.slack_thread_ts and thread_ts:
+                    link.slack_thread_ts = thread_ts
+                link.claim_token = None
+                link.claim_expires_at = None
+                return True
         finally:
             self._idle.set()
 
-    async def tick_once(self, *, client: SlackApiClient | None = None) -> int:
-        if not self.settings.slack_bot_token and client is None:
-            return 0
-        pending = await anyio.to_thread.run_sync(self._collect_pending)
-        if not pending:
-            return 0
-        api = client or SlackApiClient(self.settings)
+    def _release_claim(self, link_id: str, claim_token: str) -> None:
+        self._idle.clear()
+        try:
+            with self.database.session(write=True) as db:
+                link = db.scalar(
+                    select(SlackThreadLink)
+                    .where(SlackThreadLink.id == link_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+                if link and link.claim_token == claim_token:
+                    link.claim_token = None
+                    link.claim_expires_at = None
+        finally:
+            self._idle.set()
+
+    async def _deliver_claimed(self, claimed: list[dict[str, Any]], api: SlackApiClient) -> int:
         sent = 0
-        for item in pending:
+        for item in claimed:
             try:
                 response = await api.post_message(
                     item["channel"],
@@ -1708,16 +1856,48 @@ class SlackNotifier:
                     blocks=item["blocks"],
                     thread_ts=item["thread_ts"],
                 )
-                posted_ts = str(response.get("ts") or "") or None
-                await anyio.to_thread.run_sync(
-                    self._mark_notified, item["link_id"], item["status"], posted_ts
-                )
-                sent += 1
             except Exception:
                 logger.warning(
-                    "Failed to deliver Slack thread update for link_id=%s", item["link_id"]
+                    "Failed to deliver Slack thread update for link_id=%s; releasing claim for retry.",
+                    item["link_id"],
                 )
+                with contextlib.suppress(Exception):
+                    await anyio.to_thread.run_sync(
+                        self._release_claim, item["link_id"], item["claim_token"]
+                    )
+                continue
+            posted_ts = str(response.get("ts") or "") or None
+            completed = await anyio.to_thread.run_sync(
+                self._complete_claim,
+                item["link_id"],
+                item["claim_token"],
+                item["status"],
+                posted_ts,
+            )
+            if completed:
+                sent += 1
         return sent
+
+    async def deliver_link(self, link_id: str, *, client: SlackApiClient | None = None) -> int:
+        """Transactionally claim and deliver one specific Slack thread link."""
+        if not self.settings.slack_bot_token and client is None:
+            return 0
+        claimed = await anyio.to_thread.run_sync(
+            lambda: self._claim_pending(link_id=link_id, batch_limit=1)
+        )
+        if not claimed:
+            return 0
+        api = client or SlackApiClient(self.settings)
+        return await self._deliver_claimed(claimed, api)
+
+    async def tick_once(self, *, client: SlackApiClient | None = None) -> int:
+        if not self.settings.slack_bot_token and client is None:
+            return 0
+        claimed = await anyio.to_thread.run_sync(self._claim_pending)
+        if not claimed:
+            return 0
+        api = client or SlackApiClient(self.settings)
+        return await self._deliver_claimed(claimed, api)
 
     async def run(self) -> None:
         while not self._stop.is_set():
@@ -1731,8 +1911,10 @@ class SlackNotifier:
             await asyncio.to_thread(broker.wait, self.poll_seconds, gen)
 
 
-def _encode_ws_frame(opcode: int, payload: bytes, *, masked: bool = True) -> bytes:
-    header = bytearray([0x80 | (opcode & 0x0F)])
+def _encode_ws_frame(
+    opcode: int, payload: bytes, *, masked: bool = True, fin: bool = True
+) -> bytes:
+    header = bytearray([(0x80 if fin else 0x00) | (opcode & 0x0F)])
     mask_bit = 0x80 if masked else 0x00
     length = len(payload)
     if length < 126:
@@ -1757,6 +1939,7 @@ class _AsyncWebSocket:
         self._reader = reader
         self._writer = writer
         self._closed = False
+        self._close_sent = False
 
     @classmethod
     async def connect(cls, url: str, *, timeout: float = 15.0) -> _AsyncWebSocket:
@@ -1816,37 +1999,90 @@ class _AsyncWebSocket:
         self._writer.write(_encode_ws_frame(0x1, encoded, masked=True))
         await self._writer.drain()
 
-    async def _read_frame(self) -> tuple[bool, int, bytes]:
-        head = await self._reader.readexactly(2)
+    async def _send_close_once(self) -> None:
+        if self._close_sent:
+            return
+        self._close_sent = True
+        with contextlib.suppress(Exception):
+            self._writer.write(_encode_ws_frame(0x8, b"", masked=True))
+            await self._writer.drain()
+
+    async def _read_exact_or_stop(self, n: int, stop_event: asyncio.Event | None) -> bytes | None:
+        if stop_event is None:
+            return await self._reader.readexactly(n)
+        if stop_event.is_set():
+            return None
+        read_task = asyncio.create_task(self._reader.readexactly(n))
+        stop_task = asyncio.create_task(stop_event.wait())
+        try:
+            done, pending = await asyncio.wait(
+                {read_task, stop_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            if stop_task in done:
+                return None
+            return read_task.result()
+        except asyncio.CancelledError:
+            read_task.cancel()
+            stop_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.gather(read_task, stop_task, return_exceptions=True)
+            raise
+
+    async def _read_frame(
+        self, stop_event: asyncio.Event | None = None
+    ) -> tuple[bool, int, bytes] | None:
+        head = await self._read_exact_or_stop(2, stop_event)
+        if head is None:
+            return None
         fin = bool(head[0] & 0x80)
         opcode = head[0] & 0x0F
         masked = bool(head[1] & 0x80)
         length = head[1] & 0x7F
         if length == 126:
-            length = struct.unpack("!H", await self._reader.readexactly(2))[0]
+            ext = await self._read_exact_or_stop(2, stop_event)
+            if ext is None:
+                return None
+            length = struct.unpack("!H", ext)[0]
         elif length == 127:
-            length = struct.unpack("!Q", await self._reader.readexactly(8))[0]
+            ext = await self._read_exact_or_stop(8, stop_event)
+            if ext is None:
+                return None
+            length = struct.unpack("!Q", ext)[0]
         if length > WS_MAX_MESSAGE_BYTES:
             raise RuntimeError("WebSocket frame exceeds maximum allowed size.")
-        mask = await self._reader.readexactly(4) if masked else b""
-        payload = await self._reader.readexactly(length) if length else b""
+        mask = b""
+        if masked:
+            raw_mask = await self._read_exact_or_stop(4, stop_event)
+            if raw_mask is None:
+                return None
+            mask = raw_mask
+        payload = b""
+        if length:
+            raw_payload = await self._read_exact_or_stop(length, stop_event)
+            if raw_payload is None:
+                return None
+            payload = raw_payload
         if masked:
             payload = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
         return fin, opcode, payload
 
-    async def recv_text(self) -> str | None:
+    async def recv_text(self, *, stop_event: asyncio.Event | None = None) -> str | None:
         fragments: list[bytes] = []
         total = 0
         while True:
             try:
-                fin, opcode, payload = await self._read_frame()
+                frame = await self._read_frame(stop_event)
             except asyncio.IncompleteReadError:
                 return None
-            if opcode == 0x8:  # Close
-                if not self._closed:
-                    self._writer.write(_encode_ws_frame(0x8, b"", masked=True))
-                    with contextlib.suppress(Exception):
-                        await self._writer.drain()
+            if frame is None:
+                return None
+            fin, opcode, payload = frame
+            if opcode == 0x8:  # Close -> reply once and return cleanly.
+                await self._send_close_once()
                 return None
             if opcode == 0x9:  # Ping -> Pong
                 self._writer.write(_encode_ws_frame(0xA, payload[:125], masked=True))
@@ -1866,9 +2102,7 @@ class _AsyncWebSocket:
         if self._closed:
             return
         self._closed = True
-        with contextlib.suppress(Exception):
-            self._writer.write(_encode_ws_frame(0x8, b"", masked=True))
-            await self._writer.drain()
+        await self._send_close_once()
         self._writer.close()
         with contextlib.suppress(Exception):
             await self._writer.wait_closed()
@@ -1878,8 +2112,8 @@ class SlackSocketClient:
     """Outbound Socket Mode client for firewalled/HPC deployments.
 
     Opens `apps.connections.open` with `slack_app_token`, acknowledges envelopes immediately,
-    and dispatches `slash_commands`, `events_api`, and `interactive` through the exact same
-    handlers as the signed HTTP webhooks.
+    and dispatches `slash_commands`, `events_api`, and `interactive` concurrently on a bounded
+    task pool through the exact same handlers as the signed HTTP webhooks.
     """
 
     def __init__(
@@ -1888,26 +2122,32 @@ class SlackSocketClient:
         settings: Settings,
         *,
         api_client: SlackApiClient | None = None,
+        max_concurrency: int = 8,
     ) -> None:
         self.database = database
         self.settings = settings
         self.api_client = api_client or SlackApiClient(settings)
         self._stop = asyncio.Event()
+        self._envelope_semaphore = asyncio.Semaphore(max(1, max_concurrency))
+        self._envelope_tasks: set[asyncio.Task[Any]] = set()
 
     def stop(self) -> None:
         self._stop.set()
 
-    def _update_thread_ts(self, thread_link_id: str, ts: str) -> None:
-        with self.database.session(write=True) as db:
-            link = db.get(SlackThreadLink, thread_link_id)
-            if link and not link.slack_thread_ts:
-                link.slack_thread_ts = ts
+    async def _drain_tasks(self, *, cancel: bool = False) -> None:
+        if not self._envelope_tasks:
+            return
+        tasks = list(self._envelope_tasks)
+        if cancel:
+            for task in tasks:
+                task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def handle_envelope(
+    async def _process_envelope_payload(
         self,
         envelope: dict[str, Any],
         *,
-        send_ack: Callable[[dict[str, Any]], Awaitable[None]],
         api_client: SlackApiClient | None = None,
     ) -> dict[str, Any]:
         env_type = str(envelope.get("type") or "")
@@ -1915,14 +2155,7 @@ class SlackSocketClient:
         raw_payload = envelope.get("payload")
         payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
         api = api_client or self.api_client
-
-        if env_type == "hello":
-            return {"type": "hello", "ok": True}
-        if env_type == "disconnect":
-            return {"type": "disconnect", "ok": True}
-
-        if envelope_id:
-            await send_ack({"envelope_id": envelope_id})
+        can_post = bool(self.settings.slack_bot_token or api_client is not None)
 
         if env_type == "slash_commands":
 
@@ -1957,17 +2190,12 @@ class SlackSocketClient:
                     )
 
             outcome = await anyio.to_thread.run_sync(_run_cmd)
-            if self.settings.slack_bot_token and outcome.channel_id:
+            if can_post and outcome.channel_id:
                 try:
-                    if outcome.response_type == "in_channel":
-                        posted = await api.post_message(
-                            outcome.channel_id, outcome.text, blocks=outcome.blocks
+                    if outcome.thread_link_id and outcome.response_type == "in_channel":
+                        await SlackNotifier(self.database, self.settings).deliver_link(
+                            outcome.thread_link_id, client=api
                         )
-                        posted_ts = str(posted.get("ts") or "")
-                        if outcome.thread_link_id and posted_ts:
-                            await anyio.to_thread.run_sync(
-                                self._update_thread_ts, outcome.thread_link_id, posted_ts
-                            )
                     elif outcome.user_id:
                         await api.post_ephemeral(
                             outcome.channel_id,
@@ -1992,7 +2220,7 @@ class SlackSocketClient:
 
             result = await anyio.to_thread.run_sync(_run_event)
             if (
-                self.settings.slack_bot_token
+                can_post
                 and result.get("hint")
                 and result.get("channel_id")
                 and result.get("user_id")
@@ -2021,7 +2249,7 @@ class SlackSocketClient:
             except Problem as error:
                 ch = str((payload.get("channel") or {}).get("id") or "")
                 uid = str((payload.get("user") or {}).get("id") or "")
-                if self.settings.slack_bot_token and ch and uid:
+                if can_post and ch and uid:
                     with contextlib.suppress(Exception):
                         await api.post_ephemeral(ch, uid, error.message)
                 return {
@@ -2031,7 +2259,8 @@ class SlackSocketClient:
                     "error": error.code,
                     "message": error.message,
                 }
-            if self.settings.slack_bot_token and inter_outcome.channel_id:
+            # Never post duplicate thread replies when Slack retries an interaction.
+            if can_post and not inter_outcome.duplicate and inter_outcome.channel_id:
                 with contextlib.suppress(Exception):
                     await api.post_message(
                         inter_outcome.channel_id,
@@ -2043,12 +2272,44 @@ class SlackSocketClient:
 
         return {"type": env_type, "ok": True, "ignored": True}
 
+    async def handle_envelope(
+        self,
+        envelope: dict[str, Any],
+        *,
+        send_ack: Callable[[dict[str, Any]], Awaitable[None]],
+        api_client: SlackApiClient | None = None,
+    ) -> dict[str, Any]:
+        env_type = str(envelope.get("type") or "")
+        envelope_id = str(envelope.get("envelope_id") or "")
+
+        if env_type == "hello":
+            return {"type": "hello", "ok": True}
+        if env_type == "disconnect":
+            return {"type": "disconnect", "ok": True}
+
+        if envelope_id:
+            await send_ack({"envelope_id": envelope_id})
+
+        return await self._process_envelope_payload(envelope, api_client=api_client)
+
+    async def _dispatch_envelope_bounded(self, envelope: dict[str, Any]) -> None:
+        async with self._envelope_semaphore:
+            try:
+                await self._process_envelope_payload(envelope, api_client=self.api_client)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning(
+                    "Slack Socket Mode background envelope dispatch failed for type=%s",
+                    envelope.get("type"),
+                )
+
     async def run_once(self) -> None:
         ws_url = await self.api_client.open_socket_connection()
         ws = await _AsyncWebSocket.connect(ws_url)
         try:
             while not self._stop.is_set():
-                raw = await ws.recv_text()
+                raw = await ws.recv_text(stop_event=self._stop)
                 if raw is None:
                     break
                 try:
@@ -2057,30 +2318,49 @@ class SlackSocketClient:
                     continue
                 if not isinstance(envelope, dict):
                     continue
-                result = await self.handle_envelope(envelope, send_ack=ws.send_json)
-                if result.get("type") == "disconnect":
+                env_type = str(envelope.get("type") or "")
+                if env_type == "hello":
+                    continue
+                if env_type == "disconnect":
                     break
+                envelope_id = str(envelope.get("envelope_id") or "")
+                if envelope_id:
+                    await ws.send_json({"envelope_id": envelope_id})
+                # Dispatch onto a bounded background pool so slow outbound HTTP calls
+                # never block reading or acknowledging subsequent Socket Mode envelopes.
+                task = asyncio.create_task(self._dispatch_envelope_bounded(envelope))
+                self._envelope_tasks.add(task)
+                task.add_done_callback(self._envelope_tasks.discard)
         finally:
             await ws.close()
+            await self._drain_tasks(cancel=self._stop.is_set())
 
     async def run(self) -> None:
-        if not self.settings.slack_app_token:
+        if not self.settings.slack_app_token or not self.settings.slack_bot_token:
+            missing = []
+            if not self.settings.slack_app_token:
+                missing.append("MARKOV_SLACK_APP_TOKEN (xapp-...)")
+            if not self.settings.slack_bot_token:
+                missing.append("MARKOV_SLACK_BOT_TOKEN (xoxb-...)")
             raise Problem(
                 503,
                 "SLACK_NOT_CONFIGURED",
-                "Configure MARKOV_SLACK_APP_TOKEN (xapp-...) before running Socket Mode.",
+                f"Configure {' and '.join(missing)} before running Socket Mode.",
             )
         backoff = 1.0
-        while not self._stop.is_set():
-            try:
-                await self.run_once()
-                backoff = 1.0
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.warning(
-                    "Slack Socket Mode connection closed; reconnecting in %.1fs.", backoff
-                )
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(self._stop.wait(), timeout=backoff)
-                backoff = min(backoff * 2.0, 30.0)
+        try:
+            while not self._stop.is_set():
+                try:
+                    await self.run_once()
+                    backoff = 1.0
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.warning(
+                        "Slack Socket Mode connection closed; reconnecting in %.1fs.", backoff
+                    )
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(self._stop.wait(), timeout=backoff)
+                    backoff = min(backoff * 2.0, 30.0)
+        finally:
+            await self._drain_tasks(cancel=True)
