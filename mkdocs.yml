@@ -102,6 +102,7 @@ nav:
           - Waits, cards, roundtables, attachments: adr/0007-wait-endpoint-and-message-attachments.md
           - Discussion to draft request: adr/0008-discussion-to-request-draft.md
           - Exploration brief: adr/0009-exploration-brief.md
+          - Coding agents through ACP (proposed): adr/0010-acp-coding-agents.md
   - Development:
       - Contributing: contributing.md
       - Testing and verification: testing.md
