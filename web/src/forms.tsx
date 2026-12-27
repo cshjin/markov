@@ -368,6 +368,7 @@ export function NewRequestModal({
         r.recipes.map((recipe) => ({ key: `${r.id}:${recipe.id}`, runner: r, recipe })),
       ) ?? []
   const selectedRecipe = recipes.find((r) => r.key === recipeKey)
+  const isRerunAcp = rerunOf?.operation === 'acp_read' || rerunOf?.operation === 'acp_execute'
   const isAcpAgent = agent?.execution_mode === 'acp'
   const acpProfiles =
     agent?.runners
@@ -382,6 +383,8 @@ export function NewRequestModal({
   const acpReadProfiles = acpProfiles.filter((item) => item.profile.operation === 'acp_read')
   const acpExecuteProfiles = acpProfiles.filter((item) => item.profile.operation === 'acp_execute')
   const hasExplicitAcpChoice = acpProfileKey !== ''
+  const agentDetailsPending =
+    !human && Boolean(effectiveTarget) && (!agentsLoaded || (hasExplicitAcpChoice && !agent))
   const selectedAcpRead = acpReadProfiles.find(
     (item) => item.key === acpProfileKey && item.profile.status === 'ready',
   )
@@ -427,6 +430,10 @@ export function NewRequestModal({
     () => {
       if (!effectiveTarget)
         throw new Error('Choose an available participant before sending this request.')
+      if (agentDetailsPending)
+        throw new Error('Wait for this project’s agent runners and profiles to finish loading.')
+      if (isAcpAgent && hasExplicitAcpChoice && !selectedAcpRead && !selectedAcpExecute)
+        throw new Error('The selected ACP profile is not ready. Choose a ready profile first.')
       const data: RequestInput = {
         title,
         body,
@@ -692,7 +699,17 @@ export function NewRequestModal({
             </Field>
           )}
         </div>
-        {kind === 'analysis' && isAcpAgent && (
+        {agentDetailsPending && (
+          <div className="info-callout" role="status">
+            <Terminal size={18} />
+            <p>
+              {isRerunAcp || hasExplicitAcpChoice
+                ? 'Loading ACP runners and enrolled profiles for this exploration…'
+                : 'Loading agent runners and enrolled capabilities…'}
+            </p>
+          </div>
+        )}
+        {!agentDetailsPending && kind === 'analysis' && isAcpAgent && (
           <>
             <Field
               label="ACP read profile"
@@ -745,7 +762,7 @@ export function NewRequestModal({
             )}
           </>
         )}
-        {kind === 'experiment' && isAcpAgent && (
+        {!agentDetailsPending && kind === 'experiment' && isAcpAgent && (
           <>
             <Field label="Enrolled ACP execute profile">
               <select
@@ -817,7 +834,7 @@ export function NewRequestModal({
             )}
           </>
         )}
-        {kind === 'experiment' && !isAcpAgent && (
+        {!agentDetailsPending && kind === 'experiment' && !isAcpAgent && (
           <>
             <Field label="Enrolled recipe">
               <select required value={recipeKey} onChange={(e) => setRecipeKey(e.target.value)}>
@@ -902,6 +919,7 @@ export function NewRequestModal({
             disabled={
               !effectiveTarget ||
               !cpId ||
+              agentDetailsPending ||
               acpReadMissing ||
               (kind === 'experiment' && (isAcpAgent ? !selectedAcpExecute : !selectedRecipe)) ||
               patternIncomplete

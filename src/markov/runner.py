@@ -240,6 +240,21 @@ class OutboundRunner:
             ) from error
         return self._parse_response(response)
 
+    @staticmethod
+    def _cancelled_fallback(
+        route: str, payload: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]] | None:
+        if route.endswith("/result"):
+            base = route[: -len("/result")]
+        elif route.endswith("/failure"):
+            base = route[: -len("/failure")]
+        else:
+            return None
+        epoch = payload.get("epoch")
+        if epoch is None:
+            return None
+        return base + "/cancelled", {"epoch": epoch}
+
     async def submit_with_outbox(self, attempt_id: str, route: str, payload: dict[str, Any]) -> Any:
         # Persist the outcome before transmission. A failed upload must never
         # lead to re-running the local command or agent to reconstruct its output.
@@ -248,7 +263,25 @@ class OutboundRunner:
             outbox,
             {"route": route, "payload": payload, "runner_id": self.runner_id},
         )
-        submitted = await self.call(route, payload)
+        try:
+            submitted = await self.call(route, payload)
+        except ClientError as error:
+            if error.status == 409 and error.code == "CANCELLATION_REQUESTED":
+                cancel_sub = self._cancelled_fallback(route, payload)
+                if cancel_sub is not None:
+                    cancel_route, cancel_payload = cancel_sub
+                    write_private_json(
+                        outbox,
+                        {
+                            "route": cancel_route,
+                            "payload": cancel_payload,
+                            "runner_id": self.runner_id,
+                        },
+                    )
+                    submitted = await self.call(cancel_route, cancel_payload)
+                    outbox.unlink(missing_ok=True)
+                    return submitted
+            raise
         outbox.unlink(missing_ok=True)
         return submitted
 
@@ -263,6 +296,30 @@ class OutboundRunner:
             try:
                 await self.call(data["route"], data["payload"])
             except ClientError as error:
+                if error.status == 409 and error.code == "CANCELLATION_REQUESTED":
+                    cancel_sub = self._cancelled_fallback(data["route"], data["payload"])
+                    if cancel_sub is not None:
+                        cancel_route, cancel_payload = cancel_sub
+                        write_private_json(
+                            entry_path,
+                            {
+                                "route": cancel_route,
+                                "payload": cancel_payload,
+                                "runner_id": self.runner_id,
+                            },
+                        )
+                        try:
+                            await self.call(cancel_route, cancel_payload)
+                        except ClientError as cancel_error:
+                            if cancel_error.status == 0 or cancel_error.status >= 500:
+                                continue
+                            print(
+                                f"Outbox cancel entry {entry_path.name} rejected ({cancel_error.code}): {cancel_error}",
+                                flush=True,
+                            )
+                            continue
+                        entry_path.unlink(missing_ok=True)
+                        continue
                 if error.status == 0 or error.status >= 500:
                     continue
                 print(
@@ -351,7 +408,7 @@ class OutboundRunner:
         self.drift_notice, self.drift_cursor = "", None
         lease = await self.call(route + "/ack", {"epoch": epoch})
         if lease["cancellation_requested"]:
-            return await self.call(route + "/cancelled", {"epoch": epoch})
+            return await self.submit_with_outbox(attempt_id, route + "/cancelled", {"epoch": epoch})
         if drift := self.observe_drift(lease):
             return await self.stop_for_drift(attempt_id, route, epoch, drift)
 
@@ -365,9 +422,16 @@ class OutboundRunner:
                 done, _ = await asyncio.wait({job}, timeout=heartbeat_interval)
                 if done:
                     break
-                lease = await self.call(
-                    route + "/heartbeat", {"epoch": epoch, "drift_cursor": self.drift_cursor}
-                )
+                try:
+                    lease = await self.call(
+                        route + "/heartbeat", {"epoch": epoch, "drift_cursor": self.drift_cursor}
+                    )
+                except ClientError as hb_error:
+                    if job.done() and (hb_error.status == 0 or hb_error.status >= 500):
+                        # The job finished while a transient heartbeat failed: preserve its
+                        # completed outcome in the outbox instead of discarding it!
+                        break
+                    raise
                 if lease["cancellation_requested"]:
                     await self._await_teardown(job, route, epoch, heartbeat_interval)
                     cancelled_ack = True
@@ -446,7 +510,7 @@ class OutboundRunner:
         # Phase B: persist and transmit the outcome. Upload errors must NEVER overwrite a
         # saved /result (or /failure) outbox entry with a synthetic /failure payload.
         if cancelled_ack:
-            return await self.call(route + "/cancelled", {"epoch": epoch})
+            return await self.submit_with_outbox(attempt_id, route + "/cancelled", {"epoch": epoch})
         assert submission is not None
         sub_route, sub_payload = submission
         if reraise is not None:

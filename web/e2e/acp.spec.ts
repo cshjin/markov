@@ -235,13 +235,14 @@ test('ACP agent creation, approval boundary warnings, result display, and access
   await expect(dialog.getByText('Changed files published')).toBeVisible()
   await expect(dialog.getByRole('button', { name: /out\/report\.txt/ })).toBeVisible()
 
-  // Also verify acp_read approval panel warning and absence of forbidden copy + axe check!
+  // Also verify acp_read follow-up approval panel warning, L7 summary exclusion from
+  // "Files to materialize", and absence of forbidden copy + axe check!
   const readReq = await (
     await page.request.post(`/v1/workspaces/${workspace.id}/requests`, {
       headers: { ...headers, 'Idempotency-Key': `acp-read-e2e-${workspace.id}` },
       data: {
         title: 'Inspect proposal via acp_read',
-        body: 'Review proposal.md read-only.',
+        body: 'Review proposal.md and prior output read-only.',
         checkpoint_id: draft.draft.id
           ? (await (await page.request.get(`/v1/workspaces/${workspace.id}`)).json()).workspace
               .current_checkpoint_id
@@ -249,6 +250,7 @@ test('ACP agent creation, approval boundary warnings, result display, and access
         target_kind: 'agent',
         target_id: agent.id,
         kind: 'analysis',
+        source_task_id: taskId,
       },
     })
   ).json()
@@ -261,6 +263,10 @@ test('ACP agent creation, approval boundary warnings, result display, and access
   )
   await expect(readDialog.getByText('Analysis only')).toHaveCount(0)
   await expect(readBoundary).toContainText('acp_read')
+  await expect(readBoundary).toContainText('proposal.md')
+  await expect(readBoundary).toContainText(`results/${taskId}/files/out/report.txt`)
+  // L7: prompt-only prior result summary must NOT appear under "Files to materialize".
+  await expect(readBoundary).not.toContainText(`results/${taskId.slice(0, 8)}.md`)
   await expect(readBoundary).toContainText(
     /read-only by policy and detection, not by OS isolation/i,
   )
@@ -469,6 +475,26 @@ test('ACP Team readiness, M6 explicit-profile guard, M5 fleet read picker, and L
     headers: r1Headers,
     data: { acp_profile_statuses: { default_r: 'ready', alt_r: 'auth_required' } },
   })
+  // M4: While project/runner details are still loading, rerun submission MUST stay blocked!
+  let releaseProject!: () => void
+  const projectGate = new Promise<void>((resolve) => {
+    releaseProject = resolve
+  })
+  let resolveContinued!: () => void
+  const projectContinued = new Promise<void>((resolve) => {
+    resolveContinued = resolve
+  })
+  let interceptedOnce = false
+  await page.route(`**/v1/projects/${project.id}`, async (route) => {
+    if (!interceptedOnce) {
+      interceptedOnce = true
+      await projectGate
+      await route.continue()
+      resolveContinued()
+      return
+    }
+    await route.continue()
+  })
   await page.goto(`/explorations/${workspace.id}?task=${altTask.id}`)
   await page
     .getByRole('dialog')
@@ -476,6 +502,11 @@ test('ACP Team readiness, M6 explicit-profile guard, M5 fleet read picker, and L
     .getByRole('button', { name: 'Re-run on c2' })
     .click()
   const rerunDialog = page.getByRole('dialog')
+  await expect(rerunDialog.getByText(/Loading ACP runners and enrolled profiles/i)).toBeVisible()
+  await expect(rerunDialog.getByRole('button', { name: 'Hand off work' })).toBeDisabled()
+  releaseProject()
+  await projectContinued
+  await page.unroute(`**/v1/projects/${project.id}`)
   await expect(
     rerunDialog.getByText(/selected ACP read profile is no longer ready or enrolled/i),
   ).toBeVisible()

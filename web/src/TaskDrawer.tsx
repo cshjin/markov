@@ -35,6 +35,11 @@ import { CarriedObjections, ObjectionLedger } from './Objections'
 import { SaveReviewAsSkill, SkillReceipt } from './pages/Skills'
 import type { CriterionAssessment, Task, WorkRequest, WorkspaceState } from './types'
 
+function isResultSummaryInput(input: { path: string; source_task_id?: string | null }): boolean {
+  if (!input.source_task_id) return false
+  return !(input.path.startsWith('results/') && input.path.includes('/files/'))
+}
+
 export function TaskDrawer({
   taskId,
   onClose,
@@ -90,6 +95,9 @@ export function TaskDrawer({
     owner === me.user.id ||
     project?.workspaces.find((w) => w.id === task?.workspace_id)?.owner_id === me.user.id
   const isAcp = task?.operation === 'acp_read' || task?.operation === 'acp_execute'
+  const acpMaterializedInputs = (task?.manifest?.inputs ?? []).filter(
+    (input) => !isResultSummaryInput(input),
+  )
   const acpEnvNames = isAcp
     ? Array.from(
         new Set([
@@ -361,9 +369,9 @@ export function TaskDrawer({
                       )}
                       <dt>Files to materialize</dt>
                       <dd>
-                        {task.manifest.inputs.length ? (
+                        {acpMaterializedInputs.length ? (
                           <ul>
-                            {task.manifest.inputs.map((input) => (
+                            {acpMaterializedInputs.map((input) => (
                               <li key={input.artifact_id}>
                                 <code>{input.path}</code> ({bytes(input.size)})
                               </li>

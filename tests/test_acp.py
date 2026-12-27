@@ -23,6 +23,7 @@ from markov.acp import (
     build_acp_env,
     load_acp_profiles,
     mark_acp_profile_ready,
+    render_acp_prompt,
     secure_private_dir,
 )
 from markov.acp_contract import (
@@ -226,6 +227,24 @@ def publish_checkpoint(
 
 
 def pid_alive(pid: int) -> bool:
+    """Cross-platform process liveness check (POSIX signal 0; Windows OpenProcess + GetExitCode)."""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        process_query_limited = 0x1000
+        still_active = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(process_query_limited, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return bool(exit_code.value == still_active)
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
@@ -2185,3 +2204,348 @@ def test_acp_session_execute_permission_platform_matrix(tmp_path, monkeypatch):
     assert (
         session._evaluate_tool_call("execute", [], {"command": "echo", "args": ["hi"]})[0] is True
     )
+
+
+def test_acp_503_heartbeat_racing_completed_result_and_failure_preserves_outbox(
+    client, team, http_server, config, tmp_path, monkeypatch
+):
+    """High #1: if a job completes with a ResultPayload+files OR an AcpFailure while an
+    in-flight lease heartbeat returns HTTP 503, the outcome MUST be persisted to the outbox
+    and drained cleanly instead of being discarded.
+    """
+    from markov.acp import AcpFailure
+    from markov.client import ClientError
+    from markov.schemas import ResultFile, ResultPayload
+
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "client"))
+    monkeypatch.setattr(config, "lease_seconds", 2)
+
+    agent = create_acp_agent(client, team, handle="acp-hb503")
+    client.patch(
+        f"/v1/agents/{agent['id']}", headers=team["alice"]["headers"], json={"policy": "auto"}
+    ).raise_for_status()
+    exec_prof = make_profile(name="exec_hb", operation="acp_execute", scenario="execute_ok")
+    read_prof = make_profile(name="read_hb", operation="acp_read", default_read=True)
+    enrolled = enroll_acp(client, team, agent["id"], [read_prof, exec_prof])
+    runner_profile = {
+        "url": http_server,
+        "token": enrolled["token"],
+        "runner_id": enrolled["runner"]["id"],
+        "adapter": "acp",
+        "acp_profiles": enrolled["runner"]["acp_profiles"],
+    }
+
+    # Case A: completed acp_execute ResultPayload + files racing a 503 heartbeat + 503 /result!
+    t1 = request_acp(
+        client,
+        team,
+        agent["id"],
+        kind="experiment",
+        runner_id=enrolled["runner"]["id"],
+        acp_profile="exec_hb",
+    ).json()["task"]
+    approve(client, team, t1)
+    runner_a = OutboundRunner(runner_profile, config)
+    orig_call_a = runner_a.call
+    hb_started_a = asyncio.Event()
+    job_done_a = asyncio.Event()
+
+    async def slow_perform_a(work: dict[str, Any]) -> ResultPayload:
+        await hb_started_a.wait()
+        op = work["context"]["manifest"]["operation"]
+        res = ResultPayload(
+            summary="Completed during 503 heartbeat.",
+            citations=["proposal.md"],
+            unknowns=[],
+            evidence={
+                "operation": op["kind"],
+                "profile_name": op["profile_name"],
+                "profile_sha256": op["profile_sha256"],
+                "argv": op["argv"],
+            },
+            files=[ResultFile(path="out/report.txt", content="Saved despite 503 hb\n")],
+        )
+        job_done_a.set()
+        return res
+
+    async def flaky_call_a(path: str, data: Any = None) -> Any:
+        if path.endswith("/heartbeat") and "/attempts/" in path:
+            hb_started_a.set()
+            await job_done_a.wait()
+            await asyncio.sleep(0.05)  # Ensure job.done() is True before raising 503!
+            raise ClientError("Heartbeat 503", 503, "SERVICE_UNAVAILABLE")
+        if path.endswith("/result"):
+            raise ClientError("Result 503", 503, "SERVICE_UNAVAILABLE")
+        return await orig_call_a(path, data)
+
+    runner_a.perform = slow_perform_a  # type: ignore[method-assign]
+    runner_a.call = flaky_call_a  # type: ignore[method-assign]
+    with pytest.raises(ClientError) as exc_a:
+        asyncio.run(runner_a.run(once=True))
+    assert exc_a.value.status == 503
+    outbox_a = list((tmp_path / "client" / "runner-outbox").glob("*.json"))
+    assert len(outbox_a) == 1
+    saved_a = json.loads(outbox_a[0].read_text(encoding="utf-8"))
+    assert saved_a["route"].endswith("/result")
+    assert [f["path"] for f in saved_a["payload"]["result"]["files"]] == ["out/report.txt"]
+
+    # Drain on restart -> task succeeds with out/report.txt intact!
+    asyncio.run(OutboundRunner(runner_profile, config).run(once=True))
+    assert list((tmp_path / "client" / "runner-outbox").glob("*.json")) == []
+    done_a = client.get(f"/v1/tasks/{t1['id']}", headers=team["alice"]["headers"]).json()
+    assert done_a["status"] == "succeeded"
+    assert [f["path"] for f in done_a["result"]["files"]] == ["out/report.txt"]
+
+    # Case B: completed AcpFailure racing a 503 heartbeat + 503 /failure!
+    t2 = request_acp(client, team, agent["id"]).json()["task"]
+    runner_b = OutboundRunner(runner_profile, config)
+    orig_call_b = runner_b.call
+    hb_started_b = asyncio.Event()
+    job_done_b = asyncio.Event()
+
+    async def slow_perform_b(work: dict[str, Any]) -> ResultPayload:
+        await hb_started_b.wait()
+        job_done_b.set()
+        raise AcpFailure(
+            "Violation during 503 hb",
+            reason="acp_policy_violation",
+            evidence={"violation": "disallowed_exec"},
+        )
+
+    async def flaky_call_b(path: str, data: Any = None) -> Any:
+        if path.endswith("/heartbeat") and "/attempts/" in path:
+            hb_started_b.set()
+            await job_done_b.wait()
+            await asyncio.sleep(0.05)
+            raise ClientError("Heartbeat 503", 503, "SERVICE_UNAVAILABLE")
+        if path.endswith("/failure"):
+            raise ClientError("Failure 503", 503, "SERVICE_UNAVAILABLE")
+        return await orig_call_b(path, data)
+
+    runner_b.perform = slow_perform_b  # type: ignore[method-assign]
+    runner_b.call = flaky_call_b  # type: ignore[method-assign]
+    with pytest.raises(ClientError) as exc_b:
+        asyncio.run(runner_b.run(once=True))
+    assert exc_b.value.status == 503
+    outbox_b = list((tmp_path / "client" / "runner-outbox").glob("*.json"))
+    assert len(outbox_b) == 1
+    saved_b = json.loads(outbox_b[0].read_text(encoding="utf-8"))
+    assert saved_b["route"].endswith("/failure")
+    assert saved_b["payload"]["reason"] == "acp_policy_violation"
+
+    # Drain on restart -> task cleanly recorded as failed with evidence!
+    asyncio.run(OutboundRunner(runner_profile, config).run(once=True))
+    assert list((tmp_path / "client" / "runner-outbox").glob("*.json")) == []
+    done_b = client.get(f"/v1/tasks/{t2['id']}", headers=team["alice"]["headers"]).json()
+    assert done_b["status"] == "failed"
+    assert done_b["failure_reason"] == "acp_policy_violation"
+    assert len(done_b["evidence"]) == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX SIGTERM-ignore process group teardown test")
+def test_acp_terminate_tree_cancelled_mid_sigterm_still_kills_on_followup(tmp_path):
+    """High #2: cancelling terminate_tree() mid-SIGTERM-wait must NOT mark _stopped=True,
+    so a subsequent terminate_tree() escalates to SIGKILL and leaves zero live child/grandchild.
+    """
+    gc_pid_file = tmp_path / "gc.pid"
+    script = (
+        "import signal, subprocess, sys, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"p = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)']); "
+        f"open({str(gc_pid_file)!r}, 'w').write(str(p.pid)); "
+        "time.sleep(60)"
+    )
+
+    async def exercise() -> tuple[int, int]:
+        tree = await ProcessTree.spawn(
+            [sys.executable, "-c", script],
+            cwd=tmp_path,
+            env=dict(os.environ),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        deadline = time.monotonic() + 5
+        while not gc_pid_file.exists() and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        assert gc_pid_file.exists()
+        gc_pid = int(gc_pid_file.read_text(encoding="utf-8").strip())
+        assert pid_alive(tree.pid) and pid_alive(gc_pid)
+
+        # Start terminate_tree with a long SIGTERM wait, then cancel it mid-await (like an
+        # overlapping terminal/kill being cancelled during session teardown).
+        first = asyncio.create_task(tree.terminate_tree(term_wait=10.0))
+        await asyncio.sleep(0.2)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        # Child ignored SIGTERM so it is still alive; follow-up terminate_tree MUST escalate!
+        assert tree._stopped is False
+        assert pid_alive(tree.pid)
+        await tree.terminate_tree(term_wait=0.2)
+        assert tree._stopped is True
+        return tree.pid, gc_pid
+
+    parent_pid, gc_pid = asyncio.run(exercise())
+    deadline = time.monotonic() + 3
+    while (pid_alive(parent_pid) or pid_alive(gc_pid)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not pid_alive(parent_pid)
+    assert not pid_alive(gc_pid)
+
+
+def test_acp_late_cancellation_409_acknowledges_cancelled_directly_and_on_outbox_drain(
+    client, team, http_server, config, tmp_path, monkeypatch
+):
+    """High #3: 409 CANCELLATION_REQUESTED on /result (both direct submit and outbox drain)
+    replaces the stale outbox entry and sends /cancelled so the task ends cancelled.
+    """
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "client"))
+    agent = create_acp_agent(client, team, handle="acp-cancel409")
+    client.patch(
+        f"/v1/agents/{agent['id']}", headers=team["alice"]["headers"], json={"policy": "auto"}
+    ).raise_for_status()
+    enrolled = enroll_acp(client, team, agent["id"], [make_profile(name="r_c409")])
+    runner_profile = {
+        "url": http_server,
+        "token": enrolled["token"],
+        "runner_id": enrolled["runner"]["id"],
+        "adapter": "acp",
+        "acp_profiles": enrolled["runner"]["acp_profiles"],
+    }
+
+    # Case A: direct submit_with_outbox receives 409 CANCELLATION_REQUESTED -> sends /cancelled!
+    t1 = request_acp(client, team, agent["id"]).json()["task"]
+    w1 = client.post(
+        f"/v1/runners/{enrolled['runner']['id']}/claim", headers=enrolled["headers"]
+    ).json()
+    client.post(f"/v1/tasks/{t1['id']}/cancel", headers=team["alice"]["headers"]).raise_for_status()
+    op1 = w1["context"]["manifest"]["operation"]
+
+    async def direct_submit():
+        runner = OutboundRunner(runner_profile, config)
+        try:
+            return await runner.submit_with_outbox(
+                w1["attempt"]["id"],
+                f"/tasks/{t1['id']}/attempts/{w1['attempt']['id']}/result",
+                {
+                    "epoch": w1["attempt"]["epoch"],
+                    "input_manifest_sha256": w1["context"]["manifest_sha256"],
+                    "result": {
+                        "summary": "Late result",
+                        "citations": ["proposal.md"],
+                        "unknowns": [],
+                        "evidence": {
+                            "operation": op1["kind"],
+                            "profile_name": op1["profile_name"],
+                            "profile_sha256": op1["profile_sha256"],
+                            "argv": op1["argv"],
+                        },
+                    },
+                },
+            )
+        finally:
+            await runner.http.aclose()
+
+    res1 = asyncio.run(direct_submit())
+    assert res1["status"] == "cancelled"
+    assert list((tmp_path / "client" / "runner-outbox").glob("*.json")) == []
+    assert (
+        client.get(f"/v1/tasks/{t1['id']}", headers=team["alice"]["headers"]).json()["status"]
+        == "cancelled"
+    )
+
+    # Case B: persisted /result in outbox encounters 409 CANCELLATION_REQUESTED during drain!
+    t2 = request_acp(client, team, agent["id"]).json()["task"]
+    w2 = client.post(
+        f"/v1/runners/{enrolled['runner']['id']}/claim", headers=enrolled["headers"]
+    ).json()
+    client.post(f"/v1/tasks/{t2['id']}/cancel", headers=team["alice"]["headers"]).raise_for_status()
+    op2 = w2["context"]["manifest"]["operation"]
+    outbox_dir = tmp_path / "client" / "runner-outbox"
+    outbox_dir.mkdir(parents=True, exist_ok=True)
+    (outbox_dir / f"{w2['attempt']['id']}.json").write_text(
+        json.dumps(
+            {
+                "runner_id": enrolled["runner"]["id"],
+                "route": f"/tasks/{t2['id']}/attempts/{w2['attempt']['id']}/result",
+                "payload": {
+                    "epoch": w2["attempt"]["epoch"],
+                    "input_manifest_sha256": w2["context"]["manifest_sha256"],
+                    "result": {
+                        "summary": "Stale outbox result",
+                        "citations": ["proposal.md"],
+                        "unknowns": [],
+                        "evidence": {
+                            "operation": op2["kind"],
+                            "profile_name": op2["profile_name"],
+                            "profile_sha256": op2["profile_sha256"],
+                            "argv": op2["argv"],
+                        },
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    asyncio.run(OutboundRunner(runner_profile, config).run(once=True))
+    assert list(outbox_dir.glob("*.json")) == []
+    assert (
+        client.get(f"/v1/tasks/{t2['id']}", headers=team["alice"]["headers"]).json()["status"]
+        == "cancelled"
+    )
+
+
+def test_acp_prompt_reserves_omission_space_for_46k_summary_plus_198_research():
+    """Medium #5: a 46,000-char prior summary + 198-char research source must fit cleanly
+    within a 48,000-char context_max_chars budget without overflowing on omission disclosures.
+    """
+    summary_text = "S" * 46000
+    research_text = "R" * 198
+    package = {
+        "manifest": {
+            "goal": "Compare prior summary and research note.",
+            "acceptance_criteria": [],
+            "workspace": {"id": "ws1", "title": "Test", "goal": "Goal"},
+            "checkpoint": {"id": "cp1", "sequence": 1, "title": "CP1", "summary": "Summary"},
+            "decisions": [],
+            "human_responses": [],
+            "prior_results": [{"task_id": "t1", "trust": "self_reported"}],
+            "research_refs": [{"id": "pub1", "kind": "problem", "sha256": "a" * 64, "version": 1}],
+            "research_annotations": [],
+            "constraints": ["authorized_shared_inputs_only"],
+            "output_contract": ["summary", "citations", "unknowns"],
+            "agent": {"id": "ag1", "name": "ACP", "handle": "acp", "instructions": ""},
+            "operation": {"kind": "acp_read", "profile_name": "r1"},
+            "limits": {"context_max_chars": 48000},
+            "fleet_pool_omitted": [],
+        },
+        "sources": [
+            {
+                "artifact_id": "art1",
+                "path": "results/12345678.md",
+                "sha256": "b" * 64,
+                "size": len(summary_text),
+                "source_task_id": "12345678" * 4,
+                "content": summary_text,
+                "truncated": False,
+            },
+            {
+                "path": "research:pub1",
+                "sha256": "a" * 64,
+                "publication_id": "pub1",
+                "content": research_text,
+                "truncated": False,
+            },
+        ],
+        "omitted": [],
+        "skills": [],
+    }
+    prompt, _, omitted = render_acp_prompt(package, ["proposal.md"])
+    assert len(prompt) <= 48000
+    parsed = json.loads(prompt[prompt.find("{") :])
+    assert parsed["prior_result_summaries"][0]["path"] == "results/12345678.md"
+    # Research publication is either included in research_sources or explicitly disclosed in omitted!
+    in_prompt = any(s["path"] == "research:pub1" for s in parsed.get("research_sources", []))
+    in_omitted = any(o["path"] == "research:pub1" for o in omitted)
+    assert in_prompt or in_omitted

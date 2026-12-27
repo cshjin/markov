@@ -642,7 +642,13 @@ export interface Task extends RecordBase {
     fleet_pool_refs?: PoolReference[]
     fleet_pool_omitted?: PoolOmission[]
     research_refs?: { id: string; kind: string; sha256: string; version: number }[]
-    inputs: { artifact_id: string; path: string; sha256: string; size: number }[]
+    inputs: {
+      artifact_id: string
+      path: string
+      sha256: string
+      size: number
+      source_task_id?: string | null
+    }[]
     operation: {
       kind: string
       runner_id?: string

@@ -628,14 +628,15 @@ class ProcessTree:
         return cls(process, job)
 
     async def terminate_tree(self, *, term_wait: float = 3.0) -> None:
-        if self._stopped:
+        if self._stopped and self.process.returncode is not None:
             return
-        self._stopped = True
         if os.name == "posix":
             # Always signal the whole process group so grandchildren die even if parent exited.
+            # Never mark _stopped=True until the process tree is actually terminated, so a
+            # cancellation mid-SIGTERM-wait still allows a follow-up call to escalate to SIGKILL.
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self.pid, signal.SIGTERM)
-            if self.process.returncode is None:
+            if self.process.returncode is None and term_wait > 0:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self.process.wait(), timeout=term_wait)
             with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -644,6 +645,9 @@ class ProcessTree:
                 with contextlib.suppress(ProcessLookupError):
                     self.process.kill()
                 await self.process.wait()
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.pid, signal.SIGKILL)
+            self._stopped = True
         elif sys.platform == "win32":
             _terminate_windows_job(self._windows_job, self.pid)
             self._windows_job = None
@@ -651,6 +655,7 @@ class ProcessTree:
                 with contextlib.suppress(ProcessLookupError):
                     self.process.kill()
                 await self.process.wait()
+            self._stopped = True
 
 
 def render_acp_prompt(
@@ -734,6 +739,26 @@ def render_acp_prompt(
         name = skill_name(skill)
         omissions[name] = {"path": name, "reason": "context_budget", "sha256": skill["sha256"]}
         context["omitted"] = list(omissions.values())
+    summary_sources = [
+        source for source in package.get("sources", []) if is_result_summary_input(source)
+    ]
+    research_sources = [
+        source for source in package.get("sources", []) if source["path"].startswith("research:")
+    ]
+    # Reserve worst-case omission-disclosure metadata ("partial_excerpt" is 1 char longer than
+    # "context_budget") for every prompt-only source BEFORE sizing earlier sections, so an
+    # earlier summary can never fill the budget and cause a later section's omission marker to
+    # overflow context_max_chars.
+    for source in [*summary_sources, *research_sources]:
+        omissions.setdefault(
+            source["path"],
+            {
+                "path": source["path"],
+                "reason": "partial_excerpt",
+                **({"sha256": source["sha256"]} if source.get("sha256") else {}),
+            },
+        )
+    context["omitted"] = list(omissions.values())
     if not fits():
         raise AcpFailure("Declared omissions exceed context_max_chars.")
 
@@ -750,7 +775,7 @@ def render_acp_prompt(
                 omissions[path] = {
                     "path": path,
                     "reason": "partial_excerpt",
-                    "sha256": source.get("sha256"),
+                    **({"sha256": source["sha256"]} if source.get("sha256") else {}),
                 }
             else:
                 omissions.pop(path, None)
@@ -760,7 +785,7 @@ def render_acp_prompt(
             omissions[path] = {
                 "path": path,
                 "reason": "partial_excerpt",
-                "sha256": source.get("sha256"),
+                **({"sha256": source["sha256"]} if source.get("sha256") else {}),
             }
             context["omitted"] = list(omissions.values())
             selected["truncated"] = True
@@ -779,18 +804,12 @@ def render_acp_prompt(
                 omissions[path] = {
                     "path": path,
                     "reason": "context_budget",
-                    "sha256": source.get("sha256"),
+                    **({"sha256": source["sha256"]} if source.get("sha256") else {}),
                 }
                 context["omitted"] = list(omissions.values())
         if not placed:
             context.pop(key, None)
 
-    summary_sources = [
-        source for source in package.get("sources", []) if is_result_summary_input(source)
-    ]
-    research_sources = [
-        source for source in package.get("sources", []) if source["path"].startswith("research:")
-    ]
     _fit_prompt_sources("prior_result_summaries", summary_sources)
     _fit_prompt_sources("research_sources", research_sources)
     prompt = preamble + json.dumps(context, ensure_ascii=False)

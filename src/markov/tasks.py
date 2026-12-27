@@ -1185,6 +1185,7 @@ def check_lease(
     *,
     allow_completed: bool = False,
     allow_failed: bool = False,
+    allow_cancelled: bool = False,
     lock: bool = True,
 ) -> tuple[Task, Attempt, Workspace]:
     if lock:
@@ -1211,6 +1212,8 @@ def check_lease(
     if allow_completed and attempt.status == "completed" and task.status == "succeeded":
         return task, attempt, workspace
     if allow_failed and attempt.status == "failed" and task.status == "failed":
+        return task, attempt, workspace
+    if allow_cancelled and attempt.status == "cancelled" and task.status == "cancelled":
         return task, attempt, workspace
     if (
         task.status not in {"running", "cancellation_requested"}
@@ -1577,12 +1580,20 @@ def fail_attempt(
         }
     )
     task, attempt, workspace = check_lease(
-        db, runner, task_id, attempt_id, epoch, allow_failed=not cancelled
+        db,
+        runner,
+        task_id,
+        attempt_id,
+        epoch,
+        allow_failed=not cancelled,
+        allow_cancelled=cancelled,
     )
     if not cancelled and attempt.status == "failed":
         if attempt.failure_sha256 == failure_hash:
             return task
         raise conflict("This attempt already recorded a different failure.")
+    if cancelled and attempt.status == "cancelled":
+        return task
     if cancelled and task.status != "cancellation_requested":
         raise conflict("Cancellation has not been requested.")
     refs: dict[str, Any] = {
