@@ -1,6 +1,7 @@
 """All entry points, including downloads and connector calls, use these checks."""
 
 import json
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -21,6 +22,8 @@ from markov.models import (
     ResearchPublication,
     ResearchRun,
     Runner,
+    Skill,
+    SkillVersion,
     User,
     WorkingCopy,
     Workspace,
@@ -56,6 +59,39 @@ def capability_access(db: Session, user_id: str, identifier: str) -> CapabilityV
     project = project_access(db, user_id, version.project_id)
     if version.tenant_id != project.tenant_id:
         raise not_found()
+    return version
+
+
+def skill_access(db: Session, user_id: str, skill_id: str, *, publish: bool = False) -> Skill:
+    """Project members read skills; the skill's owner or the project owner publishes versions."""
+    skill = db.get(Skill, skill_id)
+    if not skill:
+        raise not_found()
+    project = project_access(db, user_id, skill.project_id)
+    if skill.tenant_id != project.tenant_id:
+        raise not_found()
+    if publish and skill.owner_id != user_id:
+        role = db.scalar(
+            select(ProjectMember.role).where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.user_id == user_id,
+                ProjectMember.active.is_(True),
+            )
+        )
+        if role != "owner":
+            raise Problem(
+                403,
+                "FORBIDDEN",
+                "Only the skill's owner or the project owner can publish a new version.",
+            )
+    return skill
+
+
+def skill_version_access(db: Session, user_id: str, version_id: str) -> SkillVersion:
+    version = db.get(SkillVersion, version_id)
+    if not version:
+        raise not_found()
+    skill_access(db, user_id, version.skill_id)
     return version
 
 
@@ -229,6 +265,12 @@ def workspace_access(
     if owner and workspace.owner_id != user_id:
         raise Problem(403, "FORBIDDEN", "Only the exploration owner can make this change.")
     return workspace
+
+
+def result_reviewers(db: Session, task: Any, workspace: Workspace) -> set[str]:
+    """Who may review a task's result or dispute how its objections were handled."""
+    agent = db.get(Agent, task.agent_id)
+    return {task.requester_id, workspace.owner_id} | ({agent.owner_id} if agent else set())
 
 
 def can_see_workspace(db: Session, user_id: str, workspace_id: str) -> bool:

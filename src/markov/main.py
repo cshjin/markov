@@ -21,6 +21,7 @@ from markov import __version__
 from markov.api import (
     agents,
     auth,
+    brief,
     campaigns,
     capabilities,
     event_feed,
@@ -33,6 +34,7 @@ from markov.api import (
     research_execution,
     research_links,
     research_runs,
+    skills,
     work,
     workspaces,
 )
@@ -226,6 +228,7 @@ def create_app(
         auth.router,
         projects.router,
         workspaces.router,
+        brief.router,
         agents.router,
         fleets.router,
         work.router,
@@ -239,6 +242,7 @@ def create_app(
         facility_jobs.router,
         event_feed.router,
         capabilities.router,
+        skills.router,
     ]:
         app.include_router(router)
 

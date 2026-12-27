@@ -111,7 +111,8 @@ test('roundtable pattern is selectable and recorded on the task', async ({ page 
   const task = await (await page.request.get(`/v1/tasks/${taskId}`)).json()
   expect(task.manifest.collaboration_mode).toBe('roundtable')
   expect(task.manifest.roundtable).toHaveLength(1)
-  expect(task.manifest.limits.max_agent_rounds).toBe(2)
+  // The lead's draft, one member's answer and the synthesis.
+  expect(task.manifest.limits.max_agent_rounds).toBe(3)
 })
 
 test('a message can carry an attachment that opens from the thread', async ({ page }) => {

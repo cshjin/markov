@@ -27,11 +27,10 @@ Config = Annotated[Settings, Depends(settings)]
 
 
 def brief_principal(request: Request) -> Principal:
-    """Authenticate without holding a database session for the request lifetime.
+    """Authenticate with a brief, read-only session instead of one held for the request.
 
-    Used by long-poll endpoints: the poll loop opens its own short sessions per
-    iteration, so a 25-second wait must not pin a pooled connection or the
-    caller's session open the whole time.
+    Used by long-poll endpoints and by endpoints that wait for a model: neither may
+    pin a pooled connection, or SQLite's writer lock, while it waits.
     """
     with request.app.state.database.session() as db:
         return authenticate(db, request_token(request))

@@ -7885,3 +7885,249 @@ body {
     font-size: 17px;
   }
 }
+
+/* Project skills */
+.skill-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.skill-versions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.skill-versions button {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid var(--rule, #e5e1da);
+  border-radius: 8px;
+  background: var(--surface, #fff);
+  cursor: pointer;
+  font: inherit;
+}
+.skill-versions button.active {
+  border-color: var(--forest, #315f49);
+}
+.skill-versions small,
+.skill-provenance {
+  color: var(--muted, #6b726f);
+  font-size: 12px;
+}
+.skill-provenance {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.skill-text {
+  max-height: 420px;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--rule, #e5e1da);
+  border-radius: 8px;
+  background: var(--surface-muted, #f7f6f2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.skill-bindings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.skill-binding {
+  border: 1px solid var(--rule, #e5e1da);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 0;
+}
+.skill-receipt {
+  margin: 12px 0;
+}
+.skill-receipt ul {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+.skill-receipt small {
+  color: var(--muted, #6b726f);
+}
+
+/* Exploration brief */
+.brief {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.brief-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.brief-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+}
+.brief-section > h2,
+.brief-summary-heading > h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.brief-section > h3 {
+  margin: 14px 0 6px;
+  font-size: 12px;
+}
+.brief-section > h3 small {
+  color: #616966;
+  font-weight: 400;
+}
+.brief-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 0;
+  text-align: left;
+}
+.brief-row > span {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+.brief-row small,
+.brief-reason {
+  color: #616966;
+  font-size: 11px;
+}
+.brief-reason {
+  display: block;
+  margin-top: 2px;
+}
+.brief-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.brief-link {
+  color: inherit;
+  font-weight: 550;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: #c9c6bb;
+  text-underline-offset: 3px;
+}
+.brief-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.brief-paths ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.brief-summary-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.brief-summary-label {
+  flex-wrap: wrap;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #8a5a00;
+}
+.brief-summary-label small {
+  color: #616966;
+}
+.brief-summary-text {
+  margin: 10px 0;
+  line-height: 1.8;
+}
+.citation-chip {
+  display: inline;
+  margin: 0 2px;
+  padding: 1px 6px;
+  border: 1px solid #d9e2dc;
+  border-radius: 4px;
+  background: #f2f6f3;
+  color: #2f5a45;
+  font-size: 11px;
+}
+.citation-removed {
+  color: #8a5a00;
+  font-size: 11px;
+  font-style: italic;
+}
+
+/* Objection ledger */
+.objection-ledger {
+  margin: 14px 0;
+}
+.objection-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.objection {
+  padding: 10px 12px;
+  border: 1px solid #e8e6de;
+  border-radius: 7px;
+}
+.objection.blocker {
+  border-color: #e3b9a9;
+  background: #fff8f5;
+}
+.objection-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.objection-header small,
+.objection-target {
+  color: #616966;
+  font-size: 11px;
+}
+.disposition {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 6px;
+}
+.disposition-warning {
+  display: block;
+  margin-top: 4px;
+  color: #8a5a00;
+}
+.objection-dispute {
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid #d8b46a;
+  background: #fffaeb;
+  font-size: 12px;
+}
+.dispute-form {
+  margin-top: 8px;
+}

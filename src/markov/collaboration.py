@@ -180,11 +180,15 @@ def submit_request(
     if not payload.get("roundtable_agent_ids"):
         # Preserve retry hashes for requests created before roundtables existed.
         payload.pop("roundtable_agent_ids", None)
+    if not data.gap_finder_agent_id:
+        payload.pop("gap_finder_agent_id")
     # Optional v0.2 references must not change retry identity for existing work.
     if not data.research_publication_ids:
         payload.pop("research_publication_ids")
     if not data.source_annotation_id:
         payload.pop("source_annotation_id")
+    if not data.skill_ids:
+        payload.pop("skill_ids")
     digest = canonical_hash({"workspace_id": workspace_id, **payload})
     previous = db.scalar(
         select(WorkRequest).where(
@@ -212,9 +216,14 @@ def submit_request(
             "INVALID_REQUEST",
             "A roundtable is up to three hosted peer agents answering one analysis request, alongside the lead agent.",
         )
+    if data.gap_finder_agent_id and (data.target_kind != "agent" or data.kind != "analysis"):
+        raise Problem(
+            422, "INVALID_REQUEST", "A gap-finder reviews an agent's analysis, not other work."
+        )
     if data.target_kind == "human" and (
         data.kind in {"analysis", "experiment"}
         or data.peer_agent_id
+        or data.skill_ids
         or roundtable
         or data.recipe_id
         or data.runner_id
@@ -405,6 +414,12 @@ def resolve_request(
                     acceptance_criteria=[
                         criterion["description"]
                         for criterion in prior.manifest.get("acceptance_criteria", [])
+                    ],
+                    # Skills the requester added; the agent's own bindings apply anyway.
+                    skill_ids=[
+                        skill["skill_id"]
+                        for skill in prior.manifest.get("skills", [])
+                        if skill.get("binding") == "request"
                     ],
                 ),
                 f"human-reply:{request.id}",

@@ -3,7 +3,7 @@
   "info": {
     "title": "MarkovStudio Collaboration and Research API",
     "description": "Version-bound shared work for people and their independent agents.",
-    "version": "0.2.0a1"
+    "version": "0.2.0a5"
   },
   "paths": {
     "/v1/config": {
@@ -1223,7 +1223,7 @@
           "shared work"
         ],
         "summary": "Request Draft",
-        "description": "Suggest a handoff from the visible discussion. Creates nothing.",
+        "description": "Suggest a handoff from the visible discussion. Creates nothing.\n\nAuthentication uses a short read session, so no write session (or SQLite's writer\nlock) stays open while the model answers.",
         "operationId": "request_draft_v1_workspaces__workspace_id__request_draft_post",
         "parameters": [
           {
@@ -2201,6 +2201,178 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Wait For Activity V1 Activity Wait Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/brief": {
+      "get": {
+        "tags": [
+          "shared work"
+        ],
+        "summary": "Get Brief",
+        "description": "A catch-up computed from the exploration's current records. Nothing is stored.",
+        "operationId": "get_brief_v1_workspaces__workspace_id__brief_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(last_viewed|[0-9]{1,15})$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Brief V1 Workspaces  Workspace Id  Brief Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/viewed": {
+      "post": {
+        "tags": [
+          "shared work"
+        ],
+        "summary": "Update Viewed",
+        "description": "Move the caller's own last-viewed marker forward to a brief's cursor.",
+        "operationId": "update_viewed_v1_workspaces__workspace_id__viewed_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewedUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Update Viewed V1 Workspaces  Workspace Id  Viewed Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/brief/summary": {
+      "post": {
+        "tags": [
+          "shared work"
+        ],
+        "summary": "Summarize",
+        "description": "A cited model summary of the caller's brief. Nothing is stored or emitted.\n\nNo database session stays open while the model answers.",
+        "operationId": "summarize_v1_workspaces__workspace_id__brief_summary_post",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BriefSummaryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Summarize V1 Workspaces  Workspace Id  Brief Summary Post"
                 }
               }
             }
@@ -3365,6 +3537,70 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Review Task V1 Tasks  Task Id  Review Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/objections/{objection_id}/disputes": {
+      "post": {
+        "tags": [
+          "delegated work"
+        ],
+        "summary": "Dispute Disposition",
+        "description": "Record a person's disagreement with how the synthesis disposed of an objection.\n\nAppend-only: it never changes the published result or its ledger.",
+        "operationId": "dispute_disposition_v1_tasks__task_id__objections__objection_id__disputes_post",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "objection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Objection Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObjectionDispute"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Dispute Disposition V1 Tasks  Task Id  Objections  Objection Id  Disputes Post"
                 }
               }
             }
@@ -6857,6 +7093,349 @@
         }
       }
     },
+    "/v1/projects/{project_id}/skills": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "List Skills",
+        "operationId": "list_skills_v1_projects__project_id__skills_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Skills V1 Projects  Project Id  Skills Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Create",
+        "operationId": "create_v1_projects__project_id__skills_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create V1 Projects  Project Id  Skills Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/skills/{skill_id}": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Detail",
+        "operationId": "detail_v1_skills__skill_id__get",
+        "parameters": [
+          {
+            "name": "skill_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Skill Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Detail V1 Skills  Skill Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/skills/{skill_id}/versions": {
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Publish",
+        "operationId": "publish_v1_skills__skill_id__versions_post",
+        "parameters": [
+          {
+            "name": "skill_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Skill Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillVersionCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Publish V1 Skills  Skill Id  Versions Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/skill-versions/{version_id}": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Version",
+        "operationId": "version_v1_skill_versions__version_id__get",
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Version V1 Skill Versions  Version Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/{agent_id}/skills": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Bound",
+        "operationId": "bound_v1_agents__agent_id__skills_get",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Bound V1 Agents  Agent Id  Skills Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Bind",
+        "operationId": "bind_v1_agents__agent_id__skills_put",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentSkillsUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Bind V1 Agents  Agent Id  Skills Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -7032,6 +7611,21 @@
           "epoch"
         ],
         "title": "AgentDelegationCreate"
+      },
+      "AgentSkillsUpdate": {
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/SkillBinding"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Bindings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AgentSkillsUpdate"
       },
       "AgentUpdate": {
         "properties": {
@@ -7292,6 +7886,19 @@
         ],
         "title": "AttemptResult"
       },
+      "Authored": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "authored",
+            "title": "Kind",
+            "default": "authored"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Authored"
+      },
       "Body_upload_attachment_v1_workspaces__workspace_id__attachments_post": {
         "properties": {
           "file": {
@@ -7305,6 +7912,25 @@
           "file"
         ],
         "title": "Body_upload_attachment_v1_workspaces__workspace_id__attachments_post"
+      },
+      "BriefSummaryRequest": {
+        "properties": {
+          "since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(last_viewed|[0-9]{1,15})$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "BriefSummaryRequest"
       },
       "CampaignApprove": {
         "properties": {
@@ -7706,6 +8332,55 @@
         "additionalProperties": false,
         "type": "object",
         "title": "DeviceStart"
+      },
+      "Disposition": {
+        "properties": {
+          "objection_id": {
+            "type": "string",
+            "pattern": "^obj-[0-9]{1,3}$",
+            "title": "Objection Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "addressed",
+              "rejected",
+              "open"
+            ],
+            "title": "Status"
+          },
+          "passage": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Passage"
+          },
+          "rationale": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rationale"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "objection_id",
+          "status"
+        ],
+        "title": "Disposition"
       },
       "EnvironmentRef": {
         "properties": {
@@ -8467,6 +9142,50 @@
         "type": "object",
         "title": "FleetUpdate"
       },
+      "FromCheckpoint": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "checkpoint",
+            "title": "Kind"
+          },
+          "artifact_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Artifact Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "artifact_id"
+        ],
+        "title": "FromCheckpoint",
+        "description": "Published from a shared checkpoint artifact, whose content becomes SKILL.md."
+      },
+      "FromReview": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "review",
+            "title": "Kind"
+          },
+          "task_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Task Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "task_id"
+        ],
+        "title": "FromReview",
+        "description": "Saved from a person's review of a task's result, under that person's name."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -8479,6 +9198,46 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "Imported": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "imported",
+            "title": "Kind"
+          },
+          "source_url": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Source Url"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{7,40}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "source_url",
+          "sha256"
+        ],
+        "title": "Imported",
+        "description": "Fetched by the client. The server records the source and checks the hash; it never fetches."
       },
       "InviteAccept": {
         "properties": {
@@ -8689,6 +9448,189 @@
           "reference"
         ],
         "title": "MetricContent"
+      },
+      "Objection": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^obj-[0-9]{1,3}$",
+            "title": "Id"
+          },
+          "seat": {
+            "type": "string",
+            "enum": [
+              "challenger",
+              "gap_finder"
+            ],
+            "title": "Seat"
+          },
+          "agent_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Agent Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "unsupported_claim",
+              "missing_coverage",
+              "overreach",
+              "contradiction",
+              "method",
+              "citation"
+            ],
+            "title": "Kind"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "blocker",
+              "major",
+              "minor"
+            ],
+            "title": "Severity"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ObjectionTarget"
+          },
+          "rationale": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Rationale"
+          },
+          "citations": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Citations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "seat",
+          "agent_id",
+          "kind",
+          "severity",
+          "target",
+          "rationale"
+        ],
+        "title": "Objection"
+      },
+      "ObjectionDispute": {
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 16000,
+            "minLength": 1,
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "note"
+        ],
+        "title": "ObjectionDispute"
+      },
+      "ObjectionLedger": {
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.0",
+            "title": "Schema Version",
+            "default": "1.0"
+          },
+          "seats": {
+            "items": {
+              "$ref": "#/components/schemas/SeatOutcome"
+            },
+            "type": "array",
+            "maxItems": 2,
+            "title": "Seats"
+          },
+          "objections": {
+            "items": {
+              "$ref": "#/components/schemas/Objection"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Objections"
+          },
+          "dispositions": {
+            "items": {
+              "$ref": "#/components/schemas/Disposition"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Dispositions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ObjectionLedger",
+        "description": "Critique seats' objections and the synthesis's disposition of each."
+      },
+      "ObjectionTarget": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "claim",
+              "input",
+              "criterion"
+            ],
+            "title": "Kind"
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "criterion_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Criterion Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "ObjectionTarget",
+        "description": "A quoted claim from the draft, a frozen input path, or an acceptance criterion."
       },
       "PairedRunOutput": {
         "properties": {
@@ -9326,6 +10268,17 @@
             ],
             "title": "Peer Agent Id"
           },
+          "gap_finder_agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Finder Agent Id"
+          },
           "roundtable_agent_ids": {
             "items": {
               "type": "string"
@@ -9363,6 +10316,15 @@
               }
             ],
             "title": "Source Annotation Id"
+          },
+          "skill_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Skill Ids"
           }
         },
         "additionalProperties": false,
@@ -9677,6 +10639,16 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Evidence"
+          },
+          "ledger": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObjectionLedger"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -9993,6 +10965,242 @@
           "platform"
         ],
         "title": "RunnerEnroll"
+      },
+      "SeatOutcome": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "challenger",
+              "gap_finder"
+            ],
+            "title": "Role"
+          },
+          "agent_id": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Agent Id"
+          },
+          "structured": {
+            "type": "boolean",
+            "title": "Structured"
+          },
+          "raised": {
+            "type": "integer",
+            "maximum": 30.0,
+            "minimum": 0.0,
+            "title": "Raised"
+          },
+          "dropped": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Dropped"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "role",
+          "agent_id",
+          "structured",
+          "raised",
+          "dropped"
+        ],
+        "title": "SeatOutcome",
+        "description": "Whether a critique seat answered in the structured form, and what it raised."
+      },
+      "SkillBinding": {
+        "properties": {
+          "skill_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Skill Id"
+          },
+          "version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "skill_id"
+        ],
+        "title": "SkillBinding"
+      },
+      "SkillCreate": {
+        "properties": {
+          "content": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 65536,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/SkillFile"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Files"
+          },
+          "provenance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Authored"
+              },
+              {
+                "$ref": "#/components/schemas/Imported"
+              },
+              {
+                "$ref": "#/components/schemas/FromCheckpoint"
+              },
+              {
+                "$ref": "#/components/schemas/FromReview"
+              }
+            ],
+            "title": "Provenance",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "authored": "#/components/schemas/Authored",
+                "checkpoint": "#/components/schemas/FromCheckpoint",
+                "imported": "#/components/schemas/Imported",
+                "review": "#/components/schemas/FromReview"
+              }
+            }
+          },
+          "handle": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,39}$",
+            "title": "Handle"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Description",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "handle",
+          "title"
+        ],
+        "title": "SkillCreate"
+      },
+      "SkillFile": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 65536,
+            "title": "Content"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "content"
+        ],
+        "title": "SkillFile"
+      },
+      "SkillVersionCreate": {
+        "properties": {
+          "content": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 65536,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/SkillFile"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Files"
+          },
+          "provenance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Authored"
+              },
+              {
+                "$ref": "#/components/schemas/Imported"
+              },
+              {
+                "$ref": "#/components/schemas/FromCheckpoint"
+              },
+              {
+                "$ref": "#/components/schemas/FromReview"
+              }
+            ],
+            "title": "Provenance",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "authored": "#/components/schemas/Authored",
+                "checkpoint": "#/components/schemas/FromCheckpoint",
+                "imported": "#/components/schemas/Imported",
+                "review": "#/components/schemas/FromReview"
+              }
+            }
+          },
+          "supersedes_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Supersedes Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "supersedes_id"
+        ],
+        "title": "SkillVersionCreate"
       },
       "Snapshot": {
         "properties": {
@@ -10311,6 +11519,22 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "ViewedUpdate": {
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "maximum": 9007199254740992.0,
+            "minimum": 0.0,
+            "title": "Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cursor"
+        ],
+        "title": "ViewedUpdate"
       },
       "WorkingCopyCreate": {
         "properties": {

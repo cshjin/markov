@@ -75,6 +75,69 @@ export interface Agent extends RecordBase {
   model?: string
   model_provider?: string
   stats?: AgentStats
+  skills?: SkillBinding[]
+}
+export type SkillProvenance =
+  | { kind: 'authored' }
+  | { kind: 'imported'; source_url: string; commit?: string | null; sha256: string }
+  | {
+      kind: 'checkpoint'
+      artifact_id: string
+      path: string
+      sha256: string
+      checkpoint_id: string
+      workspace_id: string
+    }
+  | {
+      kind: 'review'
+      task_id: string
+      review_status: string
+      reviewed_by: string | null
+      workspace_id: string
+    }
+export interface SkillVersion extends RecordBase {
+  skill_id: string
+  sequence: number
+  author_id: string
+  supersedes_id: string | null
+  sha256: string
+  size: number
+  provenance: SkillProvenance
+  /** Imported text is somebody else's words: shown, never executed or trusted. */
+  trust: 'authored' | 'untrusted_text'
+  content?: string
+  files: { path: string; sha256: string; content?: string; size?: number }[]
+}
+export interface Skill extends RecordBase {
+  project_id: string
+  owner_id: string
+  handle: string
+  title: string
+  description: string
+  latest: SkillVersion | null
+  versions?: SkillVersion[]
+}
+export interface SkillBinding {
+  skill_id: string
+  handle: string
+  title: string
+  version_id: string | null
+  sequence: number | null
+  tracks_latest: boolean
+  required: boolean
+}
+export interface FrozenSkill {
+  skill_id: string
+  handle: string
+  title: string
+  version_id: string
+  sequence: number
+  sha256: string
+  size?: number
+  provenance: SkillProvenance
+  binding: 'agent' | 'request'
+  pinned: boolean
+  required: boolean
 }
 export type ArtifactKind = 'document' | 'code' | 'log' | 'data'
 export interface FleetPoolPolicy {
@@ -221,6 +284,9 @@ export interface Principal {
 export interface Provenance {
   trust?: string
   rerun?: boolean
+  /** The critique seat that wrote a review message, and the objections it raised. */
+  role?: string
+  objection_ids?: string[]
   citations?: string[]
   unknowns?: string[]
   evidence_id?: string
@@ -275,6 +341,46 @@ export interface Approval extends RecordBase {
   expires_at: number
   note: string
 }
+export interface ObjectionTarget {
+  kind: 'claim' | 'input' | 'criterion'
+  quote: string | null
+  path: string | null
+  criterion_id: string | null
+}
+export type CritiqueSeat = 'challenger' | 'gap_finder'
+export interface Objection {
+  id: string
+  seat: CritiqueSeat
+  agent_id: string
+  kind: string
+  severity: 'blocker' | 'major' | 'minor'
+  target: ObjectionTarget
+  rationale: string
+  citations: string[]
+}
+export interface Disposition {
+  objection_id: string
+  status: 'addressed' | 'rejected' | 'open'
+  passage: string | null
+  rationale: string | null
+}
+/** Whether a critique seat answered in the structured form, and what it raised. */
+export interface SeatOutcome {
+  role: CritiqueSeat
+  agent_id: string
+  structured: boolean
+  raised: number
+  dropped: number
+}
+/** A person's recorded disagreement with a disposition; it never changes the result. */
+export interface ObjectionDispute {
+  id: string
+  objection_id: string
+  status: Disposition['status']
+  note: string
+  author_id: string
+  created_at: number
+}
 export interface TaskResult {
   summary: string
   citations: string[]
@@ -285,6 +391,20 @@ export interface TaskResult {
   attempt_id: string
   input_manifest_sha256: string
   drift_at_publication?: InputDrift
+  ledger?: {
+    schema_version: string
+    seats?: SeatOutcome[]
+    objections: Objection[]
+    dispositions: Disposition[]
+  }
+  ledger_state?: {
+    objections: number
+    dispositions: Record<Disposition['status'], number>
+    open_blockers: string[]
+    rejected_blockers: string[]
+    unlocated_passages: string[]
+    seats?: SeatOutcome[]
+  }
 }
 export type InputDriftCode =
   | 'checkpoint_advanced'
@@ -379,6 +499,9 @@ export interface Task extends RecordBase {
   /** Coarse legacy flag: the frozen checkpoint is not the current one. */
   stale: boolean
   input_drift: InputDrift
+  objection_disputes?: ObjectionDispute[]
+  /** The collaboration pattern, present in list views that omit the manifest. */
+  collaboration?: { mode: 'solo' | 'peer_review' | 'roundtable'; roles: string[] }
   /** A runner's structured reason for a failure, such as `inputs_drifted`. */
   failure_reason?: string | null
   readiness?: TaskReadiness
@@ -413,6 +536,19 @@ export interface Task extends RecordBase {
     agent: { id: string; name: string }
     roundtable?: { id: string; name?: string; handle?: string }[]
     collaboration_mode?: 'solo' | 'peer_review' | 'roundtable'
+    seats?: {
+      role: 'lead' | 'independent' | CritiqueSeat
+      agent_id: string
+      handle: string
+    }[]
+    gap_finder?: { id: string; name?: string; handle?: string } | null
+    objection_protocol?: string | null
+    open_objections?: (Objection & {
+      source_task_id: string
+      disposition: Partial<Disposition>
+      disputes: string[]
+    })[]
+    skills?: FrozenSkill[]
   }
   attempts?: Attempt[]
   evidence?: Evidence[]
@@ -466,6 +602,139 @@ export interface Event extends RecordBase {
   summary: string
   refs: Record<string, unknown>
 }
+export interface BriefCheckpoint {
+  id: string
+  sequence: number
+  title: string
+  summary: string
+  author_id: string
+  created_at: number
+  findings: string[]
+  risks: string[]
+  files: number
+}
+export interface BriefDecision {
+  id: string
+  title: string
+  rationale: string
+  checkpoint_id: string
+  checkpoint_sequence: number | null
+  author_id: string
+  accepts_checkpoint: boolean
+  supersedes_id: string | null
+  superseded_by?: string
+  created_at: number
+}
+export interface BriefRequest {
+  request_id: string
+  task_id: string | null
+  title: string
+  kind: string
+  status: string
+  requester_id: string
+  created_at: number
+  readiness: { code: string; summary: string; next_action: string }
+}
+export interface BriefMarker {
+  seq: number
+  viewed_at: number
+}
+/** A catch-up computed from current records for one reader. Nothing in it is stored. */
+export interface ExplorationBrief {
+  schema_version: string
+  generated_at: number
+  cursor: number
+  exploration: {
+    id: string
+    title: string
+    goal: string
+    status: string
+    visibility: 'project' | 'restricted'
+    owner_id: string
+    created_at: number
+    updated_at: number
+  }
+  checkpoints: {
+    count: number
+    current: BriefCheckpoint | null
+    accepted: BriefCheckpoint | null
+    difference: {
+      from: { checkpoint_id: string; sequence: number }
+      to: { checkpoint_id: string; sequence: number }
+      later_checkpoints: number
+      added: string[]
+      changed: string[]
+      not_in_current: string[]
+      counts: { added: number; changed: number; not_in_current: number; unchanged: number }
+    } | null
+  }
+  decisions: {
+    in_effect: BriefDecision[]
+    superseded: BriefDecision[]
+    counts: { in_effect: number; superseded: number }
+  }
+  open_requests: {
+    addressee: { kind: 'human' | 'agent'; id: string; name: string; handle: string }
+    requests: BriefRequest[]
+  }[]
+  awaiting_review: {
+    task_id: string
+    title: string
+    agent_id: string
+    requester_id: string
+    finished_at: number | null
+    checkpoint_sequence: number | null
+    reviewer_ids: string[]
+    material_drift: boolean
+  }[]
+  input_drift: {
+    task_id: string
+    title: string
+    status: string
+    review_status: string
+    summary: string
+    counts: Record<string, number>
+    basis_sequence: number
+    current_sequence: number
+  }[]
+  open_objections: {
+    task_id: string
+    task_title: string
+    objection_id: string
+    seat: CritiqueSeat
+    kind: string
+    severity: Objection['severity']
+    target: string | null
+    status: Disposition['status'] | undefined
+    disputed: boolean
+  }[]
+  recent_activity: Event[]
+  totals: { open_requests: number; awaiting_review: number }
+  truncated: { open_requests: boolean; awaiting_review: boolean }
+  last_viewed: BriefMarker | null
+  since: {
+    after: number
+    marker: BriefMarker | null
+    reset: boolean
+    total: number
+    counts: Record<string, number>
+    events: Event[]
+    truncated: boolean
+    changed_ids: string[]
+  } | null
+  principals: Principal[]
+}
+export type CitationKind = 'checkpoint' | 'decision' | 'request' | 'task' | 'message'
+export interface BriefSummary {
+  label: string
+  text: string
+  citations: { ref: string; kind: CitationKind; id: string; label: string }[]
+  rejected_citations: { ref: string; reason: string }[]
+  cursor: number
+  since: number | null
+  omitted: Record<string, number>
+  model: { provider: string; name: string }
+}
 export interface InboxItem extends RecordBase {
   project_id: string
   workspace_id: string | null
@@ -516,6 +785,7 @@ export interface RequestInput {
   target_id: string
   kind: string
   peer_agent_id?: string
+  gap_finder_agent_id?: string
   roundtable_agent_ids?: string[]
   runner_id?: string
   recipe_id?: string

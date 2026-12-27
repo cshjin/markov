@@ -9,7 +9,14 @@ from markov.drift import changed_since, drift_summary, event_cursor, task_drift
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.models import Agent, Message, Task, WorkRequest
-from markov.policy import can_see_workspace, recipient_access, workspace_access
+from markov.objections import dispute_view
+from markov.policy import (
+    can_see_workspace,
+    recipient_access,
+    result_reviewers,
+    workspace_access,
+)
+from markov.providers import ModelError
 from markov.readiness import task_readiness
 from markov.schemas import (
     ApprovalResolve,
@@ -18,6 +25,7 @@ from markov.schemas import (
     AttemptResult,
     LeaseInput,
     LeaseRenewal,
+    ObjectionDispute,
     Reconcile,
     TaskReview,
 )
@@ -135,6 +143,57 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
     return task_view(db, task, detail=True, drift=drift)
 
 
+@router.post("/tasks/{task_id}/objections/{objection_id}/disputes", status_code=201)
+def dispute_disposition(
+    task_id: str, objection_id: str, data: ObjectionDispute, user: Human, db: DB
+) -> dict:
+    """Record a person's disagreement with how the synthesis disposed of an objection.
+
+    Append-only: it never changes the published result or its ledger.
+    """
+    task = db.get(Task, task_id)
+    if not task:
+        raise not_found()
+    workspace = workspace_access(db, user.id, task.workspace_id)
+    reviewers = result_reviewers(db, task, workspace)
+    if user.id not in reviewers:
+        raise Problem(
+            403, "FORBIDDEN", "The requester or an owner can dispute how an objection was handled."
+        )
+    ledger = (task.result or {}).get("ledger") or {}
+    objection = next(
+        (item for item in ledger.get("objections", []) if item["id"] == objection_id), None
+    )
+    disposition = next(
+        (item for item in ledger.get("dispositions", []) if item["objection_id"] == objection_id),
+        None,
+    )
+    if not objection or not disposition:
+        raise not_found()
+    event = emit(
+        db,
+        workspace,
+        "objection.disputed",
+        f"Disputed the {disposition['status']} {objection_id} on {task.title}",
+        user.id,
+        refs={
+            "task_id": task.id,
+            "objection_id": objection_id,
+            "status": disposition["status"],
+            "severity": objection["severity"],
+            "note": data.note,
+            "result_sha256": canonical_hash(task.result),
+        },
+        notify=[
+            ("human", recipient)
+            for recipient in sorted(reviewers - {user.id})
+            if can_see_workspace(db, recipient, workspace.id)
+        ],
+        inbox_kind="reply",
+    )
+    return dispute_view(event)
+
+
 def same_runner(endpoint: Endpoint, runner_id: str) -> None:
     if endpoint.id != runner_id:
         raise not_found()
@@ -156,12 +215,21 @@ def claim(runner_id: str, endpoint: Endpoint, db: DB, config: Config) -> dict:
     task, attempt, package = claimed
     from markov.opencode_runtime import native_prompt
 
+    native = {}
+    if endpoint.adapter == "opencode":
+        try:
+            native = {"native_runtime": native_prompt(package)}
+        except ModelError as error:
+            # The server builds this prompt, so it fails the task visibly here rather
+            # than returning an error that would leave the task first in the queue.
+            fail_attempt(db, endpoint, task.id, attempt.id, attempt.epoch, str(error))
+            return {"task": None}
     return {
         "task": runner_task_view(db, task),
         "attempt": record(attempt),
         "context": package,
         "lease_seconds": config.lease_seconds,
-        **({"native_runtime": native_prompt(package)} if endpoint.adapter == "opencode" else {}),
+        **native,
     }
 
 

@@ -73,6 +73,53 @@ through `POST /v1/workspaces/{id}/requests` as usual, with its own idempotency k
 frozen manifest and review path. If the model is unavailable the endpoint returns
 `503 DRAFT_UNAVAILABLE`; there is no heuristic fallback that invents a handoff.
 
+## Exploration brief
+
+`GET /v1/workspaces/{id}/brief` returns a catch-up computed from current records for the
+caller; nothing is stored. It contains `exploration`, `checkpoints` (`current`,
+`accepted` and their file `difference`: `added`, `changed` and `not_in_current` paths,
+at most 20 each, with full `counts`), `decisions` (`in_effect` and `superseded`, with
+`superseded_by`), `open_requests` grouped by `addressee`, each request with a
+`readiness` reason, `awaiting_review` (succeeded and unreviewed results, with the
+`reviewer_ids` who can still read the exploration and review them), `input_drift`
+(open or unreviewed tasks whose inputs changed materially after freezing, with counts
+by kind of change but no paths), `recent_activity` (the
+latest 20 events), `principals`, `totals` and `truncated` for open requests and
+results awaiting review, and `cursor`: the position of the exploration's latest event,
+which other explorations' activity never moves.
+Human requests are `awaiting_answer`, or `addressee_access_removed` when the addressed
+person has lost access; agent requests carry the task's readiness.
+
+Add `?since=last_viewed` to include `since`: what others changed after the caller's
+marker (`total`, `counts` by event kind, the latest 100 `events`, and `changed_ids`:
+the records listed in the brief that those events touched). `?since=<position>` uses an explicit position instead. The
+caller's own actions are left out. `last_viewed` is the caller's marker, `{seq,
+viewed_at}` or `null`. `POST /v1/workspaces/{id}/viewed` with `{"cursor": <brief
+cursor>}` moves it forward; it never moves back and never past the latest event. When a
+marker is beyond the latest event (after a database restore), `since.reset` is `true`
+and everything is shown.
+
+`POST /v1/workspaces/{id}/brief/summary` with `{"since": null | "last_viewed" |
+"<position>"}` asks the configured model for a short prose summary of the same brief and
+the discussion the caller can read, trimmed to the context budget (oldest messages and
+activity first). With a `since` window, the model is told the window (`after`, `total`,
+`counts`) and leads with what changed in it. It returns `{label, text, citations, rejected_citations, cursor,
+since, omitted, model}`, where `omitted` counts what was left out of the model's
+input. Citations are written into `text` as
+`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]` or `[message:ID]`;
+every other way a model writes a reference is checked too: other capitalisation or
+spacing, several references or extra words in one bracket, and a bare `kind:ID` in
+prose or parentheses. Kept ones are rewritten canonically. Each kept one names a record in this exploration and has a
+`label`. Any other citation is
+replaced with `[citation removed]` and listed with the reason `not_in_exploration`,
+whether or not the ID exists elsewhere. The `label` is always "Model summary — not
+evidence", and control characters are removed from the model's text. Nothing is
+stored or emitted. After the model answers, the caller's credential and access are
+checked again. Without a working model the endpoint returns `503 SUMMARY_UNAVAILABLE`,
+an empty or unusable answer returns `502 SUMMARY_INVALID`, and a brief too large for
+the context budget even after trimming returns `422 BRIEF_TOO_LARGE`. See
+[ADR 0009](adr/0009-exploration-brief.md).
+
 ## Waiting for changes
 
 `GET /v1/workspaces/{id}/wait?after=<seq>&wait=25` returns `{events, cursor}` as soon
@@ -83,7 +130,12 @@ returned `cursor` back as `after`. The browser uses these endpoints instead of f
 polling; a client that misses events can always re-read `/v1/workspaces/{id}`.
 
 Waiting requests hold no database lock: the endpoint wakes on an in-process signal
-and otherwise polls on a short interval, so a pending wait never blocks writers.
+sent after each commit and otherwise polls on a short interval, so a pending wait
+never blocks writers. Positions are assigned at commit, in commit order, so a client
+that has seen `cursor` never later receives an event below it. Each pass checks the
+credential and access again: a caller who loses access while waiting gets `401` or
+`404`, not the events that follow. An activity wait's events and `cursor` leave out
+restricted explorations the caller cannot open.
 
 ## Message attachments
 
@@ -121,6 +173,66 @@ publishes a disabled edition. A stale base is rejected, and an exact retry retur
 the existing version. Stable HTTPS addresses cannot include credentials, query
 parameters or fragments. Registration does not fetch or execute the application.
 Built-in availability additionally reports configured and observed-online runners.
+
+## Skills
+
+Project members list a project's skills with `GET /v1/projects/{id}/skills` and read
+one with `GET /v1/skills/{id}` (latest version text plus history) or an exact version
+with `GET /v1/skill-versions/{id}`. Any member creates a skill and becomes its owner:
+
+```json
+{
+  "handle": "units",
+  "title": "Units convention",
+  "description": "How we report times.",
+  "content": "# Units\nReport times in seconds and name the clock used.",
+  "files": [{ "path": "checklist.md", "content": "- Name the clock." }]
+}
+```
+
+`POST /v1/skills/{id}/versions` publishes the next version and must name the current
+one in `supersedes_id`; only the skill's owner or the project owner can. A stale base
+is refused. An exact retry returns the version it created, and publishing what the
+latest version already says returns that version; retrying a creation with the same
+body returns the skill. `SKILL.md` text and each file hold at most 65,536 characters,
+at most 20 files, and 262,144 characters in total, without NUL characters. File paths
+are relative and unique and follow the checkpoint path rules (no `..`, drive letters,
+`.git` or `.env`).
+
+`provenance` defaults to `{"kind": "authored"}`. The other kinds are:
+
+- `{"kind": "imported", "source_url": "https://…", "commit": "abc1234", "sha256": "…"}`:
+  the client fetched the text, and the server checks that the hash matches. It never
+  fetches the URL itself, and refuses a URL with a query string or fragment, which
+  could carry an access token. Imported versions report `trust: "untrusted_text"`.
+- `{"kind": "checkpoint", "artifact_id": "…"}`: the text is that shared checkpoint
+  artifact's content; omit `content`. The artifact must pass its integrity check
+  (`409 INPUT_INTEGRITY_ERROR`) and hold text.
+- `{"kind": "review", "task_id": "…"}`: saved by the person who recorded the task's
+  latest review, under their name. The server adds the `review_id`, `review_status`,
+  `task_version` and `note_sha256` of that review.
+
+Each version's `sha256` covers its text, files, provenance, author and place in the
+history, and every read that returns skill text checks it.
+
+`PUT /v1/agents/{id}/skills` replaces an agent's bindings, and only its owner can:
+`{"bindings": [{"skill_id": "…", "version_id": null, "required": true}]}`, each skill
+at most once. A `null` `version_id` takes the latest version each time a task is
+created. Members read the bindings with `GET /v1/agents/{id}/skills`, and agent views
+include them as `skills`. An analysis request may add `skill_ids` (latest versions,
+optional); requests to a person and recipe runs take none, and a recipe run freezes no
+skills. The task manifest freezes every skill as `{skill_id, handle, title, version_id,
+sequence, sha256, size, provenance, binding, pinned, required}`, and the runner's
+context package carries the texts with their `trust`. Required skills larger than the
+context budget refuse the request with `422 SKILL_TOO_LARGE`. Otherwise a required skill
+that does not fit stops the task visibly, on every runner: an OpenCode runner's claim
+fails the task with the reason instead of returning it. Evidence from hosted and
+connector analysis lists `skills_included` (handle, sequence and hash of each version
+that reached the model) and any `omitted` skill as `skill:<handle>@v<n>`; for OpenCode,
+the server sends both in the claim's `native_runtime`, and MarkovStudio returns them in
+the result's evidence next to the `prompt_sha256` they describe. When a runner sends
+either key it must be an array of objects (`422` otherwise). Peer reviewers and
+roundtable members receive the lead agent's skills.
 
 ## Native OpenCode analysis
 
@@ -441,3 +553,61 @@ them. Results carry `manifest.collaboration_mode` (`solo`, `peer_review` or
 `roundtable`) and the intermediate, separately attributed outputs appear in the task
 activity and as messages. Roundtables cost more model calls than a solo run; the
 per-mode call count is frozen into the manifest.
+
+### Critique seats and the objection ledger
+
+`peer_agent_id` names the **challenger**, and `gap_finder_agent_id` an optional
+**gap-finder**; both must be available hosted agents with shared-analysis delegation,
+distinct from the lead and each other. A gap-finder can also join a roundtable; a
+challenger cannot. With
+either seat, the manifest records `seats` (`lead`, `independent`, `challenger`,
+`gap_finder`) and `objection_protocol: "1.0"`, and the result carries a `ledger`:
+
+```json
+{
+  "schema_version": "1.0",
+  "objections": [
+    {
+      "id": "obj-1",
+      "seat": "challenger",
+      "agent_id": "…",
+      "kind": "overreach",
+      "severity": "blocker",
+      "target": { "kind": "criterion", "criterion_id": "ac-1" },
+      "rationale": "The conclusion is stronger than the data supports.",
+      "citations": ["proposal.md"]
+    }
+  ],
+  "dispositions": [
+    { "objection_id": "obj-1", "status": "rejected", "rationale": "The criterion asks for exactly this." }
+  ]
+}
+```
+
+`kind` is `unsupported_claim`, `missing_coverage`, `overreach`, `contradiction`,
+`method` or `citation`; `severity` is `blocker`, `major` or `minor`; a `target` is
+`{"kind": "claim", "quote"}`, `{"kind": "input", "path"}` or `{"kind": "criterion",
+"criterion_id"}`. Publication rejects a ledger on a task without critique seats
+(`INVALID_LEDGER`), a missing one (`LEDGER_REQUIRED`), citations outside the frozen
+inputs (`INVALID_CITATION`), unknown paths (`INVALID_TARGET`) or criterion IDs
+(`UNKNOWN_CRITERION`), dispositions for objections nobody raised or given twice
+(`INVALID_LEDGER`), and a ledger that leaves any objection without a disposition
+(`INCOMPLETE_LEDGER`). `addressed` needs a `passage` and `rejected` a `rationale`. The
+optional `seats` list records each critique seat's outcome (`structured`, `raised`,
+`dropped`). The stored result adds `ledger_state`: counts by status, `open_blockers`,
+`rejected_blockers`, `unlocated_passages` (addressed objections whose quoted passage is
+not in the published summary) and `seats`. Ledger text is redacted like the summary.
+The manifest's `max_agent_rounds` counts every model call the pattern can make,
+including one repair call that asks the lead only for missing dispositions.
+
+`POST /v1/tasks/{id}/objections/{objection_id}/disputes` with `{"note": "…"}` records
+a person's disagreement with a disposition as an `objection.disputed` event. The
+requester, the exploration owner and the agent owner can do this; it never changes the
+result. Task detail lists them as `objection_disputes`. A request with
+`source_task_id` freezes that result's open or disputed objections into its manifest
+as `open_objections` (at most 20, each with its latest three dispute notes clipped to
+1,000 characters and a `dispute_count`), and the agent receives them with its context.
+A source without critique seats also passes on what it inherited. A source with its own
+critique round does not: its seats received the inherited objections and raised again
+whatever its draft still left unanswered. Task views include `collaboration`
+(`{mode, roles}`), so lists show the pattern without the manifest.

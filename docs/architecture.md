@@ -145,6 +145,34 @@ when it was published, and each review event keeps a summary of the drift in fro
 the reviewer. Drift never changes a manifest, result, trust label or validation
 outcome. Acting on it means a new request against the current checkpoint.
 
+## Project skills
+
+A **skill** is a project's reusable method, such as a units convention, an analysis
+checklist or a figure style. Its text lives only in immutable **skill versions**: the
+`SKILL.md` text, optional text supporting files with their hashes, and provenance
+(written in Markov, imported from a URL at a commit, published from a checkpoint
+artifact, or saved from a person's review). A version cannot be edited; an ORM guard
+refuses updates, and every read of skill text re-checks a hash that covers the text,
+the files, the provenance, the author and the version's place in the history. Publishing names the version it
+supersedes, so a stale editor is refused.
+
+An agent's owner binds skills to that agent, pinned to a version or tracking the latest
+one, and marks each binding required or optional. A request can add skills for itself.
+When a task is created, Markov resolves those to exact versions once and freezes them
+into the manifest (`skills`: version ID, sequence, hash, provenance, binding), so a
+later version never changes earlier work. Context assembly treats required skills as
+mandatory context: if one does not fit the budget, execution stops visibly, and a
+request whose required skills alone exceed the budget is refused. Optional skills fit
+whole or are declared omitted (`skill:<handle>@v<n>`), since a partial method would
+mislead, and together they use at most half of the budget left after the mandatory
+context, so checkpoint sources keep the rest. Evidence names the versions that reached
+the model, which is what the task's receipt shows. A recipe run freezes no skills, and
+peer reviewers and roundtable members receive the lead agent's skills. Delivering a skill is not evidence that the model followed it, and
+Markov never executes skill text: recipes still run only enrolled argv. Project
+members read skills; the skill's owner or the project owner publishes versions; only
+an agent's owner binds its skills. An exploration's export includes the versions its
+tasks froze and no other project skills.
+
 ## Work and execution
 
 ```text
@@ -170,18 +198,49 @@ runner cannot claim two active tasks for the same identity. Recipe work is also
 serialized within an exploration. Identical result retries return the stored
 result; a changed result or stale epoch is rejected.
 
-A hosted peer review is an explicitly requested, bounded three-call exchange:
-draft → peer review → synthesis. The intermediate messages retain each agent's
-attribution. The agents may use the same configured model; role separation is not
-independent experimental verification.
+A hosted peer review is an explicitly requested, bounded exchange with named seats:
+the lead drafts, a **challenger** pushes back, and an optional **gap-finder** looks for
+what is missing. Critique seats see the draft but not each other's reviews, and each
+returns structured **objections** (`kind`, `severity`, and a `target` that is a quoted
+claim, a frozen input path or an acceptance-criterion ID, with a rationale and
+citations). The server numbers them, drops malformed ones and counts them in the result's
+unknowns, and checks citations against the frozen inputs and criterion IDs against the
+manifest. A seat that returns no structured objections is recorded as such, never as
+having raised none. The synthesis then returns one **disposition** per objection:
+`addressed` (quoting the revised passage), `rejected` (with a rationale) or `open`.
+Answers to objections nobody raised, and exact duplicates, are dropped with a note. If
+any objection is left without a usable answer, the lead gets one bounded repair call
+that asks only for the missing answers; if that fails too, the result is not published
+and the task fails with the objection IDs and the reasons. The ledger is
+stored with the immutable result; checks are structural, never semantic, and the
+ledger never raises evidence trust. The intermediate messages retain each seat's
+attribution and role. The agents may use the same configured model; role separation is
+not independent experimental verification. There is one critique-and-revise round per
+task; another round is an explicit follow-up.
 
-A roundtable is the same idea with up to three peer seats: the lead drafts, the
-peers answer independently and blind to each other, and one synthesis call combines
-all answers while preserving disagreement. The frozen manifest records
-`collaboration_mode` and the peer set, so a roundtable is reproducible from the
-manifest alone. Agent cards (`tagline`, `capabilities`) are project-visible claims
-to help a requester choose a peer; they are not eligibility checks and are never
-treated as evidence about an agent's competence.
+A roundtable is the same idea with up to three independent seats: the lead drafts, the
+seats answer independently and blind to each other, and one synthesis call combines
+all answers while preserving disagreement. A roundtable can add a gap-finder, which
+critiques that synthesis and receives dispositions like any critique seat; it takes no
+challenger, since its independent answers already disagree in the open. The frozen
+manifest records `collaboration_mode`, every seat and its role, and whether the
+objection protocol applies, so the exchange is reproducible from the manifest alone.
+
+People review the ledger next to the acceptance conditions, with open or rejected
+blockers called out. Disagreeing with a disposition appends an `objection.disputed`
+event; it never edits the result. A follow-up created from the result freezes the
+objections still open, or disputed, into its own manifest (`open_objections`), and the
+exploration brief lists them until the result is accepted. A follow-up without critique
+seats passes them on, so a plain step in a chain does not lose them. A follow-up with
+its own critique round does not pass on what it inherited: its seats see those
+objections and raise again whatever the new draft still leaves unanswered. What a follow-up
+carries is bounded: at most 20 objections, each with its latest three dispute notes
+clipped to 1,000 characters and a count of all of them. Ledger text is redacted like
+the result's summary.
+
+Agent cards (`tagline`, `capabilities`) are project-visible claims to help a requester
+choose a peer; they are not eligibility checks and are never treated as evidence about
+an agent's competence.
 
 If a hosted agent requests human clarification, the owner gets a first-class inbox
 item. Responding can initiate a **new** bounded analysis with the exact answer and
@@ -252,7 +311,8 @@ See [ADR 0002](adr/0002-explicit-execution-boundaries.md) for this boundary.
 
 ## Delivery profile and limits
 
-The browser refreshes shared state every 3–5 seconds. View payloads show recent
+The browser follows changes through long-poll waits, with a 30-second refetch as a
+floor ([ADR 0007](adr/0007-wait-endpoint-and-message-attachments.md)). View payloads show recent
 messages/tasks/events; message and activity APIs support pagination. Explicit
 exploration exports contain the complete stored observable history and artifact
 contents. Backups preserve the whole database.
@@ -273,6 +333,19 @@ suggestion and submits it through the ordinary request endpoint, which is where
 idempotency, authorization and manifest freezing live. There is deliberately no
 background extractor and no auto-created task: a mention, a draft, and an actual
 handoff stay three distinct acts.
+
+## Exploration brief
+
+The brief is a read model: `GET /v1/workspaces/{id}/brief` recomputes it from the
+exploration's records in one read snapshot each time, for one reader, and stores nothing.
+It reuses the existing rules: `workspace_access` for the audience, task readiness phrased
+for the reader, and input drift reported as counts. The only new state is each
+person's last-viewed marker (`exploration_views`), an event position that moves forward
+only, so "since you last looked" is a range of commit-ordered events rather than a
+timestamp guess. The optional model summary follows the discussion-draft rules: one
+click, built only from what the reader can see, no database session held while the
+model answers, citations checked against the exploration after it answers, and nothing
+stored. See [ADR 0009](adr/0009-exploration-brief.md).
 
 ## MarkovStudio research extension
 

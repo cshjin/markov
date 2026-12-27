@@ -29,6 +29,34 @@ without changing the frozen-input, human-acceptance model.
   observed at publication and reviews keep the drift in front of the reviewer. The
   browser shows it in the task drawer and pre-fills a re-run on the current checkpoint
   without submitting it.
+- **Project skills** ([#58](https://github.com/cshjin/markov/issues/58)): reusable
+  methods with immutable versions (`SKILL.md` text, supporting files, provenance).
+  Agent owners bind them, pinned or latest and required or optional; requests can add
+  more. Tasks freeze exact versions, context assembly includes them within the budget
+  and declares omissions, and a required skill that does not fit stops the task. Skills
+  can be imported from a URL (fetched by the client, hash recorded) or saved from a
+  review. `markov skill`, MCP `list_skills`/`read_skill`, a Skills page, skills on agent
+  cards and a receipt in the task drawer. Skill text is never executed.
+- **Exploration brief** ([#62](https://github.com/cshjin/markov/issues/62)): a
+  catch-up computed from current records (current and accepted checkpoints and their
+  difference, decisions in effect and superseded, open requests by addressee with
+  readiness, results awaiting review, material input drift, recent activity), a
+  per-person "since you last looked" marker, and an optional model summary whose
+  citations are checked against the exploration and which is never stored. A **Brief**
+  tab on each exploration, `markov brief`, and MCP `read_exploration_brief`.
+  ([ADR 0009](../adr/0009-exploration-brief.md))
+- **Objection ledger** ([#59](https://github.com/cshjin/markov/issues/59)): peer reviews
+  have a challenger and an optional gap-finder seat (also available on roundtables).
+  Critique seats return structured objections against a quoted claim, a frozen input or
+  an acceptance condition, and the synthesis must answer each one (addressed, rejected
+  or open); a missing answer fails the task instead of being dropped. The ledger is
+  stored with the result and shown beside the acceptance conditions with open or
+  rejected blockers called out. People can record disagreement as an append-only event,
+  follow-ups freeze the unresolved objections, and the exploration brief lists them.
+- The discussion drafter no longer holds a write session while the model answers; on
+  SQLite that blocked every other write for the length of the model call. It also
+  accepts a compliant draft from a real model: answers without a `summary` key were
+  rejected as unusable, so drafting only ever worked with the mock adapter.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -38,14 +66,30 @@ without changing the frozen-input, human-acceptance model.
 - Preference/learning profiles derived from review history (needs a privacy review
   and a retention policy first).
 - Streaming token output to the browser (task results remain all-at-once and hashed).
+- Default skills for a whole fleet ([#58](https://github.com/cshjin/markov/issues/58)
+  proposes them); bind skills to each agent for now.
 
 ## Upgrade notes
 
-- Migration `0004` adds `events.seq` (backfilled by insertion order), an
+- Migration `0013` adds `events.seq` (backfilled by insertion order), an
   `event_seq` singleton counter, `agents.tagline`/`agents.capabilities`, and the
   `message_attachments` table. Back up before upgrading; `markov backup` covers it.
+- Migration `0014` adds `skills`, `skill_versions` and `agent_skills`. Task manifests
+  gain `skills` (empty for agents without skills); runners on an older release ignore
+  the skill texts in the context package.
+- Migration `0015` adds `exploration_views`, each person's last-viewed marker.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
+- Event sequence numbers are now assigned when a transaction commits, not when the
+  event is emitted. On PostgreSQL, writers that recorded an event and then needed a
+  row another writer held (for example, recording a decision while a result was
+  being reviewed in the same exploration) could deadlock; the counter lock is now
+  the last one a transaction takes. Waiters are woken after the commit, so they see
+  new events at once instead of on the next fallback poll. No migration.
+- Wait endpoints check the credential and access on every pass: a caller who loses
+  access while waiting no longer receives the events that follow. Activity waits no
+  longer reveal, through their events or cursor, activity in restricted explorations
+  the caller cannot open, and no longer skip visible events behind many hidden ones.
 - Input drift needs no migration. New task manifests also record the exploration's
   `current_checkpoint` at freezing; older manifests fall back to publication and
   answer times. Task views add `input_drift` (and `failure_reason` in detail); `stale`

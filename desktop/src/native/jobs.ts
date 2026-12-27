@@ -76,6 +76,9 @@ const Claim = Schema.Struct({
       max_output_chars: Schema.Number.check(Schema.isBetween({ minimum: 1, maximum: 100000 })),
       citation_paths: Schema.Array(Schema.String),
       omitted_sources: Schema.Number,
+      // What the server placed in the prompt; older servers do not send them.
+      omitted: Schema.optional(Schema.Array(Schema.JsonObject)),
+      skills_included: Schema.optional(Schema.Array(Schema.JsonObject)),
     }),
   ),
 })
@@ -484,6 +487,9 @@ export class NativeJobs {
               duration_seconds: (Date.now() - started) / 1000,
               rounds: 1,
               prompt_sha256: runtime.prompt_sha256,
+              // The delivery record for the prompt above, as the server built it.
+              ...(runtime.omitted ? { omitted: runtime.omitted } : {}),
+              ...(runtime.skills_included ? { skills_included: runtime.skills_included } : {}),
               input_tokens: null,
               output_tokens: null,
               cost_usd: null,

@@ -255,7 +255,9 @@ Link to my session，用 Use in my session 附加已发表的 checkpoint，能�
 [#38](https://github.com/cshjin/markov/issues/38) 和
 [#39](https://github.com/cshjin/markov/issues/39) 跟踪。
 
-上一个原生候选版本是 `v0.2.0a4-windows-preview.1`（`67f582b`）；更早的浏览器 / CLI
-预览保留在 `studio/v0.2` 的 `3f68425`。代码回退与恢复旧数据库是不同操作，已发表的
-研究状态和新的桌面 profile 应保留。旧版本保存的会话关联和服务器条目会被沿用；旧的
+上一个原生候选版本是 `v0.2.0a5-windows-preview.1`（`383375c`，内置 2.2.5 版
+引擎）；更早的浏览器 / CLI 预览保留在 `studio/v0.2` 的 `3f68425`。代码回退与恢复旧数据库
+是不同操作，已发表的研究状态和新的桌面 profile 应保留。2.4.2 构建首次启动时会把 Markov
+主目录中的引擎数据库向前迁移，2.2.5 引擎之后可能无法打开，因此试用新构建前请先备份
+`~/.markov`（Windows 上为 `%USERPROFILE%\.markov`）。旧版本保存的会话关联和服务器条目会被沿用；旧的
 按窗口选择改为全局位置，并从 Local 开始。

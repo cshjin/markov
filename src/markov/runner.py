@@ -266,7 +266,7 @@ class OutboundRunner:
             payload = {
                 "epoch": epoch,
                 "input_manifest_sha256": work["context"]["manifest_sha256"],
-                "result": result.model_dump(),
+                "result": result.published(),
             }
             # Persist the result before transmission. A failed upload must never
             # lead to re-running the local command to reconstruct its output.

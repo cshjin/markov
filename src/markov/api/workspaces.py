@@ -8,7 +8,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, literal, or_, select
 from starlette.background import BackgroundTask
 
-from markov.api.dependencies import DB, BriefAuth, Config, Human, IdempotencyKey
+from markov.api.dependencies import DB, BriefAuth, Config, Human, IdempotencyKey, request_token
 from markov.archives import archive_chunks, checkpoint_archive
 from markov.attachments import stage_upload
 from markov.collaboration import principals, resolve_request, send_message, submit_request
@@ -38,6 +38,7 @@ from markov.models import (
     Task,
     WorkingCopy,
     WorkRequest,
+    Workspace,
 )
 from markov.policy import (
     can_see_workspace,
@@ -58,6 +59,7 @@ from markov.schemas import (
     RequestResolve,
     Snapshot,
 )
+from markov.security import authenticate
 from markov.snapshots import create_draft, prepare_snapshot, publish_draft
 from markov.tasks import scope_fields
 from markov.views import (
@@ -224,16 +226,20 @@ def post_request(
 async def request_draft(
     workspace_id: str,
     data: RequestDraftRequest,
-    user: Human,
+    auth: BriefAuth,
     request: Request,
     config: Config,
 ) -> dict:
-    """Suggest a handoff from the visible discussion. Creates nothing."""
+    """Suggest a handoff from the visible discussion. Creates nothing.
+
+    Authentication uses a short read session, so no write session (or SQLite's writer
+    lock) stays open while the model answers.
+    """
     database = request.app.state.database
 
     def load() -> tuple[list[dict[str, Any]], str, str, str | None]:
         with database.session() as session:
-            workspace = workspace_access(session, user.id, workspace_id)
+            workspace = workspace_access(session, auth.user.id, workspace_id)
             if workspace.status == "archived":
                 raise conflict("Reopen this exploration before drafting work from it.")
             checkpoint = session.get(Checkpoint, data.checkpoint_id) if data.checkpoint_id else None
@@ -693,6 +699,15 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
             select(ArtifactVersion).where(ArtifactVersion.workspace_id == workspace_id)
         )
     ]
+    from markov.skills import exported_versions
+
+    # Only the skill versions this exploration's tasks froze; other project skills stay out.
+    data["skill_versions"] = exported_versions(
+        db,
+        [task["manifest"] for task in data["tasks"] if task.get("manifest")],
+        data["workspace"]["project_id"],
+        data["workspace"]["tenant_id"],
+    )
     data["fleets"] = []
     # Current project-visible metadata for fleets referenced by this exploration.
     # Historical execution policy remains in each immutable task manifest.
@@ -852,6 +867,12 @@ def download_attachment(message_id: str, attachment_id: str, user: Human, db: DB
     )
 
 
+def _still_authorized(db: Any, request: Request, user_id: str) -> None:
+    """A wait can last minutes: the credential and the account are checked on every pass."""
+    if authenticate(db, request_token(request)).user.id != user_id:
+        raise Problem(401, "UNAUTHORIZED", "Sign in again.")
+
+
 @router.get("/workspaces/{workspace_id}/wait")
 def wait_for_events(
     workspace_id: str,
@@ -862,11 +883,14 @@ def wait_for_events(
     wait: float = Query(default=25.0, ge=0.0),
 ) -> dict:
     user = auth.user
-    with request.app.state.database.session() as db:
-        workspace_access(db, user.id, workspace_id)
     deadline = time.monotonic() + min(wait, config.wait_max_seconds)
     while True:
+        # Taken before reading, so a commit that lands while we read is not missed.
+        generation = broker.generation()
         with request.app.state.database.session() as db:
+            # Access is checked on every pass: it may change while the request waits.
+            _still_authorized(db, request, user.id)
+            workspace_access(db, user.id, workspace_id)
             rows = list(
                 db.scalars(
                     select(Event)
@@ -888,7 +912,27 @@ def wait_for_events(
             return {"events": [], "cursor": latest if latest is not None else after}
         # Wake on commit via the in-process broker; re-check on a slow fallback so
         # multi-process deployments still notice new events.
-        broker.wait(min(remaining, config.wait_poll_interval_seconds))
+        broker.wait(min(remaining, config.wait_poll_interval_seconds), since=generation)
+
+
+def _visible_activity(db: Any, user_id: str, project_ids: list[str]) -> Any:
+    """Events in these projects that the user may read: project-wide ones, and those of
+    explorations open to them. Restricted explorations they cannot open are left out,
+    including from the cursor, which would otherwise show their activity."""
+    hidden = [
+        workspace.id
+        for workspace in db.scalars(
+            select(Workspace).where(
+                Workspace.project_id.in_(project_ids), Workspace.visibility == "restricted"
+            )
+        )
+        if workspace.owner_id != user_id and user_id not in workspace.member_ids
+    ]
+    if not hidden:
+        return Event.project_id.in_(project_ids)
+    return Event.project_id.in_(project_ids) & or_(
+        Event.workspace_id.is_(None), Event.workspace_id.not_in(hidden)
+    )
 
 
 @router.get("/activity/wait")
@@ -901,33 +945,27 @@ def wait_for_activity(
     project_id: str | None = None,
 ) -> dict:
     user = auth.user
-    with request.app.state.database.session() as db:
-        project_ids = (
-            [project_id]
-            if project_id
-            else [project.id for project in visible_projects(db, user.id)]
-        )
-        if project_id:
-            project_access(db, user.id, project_id)
     deadline = time.monotonic() + min(wait, config.wait_max_seconds)
     while True:
+        generation = broker.generation()
         with request.app.state.database.session() as db:
+            _still_authorized(db, request, user.id)
+            if project_id:
+                project_access(db, user.id, project_id)
+                project_ids = [project_id]
+            else:
+                project_ids = [project.id for project in visible_projects(db, user.id)]
+            visible = _visible_activity(db, user.id, project_ids) if project_ids else None
             events: list[dict] = []
-            if project_ids:
-                query = select(Event).where(Event.project_id.in_(project_ids), Event.seq > after)
-                for event in db.scalars(query.order_by(Event.seq).limit(200)):
-                    if not event.workspace_id or can_see_workspace(db, user.id, event.workspace_id):
-                        events.append({**record(event), "seq": event.seq})
-                    if len(events) >= 50:
-                        break
-            if events:
-                return {"events": events, "cursor": events[-1]["seq"]}
-            latest = (
-                db.scalar(select(func.max(Event.seq)).where(Event.project_id.in_(project_ids)))
-                if project_ids
-                else after
-            )
+            latest = None
+            if visible is not None:
+                query = select(Event).where(visible, Event.seq > after).order_by(Event.seq)
+                events = [{**record(e), "seq": e.seq} for e in db.scalars(query.limit(50))]
+                if not events:
+                    latest = db.scalar(select(func.max(Event.seq)).where(visible))
+        if events:
+            return {"events": events, "cursor": events[-1]["seq"]}
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return {"events": [], "cursor": latest if latest is not None else after}
-        broker.wait(min(remaining, config.wait_poll_interval_seconds))
+        broker.wait(min(remaining, config.wait_poll_interval_seconds), since=generation)

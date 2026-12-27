@@ -499,7 +499,15 @@ export function MessageCard({
               <GitCommitHorizontal size={12} />c{cp.sequence}
             </button>
           )}
-          {message.intent.startsWith('peer_') && <Badge tone="blue">peer review</Badge>}
+          {message.intent.startsWith('peer_') && (
+            <Badge tone="blue">
+              {message.provenance?.role === 'gap_finder'
+                ? 'gap-finder'
+                : message.provenance?.role === 'challenger'
+                  ? 'challenger'
+                  : 'peer review'}
+            </Badge>
+          )}
           {message.intent.startsWith('roundtable_') && <Badge tone="blue">roundtable</Badge>}
         </div>
         {recipients.length > 0 && (

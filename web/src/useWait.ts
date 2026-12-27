@@ -1,10 +1,12 @@
 import { useEffect, useRef } from 'react'
 import { useQueryClient, type QueryKey } from '@tanstack/react-query'
-import { api } from './api'
+import { api, ApiError } from './api'
 
 /**
  * Long-poll a Markov `/wait` endpoint and invalidate the given query keys
  * whenever an event lands. Falls back to slow polling on repeated failure.
+ * A wait re-checks access on every pass, so losing access ends it with 401, 403
+ * or 404; the views refresh at once to drop what the reader can no longer see.
  */
 export function useWait(path: string, keys: QueryKey[], enabled = true) {
   const queryClient = useQueryClient()
@@ -40,6 +42,7 @@ export function useWait(path: string, keys: QueryKey[], enabled = true) {
         } catch (error) {
           if (cancelled) return
           if (error instanceof DOMException && error.name === 'AbortError') continue
+          if (error instanceof ApiError && [401, 403, 404].includes(error.status)) invalidate()
           failures.current += 1
           const backoff = Math.min(30000, 1000 * 2 ** failures.current)
           await new Promise((resolve) => {

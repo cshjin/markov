@@ -39,6 +39,7 @@ from markov.access import (
     tunnel_command,
     url_host,
 )
+from markov.brief_cli import brief as brief_command
 from markov.capture import CaptureError, capture_snapshot
 from markov.client import (
     ClientError,
@@ -55,6 +56,7 @@ from markov.migration import upgrade_database
 from markov.runner import load_recipes, run_profile
 from markov.schemas import FleetDelegationCreate, FleetPolicy, Snapshot
 from markov.seed import seed_demo
+from markov.skill_cli import app as skill_app
 from markov.snapshots import prepare_snapshot
 from markov.studio_cli import app as studio_app
 from markov.worker import HostedWorker
@@ -88,6 +90,8 @@ app.add_typer(agent_app, name="agent")
 app.add_typer(fleet_app, name="fleet")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(studio_app, name="studio")
+app.add_typer(skill_app, name="skill")
+app.command("brief")(brief_command)
 console = Console(highlight=False)
 
 
@@ -745,7 +749,13 @@ def ask(
     question: str,
     workspace: Annotated[str, typer.Option("--workspace", "-w")],
     checkpoint: str | None = None,
-    peer: str | None = None,
+    peer: Annotated[
+        str | None, typer.Option(help="A hosted agent that challenges the draft.")
+    ] = None,
+    gap_finder: Annotated[
+        str | None,
+        typer.Option(help="A hosted agent that looks for what the draft misses."),
+    ] = None,
     roundtable: Annotated[
         list[str] | None,
         typer.Option(
@@ -760,6 +770,13 @@ def ask(
             "--acceptance", help="Observable completion condition; repeat up to 12 times."
         ),
     ] = None,
+    skill: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--skill",
+            help="A project skill (ID or handle) for this request only; repeat up to 10 times.",
+        ),
+    ] = None,
 ) -> None:
     """Address an agent directly, using a fixed checkpoint and a bounded task."""
     with MarkovClient() as client:
@@ -769,8 +786,10 @@ def ask(
             question,
             checkpoint_id=checkpoint,
             peer=peer,
+            gap_finder=gap_finder,
             roundtable=roundtable,
             acceptance_criteria=acceptance,
+            skill_ids=skill,
         )
         task = result["task"]
         console.print(

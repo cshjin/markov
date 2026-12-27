@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -565,3 +566,56 @@ class CapabilityVersion(Record, ProjectScoped, Base):
     previous_id: Mapped[str | None] = mapped_column(ForeignKey("capability_versions.id"))
     manifest: Mapped[dict[str, Any]] = mapped_column(JSON)
     manifest_sha256: Mapped[str] = mapped_column(String(64))
+
+
+class Skill(Record, ProjectScoped, Base):
+    """A project's named, reusable method. Its text lives only in immutable versions."""
+
+    __tablename__ = "skills"
+    __table_args__ = (UniqueConstraint("project_id", "handle"),)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    handle: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(String(180))
+    description: Mapped[str] = mapped_column(Text, default="")
+
+
+class SkillVersion(Record, ProjectScoped, Base):
+    __tablename__ = "skill_versions"
+    __table_args__ = (UniqueConstraint("skill_id", "sequence"),)
+    skill_id: Mapped[str] = mapped_column(ForeignKey("skills.id"), index=True)
+    sequence: Mapped[int] = mapped_column(Integer)
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    supersedes_id: Mapped[str | None] = mapped_column(ForeignKey("skill_versions.id"))
+    content: Mapped[str] = mapped_column(Text)
+    files: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    provenance: Mapped[dict[str, Any]] = mapped_column(JSON)
+    sha256: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(Integer)
+
+
+class AgentSkill(Record, ProjectScoped, Base):
+    """An agent owner's binding: a pinned version, or the latest one at task creation."""
+
+    __tablename__ = "agent_skills"
+    __table_args__ = (UniqueConstraint("agent_id", "skill_id"),)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), index=True)
+    skill_id: Mapped[str] = mapped_column(ForeignKey("skills.id"), index=True)
+    version_id: Mapped[str | None] = mapped_column(ForeignKey("skill_versions.id"))
+    required: Mapped[bool] = mapped_column(Boolean, default=False)
+    bound_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+
+
+class ExplorationView(Record, ProjectScoped, Base):
+    """The event position up to which one person has caught up on one exploration."""
+
+    __tablename__ = "exploration_views"
+    __table_args__ = (UniqueConstraint("workspace_id", "user_id"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer, default=0)
+    viewed_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+@event.listens_for(SkillVersion, "before_update")
+def _skill_versions_are_immutable(mapper: Any, connection: Any, target: SkillVersion) -> None:
+    raise ValueError("Skill versions are immutable; publish a new version instead.")

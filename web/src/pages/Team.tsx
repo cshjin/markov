@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowRight,
+  BookOpen,
   Bot,
   Check,
   CheckCircle2,
@@ -25,6 +26,7 @@ import {
   Users,
 } from 'lucide-react'
 import { api, fullDate, patch, personName, post, timeAgo } from '../api'
+import { AgentSkillsDialog, SkillChips } from './Skills'
 import {
   Avatar,
   Badge,
@@ -51,6 +53,7 @@ export function TeamPage() {
   const [newAgent, setNewAgent] = useState(false)
   const [editing, setEditing] = useState<Agent | undefined>()
   const [connecting, setConnecting] = useState<Agent | undefined>()
+  const [skillsFor, setSkillsFor] = useState<Agent | undefined>()
   const pause = useAction(
     (agent: Agent) => patch(`/agents/${agent.id}`, { paused: !agent.paused }),
     undefined,
@@ -164,6 +167,7 @@ export function TeamPage() {
                     ))}
                   </div>
                 )}
+                <SkillChips skills={agent.skills} />
                 <div className="agent-card-badges">
                   <span className={`agent-connection ${!agent.paused && online ? 'online' : ''}`}>
                     <span className="status-dot" />
@@ -251,6 +255,9 @@ export function TeamPage() {
                     >
                       {agent.paused ? 'Resume' : 'Pause'}
                     </Button>
+                    <Button variant="ghost" icon={BookOpen} onClick={() => setSkillsFor(agent)}>
+                      Skills
+                    </Button>
                   </div>
                 )}
               </article>
@@ -293,6 +300,7 @@ export function TeamPage() {
       {connecting && (
         <ConnectRunnerModal agent={connecting} onClose={() => setConnecting(undefined)} />
       )}
+      {skillsFor && <AgentSkillsDialog agent={skillsFor} onClose={() => setSkillsFor(undefined)} />}
     </div>
   )
 }
