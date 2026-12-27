@@ -11,6 +11,11 @@ import httpx
 
 from markov.config import Settings, UnknownModelProfileError
 from markov.schemas import ResultPayload
+from markov.section_edits import (
+    PROPOSED_EDIT_CONTRACT,
+    mock_proposed_edit,
+    normalize_model_proposed_edit,
+)
 from markov.snapshots import redact_secrets
 
 SYSTEM = """You are a named personal agent participating in Markov, a human–agent collaboration workspace.
@@ -155,6 +160,10 @@ def prompt_context(
         context["open_objections_omitted"] = manifest["open_objections_omitted"]
     if manifest.get("source_comment"):
         context["source_comment"] = manifest["source_comment"]
+    if manifest.get("section_target"):
+        context["section_target"] = manifest["section_target"]
+        if (collaboration or {}).get("mode") not in {"review", "dispositions"}:
+            context["proposed_edit_contract"] = PROPOSED_EDIT_CONTRACT
     if skills:
         # Versioned team methods. Delivering one is not evidence that the model followed it.
         context["skill_guidance"] = (
@@ -330,6 +339,14 @@ async def analyze(
         extra = _mock_collaboration(collaboration, manifest, paths)
         if extra.get("dispositions"):
             summary += f"\n\n{MOCK_REVISION}"
+        section_target = manifest.get("section_target")
+        proposed_edit = (
+            mock_proposed_edit(section_target, manifest["goal"])
+            if isinstance(section_target, dict)
+            and section_target.get("path")
+            and stage not in {"review", "dispositions"}
+            else None
+        )
         result = ResultPayload(
             summary=summary,
             citations=paths or ["checkpoint"],
@@ -337,6 +354,7 @@ async def analyze(
                 "No experiment was executed.",
                 "This deterministic fixture does not establish technical correctness.",
             ],
+            proposed_edit=proposed_edit,
         )
         return ModelReply(
             result,
@@ -434,7 +452,7 @@ async def analyze(
     citations = parsed.get("citations", [])
     citations = [p for p in citations if isinstance(p, str)] if isinstance(citations, list) else []
     unknowns = parsed.get("unknowns", [])
-    unknowns = [str(u)[:2000] for u in unknowns[:38]] if isinstance(unknowns, list) else []
+    unknowns = [str(u)[:2000] for u in unknowns[:37]] if isinstance(unknowns, list) else []
     if set(citations) - allowed:
         unknowns.append(
             "Some model-proposed references were not in the frozen inputs and were excluded."
@@ -443,10 +461,18 @@ async def analyze(
         unknowns.append(
             "Some source material was omitted or excerpted to stay within the context budget."
         )
+    proposed_edit = None
+    if stage not in {"review", "dispositions"} and "proposed_edit" in parsed:
+        proposed_edit, edit_note = normalize_model_proposed_edit(
+            parsed.get("proposed_edit"), package
+        )
+        if edit_note:
+            unknowns.append(edit_note)
     result = ResultPayload(
         summary=str(parsed["summary"])[:100000],
         citations=list(dict.fromkeys(p for p in citations if p in allowed))[:100],
-        unknowns=unknowns,
+        unknowns=unknowns[:40],
+        proposed_edit=proposed_edit,
     )
     usage = body.get("usage") or {}
     input_tokens = usage.get("prompt_tokens")

@@ -68,6 +68,7 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `GET /v1/tasks/{id}/attempts/{attempt}/inputs/{artifact_id}?epoch=…` | Runner fetches one frozen manifest input artifact in full (unaffected by `context_max_chars`) |
 | `POST /v1/approvals/{id}/resolve` | Named owner's exact approval/decline |
 | `POST /v1/tasks/{id}/review` | Human acceptance or changes requested |
+| `POST /v1/tasks/{id}/proposed-edit/preview-draft` | Create an author-only checkpoint draft from a task's proposed section edit (browser/CLI/API only) |
 | `POST /v1/tasks/{id}/objections/{objection_id}/disputes` | Append-only disagreement with an objection disposition (optional `Idempotency-Key`) |
 | `POST /v1/tasks/{id}/cancel` | Immediate cancellation or request a stop |
 | `POST /v1/tasks/{id}/reconcile` | Owner records an uncertain outcome |
@@ -112,6 +113,56 @@ Mutations require a human credential (runners get `403`), reject archived explor
   in agent context. Returns `{request, task, comment}` with `promoted_request_ids` on the
   comment view. Exploration exports include `artifact_comments`, and exploration briefs
   report `totals.open_comments`.
+
+## Section-level proposed edits
+
+Agent analysis requests (`POST /v1/workspaces/{id}/requests`) accept an optional
+`section_target`: `{"artifact_id": "…", "line_start": 10, "line_end": 18, "heading": "…"}`
+(`StrictInt` 1-based line bounds, optional `heading` ≤ 200 characters). Human requests and
+experiment requests reject `section_target` (`422 INVALID_REQUEST`). The server verifies
+that `artifact_id` belongs to the exploration (`404` otherwise) and to the request's frozen
+`checkpoint_id` (`422 INVALID_SECTION_TARGET` otherwise), validates `line_start..line_end`
+against `split_artifact_lines(artifact.content)` (`422 INVALID_LINE_RANGE`), and freezes
+`task.manifest.section_target` as `{artifact_id, path, sha256, line_start, line_end,
+heading, base_excerpt}` (with `base_excerpt` secret-redacted across full artifact lines and
+bounded to 2,000 characters). Requests without `section_target` omit the key so existing
+manifest and retry hashes stay unchanged.
+
+Analysis results (`ResultPayload`) accept an optional `proposed_edit` (omitted when `null`
+so existing result hashes stay unchanged):
+
+```json
+{
+  "path": "design.md",
+  "base_sha256": "<64-hex sha256>",
+  "line_start": 10,
+  "line_end": 18,
+  "replacement": "Revised lines…",
+  "rationale": "Clarify lease expiry invariants."
+}
+```
+
+At publication, the server redacts secrets from `replacement` (preserving line boundaries)
+and `rationale`, checks that `path` and `base_sha256` match an exact frozen checkpoint
+artifact in `task.manifest.inputs` (and match `task.manifest.section_target` when set), and
+verifies `line_start..line_end` against that artifact's exact line count. Hosted/connector
+models returning a malformed or mismatched `proposed_edit` have it dropped visibly with a
+note in `unknowns`; direct runner submissions with an invalid `proposed_edit` are rejected
+with `422 INVALID_PROPOSED_EDIT`. A `proposed_edit` is strictly a suggestion carried on
+the immutable task result: it never auto-publishes a checkpoint or raises evidence trust.
+
+`POST /v1/tasks/{id}/proposed-edit/preview-draft` (optional body `{title?, summary?}`)
+requires a human credential and current exploration access (`404` for outsiders, `409` for
+archived explorations, `403` for runner credentials and MCP clients). It requires a
+succeeded task carrying a `proposed_edit` (`409` / `422 NO_PROPOSED_EDIT` otherwise), checks
+the exploration's **current** checkpoint for `path` and compares its SHA-256 against
+`base_sha256` (returning `409 STALE_BASE_ARTIFACT` if the file was modified or deleted in a
+newer checkpoint so newer human work is never overwritten), applies the exact line-range
+replacement preserving base newline semantics and configured size limits (`413`), and
+creates an author-only `CheckpointDraft` carrying all current checkpoint files with
+`source_task_id` set to the task ID. It returns `{draft, manifest, warnings, diff: {path,
+base_sha256, before, after, line_start, line_end, rationale}}` for explicit diff inspection
+and two-phase publication through `POST /v1/checkpoint-drafts/{draft_id}/publish`.
 
 ## Drafting a handoff from a discussion
 

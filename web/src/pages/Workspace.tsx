@@ -59,7 +59,15 @@ import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
 import { EventList } from './Dashboard'
 import { ArtifactComments } from '../ArtifactComments'
 import { DiffViewer } from '../DiffViewer'
-import type { Artifact, ArtifactComment, Checkpoint, Message, Task, WorkspaceState } from '../types'
+import type {
+  Artifact,
+  ArtifactComment,
+  Checkpoint,
+  Message,
+  ProposedEditDraftPreview,
+  Task,
+  WorkspaceState,
+} from '../types'
 
 const ResearchStudio = lazy(() =>
   import('../research/Studio').then((m) => ({ default: m.ResearchStudio })),
@@ -91,6 +99,7 @@ export function WorkspacePage() {
   const [standingOpen, setStandingOpen] = useState(false)
   const [standingRuleId, setStandingRuleId] = useState<string | undefined>()
   const [sourceTask, setSourceTask] = useState<Task | undefined>()
+  const [draftPreview, setDraftPreview] = useState<ProposedEditDraftPreview | undefined>()
   const [requestBody, setRequestBody] = useState('')
   const [requestTarget, setRequestTarget] = useState<string | undefined>()
   const [requestKind, setRequestKind] = useState('analysis')
@@ -231,6 +240,7 @@ export function WorkspacePage() {
             icon={Plus}
             onClick={() => {
               setSourceTask(undefined)
+              setDraftPreview(undefined)
               setNewCheckpoint(true)
             }}
           >
@@ -700,6 +710,7 @@ export function WorkspacePage() {
             onArtifact={openArtifact}
             onPublish={() => {
               setSourceTask(undefined)
+              setDraftPreview(undefined)
               setNewCheckpoint(true)
             }}
           />
@@ -984,9 +995,11 @@ export function WorkspacePage() {
           state={state}
           baseline={current}
           sourceTask={sourceTask}
+          initialPreview={draftPreview}
           onClose={() => {
             setNewCheckpoint(false)
             setSourceTask(undefined)
+            setDraftPreview(undefined)
           }}
         />
       )}
@@ -1044,6 +1057,13 @@ export function WorkspacePage() {
           onPublish={(task) => {
             selectParam('task')
             setSourceTask(task)
+            setDraftPreview(undefined)
+            setNewCheckpoint(true)
+          }}
+          onPreviewDraft={(preview, task) => {
+            selectParam('task')
+            setSourceTask(task)
+            setDraftPreview(preview)
             setNewCheckpoint(true)
           }}
           onFollowup={(task) => {
@@ -1214,6 +1234,9 @@ function TaskCard({
         <Status value={task.status} />
         {task.standing_request && <Badge tone="blue">Standing request</Badge>}
         {task.source_comment && <Badge tone="blue">From comment</Badge>}
+        {(task.section_target || task.result?.proposed_edit) && (
+          <Badge tone="blue">Section edit</Badge>
+        )}
         <span className="mono">{task.id.slice(0, 5)}</span>
       </div>
       <h3>{task.title}</h3>

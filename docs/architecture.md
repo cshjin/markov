@@ -84,6 +84,7 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | Read an agent's audit timeline | Active project member (`agent_access`); exploration records strictly filtered by `can_see_workspace` |
 | Read project outcomes ledger | Active project member (`project_access`); all counts aggregated over `visible_workspaces` only |
 | Preview, execute, or inspect local-to-group promotions | Active project member (and exploration access for incremental/workspace reads); refuses runners and MCP |
+| Preview a task's proposed section edit as a checkpoint draft | Authorized exploration participant (`workspace_access`); refuses archived explorations, runners, and MCP |
 
 Mention resolution is restricted to the exploration audience. It cannot add people
 to that audience. Removed members cannot replay consumed invitation links to regain
@@ -368,6 +369,21 @@ approval boundaries while freezing `source_comment`
 (`{id, artifact_id, path, sha256, line_start, line_end, quote, author_id}`) into
 `task.manifest` and agent context. Comment mutations refuse runner credentials and MCP
 clients; MCP exposes only read-only `list_artifact_comments`.
+
+## Section-level proposed edits
+
+An analysis request may optionally freeze a `section_target` (`{artifact_id, path, sha256,
+line_start, line_end, heading, base_excerpt}`) pointing to a validated line span in one
+artifact of the request's frozen checkpoint. The model may optionally attach a validated,
+secret-redacted `proposed_edit` (`{path, base_sha256, line_start, line_end, replacement,
+rationale}`) to the immutable task result. A `proposed_edit` is strictly a suggestion: it
+never auto-publishes a checkpoint or raises evidence trust, and malformed real-model edits
+are dropped visibly into `unknowns`. Publishing a proposed edit always goes through an
+explicit human diff-first draft preview (`POST /v1/tasks/{id}/proposed-edit/preview-draft`),
+which checks the exploration's current checkpoint against `base_sha256` (refusing stale or
+deleted targets with `409 STALE_BASE_ARTIFACT`), builds an author-only `CheckpointDraft`
+retaining all other current checkpoint files via `create_draft`, and requires explicit
+manifest confirmation on `POST /v1/checkpoint-drafts/{draft_id}/publish`.
 
 ## Drafting work from a discussion
 

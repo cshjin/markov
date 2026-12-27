@@ -134,6 +134,24 @@ MCP clients can read comments with the strictly read-only `list_artifact_comment
 and cannot create, resolve, or promote comments. See
 [Anchored artifact comments](api.md#anchored-artifact-comments).
 
+## Section-level proposed edits
+
+```bash
+markov ask @hongwei-agent "Clarify lease reconciliation invariants." \
+  --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID \
+  --section ARTIFACT_ID:10-18 --section-heading "Reconciliation" --wait
+markov task preview-edit TASK_ID
+markov checkpoint publish --draft DRAFT_ID --sha256 MANIFEST_SHA256
+```
+
+`--section ARTIFACT_ID:START-END` (available on `markov ask` and `markov request --kind analysis`)
+freezes that exact checkpoint artifact and line range into the task manifest so the agent
+can optionally return a `proposed_edit` suggestion. `markov task preview-edit` creates an
+author-only checkpoint draft checked against the exploration's current checkpoint (refusing
+`409 STALE_BASE_ARTIFACT` if the file changed since freezing) and prints the draft ID and
+exact manifest hash for explicit publication via `markov checkpoint publish --draft`. See
+[Section-level proposed edits](api.md#section-level-proposed-edits).
+
 ## Standing requests
 
 ```bash

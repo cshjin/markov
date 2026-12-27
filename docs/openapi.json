@@ -4192,6 +4192,68 @@
         }
       }
     },
+    "/v1/tasks/{task_id}/proposed-edit/preview-draft": {
+      "post": {
+        "tags": [
+          "delegated work"
+        ],
+        "summary": "Preview Proposed Edit",
+        "description": "Create an author-only checkpoint draft from a task result's proposed section edit.",
+        "operationId": "preview_proposed_edit_v1_tasks__task_id__proposed_edit_preview_draft_post",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ProposedEditPreviewDraft"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Data"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Preview Proposed Edit V1 Tasks  Task Id  Proposed Edit Preview Draft Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/tasks/{task_id}/review": {
       "post": {
         "tags": [
@@ -12520,6 +12582,85 @@
         ],
         "title": "PromotionFile"
       },
+      "ProposedEdit": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "base_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Base Sha256"
+          },
+          "line_start": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Line Start"
+          },
+          "line_end": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Line End"
+          },
+          "replacement": {
+            "type": "string",
+            "maxLength": 131072,
+            "title": "Replacement"
+          },
+          "rationale": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Rationale",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "base_sha256",
+          "line_start",
+          "line_end",
+          "replacement"
+        ],
+        "title": "ProposedEdit"
+      },
+      "ProposedEditPreviewDraft": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 180,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ProposedEditPreviewDraft"
+      },
       "PublicationConfirm": {
         "properties": {
           "sha256": {
@@ -12992,6 +13133,16 @@
             ],
             "title": "Source Comment Id"
           },
+          "section_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SectionTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "skill_ids": {
             "items": {
               "type": "string",
@@ -13370,6 +13521,16 @@
               }
             ],
             "title": "Files"
+          },
+          "proposed_edit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProposedEdit"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -13768,6 +13929,46 @@
         ],
         "title": "SeatOutcome",
         "description": "Whether a critique seat answered in the structured form, and what it raised."
+      },
+      "SectionTarget": {
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Artifact Id"
+          },
+          "line_start": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Line Start"
+          },
+          "line_end": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Line End"
+          },
+          "heading": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heading"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "artifact_id",
+          "line_start",
+          "line_end"
+        ],
+        "title": "SectionTarget"
       },
       "SkillBinding": {
         "properties": {

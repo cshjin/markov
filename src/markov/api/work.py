@@ -1,6 +1,6 @@
 import time
 
-from fastapi import APIRouter, Body, Query
+from fastapi import APIRouter, Body, Query, Request
 from sqlalchemy import select, update
 
 from markov.api.dependencies import (
@@ -34,10 +34,12 @@ from markov.schemas import (
     LeaseInput,
     LeaseRenewal,
     ObjectionDispute,
+    ProposedEditPreviewDraft,
     Reconcile,
     RunnerHeartbeat,
     TaskReview,
 )
+from markov.section_edits import preview_proposed_edit_draft
 from markov.security import canonical_hash
 from markov.tasks import (
     approve_task,
@@ -87,6 +89,26 @@ def cancel(task_id: str, user: Human, db: DB) -> dict:
 @router.post("/tasks/{task_id}/reconcile")
 def reconcile(task_id: str, data: Reconcile, user: Human, db: DB) -> dict:
     return task_view(db, reconcile_task(db, user.id, task_id, data.outcome, data.note))
+
+
+@router.post("/tasks/{task_id}/proposed-edit/preview-draft", status_code=201)
+def preview_proposed_edit(
+    task_id: str,
+    user: Human,
+    db: DB,
+    config: Config,
+    http_request: Request,
+    data: ProposedEditPreviewDraft | None = Body(default=None),
+) -> dict:
+    """Create an author-only checkpoint draft from a task result's proposed section edit."""
+    return preview_proposed_edit_draft(
+        db,
+        user.id,
+        task_id,
+        data,
+        config,
+        http_request.headers.get("x-markov-client"),
+    )
 
 
 @router.post("/tasks/{task_id}/review")

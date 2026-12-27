@@ -161,6 +161,26 @@ without changing the frozen-input, human-acceptance model.
   check requester ownership at creation, claim, and mid-flight; ACP agents still start on
   `manual`). Adds `markov agent update`, `--model-profile` / `--policy` CLI flags,
   `markov doctor` profile output, and Team/Discussion/TaskDrawer UI support.
+- **Section-level proposed edits with diff-first checkpoint draft review**
+  ([#93](https://github.com/cshjin/markov/issues/93), refs
+  [#55](https://github.com/cshjin/markov/issues/55), no schema migration): analysis
+  requests accept an optional `section_target` (`{artifact_id, line_start, line_end,
+  heading?}` with `StrictInt` bounds), validated against the frozen checkpoint and line
+  count and frozen into `task.manifest.section_target` with a secret-redacted, bounded
+  `base_excerpt` (≤ 2,000 chars). `ResultPayload` adds optional `proposed_edit` (omitted
+  when unset so existing result hashes stay unchanged), validated against exact frozen
+  checkpoint inputs and line counts and redacted before storage; malformed real-model edits
+  are dropped visibly into `unknowns` while invalid runner submissions return
+  `422 INVALID_PROPOSED_EDIT`. A proposed edit never auto-publishes or raises trust.
+  `POST /v1/tasks/{id}/proposed-edit/preview-draft` (human-only; refuses outsiders `404`,
+  archived explorations `409`, and MCP/runners `403`) checks the current checkpoint's exact
+  file hash (`409 STALE_BASE_ARTIFACT` when changed or deleted), applies the line-range
+  replacement preserving newline semantics and size limits, and creates an author-only
+  `CheckpointDraft` carrying all current checkpoint files for explicit two-phase publication
+  via `/checkpoint-drafts/{draft_id}/publish`. Includes `--section` on `markov ask` /
+  `markov request`, `markov task preview-edit`, `markov checkpoint publish --draft`, the
+  Target section picker in `NewRequestModal`, and the inline Unified/Split `DiffViewer`
+  review panel in `TaskDrawer`.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
 import { useWait } from './useWait'
 import {
   ArrowRight,
@@ -14,7 +14,16 @@ import {
   Square,
   Upload,
 } from 'lucide-react'
-import { api, bytes, formatCommentLines, fullDate, personName, post } from './api'
+import {
+  ApiError,
+  api,
+  applySectionReplacement,
+  bytes,
+  formatCommentLines,
+  fullDate,
+  personName,
+  post,
+} from './api'
 import {
   Avatar,
   Badge,
@@ -27,13 +36,22 @@ import {
   Markdown,
   Status,
 } from './components'
+import { DiffViewer } from './DiffViewer'
 import { useAction, useToast } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
 import { DriftPanel } from './InputDrift'
 import { CarriedObjections, ObjectionLedger } from './Objections'
 import { SaveReviewAsSkill, SkillReceipt } from './pages/Skills'
-import type { CriterionAssessment, Task, WorkRequest, WorkspaceState } from './types'
+import type {
+  Artifact,
+  CriterionAssessment,
+  ProposedEdit,
+  ProposedEditDraftPreview,
+  Task,
+  WorkRequest,
+  WorkspaceState,
+} from './types'
 
 function isResultSummaryInput(input: { path: string; source_task_id?: string | null }): boolean {
   if (!input.source_task_id) return false
@@ -44,6 +62,7 @@ export function TaskDrawer({
   taskId,
   onClose,
   onPublish,
+  onPreviewDraft,
   onFollowup,
   onRerun,
   onArtifact,
@@ -51,6 +70,7 @@ export function TaskDrawer({
   taskId: string
   onClose: () => void
   onPublish: (task: Task) => void
+  onPreviewDraft?: (preview: ProposedEditDraftPreview, task: Task) => void
   onFollowup: (task: Task) => void
   onRerun: (task: Task) => void
   onArtifact: (id: string) => void
@@ -160,6 +180,17 @@ export function TaskDrawer({
                   </Badge>
                 )
               })()}
+              {(() => {
+                const sectionTarget = task.manifest?.section_target ?? task.section_target
+                if (!sectionTarget) return null
+                const range = formatCommentLines(sectionTarget)
+                return (
+                  <Badge tone="blue">
+                    Target section · {sectionTarget.path}
+                    {range ? ` (${range})` : ''}
+                  </Badge>
+                )
+              })()}
               <span className="mono">TASK / {task.id.slice(0, 8)}</span>
             </div>
             <h2 className="task-title">{task.title}</h2>
@@ -240,6 +271,33 @@ export function TaskDrawer({
                     <code>{sourceComment.id.slice(0, 8)}</code> · frozen in this task’s manifest at
                     handoff.
                   </p>
+                </section>
+              )
+            })()}
+            {(() => {
+              const sectionTarget = task.manifest?.section_target ?? task.section_target
+              if (!sectionTarget) return null
+              const range = formatCommentLines(sectionTarget)
+              return (
+                <section className="task-section-target" aria-label="Frozen section target">
+                  <h3>Target section</h3>
+                  <div className="task-inputs">
+                    <button type="button" onClick={() => onArtifact(sectionTarget.artifact_id)}>
+                      <FileText size={15} />
+                      <span>
+                        {sectionTarget.path}
+                        {range ? ` · ${range}` : ''}
+                        {sectionTarget.heading ? ` · ${sectionTarget.heading}` : ''}
+                      </span>
+                      <code>{sectionTarget.sha256.slice(0, 8)}</code>
+                      <ArrowRight size={13} />
+                    </button>
+                  </div>
+                  {sectionTarget.base_excerpt && (
+                    <blockquote className="artifact-comment-quote">
+                      <pre>{sectionTarget.base_excerpt}</pre>
+                    </blockquote>
+                  )}
                 </section>
               )
             })()}
@@ -714,6 +772,14 @@ export function TaskDrawer({
                             : 'Recipe reported a failing exit code'}
                   </strong>
                 </div>
+                {task.result.proposed_edit && (
+                  <ProposedEditPanel
+                    task={task}
+                    proposedEdit={task.result.proposed_edit}
+                    onArtifact={onArtifact}
+                    onPreviewDraft={onPreviewDraft}
+                  />
+                )}
                 {!!task.result.files?.length && (
                   <div className="task-inputs">
                     <h4>Changed files published</h4>
@@ -995,6 +1061,122 @@ export function TaskDrawer({
         )
       )}
     </Dialog>
+  )
+}
+
+function ProposedEditPanel({
+  task,
+  proposedEdit,
+  onArtifact,
+  onPreviewDraft,
+}: {
+  task: Task
+  proposedEdit: ProposedEdit
+  onArtifact: (id: string) => void
+  onPreviewDraft?: (preview: ProposedEditDraftPreview, task: Task) => void
+}) {
+  const [previewError, setPreviewError] = useState<Error | null>(null)
+  const baseInput = task.manifest?.inputs.find(
+    (input) =>
+      !input.source_task_id &&
+      input.path === proposedEdit.path &&
+      input.sha256 === proposedEdit.base_sha256,
+  )
+  const baseArtifactQuery = useQuery({
+    queryKey: ['artifact', baseInput?.artifact_id],
+    queryFn: () => api<Artifact>(`/artifacts/${baseInput!.artifact_id}`),
+    enabled: Boolean(baseInput?.artifact_id),
+  })
+  const previewDraft = useMutation({
+    mutationFn: () =>
+      post<ProposedEditDraftPreview>(`/tasks/${task.id}/proposed-edit/preview-draft`, {}),
+    networkMode: 'always',
+    retry: false,
+    onMutate: () => setPreviewError(null),
+    onSuccess: (result) => {
+      onPreviewDraft?.(result, task)
+    },
+    onError: (error) => {
+      setPreviewError(
+        error instanceof Error ? error : new Error('Unable to create draft checkpoint.'),
+      )
+    },
+  })
+  const rangeLabel = formatCommentLines(proposedEdit)
+  const baseContent = baseArtifactQuery.data?.content
+  const proposedContent =
+    baseContent !== undefined
+      ? applySectionReplacement(
+          baseContent,
+          proposedEdit.line_start,
+          proposedEdit.line_end,
+          proposedEdit.replacement,
+        )
+      : undefined
+  const isStaleError =
+    previewError instanceof ApiError && previewError.code === 'STALE_BASE_ARTIFACT'
+  return (
+    <section className="proposed-edit-panel" aria-label="Proposed section edit">
+      <div className="proposed-edit-head">
+        <h4>Proposed section edit</h4>
+        <Badge tone="amber">Suggested edit — not published</Badge>
+      </div>
+      <div className="proposed-edit-meta">
+        {baseInput ? (
+          <button
+            type="button"
+            className="text-link"
+            onClick={() => onArtifact(baseInput.artifact_id)}
+          >
+            <code>{proposedEdit.path}</code>
+          </button>
+        ) : (
+          <code>{proposedEdit.path}</code>
+        )}
+        <Badge tone="blue">{rangeLabel}</Badge>
+        <code className="muted">{proposedEdit.base_sha256.slice(0, 8)}</code>
+      </div>
+      {proposedEdit.rationale && (
+        <p className="proposed-edit-rationale">{proposedEdit.rationale}</p>
+      )}
+      {baseArtifactQuery.isPending ? (
+        <Loading text="Loading frozen base artifact for diff…" />
+      ) : baseArtifactQuery.error ? (
+        <ErrorState
+          error={baseArtifactQuery.error}
+          retry={() => void baseArtifactQuery.refetch()}
+        />
+      ) : baseContent !== undefined && proposedContent !== undefined ? (
+        <DiffViewer
+          oldText={baseContent}
+          newText={proposedContent}
+          oldTitle={`c${task.checkpoint_sequence} · ${proposedEdit.path}`}
+          newTitle="Proposed edit"
+        />
+      ) : null}
+      {previewError && (
+        <div className="inline-error" role="alert">
+          <strong>
+            {isStaleError
+              ? 'Base file changed in a newer checkpoint'
+              : 'Could not create draft checkpoint'}
+          </strong>
+          <p>{previewError.message}</p>
+        </div>
+      )}
+      <div className="proposed-edit-actions">
+        <Button
+          icon={GitCommitHorizontal}
+          loading={previewDraft.isPending}
+          onClick={() => previewDraft.mutate()}
+        >
+          Create draft checkpoint &amp; review…
+        </Button>
+        <span className="muted text-small">
+          Creates an author-only draft for diff inspection; nothing is published until you confirm.
+        </span>
+      </div>
+    </section>
   )
 }
 

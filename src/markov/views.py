@@ -193,6 +193,7 @@ def task_view(
         "collaboration": collaboration_view(task.manifest or {}),
         "standing_request": (task.manifest or {}).get("standing_request"),
         "source_comment": (task.manifest or {}).get("source_comment"),
+        "section_target": (task.manifest or {}).get("section_target"),
     }
     if detail:
         actor = (

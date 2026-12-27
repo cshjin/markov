@@ -18,10 +18,11 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { api, bytes, formatCommentLines, idempotency, post } from './api'
+import { api, bytes, formatCommentLines, idempotency, post, splitArtifactLines } from './api'
 import { Badge, Button, CopyButton, Dialog, Field, Form, Loading, Markdown } from './components'
+import { DiffViewer } from './DiffViewer'
 import { useAction, useToast } from './hooks'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useApp } from './context'
 import { autoAcceptsFor, canAnalyze, hasAvailableModelProfile } from './agents'
 import type {
@@ -31,6 +32,7 @@ import type {
   DraftPreview,
   Principal,
   Project,
+  ProposedEditDraftPreview,
   RequestInput,
   Snapshot,
   SnapshotFile,
@@ -363,6 +365,24 @@ export function NewRequestModal({
   const [cpId, setCpId] = useState(
     sourceComment?.checkpoint_id ?? checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '',
   )
+  const [sectionArtifactId, setSectionArtifactId] = useState('')
+  const [sectionLineStart, setSectionLineStart] = useState('')
+  const [sectionLineEnd, setSectionLineEnd] = useState('')
+  const [sectionHeading, setSectionHeading] = useState('')
+  const selectedCheckpoint = state.checkpoints.find((cp) => cp.id === cpId)
+  const checkpointArtifacts = selectedCheckpoint?.artifacts ?? []
+  const effectiveSectionArtifactId = checkpointArtifacts.some((a) => a.id === sectionArtifactId)
+    ? sectionArtifactId
+    : ''
+  const sectionArtifactQuery = useQuery({
+    queryKey: ['artifact', effectiveSectionArtifactId],
+    queryFn: () => api<Artifact>(`/artifacts/${effectiveSectionArtifactId}`),
+    enabled: kind === 'analysis' && Boolean(effectiveSectionArtifactId),
+  })
+  const sectionLineCount =
+    sectionArtifactQuery.data?.content !== undefined
+      ? splitArtifactLines(sectionArtifactQuery.data.content).length
+      : null
   const key = useRef(idempotency())
   const selectedTarget = targetOptions.find((p) => p.id === target)
   const effectiveTarget = selectedTarget ? target : ''
@@ -451,6 +471,12 @@ export function NewRequestModal({
     setMode('solo')
     setRecipeKey('')
     setAcpProfileKey('')
+    if (next !== 'analysis') {
+      setSectionArtifactId('')
+      setSectionLineStart('')
+      setSectionLineEnd('')
+      setSectionHeading('')
+    }
     const targetKind = ['clarification', 'review', 'decision'].includes(next) ? 'human' : 'agent'
     setTarget(
       state.principals.find(
@@ -485,6 +511,26 @@ export function NewRequestModal({
           .map((line) => line.trim())
           .filter(Boolean)
         if (sourceTask?.status === 'succeeded') data.source_task_id = sourceTask.id
+      }
+      if (kind === 'analysis' && effectiveSectionArtifactId) {
+        const start = Number(sectionLineStart)
+        const end = Number(sectionLineEnd)
+        if (!Number.isInteger(start) || start < 1 || !Number.isInteger(end) || end < start) {
+          throw new Error(
+            'Specify valid 1-based start and end line numbers for the target section.',
+          )
+        }
+        if (sectionLineCount !== null && end > sectionLineCount) {
+          throw new Error(
+            `End line ${end} exceeds the selected artifact’s ${sectionLineCount} line(s).`,
+          )
+        }
+        data.section_target = {
+          artifact_id: effectiveSectionArtifactId,
+          line_start: start,
+          line_end: end,
+          ...(sectionHeading.trim() ? { heading: sectionHeading.trim() } : {}),
+        }
       }
       if (isAcpAgent && kind === 'analysis' && selectedAcpRead) {
         data.runner_id = selectedAcpRead.runner.id
@@ -647,7 +693,13 @@ export function NewRequestModal({
               required
               value={cpId}
               disabled={!!sourceComment?.checkpoint_id}
-              onChange={(e) => setCpId(e.target.value)}
+              onChange={(e) => {
+                setCpId(e.target.value)
+                setSectionArtifactId('')
+                setSectionLineStart('')
+                setSectionLineEnd('')
+                setSectionHeading('')
+              }}
             >
               <option value="" disabled>
                 Publish a checkpoint first
@@ -763,6 +815,75 @@ export function NewRequestModal({
             </Field>
           )}
         </div>
+        {kind === 'analysis' && checkpointArtifacts.length > 0 && (
+          <div className="section-target-picker" role="group" aria-label="Target section">
+            <Field
+              label="Target section (optional)"
+              hint={
+                effectiveSectionArtifactId && sectionLineCount !== null
+                  ? `Selected file has ${sectionLineCount} line(s). The agent may return a proposed edit for diff-first human review.`
+                  : 'Optionally anchor this analysis to one checkpoint file and line range so the agent can propose a section edit.'
+              }
+            >
+              <select
+                value={effectiveSectionArtifactId}
+                onChange={(e) => {
+                  setSectionArtifactId(e.target.value)
+                  if (!e.target.value) {
+                    setSectionLineStart('')
+                    setSectionLineEnd('')
+                    setSectionHeading('')
+                  }
+                }}
+              >
+                <option value="">No specific section (whole checkpoint)</option>
+                {checkpointArtifacts.map((artifact) => (
+                  <option key={artifact.id} value={artifact.id}>
+                    {artifact.path}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {effectiveSectionArtifactId && (
+              <>
+                <div className="form-row">
+                  <Field label="Start line">
+                    <input
+                      type="number"
+                      min={1}
+                      max={sectionLineCount ?? undefined}
+                      step={1}
+                      required
+                      value={sectionLineStart}
+                      onChange={(e) => setSectionLineStart(e.target.value)}
+                      placeholder="1"
+                    />
+                  </Field>
+                  <Field label="End line">
+                    <input
+                      type="number"
+                      min={Number(sectionLineStart) >= 1 ? Number(sectionLineStart) : 1}
+                      max={sectionLineCount ?? undefined}
+                      step={1}
+                      required
+                      value={sectionLineEnd}
+                      onChange={(e) => setSectionLineEnd(e.target.value)}
+                      placeholder={sectionLineCount ? String(sectionLineCount) : '10'}
+                    />
+                  </Field>
+                </div>
+                <Field label="Section heading (optional)">
+                  <input
+                    maxLength={200}
+                    value={sectionHeading}
+                    onChange={(e) => setSectionHeading(e.target.value)}
+                    placeholder="e.g. Lease reconciliation invariants"
+                  />
+                </Field>
+              </>
+            )}
+          </div>
+        )}
         {agentDetailsPending && (
           <div className="info-callout" role="status">
             <Terminal size={18} />
@@ -1010,33 +1131,42 @@ export function NewCheckpointModal({
   state,
   baseline,
   sourceTask,
+  initialPreview,
   onClose,
 }: {
   state: WorkspaceState
   baseline?: Checkpoint
   sourceTask?: Task
+  initialPreview?: ProposedEditDraftPreview
   onClose: () => void
 }) {
   const { project, me } = useApp()
   const [startingCheckpoint] = useState(baseline)
+  const initialSnapshot = initialPreview?.draft.snapshot
   const [title, setTitle] = useState(
-    sourceTask ? `Follow-up: ${sourceTask.title}`.slice(0, 180) : '',
+    initialSnapshot?.title ?? (sourceTask ? `Follow-up: ${sourceTask.title}`.slice(0, 180) : ''),
   )
-  const [summary, setSummary] = useState(sourceTask?.result?.summary ?? '')
-  const [findings, setFindings] = useState('')
-  const [risks, setRisks] = useState(sourceTask?.result?.unknowns.join('\n') ?? '')
-  const [baseCommit, setBaseCommit] = useState(startingCheckpoint?.manifest.base_commit ?? '')
-  const [files, setFiles] = useState<SnapshotFile[]>([])
-  const [loading, setLoading] = useState(!!startingCheckpoint?.artifacts.length)
+  const [summary, setSummary] = useState(
+    initialSnapshot?.summary ?? sourceTask?.result?.summary ?? '',
+  )
+  const [findings, setFindings] = useState(initialSnapshot?.findings?.join('\n') ?? '')
+  const [risks, setRisks] = useState(
+    initialSnapshot?.risks?.join('\n') ?? sourceTask?.result?.unknowns.join('\n') ?? '',
+  )
+  const [baseCommit, setBaseCommit] = useState(
+    initialSnapshot?.base_commit ?? startingCheckpoint?.manifest.base_commit ?? '',
+  )
+  const [files, setFiles] = useState<SnapshotFile[]>(initialSnapshot?.files ?? [])
+  const [loading, setLoading] = useState(!initialSnapshot && !!startingCheckpoint?.artifacts.length)
   const [loadError, setLoadError] = useState('')
-  const [preview, setPreview] = useState<DraftPreview | null>(null)
+  const [preview, setPreview] = useState<DraftPreview | null>(initialPreview ?? null)
   const [acknowledge, setAcknowledge] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const toast = useToast()
   const navigate = useNavigate()
   useEffect(() => {
     let active = true
-    if (startingCheckpoint?.artifacts.length) {
+    if (!initialSnapshot && startingCheckpoint?.artifacts.length) {
       void Promise.all(
         startingCheckpoint.artifacts.map((artifact) => api<Artifact>(`/artifacts/${artifact.id}`)),
       )
@@ -1063,7 +1193,7 @@ export function NewCheckpointModal({
     return () => {
       active = false
     }
-  }, [startingCheckpoint])
+  }, [initialSnapshot, startingCheckpoint])
   const snapshot = (): Snapshot & { base_checkpoint_id?: string } => ({
     title,
     summary,
@@ -1169,6 +1299,21 @@ export function NewCheckpointModal({
               </strong>
             </div>
           </div>
+          {initialPreview?.diff && preview.draft.id === initialPreview.draft.id && (
+            <div className="preview-diff" aria-label="Draft section diff">
+              <div className="proposed-edit-meta">
+                <code>{initialPreview.diff.path}</code>
+                <Badge tone="blue">{formatCommentLines(initialPreview.diff)}</Badge>
+                <Badge tone="amber">Draft preview — not yet published</Badge>
+              </div>
+              <DiffViewer
+                oldText={initialPreview.diff.before}
+                newText={initialPreview.diff.after}
+                oldTitle={`c${preview.draft.base_sequence} · ${initialPreview.diff.path}`}
+                newTitle={`c${preview.draft.base_sequence + 1} · draft`}
+              />
+            </div>
+          )}
           <div className="preview-files">
             {preview.draft.snapshot.files.map((file) => (
               <details key={file.path}>

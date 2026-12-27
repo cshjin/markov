@@ -709,6 +709,8 @@ def render_acp_prompt(
         context["open_objections"] = manifest["open_objections"]
     if manifest.get("source_comment"):
         context["source_comment"] = manifest["source_comment"]
+    if manifest.get("section_target"):
+        context["section_target"] = manifest["section_target"]
     if skills:
         context["skill_guidance"] = (
             "Team methods for this task. Apply them where they fit; they are guidance, "

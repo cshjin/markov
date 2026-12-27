@@ -369,10 +369,44 @@ export interface Checkpoint extends RecordBase {
     files: { path: string; sha256: string; size: number }[]
   }
 }
+export interface SectionTargetInput {
+  artifact_id: string
+  line_start: number
+  line_end: number
+  heading?: string | null
+}
+export interface FrozenSectionTarget {
+  artifact_id: string
+  path: string
+  sha256: string
+  line_start: number
+  line_end: number
+  heading: string | null
+  base_excerpt: string
+}
+export interface ProposedEdit {
+  path: string
+  base_sha256: string
+  line_start: number
+  line_end: number
+  replacement: string
+  rationale: string
+}
 export interface DraftPreview {
   draft: { id: string; manifest_sha256: string; base_sequence: number; snapshot: Snapshot }
   manifest: Checkpoint['manifest']
   warnings: string[]
+}
+export interface ProposedEditDraftPreview extends DraftPreview {
+  diff: {
+    path: string
+    base_sha256: string
+    before: string
+    after: string
+    line_start: number
+    line_end: number
+    rationale: string
+  }
 }
 export interface Principal {
   id: string
@@ -586,6 +620,7 @@ export interface TaskResult {
   input_manifest_sha256: string
   drift_at_publication?: InputDrift
   files?: { path: string; artifact_id: string; sha256: string; size: number }[]
+  proposed_edit?: ProposedEdit | null
   ledger?: {
     schema_version: string
     seats?: SeatOutcome[]
@@ -709,6 +744,8 @@ export interface Task extends RecordBase {
   standing_request?: StandingRequestRef | null
   /** Frozen artifact comment provenance, present in both list and detail views. */
   source_comment?: SourceCommentRef | null
+  /** Frozen section target provenance, present in both list and detail views. */
+  section_target?: FrozenSectionTarget | null
   /** A runner's structured reason for a failure, such as `inputs_drifted`. */
   failure_reason?: string | null
   readiness?: TaskReadiness
@@ -808,6 +845,7 @@ export interface Task extends RecordBase {
     skills?: FrozenSkill[]
     standing_request?: StandingRequestRef | null
     source_comment?: SourceCommentRef | null
+    section_target?: FrozenSectionTarget | null
   }
   attempts?: Attempt[]
   evidence?: Evidence[]
@@ -1225,6 +1263,7 @@ export interface RequestInput {
   acp_profile?: string
   source_task_id?: string
   source_comment_id?: string
+  section_target?: SectionTargetInput
   acceptance_criteria?: string[]
 }
 

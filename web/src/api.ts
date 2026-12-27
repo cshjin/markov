@@ -98,3 +98,26 @@ export function splitArtifactLines(content: string | undefined): string[] {
   if (!content) return []
   return content.replace(/(?:\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/)
 }
+
+export function applySectionReplacement(
+  content: string,
+  lineStart: number,
+  lineEnd: number,
+  replacement: string,
+): string {
+  const lines = splitArtifactLines(content)
+  if (!lines.length || lineStart < 1 || lineEnd < lineStart || lineEnd > lines.length) {
+    return content
+  }
+  const replacementLines = splitArtifactLines(replacement)
+  const merged = [...lines.slice(0, lineStart - 1), ...replacementLines, ...lines.slice(lineEnd)]
+  if (!merged.length) return ''
+  const eol = content.includes('\r\n')
+    ? '\r\n'
+    : content.includes('\r') && !content.includes('\n')
+      ? '\r'
+      : '\n'
+  const trailingMatch = /(?:\r\n|\r|\n)$/.exec(content)
+  const trailing = trailingMatch ? trailingMatch[0] : ''
+  return merged.join(eol) + trailing
+}
