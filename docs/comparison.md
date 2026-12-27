@@ -94,11 +94,11 @@ from public outputs, explicit progress, versions and events, not from summaries.
 | Idea | Source | How it appears here |
 | --- | --- | --- |
 | Fresh sensing at a publish boundary | Bloome's protocol; Multica's step binding | Input drift recorded with every result ([#57](https://github.com/cshjin/markov/issues/57), shipped) |
-| Shared skills | Multica skills; Bloome skill cards | Project skills as immutable versions frozen into manifests ([#58](https://github.com/cshjin/markov/issues/58), proposed) |
-| "One drafts, another pushes back, a third catches what's missing" | Bloome; Multica's review step | An objection ledger for peer reviews and roundtables ([#59](https://github.com/cshjin/markov/issues/59), proposed) |
-| Catch-up for newcomers and other time zones | Bloome; Multica's vision | A deterministic exploration brief with an optional cited summary ([#62](https://github.com/cshjin/markov/issues/62), proposed) |
-| Driving the coding agents people already use | Bloome through ACP; Multica's runtimes | An ACP runner adapter, read-only by default ([#60](https://github.com/cshjin/markov/issues/60), proposed) |
-| Wakeups and autopilots | Multica | Standing requests: owner-authored, bounded follow-ups ([#61](https://github.com/cshjin/markov/issues/61), proposed) |
+| Shared skills | Multica skills; Bloome skill cards | Project skills as immutable versions frozen into manifests ([#58](https://github.com/cshjin/markov/issues/58), shipped) |
+| "One drafts, another pushes back, a third catches what's missing" | Bloome; Multica's review step | An objection ledger for peer reviews and roundtables ([#59](https://github.com/cshjin/markov/issues/59), shipped) |
+| Catch-up for newcomers and other time zones | Bloome; Multica's vision | A deterministic exploration brief with an optional cited summary ([#62](https://github.com/cshjin/markov/issues/62), shipped) |
+| Driving the coding agents people already use | Bloome through ACP; Multica's runtimes | An ACP runner adapter, read-only by default ([#60](https://github.com/cshjin/markov/issues/60), proposed in [ADR 0010](adr/0010-acp-coding-agents.md)) |
+| Wakeups and autopilots | Multica | Standing requests: owner-authored, bounded follow-ups ([#61](https://github.com/cshjin/markov/issues/61), proposed in [ADR 0011](adr/0011-standing-requests.md)) |
 
 ### What we refused, and why
 
@@ -108,10 +108,10 @@ from public outputs, explicit progress, versions and events, not from summaries.
 - **Workflows that hand off when a status changes.** Markov is not an issue tracker,
   and success is not acceptance.
 - **Memory that learns your style implicitly.** Conventions should be explicit and
-  versioned, as the proposed project skills (#58) are; implicit learning needs a
+  versioned, as project skills (#58) are; implicit learning needs a
   privacy and retention review first.
-- **Public agent and skill marketplaces.** Authorization is project-scoped. The
-  proposed skills would be imported by URL with their source and hash recorded,
+- **Public agent and skill marketplaces.** Authorization is project-scoped. Skills
+  are imported by URL with their source and hash recorded,
   never discovered from a public catalogue.
 - **Private chat stored on the server.** Personal runtime conversations belong to the
   local client, not the data model.
