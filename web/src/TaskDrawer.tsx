@@ -27,7 +27,7 @@ import {
   Markdown,
   Status,
 } from './components'
-import { useAction } from './hooks'
+import { useAction, useToast } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
 import { DriftPanel } from './InputDrift'
@@ -823,20 +823,29 @@ export function HumanRequestDialog({
   onClose: () => void
 }) {
   const { me } = useApp()
+  const toast = useToast()
   const [response, setResponse] = useState('')
   const [continueAgent, setContinueAgent] = useState(true)
+  const [continuationNotice, setContinuationNotice] = useState<string | null>(null)
   const canContinue =
     request.actor_kind === 'agent' &&
     state.tasks.some((task) => task.id === request.task_id && task.status === 'succeeded')
   const answer = useAction(
     (outcome: string) =>
-      post(`/requests/${request.id}/resolve`, {
+      post<WorkRequest & { continuation_notice?: string }>(`/requests/${request.id}/resolve`, {
         response,
         outcome,
         continue_agent: canContinue && continueAgent,
       }),
-    onClose,
-    'Your response is back in the shared thread.',
+    (resolved) => {
+      if (resolved.continuation_notice) {
+        setContinuationNotice(resolved.continuation_notice)
+        toast(resolved.continuation_notice)
+      } else {
+        toast('Your response is back in the shared thread.')
+        onClose()
+      }
+    },
   )
   const cp = state.checkpoints.find((c) => c.id === request.checkpoint_id)
   return (
@@ -851,7 +860,16 @@ export function HumanRequestDialog({
         <Badge tone="amber">{request.kind} request</Badge>
         <h3>{request.title}</h3>
         <Markdown>{request.body}</Markdown>
-        {request.status === 'pending' && request.target_id === me.user.id ? (
+        {continuationNotice ? (
+          <>
+            <div className="warning-callout" role="status">
+              <p>{continuationNotice}</p>
+            </div>
+            <div className="dialog-actions">
+              <Button onClick={onClose}>Done</Button>
+            </div>
+          </>
+        ) : request.status === 'pending' && request.target_id === me.user.id ? (
           <>
             <Field
               label={request.kind === 'decision' ? 'Your decision & rationale' : 'Your response'}

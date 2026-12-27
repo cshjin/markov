@@ -17,6 +17,8 @@ from test_fleet import create_fleet
 from typer.testing import CliRunner
 
 from markov.acp import (
+    AcpProfileTracker,
+    AcpSession,
     ProcessTree,
     build_acp_env,
     load_acp_profiles,
@@ -70,6 +72,7 @@ def make_profile(
     auth_file: Path | None = None,
     grandchild_pid_file: Path | None = None,
     cancel_marker_file: Path | None = None,
+    close_marker_file: Path | None = None,
     external_file: Path | None = None,
     env_allowlist: list[str] | None = None,
     config_env: dict[str, str] | None = None,
@@ -83,6 +86,8 @@ def make_profile(
         argv += ["--grandchild-pid-file", str(grandchild_pid_file)]
     if cancel_marker_file:
         argv += ["--cancel-marker-file", str(cancel_marker_file)]
+    if close_marker_file:
+        argv += ["--close-marker-file", str(close_marker_file)]
     if external_file:
         argv += ["--external-file", str(external_file)]
     version_probe = [sys.executable, FAKE_AGENT, "--probe-version"]
@@ -152,6 +157,8 @@ def request_acp(
     checkpoint_id: str | None = None,
     source_task_id: str | None = None,
     skill_ids: list[str] | None = None,
+    research_publication_ids: list[str] | None = None,
+    source_annotation_id: str | None = None,
     title: str = "ACP task",
     body: str = "Inspect the shared inputs.",
     key: str | None = None,
@@ -172,6 +179,10 @@ def request_acp(
         payload["source_task_id"] = source_task_id
     if skill_ids:
         payload["skill_ids"] = skill_ids
+    if research_publication_ids:
+        payload["research_publication_ids"] = research_publication_ids
+    if source_annotation_id:
+        payload["source_annotation_id"] = source_annotation_id
     return client.post(
         f"/v1/workspaces/{team['workspace']['id']}/requests",
         headers={
@@ -1633,3 +1644,544 @@ def test_migration_0016_upgrade_and_downgrade(tmp_path):
             command.upgrade(cfg, "0016")
     finally:
         db.close()
+
+
+def test_acp_result_outbox_preserved_on_503_and_drained_intact(
+    client, team, http_server, config, tmp_path, monkeypatch
+):
+    """H1: transient HTTP 503 on /result upload must NEVER overwrite the saved result outbox."""
+    from markov.client import ClientError
+
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "client"))
+    agent = create_acp_agent(client, team, handle="acp-h1")
+    close_marker = tmp_path / "close.marker"
+    exec_prof = make_profile(
+        name="exec_h1",
+        operation="acp_execute",
+        scenario="execute_ok",
+        close_marker_file=close_marker,
+    )
+    enrolled = enroll_acp(client, team, agent["id"], [exec_prof])
+    task = request_acp(
+        client,
+        team,
+        agent["id"],
+        kind="experiment",
+        runner_id=enrolled["runner"]["id"],
+        acp_profile="exec_h1",
+    ).json()["task"]
+    approve(client, team, task)
+    runner_profile = {
+        "url": http_server,
+        "token": enrolled["token"],
+        "runner_id": enrolled["runner"]["id"],
+        "adapter": "acp",
+        "acp_profiles": enrolled["runner"]["acp_profiles"],
+    }
+
+    # First run: fail /result upload with HTTP 503!
+    runner1 = OutboundRunner(runner_profile, config)
+    original_call = runner1.call
+
+    async def flaky_call(path: str, data: Any = None) -> Any:
+        if path.endswith("/result"):
+            raise ClientError("Service unavailable", 503, "SERVICE_UNAVAILABLE")
+        return await original_call(path, data)
+
+    runner1.call = flaky_call  # type: ignore[method-assign]
+    with pytest.raises(ClientError) as exc_info:
+        asyncio.run(runner1.run(once=True))
+    assert exc_info.value.status == 503
+
+    # L1: session/close was called even though agent advertised empty `{}` close capability!
+    assert close_marker.exists()
+
+    # Outbox MUST still contain the /result route and captured out/report.txt (NOT /failure)!
+    outbox_files = list((tmp_path / "client" / "runner-outbox").glob("*.json"))
+    assert len(outbox_files) == 1
+    saved = json.loads(outbox_files[0].read_text(encoding="utf-8"))
+    assert saved["route"].endswith("/result")
+    assert [f["path"] for f in saved["payload"]["result"]["files"]] == ["out/report.txt"]
+    # Server task is still running (never marked failed by upload error).
+    mid = client.get(f"/v1/tasks/{task['id']}", headers=team["alice"]["headers"]).json()
+    assert mid["status"] == "running"
+
+    # Restarted runner drains the preserved outbox entry and finishes succeeded with files intact!
+    asyncio.run(OutboundRunner(runner_profile, config).run(once=True))
+    assert list((tmp_path / "client" / "runner-outbox").glob("*.json")) == []
+    done = client.get(f"/v1/tasks/{task['id']}", headers=team["alice"]["headers"]).json()
+    assert done["status"] == "succeeded"
+    assert [f["path"] for f in done["result"]["files"]] == ["out/report.txt"]
+
+
+def test_acp_cancellation_renews_lease_during_teardown(
+    client, team, http_server, config, database, tmp_path, monkeypatch
+):
+    """H2: lease heartbeats continue while session/cancel grace + teardown exceed lease_seconds."""
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "client"))
+    pid_file = tmp_path / "gc_h2.pid"
+    cancel_file = tmp_path / "cancel_h2.marker"
+    # Teardown grace (4.5s) deliberately exceeds lease_seconds (3s) so lease would expire
+    # into `reconciling` unless the runner keeps renewing during teardown!
+    monkeypatch.setattr(config, "lease_seconds", 3)
+
+    agent = create_acp_agent(client, team, handle="acp-h2")
+    client.patch(
+        f"/v1/agents/{agent['id']}", headers=team["alice"]["headers"], json={"policy": "auto"}
+    ).raise_for_status()
+    prof = make_profile(
+        name="hang_h2",
+        scenario="cancel_with_grandchild",
+        grandchild_pid_file=pid_file,
+        cancel_marker_file=cancel_file,
+    )
+    enrolled = enroll_acp(client, team, agent["id"], [prof])
+    task = request_acp(client, team, agent["id"]).json()["task"]
+    runner_profile = {
+        "url": http_server,
+        "token": enrolled["token"],
+        "runner_id": enrolled["runner"]["id"],
+        "adapter": "acp",
+        "acp_profiles": enrolled["runner"]["acp_profiles"],
+    }
+
+    errors: list[BaseException] = []
+    stop_reaper = threading.Event()
+    expired_count = 0
+
+    def reaper():
+        nonlocal expired_count
+        while not stop_reaper.is_set():
+            with database.session(write=True) as db:
+                expired_count += expire_leases(db)
+            time.sleep(0.3)
+
+    def run_bg():
+        try:
+            asyncio.run(
+                OutboundRunner(runner_profile, config, cancel_grace_seconds=4.5).run(once=True)
+            )
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    runner_thread = threading.Thread(target=run_bg, daemon=True)
+    reaper_thread = threading.Thread(target=reaper, daemon=True)
+    runner_thread.start()
+    reaper_thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert pid_file.exists()
+        gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        client.post(
+            f"/v1/tasks/{task['id']}/cancel", headers=team["alice"]["headers"]
+        ).raise_for_status()
+        runner_thread.join(timeout=20)
+        assert not runner_thread.is_alive()
+    finally:
+        stop_reaper.set()
+        reaper_thread.join(timeout=5)
+
+    assert not errors
+    assert expired_count == 0
+    assert cancel_file.exists()
+    deadline = time.monotonic() + 3
+    while pid_alive(gc_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not pid_alive(gc_pid)
+    final = client.get(f"/v1/tasks/{task['id']}", headers=team["alice"]["headers"]).json()
+    assert final["status"] == "cancelled"
+
+
+def test_acp_continuation_preserves_20_research_pubs_plus_distinct_figure_annotation(
+    client, team, database
+):
+    """H3: 20 publications + 1 distinct-figure annotation continues cleanly without rolling back."""
+    import uuid
+
+    from test_studio_catalog import catalog, publication
+    from test_studio_figures import figure
+    from test_studio_runs import imported
+
+    items = catalog(client, team)
+    result, _ = imported(client, team, items)
+    # Create a distinct figure (the 21st publication via annotation) and annotate it.
+    plot = figure(client, team, items, [result["result"]["id"]], key="fig-21")
+    ann = client.post(
+        f"/v1/research/figures/{plot['id']}/annotations",
+        headers={**team["alice"]["headers"], "Idempotency-Key": uuid.uuid4().hex},
+        json={
+            "body": "Check this region.",
+            "selection": {"kind": "region", "x_min": 0, "x_max": 20, "y_min": 0, "y_max": 1},
+        },
+    )
+    assert ann.status_code == 201, ann.text
+    annotation = ann.json()
+
+    # Publish 20 distinct non-figure publications.
+    pub_ids = [
+        publication(
+            client,
+            team,
+            f"prob-{idx}",
+            {
+                "type": "problem",
+                "definition": {"rate": idx + 1, "time": 1, "initial": 1},
+                "unit_system": "dimensionless",
+                "comparison_key": f"cmp-{idx}",
+            },
+        )["id"]
+        for idx in range(20)
+    ]
+    assert plot["id"] not in pub_ids
+
+    agent = create_acp_agent(client, team, handle="acp-h3")
+    client.patch(
+        f"/v1/agents/{agent['id']}", headers=team["alice"]["headers"], json={"policy": "auto"}
+    ).raise_for_status()
+    runner = enroll_acp(client, team, agent["id"], [make_profile(name="r_h3")])
+
+    task_res = request_acp(
+        client,
+        team,
+        agent["id"],
+        research_publication_ids=pub_ids,
+        source_annotation_id=annotation["id"],
+        title="Max research handoff",
+    )
+    assert task_res.status_code == 201, task_res.text
+    task = task_res.json()["task"]
+    assert len(task["manifest"]["research_refs"]) == 21
+    assert len(task["manifest"]["research_annotations"]) == 1
+
+    work = client.post(
+        f"/v1/runners/{runner['runner']['id']}/claim", headers=runner["headers"]
+    ).json()
+    q = client.post(
+        f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}/messages",
+        headers=runner["headers"],
+        json={
+            "epoch": work["attempt"]["epoch"],
+            "body": "Should we focus on fig-21?",
+            "to": {"kind": "human", "id": team["alice"]["user"]["id"]},
+            "kind": "clarification",
+        },
+    ).json()["request"]
+    op = work["context"]["manifest"]["operation"]
+    client.post(
+        f"/v1/tasks/{task['id']}/attempts/{work['attempt']['id']}/result",
+        headers=runner["headers"],
+        json={
+            "epoch": work["attempt"]["epoch"],
+            "input_manifest_sha256": work["context"]["manifest_sha256"],
+            "result": {
+                "summary": "Waiting on clarification.",
+                "citations": ["proposal.md"],
+                "unknowns": [],
+                "evidence": {
+                    "operation": op["kind"],
+                    "profile_name": op["profile_name"],
+                    "profile_sha256": op["profile_sha256"],
+                    "argv": op["argv"],
+                },
+            },
+        },
+    ).raise_for_status()
+
+    answered = client.post(
+        f"/v1/requests/{q['id']}/resolve",
+        headers=team["alice"]["headers"],
+        json={"response": "Yes, focus on fig-21.", "outcome": "answered", "continue_agent": True},
+    )
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["status"] == "completed"
+    assert "continuation_notice" not in answered.json()
+    with database.session() as db:
+        cont = db.scalars(select(Task).order_by(Task.created_at.desc())).first()
+        assert cont is not None and cont.id != task["id"]
+        assert len(cont.manifest["research_refs"]) == 21
+        assert cont.manifest["research_annotations"][0]["id"] == annotation["id"]
+
+    # Also verify that even if prior manifest has >20 non-annotation research_refs (causing
+    # Pydantic ValidationError inside continuation construction), the human's answer STILL
+    # persists and returns continuation_notice without rolling back!
+    with database.session(write=True) as db:
+        row = db.get(Task, task["id"])
+        assert row is not None
+        bloated = dict(row.manifest)
+        bloated["research_refs"] = [
+            *bloated["research_refs"],
+            {"id": "extra-pub-22", "sha256": "0" * 64},
+        ]
+        bloated["research_annotations"] = []
+        row.manifest = bloated
+    # Create a second pending clarification bound to the same prior task.
+    from markov.models import WorkRequest
+
+    with database.session(write=True) as db:
+        q_bad = WorkRequest(
+            tenant_id=team["project"]["tenant_id"],
+            project_id=team["project"]["id"],
+            workspace_id=team["workspace"]["id"],
+            checkpoint_id=team["checkpoint"]["id"],
+            requester_id=team["alice"]["user"]["id"],
+            actor_kind="agent",
+            actor_id=agent["id"],
+            target_kind="human",
+            target_id=team["alice"]["user"]["id"],
+            kind="clarification",
+            title="Validation failure test",
+            body="Question?",
+            task_id=task["id"],
+            idempotency_key="bad-cont-validation-test",
+            payload_sha256="1" * 64,
+        )
+        db.add(q_bad)
+        db.flush()
+        q_bad_id = q_bad.id
+    res_bad = client.post(
+        f"/v1/requests/{q_bad_id}/resolve",
+        headers=team["alice"]["headers"],
+        json={
+            "response": "Answer must NOT roll back!",
+            "outcome": "answered",
+            "continue_agent": True,
+        },
+    )
+    assert res_bad.status_code == 200, res_bad.text
+    assert res_bad.json()["status"] == "completed"
+    assert res_bad.json()["response"] == "Answer must NOT roll back!"
+    assert "continuation_notice" in res_bad.json()
+
+
+def test_acp_prompt_only_research_and_prior_summaries_not_starved_or_materialized(
+    client, team, http_server, config, database, tmp_path, monkeypatch
+):
+    """M1 & M2: large checkpoints do not starve research publications, and prior result
+    summaries stay prompt-only (not materialized under inputs/ or counted in input_limit_bytes)
+    while prior changed files ARE materialized under inputs/.
+    """
+    from test_studio_catalog import publication
+
+    from markov.security import canonical_hash
+
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "client"))
+    # Publish a checkpoint larger than context_max_chars (48,000) + a research publication.
+    big_cp = publish_checkpoint(
+        client,
+        team,
+        [
+            {"path": "proposal.md", "content": "Short proposal."},
+            {"path": "large.txt", "content": "A" * 55000},
+        ],
+        title="Large checkpoint for M1/M2",
+    )
+    research_pub = publication(
+        client,
+        team,
+        "m1-problem",
+        {
+            "type": "problem",
+            "definition": {"rate": 1, "time": 1, "initial": 1},
+            "unit_system": "dimensionless",
+            "comparison_key": "m1-cmp",
+        },
+    )
+
+    agent = create_acp_agent(client, team, handle="acp-m1m2")
+    client.patch(
+        f"/v1/agents/{agent['id']}", headers=team["alice"]["headers"], json={"policy": "auto"}
+    ).raise_for_status()
+    exec_prof = make_profile(name="exec_m2", operation="acp_execute", scenario="execute_ok")
+    inspect_prof = make_profile(
+        name="inspect_m1m2",
+        operation="acp_read",
+        scenario="inspect_prompt_and_workspace",
+        default_read=True,
+    )
+    enrolled = enroll_acp(client, team, agent["id"], [inspect_prof, exec_prof])
+    runner_profile = {
+        "url": http_server,
+        "token": enrolled["token"],
+        "runner_id": enrolled["runner"]["id"],
+        "adapter": "acp",
+        "acp_profiles": enrolled["runner"]["acp_profiles"],
+    }
+
+    # Complete an upstream acp_execute task with a large summary (20 KB) + changed file out/report.txt.
+    up_task = request_acp(
+        client,
+        team,
+        agent["id"],
+        kind="experiment",
+        runner_id=enrolled["runner"]["id"],
+        acp_profile="exec_m2",
+        checkpoint_id=big_cp["id"],
+    ).json()["task"]
+    approve(client, team, up_task)
+    up_work = client.post(
+        f"/v1/runners/{enrolled['runner']['id']}/claim", headers=enrolled["headers"]
+    ).json()
+    up_op = up_work["context"]["manifest"]["operation"]
+    large_summary = "PRIOR_SUMMARY_SENTINEL " + ("S" * 20000)
+    client.post(
+        f"/v1/tasks/{up_task['id']}/attempts/{up_work['attempt']['id']}/result",
+        headers=enrolled["headers"],
+        json={
+            "epoch": up_work["attempt"]["epoch"],
+            "input_manifest_sha256": up_work["context"]["manifest_sha256"],
+            "result": {
+                "summary": large_summary,
+                "citations": ["proposal.md"],
+                "unknowns": [],
+                "evidence": {
+                    "operation": up_op["kind"],
+                    "profile_name": up_op["profile_name"],
+                    "profile_sha256": up_op["profile_sha256"],
+                    "argv": up_op["argv"],
+                },
+                "files": [{"path": "out/report.txt", "content": "Upstream file content\n"}],
+            },
+        },
+    ).raise_for_status()
+
+    # Follow-up acp_read task with source_task_id + research publication.
+    # Set input_limit_bytes to 60,000 bytes: checkpoint (55,015 B) + out/report.txt (22 B) fits,
+    # whereas including the 20 KB prior summary as a materialized file would exceed 60,000 B!
+    follow = request_acp(
+        client,
+        team,
+        agent["id"],
+        checkpoint_id=big_cp["id"],
+        source_task_id=up_task["id"],
+        research_publication_ids=[research_pub["id"]],
+        title="Follow-up M1/M2",
+    ).json()["task"]
+    with database.session(write=True) as db:
+        row = db.get(Task, follow["id"])
+        assert row is not None
+        updated = dict(row.manifest)
+        updated["limits"] = {**updated["limits"], "input_limit_bytes": 60000}
+        row.manifest = updated
+        row.manifest_sha256 = canonical_hash(updated)
+
+    asyncio.run(OutboundRunner(runner_profile, config).run(once=True))
+    done = client.get(f"/v1/tasks/{follow['id']}", headers=team["alice"]["headers"]).json()
+    assert done["status"] == "succeeded", done
+    observed = json.loads(done["result"]["summary"])
+    assert observed["prompt_len"] <= config.context_max_chars
+    assert f"research:{research_pub['id']}" in observed["research_paths"]
+    assert f"results/{up_task['id'][:8]}.md" in observed["summary_paths"]
+    assert observed["summary_has_text"] is True
+    # Prior summary must NOT be materialized on disk; checkpoint + prior changed file MUST be!
+    assert f"results/{up_task['id'][:8]}.md" not in observed["on_disk"]
+    assert f"results/{up_task['id']}/files/out/report.txt" in observed["on_disk"]
+    assert "large.txt" in observed["on_disk"]
+
+
+def test_acp_tracker_transient_version_probe_failure_preserves_auth_required(tmp_path, monkeypatch):
+    """M3: transient version-probe error + recovery must never wipe pending auth_required."""
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "client"))
+    version_file = tmp_path / "ver.txt"
+    version_file.write_text("fake-acp 1.0.0", encoding="utf-8")
+    prof = make_profile(name="p1", version_file=version_file)
+    prof["sha256"] = acp_profile_hash(prof)
+    tracker = AcpProfileTracker("runner-m3", [prof])
+
+    assert tracker.refresh(initial=True) == {"p1": "ready"}
+    assert tracker.record_auth_required("p1") == {"p1": "auth_required"}
+    # Transient version probe failure -> reports changed, keeps auth_pending!
+    version_file.write_text("FAIL", encoding="utf-8")
+    assert tracker.refresh(initial=False) == {"p1": "changed"}
+    # Version probe recovers -> STILL reports auth_required!
+    version_file.write_text("fake-acp 1.0.0", encoding="utf-8")
+    assert tracker.refresh(initial=False) == {"p1": "auth_required"}
+
+
+def test_acp_overlapping_terminal_wait_output_and_kill_and_unknowns_cap(
+    client, team, http_server, config, tmp_path, monkeypatch
+):
+    """M4 & L3: overlapping terminal/wait_for_exit + output/kill works; >40 unknowns aggregate."""
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "client"))
+    agent = create_acp_agent(client, team, handle="acp-m4l3")
+    overlap_prof = make_profile(
+        name="exec_overlap", operation="acp_execute", scenario="execute_overlapping_terminal"
+    )
+    many_bin_prof = make_profile(
+        name="exec_many_bin", operation="acp_execute", scenario="execute_many_binary_files"
+    )
+    enrolled = enroll_acp(client, team, agent["id"], [overlap_prof, many_bin_prof])
+    runner_profile = {
+        "url": http_server,
+        "token": enrolled["token"],
+        "runner_id": enrolled["runner"]["id"],
+        "adapter": "acp",
+        "acp_profiles": enrolled["runner"]["acp_profiles"],
+    }
+
+    # M4: overlapping terminal/wait_for_exit + terminal/output + terminal/kill.
+    t1 = request_acp(
+        client,
+        team,
+        agent["id"],
+        kind="experiment",
+        runner_id=enrolled["runner"]["id"],
+        acp_profile="exec_overlap",
+    ).json()["task"]
+    approve(client, team, t1)
+    asyncio.run(OutboundRunner(runner_profile, config).run(once=True))
+    d1 = client.get(f"/v1/tasks/{t1['id']}", headers=team["alice"]["headers"]).json()
+    assert d1["status"] == "succeeded", d1
+    assert "Overlapping terminal wait/output/kill succeeded" in d1["result"]["summary"]
+
+    # L3: 45 omitted binary files + 1 agent note = 46 -> capped at 40 with aggregate last item!
+    t2 = request_acp(
+        client,
+        team,
+        agent["id"],
+        kind="experiment",
+        runner_id=enrolled["runner"]["id"],
+        acp_profile="exec_many_bin",
+    ).json()["task"]
+    approve(client, team, t2)
+    asyncio.run(OutboundRunner(runner_profile, config).run(once=True))
+    d2 = client.get(f"/v1/tasks/{t2['id']}", headers=team["alice"]["headers"]).json()
+    assert d2["status"] == "succeeded", d2
+    unknowns = d2["result"]["unknowns"]
+    assert len(unknowns) == 40
+    assert unknowns[-1] == "... and 7 more omitted file(s)/note(s)."
+
+
+def test_acp_session_execute_permission_platform_matrix(tmp_path, monkeypatch):
+    """H4: verify AcpSession._evaluate_tool_call accepts structured argv everywhere and plain
+    command strings on POSIX only (rejected on Windows).
+    """
+    prof = make_profile(name="exec_p", operation="acp_execute")
+    prof["sha256"] = acp_profile_hash(prof)
+    op = {
+        "kind": "acp_execute",
+        "profile_name": "exec_p",
+        "profile_sha256": prof["sha256"],
+        "argv": prof["argv"],
+        "policy": {"command_prefixes": [["echo"]], "write_patterns": ["out/**"], "network": False},
+    }
+    session = AcpSession(
+        root=tmp_path,
+        profile=prof,
+        operation=op,
+        env={},
+        secret_forms=[],
+        skills_included=[],
+        omitted=[],
+    )
+    monkeypatch.setattr("markov.acp_contract.os.name", "posix")
+    assert session._evaluate_tool_call("execute", [], {"command": "echo 'hi'"})[0] is True
+    assert session._evaluate_tool_call("execute", [], {"argv": ["echo", "hi"]})[0] is True
+
+    monkeypatch.setattr("markov.acp_contract.os.name", "nt")
+    assert session._evaluate_tool_call("execute", [], {"command": "echo 'hi'"})[0] is False
+    assert session._evaluate_tool_call("execute", [], {"argv": ["echo", "hi"]})[0] is True
+    assert (
+        session._evaluate_tool_call("execute", [], {"command": "echo", "args": ["hi"]})[0] is True
+    )

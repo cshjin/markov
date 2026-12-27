@@ -2,6 +2,7 @@ import re
 import time
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
@@ -474,32 +475,45 @@ def resolve_request_with_notice(
                     _resolve_acp_continuation(db, agent, prior)
                 )
             if can_continue:
-                # This is a new, bounded task initiated by the person's reply. Its
-                # manifest freezes both the prior result and this exact human answer.
-                req_data = RequestCreate(
-                    title=f"Continue: {prior.title}"[:180],
-                    body=prior.goal,
-                    checkpoint_id=request.checkpoint_id,
-                    target_kind="agent",
-                    target_id=agent.id,
-                    kind="analysis",
-                    runner_id=runner_id,
-                    acp_profile=acp_profile,
-                    source_task_id=prior.id,
-                    research_publication_ids=[
-                        ref["id"] for ref in prior.manifest.get("research_refs", [])
-                    ],
-                    acceptance_criteria=[
-                        criterion["description"]
-                        for criterion in prior.manifest.get("acceptance_criteria", [])
-                    ],
-                    # Skills the requester added; the agent's own bindings apply anyway.
-                    skill_ids=[
-                        skill["skill_id"]
-                        for skill in prior.manifest.get("skills", [])
-                        if skill.get("binding") == "request"
-                    ],
-                )
+                # Preserve source_annotation_id separately and deduplicate its implicit figure
+                # publication so a max-size handoff (20 publications + 1 distinct-figure
+                # annotation) stays within RequestCreate's 20-publication limit.
+                prior_annotations = prior.manifest.get("research_annotations") or []
+                source_annotation_id = prior_annotations[0]["id"] if prior_annotations else None
+                annotation_figure_ids = {
+                    ann["figure_id"] for ann in prior_annotations if ann.get("figure_id")
+                }
+                research_publication_ids = [
+                    ref["id"]
+                    for ref in prior.manifest.get("research_refs", [])
+                    if ref["id"] not in annotation_figure_ids
+                ]
+
+                def _build_continuation() -> RequestCreate:
+                    return RequestCreate(
+                        title=f"Continue: {prior.title}"[:180],
+                        body=prior.goal,
+                        checkpoint_id=request.checkpoint_id,
+                        target_kind="agent",
+                        target_id=agent.id,
+                        kind="analysis",
+                        runner_id=runner_id,
+                        acp_profile=acp_profile,
+                        source_task_id=prior.id,
+                        research_publication_ids=research_publication_ids,
+                        source_annotation_id=source_annotation_id,
+                        acceptance_criteria=[
+                            criterion["description"]
+                            for criterion in prior.manifest.get("acceptance_criteria", [])
+                        ],
+                        # Skills the requester added; the agent's own bindings apply anyway.
+                        skill_ids=[
+                            skill["skill_id"]
+                            for skill in prior.manifest.get("skills", [])
+                            if skill.get("binding") == "request"
+                        ],
+                    )
+
                 if agent.execution_mode == "acp":
                     try:
                         with db.begin_nested():
@@ -507,19 +521,24 @@ def resolve_request_with_notice(
                                 db,
                                 user_id,
                                 workspace.id,
-                                req_data,
+                                _build_continuation(),
                                 f"human-reply:{request.id}",
                                 settings,
                             )
-                    except Problem as error:
+                    except (Problem, ValidationError) as error:
                         follow_up = None
-                        continuation_notice = f"Your answer was recorded, but no continuation task was filed: {error.message}"
+                        detail = (
+                            error.message
+                            if isinstance(error, Problem)
+                            else "Invalid continuation request."
+                        )
+                        continuation_notice = f"Your answer was recorded, but no continuation task was filed: {detail}"
                 else:
                     follow_up = submit_request(
                         db,
                         user_id,
                         workspace.id,
-                        req_data,
+                        _build_continuation(),
                         f"human-reply:{request.id}",
                         settings,
                     )

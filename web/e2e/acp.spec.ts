@@ -275,3 +275,272 @@ test('ACP agent creation, approval boundary warnings, result display, and access
   ).toEqual([])
   expect(errors).toEqual([])
 })
+
+test('ACP Team readiness, M6 explicit-profile guard, M5 fleet read picker, and L2 continuation notice', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Explore the demo workspace' }).click()
+  await expect(
+    page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }),
+  ).toBeVisible()
+
+  const me = await (await page.request.get('/v1/me')).json()
+  const projects = await (await page.request.get('/v1/projects')).json()
+  const project = await (
+    await page.request.post('/v1/projects', {
+      headers,
+      data: { tenant_id: projects[0].tenant_id, name: 'ACP review polish' },
+    })
+  ).json()
+  await page.evaluate(({ key, id }) => localStorage.setItem(key, id), {
+    key: `markov.project.${me.user.id}`,
+    id: project.id,
+  })
+  const workspace = await (
+    await page.request.post(`/v1/projects/${project.id}/workspaces`, {
+      headers,
+      data: { title: 'ACP polish space', goal: 'Test Team, Fleet, M6, and L2 UX.' },
+    })
+  ).json()
+  const draft1 = await (
+    await page.request.post(`/v1/workspaces/${workspace.id}/checkpoint-drafts`, {
+      headers,
+      data: {
+        title: 'CP1',
+        summary: 'First snapshot',
+        files: [{ path: 'proposal.md', content: 'Version 1' }],
+      },
+    })
+  ).json()
+  const cp1 = await (
+    await page.request.post(`/v1/checkpoint-drafts/${draft1.draft.id}/publish`, {
+      headers,
+      data: { manifest_sha256: draft1.draft.manifest_sha256 },
+    })
+  ).json()
+
+  const agent = await (
+    await page.request.post('/v1/agents', {
+      headers,
+      data: {
+        project_id: project.id,
+        name: 'Multi ACP',
+        handle: 'multi-acp',
+        execution_mode: 'acp',
+      },
+    })
+  ).json()
+  await page.request.patch(`/v1/agents/${agent.id}`, {
+    headers,
+    data: { policy: 'auto' },
+  })
+
+  async function enrollOne(name: string, profiles: Record<string, unknown>[]) {
+    const enr = await (
+      await page.request.post(`/v1/agents/${agent.id}/enrollments`, { headers })
+    ).json()
+    return (
+      await page.request.post('/v1/runners/enroll', {
+        headers,
+        data: {
+          enrollment_token: enr.enrollment_token,
+          name,
+          platform: 'Linux',
+          adapter: 'acp',
+          acp_profiles: profiles,
+        },
+      })
+    ).json()
+  }
+
+  const r1 = await enrollOne('Runner One', [
+    {
+      name: 'default_r',
+      operation: 'acp_read',
+      argv: ['fake-acp'],
+      version_probe: ['fake-acp', '--version'],
+      version_output: '1.0',
+      default_read: true,
+    },
+    {
+      name: 'alt_r',
+      operation: 'acp_read',
+      argv: ['fake-acp', '--alt'],
+      version_probe: ['fake-acp', '--version'],
+      version_output: '1.0',
+      default_read: false,
+    },
+  ])
+  const r1Headers = { Authorization: `Bearer ${r1.token}` }
+
+  // L4: When all profiles on online ACP runner are auth_required, Team MUST NOT say "Ready for work"!
+  await page.request.post(`/v1/runners/${r1.runner.id}/heartbeat`, {
+    headers: r1Headers,
+    data: { acp_profile_statuses: { default_r: 'auth_required', alt_r: 'auth_required' } },
+  })
+  await page.goto('/team')
+  const card = page.locator('.agent-card').filter({ hasText: '@multi-acp' })
+  await expect(card.getByText('Sign-in required on runner')).toBeVisible()
+  await expect(card.getByText('Ready for work')).toHaveCount(0)
+
+  // Restore both profiles -> Team now says "Ready for work".
+  await page.request.post(`/v1/runners/${r1.runner.id}/heartbeat`, {
+    headers: r1Headers,
+    data: { acp_profile_statuses: { default_r: 'ready', alt_r: 'ready' } },
+  })
+  await page.reload()
+  await expect(card.getByText('Ready for work')).toBeVisible()
+
+  // M6: Complete a task with explicit `alt_r`, publish CP2 (triggering drift), flip `alt_r` to
+  // auth_required while `default_r` stays ready, then click Re-run -> MUST keep submit disabled
+  // and warn instead of silently falling back to `default_r`!
+  const altTask = (
+    await (
+      await page.request.post(`/v1/workspaces/${workspace.id}/requests`, {
+        headers: { ...headers, 'Idempotency-Key': `m6-alt-${workspace.id}` },
+        data: {
+          title: 'Alt read task',
+          body: 'Use alt_r explicitly.',
+          checkpoint_id: cp1.id,
+          target_kind: 'agent',
+          target_id: agent.id,
+          kind: 'analysis',
+          runner_id: r1.runner.id,
+          acp_profile: 'alt_r',
+        },
+      })
+    ).json()
+  ).task
+  const work = await (
+    await page.request.post(`/v1/runners/${r1.runner.id}/claim`, { headers: r1Headers })
+  ).json()
+  // Also ask a human clarification from this task so we can test L2 continuation_notice!
+  const clarification = (
+    await (
+      await page.request.post(`/v1/tasks/${altTask.id}/attempts/${work.attempt.id}/messages`, {
+        headers: r1Headers,
+        data: {
+          epoch: work.attempt.epoch,
+          body: 'Need clarification before continuing.',
+          to: { kind: 'human', id: me.user.id },
+          kind: 'clarification',
+        },
+      })
+    ).json()
+  ).request
+  const op = work.context.manifest.operation
+  await page.request.post(`/v1/tasks/${altTask.id}/attempts/${work.attempt.id}/result`, {
+    headers: r1Headers,
+    data: {
+      epoch: work.attempt.epoch,
+      input_manifest_sha256: work.context.manifest_sha256,
+      result: {
+        summary: 'Done with alt_r.',
+        citations: ['proposal.md'],
+        unknowns: [],
+        evidence: {
+          operation: op.kind,
+          profile_name: op.profile_name,
+          profile_sha256: op.profile_sha256,
+          argv: op.argv,
+        },
+      },
+    },
+  })
+  const draft2 = await (
+    await page.request.post(`/v1/workspaces/${workspace.id}/checkpoint-drafts`, {
+      headers,
+      data: {
+        title: 'CP2',
+        summary: 'Changed proposal',
+        files: [{ path: 'proposal.md', content: 'Version 2' }],
+      },
+    })
+  ).json()
+  await page.request.post(`/v1/checkpoint-drafts/${draft2.draft.id}/publish`, {
+    headers,
+    data: { manifest_sha256: draft2.draft.manifest_sha256 },
+  })
+  await page.request.post(`/v1/runners/${r1.runner.id}/heartbeat`, {
+    headers: r1Headers,
+    data: { acp_profile_statuses: { default_r: 'ready', alt_r: 'auth_required' } },
+  })
+  await page.goto(`/explorations/${workspace.id}?task=${altTask.id}`)
+  await page
+    .getByRole('dialog')
+    .getByRole('region', { name: 'Input drift' })
+    .getByRole('button', { name: 'Re-run on c2' })
+    .click()
+  const rerunDialog = page.getByRole('dialog')
+  await expect(
+    rerunDialog.getByText(/selected ACP read profile is no longer ready or enrolled/i),
+  ).toBeVisible()
+  await expect(rerunDialog.getByRole('button', { name: 'Hand off work' })).toBeDisabled()
+
+  // L2: Flip both profiles to auth_required, answer the clarification request in HumanRequestDialog,
+  // and verify the continuation_notice is visibly displayed instead of closing silently!
+  await page.request.post(`/v1/runners/${r1.runner.id}/heartbeat`, {
+    headers: r1Headers,
+    data: { acp_profile_statuses: { default_r: 'auth_required', alt_r: 'auth_required' } },
+  })
+  await page.goto(`/explorations/${workspace.id}?request=${clarification.id}`)
+  const reqDialog = page.getByRole('dialog')
+  await reqDialog.getByLabel('Your response').fill('Proceed when runner signs back in.')
+  await reqDialog.getByRole('button', { name: 'Share response' }).click()
+  await expect(
+    reqDialog.getByText(/no continuation task was filed because no active ACP runner/i),
+  ).toBeVisible()
+  await reqDialog.getByRole('button', { name: 'Done' }).click()
+
+  // M5: Enroll a second ACP runner (making default read ambiguous!), add agent to a Fleet,
+  // and select an explicit per-target ACP read profile in Fleet analysis delegation!
+  await page.request.post(`/v1/runners/${r1.runner.id}/heartbeat`, {
+    headers: r1Headers,
+    data: { acp_profile_statuses: { default_r: 'ready', alt_r: 'ready' } },
+  })
+  const r2 = await enrollOne('Runner Two', [
+    {
+      name: 'r2_default',
+      operation: 'acp_read',
+      argv: ['fake-acp'],
+      version_probe: ['fake-acp', '--version'],
+      version_output: '1.0',
+      default_read: true,
+    },
+  ])
+  const fleet = await (
+    await page.request.post('/v1/fleets', {
+      headers,
+      data: { project_id: project.id, handle: 'acp-fleet', name: 'ACP Fleet' },
+    })
+  ).json()
+  await page.request.post(`/v1/fleets/${fleet.id}/members`, {
+    headers,
+    data: { agent_id: agent.id },
+  })
+  await page.goto(`/fleets/${fleet.id}?workspace=${workspace.id}`)
+  await page.getByRole('button', { name: 'Delegate work' }).click()
+  const fleetDialog = page.getByRole('dialog')
+  await fleetDialog.getByLabel(/@multi-acp/).check()
+  await fleetDialog.getByLabel('Fleet request title').fill('Fleet ACP analysis')
+  await fleetDialog.getByLabel('Fleet goal & expected outcome').fill('Analyze via Runner Two.')
+  // Without selecting a profile across two ambiguous default-read runners, submit stays disabled!
+  await expect(fleetDialog.getByRole('button', { name: 'Hand off to fleet' })).toBeDisabled()
+  await fleetDialog
+    .getByLabel('ACP read profile for @multi-acp')
+    .selectOption(`${r2.runner.id}:r2_default`)
+  await expect(fleetDialog.getByRole('button', { name: 'Hand off to fleet' })).toBeEnabled()
+  await fleetDialog.getByRole('button', { name: 'Hand off to fleet' }).click()
+  await expect(fleetDialog.getByText(/1 handoff\(s\) recorded/i)).toBeVisible()
+  const fleetTasks = await (
+    await page.request.get(`/v1/fleets/${fleet.id}/tasks?workspace_id=${workspace.id}`)
+  ).json()
+  const createdFleetTask = await (await page.request.get(`/v1/tasks/${fleetTasks[0].id}`)).json()
+  expect(createdFleetTask.manifest.operation.runner_id).toBe(r2.runner.id)
+  expect(createdFleetTask.manifest.operation.profile_name).toBe('r2_default')
+  expect(errors).toEqual([])
+})

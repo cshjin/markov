@@ -697,6 +697,19 @@ class ResultPayload(Input):
         return value
 
 
+class AttemptInputArtifact(BaseModel):
+    """Full frozen manifest input artifact served to the bound runner attempt."""
+
+    artifact_id: str
+    path: str
+    sha256: str
+    size: int
+    mode: str
+    kind: str
+    content: str
+    source_task_id: str | None = None
+
+
 class AttemptResult(LeaseInput):
     input_manifest_sha256: str = Field(min_length=64, max_length=64)
     result: ResultPayload

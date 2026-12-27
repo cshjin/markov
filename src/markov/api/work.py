@@ -21,6 +21,7 @@ from markov.readiness import task_readiness
 from markov.schemas import (
     ApprovalResolve,
     AttemptFailure,
+    AttemptInputArtifact,
     AttemptMessage,
     AttemptResult,
     LeaseInput,
@@ -304,7 +305,10 @@ def get_context(task_id: str, attempt_id: str, epoch: int, endpoint: Endpoint, d
     return context_package(db, task, endpoint.owner_id)
 
 
-@router.get("/tasks/{task_id}/attempts/{attempt_id}/inputs/{artifact_id}")
+@router.get(
+    "/tasks/{task_id}/attempts/{attempt_id}/inputs/{artifact_id}",
+    response_model=AttemptInputArtifact,
+)
 def get_attempt_input(
     task_id: str,
     attempt_id: str,
@@ -312,9 +316,9 @@ def get_attempt_input(
     endpoint: Endpoint,
     db: DB,
     epoch: int = Query(ge=1),
-) -> dict:
+) -> AttemptInputArtifact:
     task, _, _ = check_lease(db, endpoint, task_id, attempt_id, epoch, lock=False)
-    return manifest_input_artifact(db, task, endpoint.owner_id, artifact_id)
+    return AttemptInputArtifact(**manifest_input_artifact(db, task, endpoint.owner_id, artifact_id))
 
 
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/result")

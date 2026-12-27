@@ -15,6 +15,7 @@ from markov.acp_contract import (
     ACP_MAX_FILES,
     ACP_MAX_TOTAL_FILE_BYTES,
     ACP_OPERATIONS,
+    is_result_summary_input,
     matches_write_pattern,
     redact_recursive,
     validate_json_depth,
@@ -885,12 +886,17 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
         raise Problem(
             409, "INPUT_INTEGRITY_ERROR", "The frozen task manifest failed its integrity check."
         )
+    acp_task = task.operation in ACP_OPERATIONS
     remaining = task.manifest["limits"]["context_max_chars"]
     sources = []
     omitted = list(task.manifest.get("fleet_pool_omitted", []))
     pool_refs = {ref["artifact_id"]: ref for ref in task.manifest.get("fleet_pool_refs", [])}
     for ref in task.manifest["inputs"]:
         artifact = verified_manifest_artifact(db, task, ref, pool_refs)
+        if acp_task and not is_result_summary_input(ref):
+            # ACP materializes file inputs via /inputs/{artifact_id}; keep prompt budget
+            # dedicated to prompt-only material (prior summaries and research publications).
+            continue
         if remaining <= 0:
             omitted.append(
                 {"path": artifact.path, "reason": "context_budget", "sha256": artifact.sha256}

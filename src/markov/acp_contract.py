@@ -78,6 +78,19 @@ def is_markov_env_name(name: str) -> bool:
     return name.upper().startswith("MARKOV_")
 
 
+def is_result_summary_input(ref: dict[str, Any]) -> bool:
+    """True for an earlier task's generated summary artifact (prompt-only for ACP).
+
+    Checkpoint files (source_task_id is None) and acp_execute changed files
+    (results/<task_id>/files/<path>) are materialized under inputs/. Earlier result
+    summaries stay prompt-only and do not consume input_limit_bytes.
+    """
+    if not ref.get("source_task_id"):
+        return False
+    path = str(ref.get("path") or "")
+    return not (path.startswith("results/") and "/files/" in path)
+
+
 def has_forbidden_acp_switch(argv: list[str]) -> str | None:
     """Return the first disallowed permission-bypass switch in argv, or None."""
     previous = ""

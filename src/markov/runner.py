@@ -321,43 +321,78 @@ class OutboundRunner:
             {"epoch": epoch, "reason": "inputs_drifted", "error": describe(drift)[:2000]},
         )
 
+    async def _await_teardown(
+        self,
+        job: asyncio.Task[ResultPayload],
+        route: str,
+        epoch: int,
+        interval: float,
+    ) -> None:
+        """Keep renewing the lease while awaiting bounded cancellation/drift teardown."""
+        if not job.done():
+            job.cancel()
+        while not job.done():
+            done, _ = await asyncio.wait({job}, timeout=interval)
+            if done:
+                break
+            with contextlib.suppress(ClientError):
+                await self.call(
+                    route + "/heartbeat", {"epoch": epoch, "drift_cursor": self.drift_cursor}
+                )
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await job
+
     async def process(self, work: dict[str, Any]) -> dict[str, Any]:
         task_id = work["task"]["id"]
         attempt_id = work["attempt"]["id"]
         epoch = work["attempt"]["epoch"]
         route = f"/tasks/{task_id}/attempts/{attempt_id}"
+        heartbeat_interval = max(0.5, work["lease_seconds"] / 3)
         self.drift_notice, self.drift_cursor = "", None
         lease = await self.call(route + "/ack", {"epoch": epoch})
         if lease["cancellation_requested"]:
             return await self.call(route + "/cancelled", {"epoch": epoch})
         if drift := self.observe_drift(lease):
             return await self.stop_for_drift(attempt_id, route, epoch, drift)
+
+        # Phase A: execute the task and renew the lease (including during bounded teardown).
+        submission: tuple[str, dict[str, Any]] | None = None
+        cancelled_ack = False
+        reraise: BaseException | None = None
         job = asyncio.create_task(self.perform(work))
         try:
             while not job.done():
-                done, _ = await asyncio.wait({job}, timeout=max(2, work["lease_seconds"] / 3))
+                done, _ = await asyncio.wait({job}, timeout=heartbeat_interval)
                 if done:
                     break
                 lease = await self.call(
                     route + "/heartbeat", {"epoch": epoch, "drift_cursor": self.drift_cursor}
                 )
                 if lease["cancellation_requested"]:
-                    job.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await job
-                    return await self.call(route + "/cancelled", {"epoch": epoch})
+                    await self._await_teardown(job, route, epoch, heartbeat_interval)
+                    cancelled_ack = True
+                    break
                 if (drift := self.observe_drift(lease)) and not job.done():
-                    job.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await job
-                    return await self.stop_for_drift(attempt_id, route, epoch, drift)
-            result = job.result()
-            payload = {
-                "epoch": epoch,
-                "input_manifest_sha256": work["context"]["manifest_sha256"],
-                "result": result.published(),
-            }
-            return await self.submit_with_outbox(attempt_id, route + "/result", payload)
+                    await self._await_teardown(job, route, epoch, heartbeat_interval)
+                    submission = (
+                        route + "/failure",
+                        {
+                            "epoch": epoch,
+                            "reason": "inputs_drifted",
+                            "error": describe(drift)[:2000],
+                        },
+                    )
+                    break
+            if not cancelled_ack and submission is None:
+                result = job.result()
+                submission = (
+                    route + "/result",
+                    {
+                        "epoch": epoch,
+                        "input_manifest_sha256": work["context"]["manifest_sha256"],
+                        "result": result.published(),
+                    },
+                )
         except AcpFailure as error:
             if error.reason == "acp_auth_required" and self.acp_tracker is not None:
                 profile_name = work["context"]["manifest"]["operation"]["profile_name"]
@@ -375,45 +410,56 @@ class OutboundRunner:
                 failure_payload["reason"] = error.reason
             if error.evidence is not None:
                 failure_payload["evidence"] = error.evidence
-            return await self.submit_with_outbox(attempt_id, route + "/failure", failure_payload)
+            submission = (route + "/failure", failure_payload)
         except ClientError as error:
-            if error.status == 0 or error.code in {
-                "LEASE_EXPIRED",
-                "RUNNER_REVOKED",
-                "UNAUTHORIZED",
-                "OUTCOME_UNCERTAIN",
-            }:
+            if (
+                error.status == 0
+                or error.status >= 500
+                or error.code
+                in {
+                    "LEASE_EXPIRED",
+                    "RUNNER_REVOKED",
+                    "UNAUTHORIZED",
+                    "OUTCOME_UNCERTAIN",
+                }
+            ):
                 raise
-            with contextlib.suppress(ClientError):
-                await self.submit_with_outbox(
-                    attempt_id,
-                    route + "/failure",
-                    {"epoch": epoch, "error": str(error)[:2000]},
-                )
-            raise
+            submission = (route + "/failure", {"epoch": epoch, "error": str(error)[:2000]})
+            reraise = error
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            await self.submit_with_outbox(
-                attempt_id,
+            submission = (
                 route + "/failure",
                 {
                     "epoch": epoch,
                     "error": redact_secrets(str(error))[:2000] or type(error).__name__,
                 },
             )
-            raise
+            reraise = error
         finally:
             if not job.done():
                 job.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await job
 
+        # Phase B: persist and transmit the outcome. Upload errors must NEVER overwrite a
+        # saved /result (or /failure) outbox entry with a synthetic /failure payload.
+        if cancelled_ack:
+            return await self.call(route + "/cancelled", {"epoch": epoch})
+        assert submission is not None
+        sub_route, sub_payload = submission
+        if reraise is not None:
+            with contextlib.suppress(ClientError):
+                await self.submit_with_outbox(attempt_id, sub_route, sub_payload)
+            raise reraise
+        return await self.submit_with_outbox(attempt_id, sub_route, sub_payload)
+
     async def run(self, *, once: bool = False, poll_seconds: int = 5) -> None:
         try:
-            await self.drain_outbox()
             first = True
             while True:
+                await self.drain_outbox()
                 if self.acp_tracker is not None:
                     statuses = self.acp_tracker.refresh(initial=first)
                     if first:

@@ -135,7 +135,28 @@ export function TeamPage() {
         <div className="agent-grid">
           {project.agents.map((agent) => {
             const owned = agent.owner_id === me.user.id
-            const online = agent.runners.some((r) => r.online)
+            const onlineRunners = agent.runners.filter((r) => r.online)
+            const onlineAcpProfiles =
+              agent.execution_mode === 'acp'
+                ? onlineRunners
+                    .filter((r) => r.adapter === 'acp')
+                    .flatMap((r) => r.acp_profiles ?? [])
+                : []
+            const online =
+              agent.execution_mode === 'acp'
+                ? onlineAcpProfiles.some((profile) => profile.status === 'ready')
+                : onlineRunners.length > 0
+            const connectionLabel = agent.paused
+              ? 'Paused'
+              : online
+                ? 'Ready for work'
+                : agent.execution_mode === 'acp' &&
+                    onlineAcpProfiles.some((profile) => profile.status === 'auth_required')
+                  ? 'Sign-in required on runner'
+                  : agent.execution_mode === 'acp' &&
+                      onlineAcpProfiles.some((profile) => profile.status === 'changed')
+                    ? 'Profile changed · re-enroll'
+                    : 'Waiting for a runner'
             const taskCount = project.tasks.filter(
               (t) =>
                 t.agent_id === agent.id &&
@@ -172,7 +193,7 @@ export function TeamPage() {
                 <div className="agent-card-badges">
                   <span className={`agent-connection ${!agent.paused && online ? 'online' : ''}`}>
                     <span className="status-dot" />
-                    {agent.paused ? 'Paused' : online ? 'Ready for work' : 'Waiting for a runner'}
+                    {connectionLabel}
                   </span>
                   <Badge>
                     {agent.execution_mode === 'hosted'

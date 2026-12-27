@@ -381,12 +381,17 @@ export function NewRequestModal({
       ) ?? []
   const acpReadProfiles = acpProfiles.filter((item) => item.profile.operation === 'acp_read')
   const acpExecuteProfiles = acpProfiles.filter((item) => item.profile.operation === 'acp_execute')
+  const hasExplicitAcpChoice = acpProfileKey !== ''
   const selectedAcpRead = acpReadProfiles.find(
     (item) => item.key === acpProfileKey && item.profile.status === 'ready',
   )
   const selectedAcpExecute = acpExecuteProfiles.find(
     (item) => item.key === acpProfileKey && item.profile.status === 'ready',
   )
+  const explicitAcpReadUnavailable =
+    isAcpAgent && kind === 'analysis' && hasExplicitAcpChoice && !selectedAcpRead
+  const explicitAcpReadEntry = acpReadProfiles.find((item) => item.key === acpProfileKey)
+  const explicitAcpExecuteEntry = acpExecuteProfiles.find((item) => item.key === acpProfileKey)
   const readyDefaultAcpRunners =
     agent?.runners.filter(
       (r) =>
@@ -397,7 +402,9 @@ export function NewRequestModal({
         ),
     ) ?? []
   const acpReadMissing =
-    isAcpAgent && kind === 'analysis' && !selectedAcpRead && readyDefaultAcpRunners.length !== 1
+    isAcpAgent &&
+    kind === 'analysis' &&
+    (hasExplicitAcpChoice ? !selectedAcpRead : readyDefaultAcpRunners.length !== 1)
   // The gap-finder is a separate seat: never the challenger or a roundtable member.
   const gapFinders = eligiblePeers.filter((a) => a.id !== peer && !roundtable.includes(a.id))
   const activeGapFinder = gapFinders.some((a) => a.id === gapFinder) ? gapFinder : ''
@@ -705,6 +712,11 @@ export function NewRequestModal({
                       : 'This ACP agent has no enrolled acp_read profile yet'}
                   </option>
                 )}
+                {explicitAcpReadUnavailable && !explicitAcpReadEntry && (
+                  <option value={acpProfileKey} disabled>
+                    Previously selected profile (no longer available)
+                  </option>
+                )}
                 {acpReadProfiles.map((item) => (
                   <option
                     key={item.key}
@@ -720,12 +732,14 @@ export function NewRequestModal({
               </select>
             </Field>
             {acpReadMissing && (
-              <div className="info-callout">
+              <div className="info-callout" role="status">
                 <Terminal size={18} />
                 <p>
-                  {readyDefaultAcpRunners.length > 1
-                    ? 'Multiple active ACP runners have a ready default read profile. Select a specific runner and profile above.'
-                    : 'Enroll and sign in to an ACP runner with a ready acp_read profile before sending this request.'}
+                  {explicitAcpReadUnavailable
+                    ? 'The selected ACP read profile is no longer ready or enrolled. Choose another ready profile above before sending.'
+                    : readyDefaultAcpRunners.length > 1
+                      ? 'Multiple active ACP runners have a ready default read profile. Select a specific runner and profile above.'
+                      : 'Enroll and sign in to an ACP runner with a ready acp_read profile before sending this request.'}
                 </p>
               </div>
             )}
@@ -744,6 +758,11 @@ export function NewRequestModal({
                     ? 'Choose an enrolled acp_execute profile'
                     : 'This ACP agent has no acp_execute profile yet'}
                 </option>
+                {hasExplicitAcpChoice && !selectedAcpExecute && !explicitAcpExecuteEntry && (
+                  <option value={acpProfileKey} disabled>
+                    Previously selected profile (no longer available)
+                  </option>
+                )}
                 {acpExecuteProfiles.map((item) => (
                   <option
                     key={item.key}

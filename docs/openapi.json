@@ -3963,9 +3963,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Get Attempt Input V1 Tasks  Task Id  Attempts  Attempt Id  Inputs  Artifact Id  Get"
+                  "$ref": "#/components/schemas/AttemptInputArtifact"
                 }
               }
             }
@@ -8109,6 +8107,61 @@
           "error"
         ],
         "title": "AttemptFailure"
+      },
+      "AttemptInputArtifact": {
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "title": "Artifact Id"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "source_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Task Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "artifact_id",
+          "path",
+          "sha256",
+          "size",
+          "mode",
+          "kind",
+          "content"
+        ],
+        "title": "AttemptInputArtifact",
+        "description": "Full frozen manifest input artifact served to the bound runner attempt."
       },
       "AttemptMessage": {
         "properties": {

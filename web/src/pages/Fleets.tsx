@@ -883,6 +883,7 @@ function FleetDelegationModal({
   const [body, setBody] = useState('')
   const [criteria, setCriteria] = useState('')
   const [recipeKey, setRecipeKey] = useState('')
+  const [acpReadSelections, setAcpReadSelections] = useState<Record<string, string>>({})
   const [fixedCheckpoint] = useState(checkpoint)
   const [uncertain, setUncertain] = useState(false)
   const [receipt, setReceipt] = useState<FleetDelegationResult | null>(null)
@@ -899,6 +900,38 @@ function FleetDelegationModal({
   const target =
     kind === 'experiment' ? eligible.find((agent) => agent.id === targets[0]) : undefined
   const isAcpTarget = target?.execution_mode === 'acp'
+  const acpReadTargets =
+    kind === 'analysis'
+      ? targets
+          .map((id) => eligible.find((agent) => agent.id === id))
+          .filter((agent): agent is Agent => !!agent && agent.execution_mode === 'acp')
+      : []
+  const acpReadOptions = (agent: Agent) => {
+    const profiles = agent.runners
+      .filter((runner) => runner.status === 'active' && runner.adapter === 'acp')
+      .flatMap((runner) =>
+        (runner.acp_profiles ?? [])
+          .filter((profile) => profile.operation === 'acp_read')
+          .map((profile) => ({ runner, profile, key: `${runner.id}:${profile.name}` })),
+      )
+    const readyDefaultRunners = agent.runners.filter(
+      (runner) =>
+        runner.status === 'active' &&
+        runner.adapter === 'acp' &&
+        (runner.acp_profiles ?? []).some(
+          (profile) =>
+            profile.operation === 'acp_read' && profile.default_read && profile.status === 'ready',
+        ),
+    )
+    const chosenKey = acpReadSelections[agent.id] ?? ''
+    const selected = profiles.find(
+      (item) => item.key === chosenKey && item.profile.status === 'ready',
+    )
+    const explicitUnavailable = chosenKey !== '' && !selected
+    const missing = chosenKey !== '' ? !selected : readyDefaultRunners.length !== 1
+    return { profiles, readyDefaultRunners, chosenKey, selected, explicitUnavailable, missing }
+  }
+  const acpAnalysisMissing = acpReadTargets.some((agent) => acpReadOptions(agent).missing)
   const recipes =
     target?.runners
       .filter((runner) => runner.status === 'active')
@@ -925,33 +958,46 @@ function FleetDelegationModal({
           !available ||
           !targets.length ||
           invalid.length ||
+          acpAnalysisMissing ||
           (kind === 'experiment' &&
             (targets.length !== 1 || (isAcpTarget ? !selectedAcpExecute : !selectedRecipe)))
         )
           throw new Error(
-            'Choose available fleet members and an enrolled recipe or ACP execute profile when needed.',
+            'Choose available fleet members and an enrolled recipe or ready ACP profile when needed.',
           )
         frozen.current = {
           workspace_id: state.workspace.id,
           checkpoint_id: fixedCheckpoint.id,
-          items: targets.map((id) => ({
-            target_agent_id: id,
-            kind,
-            title,
-            body,
-            acceptance_criteria: criteria
-              .split('\n')
-              .map((line) => line.trim())
-              .filter(Boolean),
-            ...(kind === 'experiment' && isAcpTarget && selectedAcpExecute
-              ? {
-                  runner_id: selectedAcpExecute.runner.id,
-                  acp_profile: selectedAcpExecute.profile.name,
-                }
-              : kind === 'experiment' && selectedRecipe
-                ? { runner_id: selectedRecipe.runner.id, recipe_id: selectedRecipe.recipe.id }
-                : {}),
-          })),
+          items: targets.map((id) => {
+            const member = eligible.find((agent) => agent.id === id)
+            const acpChoice =
+              kind === 'analysis' && member?.execution_mode === 'acp'
+                ? acpReadOptions(member).selected
+                : undefined
+            return {
+              target_agent_id: id,
+              kind,
+              title,
+              body,
+              acceptance_criteria: criteria
+                .split('\n')
+                .map((line) => line.trim())
+                .filter(Boolean),
+              ...(kind === 'analysis' && acpChoice
+                ? {
+                    runner_id: acpChoice.runner.id,
+                    acp_profile: acpChoice.profile.name,
+                  }
+                : kind === 'experiment' && isAcpTarget && selectedAcpExecute
+                  ? {
+                      runner_id: selectedAcpExecute.runner.id,
+                      acp_profile: selectedAcpExecute.profile.name,
+                    }
+                  : kind === 'experiment' && selectedRecipe
+                    ? { runner_id: selectedRecipe.runner.id, recipe_id: selectedRecipe.recipe.id }
+                    : {}),
+            }
+          }),
         }
       }
       try {
@@ -1034,6 +1080,7 @@ function FleetDelegationModal({
                   setKind(event.target.value as 'analysis' | 'experiment')
                   setTargets([])
                   setRecipeKey('')
+                  setAcpReadSelections({})
                 }}
               >
                 <option value="analysis">
@@ -1058,6 +1105,13 @@ function FleetDelegationModal({
                               : [...current, agent.id]
                             : current.filter((id) => id !== agent.id),
                         )
+                        if (!event.target.checked) {
+                          setAcpReadSelections((current) => {
+                            const next = { ...current }
+                            delete next[agent.id]
+                            return next
+                          })
+                        }
                         setRecipeKey('')
                       }}
                     />
@@ -1111,6 +1165,64 @@ function FleetDelegationModal({
                 onChange={(event) => setCriteria(event.target.value)}
               />
             </Field>
+            {kind === 'analysis' &&
+              acpReadTargets.map((agent) => {
+                const info = acpReadOptions(agent)
+                return (
+                  <Field
+                    key={agent.id}
+                    label={`ACP read profile for @${agent.handle}`}
+                    hint={
+                      info.explicitUnavailable
+                        ? 'The selected ACP read profile is no longer ready; choose another ready profile.'
+                        : info.readyDefaultRunners.length > 1
+                          ? 'Multiple active ACP runners have a ready default read profile; select a specific runner and profile.'
+                          : 'Read-only by policy and detection, not OS isolation.'
+                    }
+                  >
+                    <select
+                      required={info.readyDefaultRunners.length !== 1}
+                      value={info.chosenKey}
+                      onChange={(event) =>
+                        setAcpReadSelections((current) => ({
+                          ...current,
+                          [agent.id]: event.target.value,
+                        }))
+                      }
+                    >
+                      {info.readyDefaultRunners.length === 1 ? (
+                        <option value="">
+                          Default read profile · {info.readyDefaultRunners[0].name}
+                        </option>
+                      ) : (
+                        <option value="" disabled>
+                          {info.profiles.length
+                            ? `Choose a ready ACP read profile for @${agent.handle}`
+                            : `No enrolled acp_read profile for @${agent.handle}`}
+                        </option>
+                      )}
+                      {info.explicitUnavailable &&
+                        !info.profiles.some((item) => item.key === info.chosenKey) && (
+                          <option value={info.chosenKey} disabled>
+                            Previously selected profile (no longer available)
+                          </option>
+                        )}
+                      {info.profiles.map((item) => (
+                        <option
+                          key={item.key}
+                          value={item.key}
+                          disabled={item.profile.status !== 'ready'}
+                        >
+                          {item.profile.name} · {item.runner.name}
+                          {item.profile.default_read ? ' (default)' : ''}
+                          {item.profile.status !== 'ready' ? ` [${item.profile.status}]` : ''}
+                          {item.runner.online ? '' : ' (no recent heartbeat)'}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                )
+              })}
             {kind === 'experiment' && isAcpTarget && (
               <Field label="Fleet enrolled ACP execute profile">
                 <select
@@ -1204,6 +1316,7 @@ function FleetDelegationModal({
                 (!available ||
                   !targets.length ||
                   invalid.length > 0 ||
+                  acpAnalysisMissing ||
                   (kind === 'experiment' && (isAcpTarget ? !selectedAcpExecute : !selectedRecipe)))
               }
             >

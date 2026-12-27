@@ -79,6 +79,7 @@ def handle_prompt(
     cwd: Path,
     scenario: str,
     args: argparse.Namespace,
+    prompt_text: str = "",
 ) -> dict[str, Any]:
     # Always verify MARKOV_* never leaked into the agent environment.
     for key in os.environ:
@@ -422,7 +423,7 @@ def handle_prompt(
             {"optionId": "allow-always", "name": "Always", "kind": "allow_always"},
             {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
         ]
-        # 1. Structured argv matching prefix -> allowed.
+        # 1. Structured argv forms matching prefix -> allowed on all platforms (POSIX & Windows).
         p1 = peer.call_client(
             "session/request_permission",
             {
@@ -436,7 +437,20 @@ def handle_prompt(
             },
         )
         assert p1["result"]["outcome"]["optionId"] == "allow-once", p1
-        # 2. POSIX plain command string matching prefix -> allowed.
+        p1b = peer.call_client(
+            "session/request_permission",
+            {
+                "sessionId": session_id,
+                "toolCall": {
+                    "toolCallId": "exec-cmd-args",
+                    "kind": "execute",
+                    "rawInput": {"command": "echo", "args": ["hello world"]},
+                },
+                "options": opts,
+            },
+        )
+        assert p1b["result"]["outcome"]["optionId"] == "allow-once", p1b
+        # 2. Plain command string: allowed on POSIX, rejected on Windows (per ADR 0010).
         p2 = peer.call_client(
             "session/request_permission",
             {
@@ -449,7 +463,8 @@ def handle_prompt(
                 "options": opts,
             },
         )
-        assert p2["result"]["outcome"]["optionId"] == "allow-once", p2
+        expected_plain = "allow-once" if os.name == "posix" else "reject-once"
+        assert p2["result"]["outcome"]["optionId"] == expected_plain, p2
         # 3. Shell metacharacters must ALL be rejected.
         for idx, bad_cmd in enumerate(
             [
@@ -610,6 +625,144 @@ def handle_prompt(
         )
         return {"stopReason": "end_turn"}
 
+    if scenario == "execute_overlapping_terminal":
+        # Create a long-running terminal, send wait_for_exit WITHOUT waiting for its response,
+        # then issue terminal/output and terminal/kill while wait_for_exit is still in flight!
+        created = peer.call_client(
+            "terminal/create",
+            {
+                "command": sys.executable,
+                "args": [
+                    "-c",
+                    "import sys, time; print('READY_STREAM', flush=True); time.sleep(30)",
+                ],
+            },
+        )
+        tid = created["result"]["terminalId"]
+        peer.next_id += 1
+        wait_id = peer.next_id
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": wait_id,
+                "method": "terminal/wait_for_exit",
+                "params": {"terminalId": tid},
+            }
+        )
+        # Poll terminal/output until READY_STREAM arrives while wait_for_exit is pending.
+        seen_ready = False
+        pending_responses: dict[int, dict[str, Any]] = {}
+
+        def send_and_collect(method: str, params: dict[str, Any]) -> dict[str, Any]:
+            peer.next_id += 1
+            rid = peer.next_id
+            send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+            while rid not in pending_responses:
+                msg = read_msg()
+                if msg is None:
+                    raise SystemExit(1)
+                if "id" in msg:
+                    pending_responses[msg["id"]] = msg
+            return pending_responses.pop(rid)
+
+        for _ in range(40):
+            out = send_and_collect("terminal/output", {"terminalId": tid})
+            if "READY_STREAM" in out["result"]["output"]:
+                seen_ready = True
+                break
+            time.sleep(0.05)
+        assert seen_ready, "terminal/output was blocked or did not observe READY_STREAM"
+        kill_res = send_and_collect("terminal/kill", {"terminalId": tid})
+        assert "result" in kill_res
+        while wait_id not in pending_responses:
+            msg = read_msg()
+            if msg is None:
+                raise SystemExit(1)
+            if "id" in msg:
+                pending_responses[msg["id"]] = msg
+        wait_res = pending_responses.pop(wait_id)
+        assert "result" in wait_res
+        send_and_collect("terminal/release", {"terminalId": tid})
+        peer.update(
+            session_id,
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "summary": "Overlapping terminal wait/output/kill succeeded.",
+                            "citations": ["proposal.md"],
+                            "unknowns": [],
+                        }
+                    ),
+                },
+            },
+        )
+        return {"stopReason": "end_turn"}
+
+    if scenario == "execute_many_binary_files":
+        out_dir = cwd / "out"
+        out_dir.mkdir(exist_ok=True)
+        for idx in range(45):
+            (out_dir / f"bin_{idx:02d}.dat").write_bytes(b"\x00binary")
+        peer.update(
+            session_id,
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "summary": "Wrote 45 binary files.",
+                            "citations": ["proposal.md"],
+                            "unknowns": ["Agent note 1"],
+                        }
+                    ),
+                },
+            },
+        )
+        return {"stopReason": "end_turn"}
+
+    if scenario == "inspect_prompt_and_workspace":
+        json_start = prompt_text.find("{")
+        assert json_start >= 0
+        ctx = json.loads(prompt_text[json_start:])
+        inputs_root = cwd / "inputs"
+        on_disk = sorted(
+            p.relative_to(inputs_root).as_posix() for p in inputs_root.rglob("*") if p.is_file()
+        )
+        research_paths = [s["path"] for s in ctx.get("research_sources", [])]
+        summary_paths = [s["path"] for s in ctx.get("prior_result_summaries", [])]
+        summary_contents = [s["content"] for s in ctx.get("prior_result_summaries", [])]
+        peer.update(
+            session_id,
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "summary": json.dumps(
+                                {
+                                    "prompt_len": len(prompt_text),
+                                    "on_disk": on_disk,
+                                    "research_paths": research_paths,
+                                    "summary_paths": summary_paths,
+                                    "summary_has_text": any(
+                                        "PRIOR_SUMMARY_SENTINEL" in c for c in summary_contents
+                                    ),
+                                }
+                            ),
+                            "citations": [*research_paths[:1], *summary_paths[:1], "proposal.md"],
+                            "unknowns": [],
+                        }
+                    ),
+                },
+            },
+        )
+        return {"stopReason": "end_turn"}
+
     if scenario == "cancel_with_grandchild":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         if args.grandchild_pid_file:
@@ -637,6 +790,7 @@ def main() -> int:
     parser.add_argument("--scenario", default="read_ok")
     parser.add_argument("--grandchild-pid-file", default=None)
     parser.add_argument("--cancel-marker-file", default=None)
+    parser.add_argument("--close-marker-file", default=None)
     parser.add_argument("--external-file", default=None)
     args = parser.parse_args()
 
@@ -662,7 +816,8 @@ def main() -> int:
                     "id": req_id,
                     "result": {
                         "protocolVersion": 1,
-                        "agentCapabilities": {"sessionCapabilities": {"close": True}},
+                        # Empty `{}` capability object per JSON-RPC capability conventions (L1).
+                        "agentCapabilities": {"sessionCapabilities": {"close": {}}},
                     },
                 }
             )
@@ -679,9 +834,13 @@ def main() -> int:
             cwd = Path(params.get("cwd") or os.getcwd())
             send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": session_id}})
         elif method == "session/prompt":
-            res = handle_prompt(peer, session_id, cwd, args.scenario, args)
+            blocks = params.get("prompt") or []
+            prompt_text = "".join(str(b.get("text") or "") for b in blocks if isinstance(b, dict))
+            res = handle_prompt(peer, session_id, cwd, args.scenario, args, prompt_text)
             send({"jsonrpc": "2.0", "id": req_id, "result": res})
         elif method == "session/close":
+            if args.close_marker_file:
+                Path(args.close_marker_file).write_text("closed", encoding="utf-8")
             send({"jsonrpc": "2.0", "id": req_id, "result": {}})
             return 0
         elif method == "session/cancel":
