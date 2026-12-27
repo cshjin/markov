@@ -1,13 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import type { RefObject } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowDownWideNarrow,
   ArrowRight,
+  ArrowUp,
+  ArrowUpNarrowWide,
   AtSign,
   Bot,
   ChevronDown,
+  ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   CornerDownRight,
   FileText,
   GitBranch,
@@ -23,7 +30,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { idempotency, post, timeAgo } from './api'
+import { api, idempotency, post, timeAgo } from './api'
 import {
   deriveRequestTitle,
   findMentionedAgents,
@@ -35,12 +42,22 @@ import { useApp } from './context'
 import { useAction } from './hooks'
 import {
   buildMessageTree,
+  countMessageLines,
+  isLongMessageBody,
+  LONG_MESSAGE_LINE_THRESHOLD,
   MAX_VISUAL_INDENT_DEPTH,
   messageSnippet,
   rawParentId,
+  sortMessagesChronological,
+  sortMessageTree,
+  type DiscussionSortOrder,
   type MessageTreeNode,
 } from './messageTree'
 import type { Agent, Checkpoint, Message, Principal, ProjectState, WorkspaceState } from './types'
+
+type PageSizeOption = 10 | 25 | 50 | 'all'
+const SERVER_INITIAL_MESSAGE_WINDOW = 300
+const SERVER_OLDER_BATCH_LIMIT = 100
 
 export function Discussion({
   state,
@@ -73,7 +90,16 @@ export function Discussion({
   onOpenMessage?: (id: string) => void
 }) {
   const [viewMode, setViewMode] = useState<'threaded' | 'chronological'>('threaded')
+  const [sortOrder, setSortOrder] = useState<DiscussionSortOrder>('oldest')
+  const [pageSize, setPageSize] = useState<PageSizeOption>(10)
+  const [visibleCount, setVisibleCount] = useState<number>(10)
+  const [folded, setFolded] = useState<Set<string>>(() => new Set())
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  const [expandedBodies, setExpandedBodies] = useState<Set<string>>(() => new Set())
+  const [olderMessages, setOlderMessages] = useState<Message[]>([])
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [olderExhausted, setOlderExhausted] = useState(false)
+  const [olderError, setOlderError] = useState<string | null>(null)
   const [mode, setMode] = useState<'message' | 'agent' | 'human'>('message')
   const [body, setBody] = useState('')
   const [selectedTarget, setSelectedTarget] = useState<{ id: string; handle: string } | null>(null)
@@ -105,11 +131,70 @@ export function Discussion({
   const isArchived = state.workspace.status === 'archived'
   const hasCheckpoint = Boolean(checkpoint)
 
+  const topRef = useRef<HTMLDivElement>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const composerRef = useRef<HTMLFormElement>(null)
   const idempotencyKey = useRef(idempotency())
   const bottom = useRef<HTMLDivElement>(null)
   const lastClearSeq = useRef(clearSeq)
+  const totalItemsRef = useRef(0)
+
+  const allMessages = useMemo(() => {
+    if (!olderMessages.length) return state.messages
+    const byId = new Map<string, Message>()
+    for (const msg of olderMessages) byId.set(msg.id, msg)
+    for (const msg of state.messages) byId.set(msg.id, msg)
+    return Array.from(byId.values())
+  }, [olderMessages, state.messages])
+
+  const baseTree = useMemo(() => buildMessageTree(allMessages), [allMessages])
+  const sortedTree = useMemo(() => sortMessageTree(baseTree, sortOrder), [baseTree, sortOrder])
+  const orderedMessages = useMemo(
+    () => sortMessagesChronological(allMessages, sortOrder),
+    [allMessages, sortOrder],
+  )
+  const messagesById = useMemo(
+    () => new Map(allMessages.map((message) => [message.id, message])),
+    [allMessages],
+  )
+
+  const totalItems = viewMode === 'threaded' ? sortedTree.length : orderedMessages.length
+  totalItemsRef.current = totalItems
+
+  const effectiveLimit = pageSize === 'all' ? totalItems : Math.min(visibleCount, totalItems)
+  const visibleTree = useMemo(
+    () => (viewMode === 'threaded' ? sortedTree.slice(0, effectiveLimit) : []),
+    [viewMode, sortedTree, effectiveLimit],
+  )
+  const visibleChronological = useMemo(
+    () => (viewMode === 'chronological' ? orderedMessages.slice(0, effectiveLimit) : []),
+    [viewMode, orderedMessages, effectiveLimit],
+  )
+  const visibleItemCount =
+    viewMode === 'threaded' ? visibleTree.length : visibleChronological.length
+  const hasMoreLocal = totalItems > visibleItemCount
+  const pageStep = pageSize === 'all' ? 10 : pageSize
+  const itemNoun =
+    viewMode === 'threaded'
+      ? totalItems === 1
+        ? 'conversation'
+        : 'conversations'
+      : totalItems === 1
+        ? 'message'
+        : 'messages'
+  const canLoadOlderServerMessages =
+    state.messages.length >= SERVER_INITIAL_MESSAGE_WINDOW && !olderExhausted
+
+  const foldableIds = useMemo(
+    () =>
+      viewMode === 'threaded'
+        ? sortedTree.map((node) => node.message.id)
+        : orderedMessages.map((message) => message.id),
+    [viewMode, sortedTree, orderedMessages],
+  )
+  const allFolded =
+    foldableIds.length > 0 && foldableIds.every((messageId) => folded.has(messageId))
+  const hasAnyFoldedOrCollapsed = folded.size > 0 || collapsed.size > 0
 
   // Clear originating composer draft only after a confirmed NewRequestModal submission.
   useEffect(() => {
@@ -120,19 +205,29 @@ export function Discussion({
       setMentionQuery(null)
       setDraft(null)
       idempotencyKey.current = idempotency()
+      if (sortOrder === 'oldest' && pageSize !== 'all') {
+        setVisibleCount((current) => Math.max(current, totalItemsRef.current + 1))
+      }
     }
-  }, [clearSeq])
+  }, [clearSeq, sortOrder, pageSize])
 
-  const tree = useMemo(() => buildMessageTree(state.messages), [state.messages])
-  const orderedMessages = useMemo(
-    () =>
-      [...state.messages].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id)),
-    [state.messages],
-  )
-  const messagesById = useMemo(
-    () => new Map(state.messages.map((message) => [message.id, message])),
-    [state.messages],
-  )
+  const toggleFold = (messageId: string) => {
+    setFolded((current) => {
+      const next = new Set(current)
+      if (next.has(messageId)) next.delete(messageId)
+      else next.add(messageId)
+      return next
+    })
+  }
+
+  const foldAll = () => {
+    setFolded(new Set(foldableIds))
+  }
+
+  const expandAll = () => {
+    setFolded(new Set())
+    setCollapsed(new Set())
+  }
 
   const toggleCollapse = (messageId: string) => {
     setCollapsed((current) => {
@@ -141,6 +236,48 @@ export function Discussion({
       else next.add(messageId)
       return next
     })
+  }
+
+  const toggleBodyExpand = (messageId: string) => {
+    setExpandedBodies((current) => {
+      const next = new Set(current)
+      if (next.has(messageId)) next.delete(messageId)
+      else next.add(messageId)
+      return next
+    })
+  }
+
+  const loadOlderMessages = async () => {
+    if (loadingOlder || !allMessages.length) return
+    const oldest = allMessages.reduce((acc, msg) =>
+      msg.created_at < acc.created_at ||
+      (msg.created_at === acc.created_at && msg.id.localeCompare(acc.id) < 0)
+        ? msg
+        : acc,
+    )
+    setLoadingOlder(true)
+    setOlderError(null)
+    try {
+      const batch = await api<Message[]>(
+        `/workspaces/${state.workspace.id}/messages?before=${encodeURIComponent(String(oldest.created_at))}&before_id=${encodeURIComponent(oldest.id)}&limit=${SERVER_OLDER_BATCH_LIMIT}`,
+      )
+      if (!batch.length) {
+        setOlderExhausted(true)
+      } else {
+        setOlderMessages((current) => {
+          const seen = new Set(current.map((item) => item.id))
+          const fresh = batch.filter((item) => !seen.has(item.id))
+          return [...fresh, ...current]
+        })
+        if (batch.length < SERVER_OLDER_BATCH_LIMIT) {
+          setOlderExhausted(true)
+        }
+      }
+    } catch (error) {
+      setOlderError(error instanceof Error ? error.message : 'Could not load older messages.')
+    } finally {
+      setLoadingOlder(false)
+    }
   }
 
   const handleReply = (message: Message) => {
@@ -294,12 +431,31 @@ export function Discussion({
     () => {
       const repliedId = replyTo?.id
       if (repliedId) {
+        const ancestors = new Set<string>()
+        let cursor: string | null = repliedId
+        while (cursor && !ancestors.has(cursor)) {
+          ancestors.add(cursor)
+          const msg = messagesById.get(cursor)
+          cursor = msg ? rawParentId(msg) : null
+        }
         setCollapsed((current) => {
-          if (!current.has(repliedId)) return current
+          let changed = false
           const next = new Set(current)
-          next.delete(repliedId)
-          return next
+          for (const id of ancestors) {
+            if (next.delete(id)) changed = true
+          }
+          return changed ? next : current
         })
+        setFolded((current) => {
+          let changed = false
+          const next = new Set(current)
+          for (const id of ancestors) {
+            if (next.delete(id)) changed = true
+          }
+          return changed ? next : current
+        })
+      } else if (sortOrder === 'oldest' && pageSize !== 'all') {
+        setVisibleCount((current) => Math.max(current, totalItems + 1))
       }
       setBody('')
       if (mode === 'message') setStaged([])
@@ -311,10 +467,12 @@ export function Discussion({
       setMentionQuery(null)
       idempotencyKey.current = idempotency()
       textarea.current?.focus()
-      window.setTimeout(
-        () => bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
-        150,
-      )
+      if (sortOrder === 'oldest') {
+        window.setTimeout(
+          () => bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
+          150,
+        )
+      }
     },
     mode === 'message' ? 'Message shared.' : 'Request delivered, with its context attached.',
   )
@@ -337,52 +495,138 @@ export function Discussion({
 
   return (
     <div className="discussion-layout">
-      <div className="discussion-intro">
-        <MessageSquare size={17} />
-        <p>
-          A shared thread, with a clear starting point. Mentions notify; explicit requests create
-          work.
-        </p>
-        <div
-          className="discussion-view-toggle segmented"
-          role="group"
-          aria-label="Discussion layout"
-        >
+      <div ref={topRef} className="discussion-intro">
+        <div className="discussion-intro-head">
+          <MessageSquare size={17} aria-hidden="true" />
+          <p>
+            A shared thread, with a clear starting point. Mentions notify; explicit requests create
+            work.
+          </p>
           <button
             type="button"
-            className={viewMode === 'threaded' ? 'active' : ''}
-            aria-pressed={viewMode === 'threaded'}
-            onClick={() => setViewMode('threaded')}
+            className="discussion-jump"
+            onClick={() => {
+              bottom.current?.scrollIntoView({ behavior: 'smooth' })
+              textarea.current?.focus()
+            }}
+            aria-label="Jump to composer"
+            title="Jump to composer"
           >
-            <GitBranch size={13} />
-            Threaded
-          </button>
-          <button
-            type="button"
-            className={viewMode === 'chronological' ? 'active' : ''}
-            aria-pressed={viewMode === 'chronological'}
-            onClick={() => setViewMode('chronological')}
-          >
-            <List size={13} />
-            Chronological
+            <ArrowDown size={17} />
           </button>
         </div>
-        <button
-          type="button"
-          className="discussion-jump"
-          onClick={() => {
-            bottom.current?.scrollIntoView({ behavior: 'smooth' })
-            textarea.current?.focus()
-          }}
-          aria-label="Jump to composer"
-        >
-          <ArrowDown size={17} />
-        </button>
+        <div className="discussion-toolbar">
+          <div
+            className="discussion-view-toggle segmented"
+            role="group"
+            aria-label="Discussion layout"
+          >
+            <button
+              type="button"
+              className={viewMode === 'threaded' ? 'active' : ''}
+              aria-pressed={viewMode === 'threaded'}
+              onClick={() => {
+                setViewMode('threaded')
+                if (pageSize !== 'all') setVisibleCount(pageSize)
+              }}
+            >
+              <GitBranch size={13} aria-hidden="true" />
+              Threaded
+            </button>
+            <button
+              type="button"
+              className={viewMode === 'chronological' ? 'active' : ''}
+              aria-pressed={viewMode === 'chronological'}
+              onClick={() => {
+                setViewMode('chronological')
+                if (pageSize !== 'all') setVisibleCount(pageSize)
+              }}
+            >
+              <List size={13} aria-hidden="true" />
+              Chronological
+            </button>
+          </div>
+          <div
+            className="discussion-sort-toggle segmented"
+            role="group"
+            aria-label="Sort discussion"
+          >
+            <button
+              type="button"
+              className={sortOrder === 'oldest' ? 'active' : ''}
+              aria-pressed={sortOrder === 'oldest'}
+              onClick={() => {
+                setSortOrder('oldest')
+                if (pageSize !== 'all') setVisibleCount(pageSize)
+              }}
+            >
+              <ArrowUpNarrowWide size={13} aria-hidden="true" />
+              Oldest first
+            </button>
+            <button
+              type="button"
+              className={sortOrder === 'newest' ? 'active' : ''}
+              aria-pressed={sortOrder === 'newest'}
+              onClick={() => {
+                setSortOrder('newest')
+                if (pageSize !== 'all') setVisibleCount(pageSize)
+              }}
+            >
+              <ArrowDownWideNarrow size={13} aria-hidden="true" />
+              Newest first
+            </button>
+          </div>
+          {allMessages.length > 0 && (
+            <div className="discussion-fold-controls" role="group" aria-label="Fold conversations">
+              <button
+                type="button"
+                className="discussion-fold-btn"
+                disabled={allFolded}
+                onClick={foldAll}
+              >
+                <ChevronsDownUp size={13} aria-hidden="true" />
+                Fold all
+              </button>
+              <button
+                type="button"
+                className="discussion-fold-btn"
+                disabled={!hasAnyFoldedOrCollapsed}
+                onClick={expandAll}
+              >
+                <ChevronsUpDown size={13} aria-hidden="true" />
+                Expand all
+              </button>
+            </div>
+          )}
+          <label className="discussion-page-size">
+            <span>Per page</span>
+            <select
+              aria-label="Conversations per page"
+              value={String(pageSize)}
+              onChange={(e) => {
+                const val = e.target.value
+                if (val === 'all') {
+                  setPageSize('all')
+                  setVisibleCount(Number.POSITIVE_INFINITY)
+                } else {
+                  const num = Number(val) as 10 | 25 | 50
+                  setPageSize(num)
+                  setVisibleCount(num)
+                }
+              }}
+            >
+              <option value="10">10</option>
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="all">All</option>
+            </select>
+          </label>
+        </div>
       </div>
       <div className={`message-list message-list-${viewMode}`}>
-        {state.messages.length ? (
+        {allMessages.length ? (
           viewMode === 'threaded' ? (
-            tree.map((node) => (
+            visibleTree.map((node) => (
               <ThreadBranch
                 key={node.message.id}
                 node={node}
@@ -390,8 +634,12 @@ export function Discussion({
                 state={state}
                 projectAgents={projectAgents}
                 agentsLoading={agentsLoading}
+                folded={folded}
+                onToggleFold={toggleFold}
                 collapsed={collapsed}
                 onToggleCollapse={toggleCollapse}
+                expandedBodies={expandedBodies}
+                onToggleBodyExpand={toggleBodyExpand}
                 replyTargetId={replyTo?.id}
                 onReply={handleReply}
                 onTask={onTask}
@@ -401,47 +649,29 @@ export function Discussion({
               />
             ))
           ) : (
-            orderedMessages.map((message) => {
+            visibleChronological.map((message) => {
               const parentId = rawParentId(message)
               const parentMessage = parentId ? messagesById.get(parentId) : undefined
-              const parentActor = parentMessage
-                ? state.principals.find((p) => p.id === parentMessage.actor_id)
-                : undefined
               return (
-                <div key={message.id} className="chronological-item" data-message-id={message.id}>
-                  {parentId && (
-                    <div className="message-parent-note">
-                      <CornerDownRight size={13} />
-                      {parentMessage ? (
-                        <span>
-                          Replying to <strong>@{parentActor?.handle ?? 'participant'}</strong>:{' '}
-                          {messageSnippet(parentMessage.body, 72)}
-                        </span>
-                      ) : onOpenMessage ? (
-                        <button
-                          type="button"
-                          className="message-parent-link"
-                          onClick={() => onOpenMessage(parentId)}
-                        >
-                          Replying to earlier message
-                        </button>
-                      ) : (
-                        <span>Replying to earlier message</span>
-                      )}
-                    </div>
-                  )}
-                  <MessageCard
-                    message={message}
-                    state={state}
-                    projectAgents={projectAgents}
-                    agentsLoading={agentsLoading}
-                    onTask={onTask}
-                    onArtifact={onArtifact}
-                    onPromoteMessage={onPromoteMessage}
-                    onReply={handleReply}
-                    isReplyTarget={replyTo?.id === message.id}
-                  />
-                </div>
+                <ChronologicalItem
+                  key={message.id}
+                  message={message}
+                  parentId={parentId}
+                  parentMessage={parentMessage}
+                  state={state}
+                  projectAgents={projectAgents}
+                  agentsLoading={agentsLoading}
+                  isFolded={folded.has(message.id)}
+                  onToggleFold={toggleFold}
+                  bodyExpanded={expandedBodies.has(message.id)}
+                  onToggleBodyExpand={toggleBodyExpand}
+                  isReplyTarget={replyTo?.id === message.id}
+                  onReply={handleReply}
+                  onTask={onTask}
+                  onArtifact={onArtifact}
+                  onPromoteMessage={onPromoteMessage}
+                  onOpenMessage={onOpenMessage}
+                />
               )
             })
           )
@@ -449,6 +679,64 @@ export function Discussion({
           <Empty icon={MessageSquare} title="The conversation can start here.">
             Share a thought, ask an agent, or bring in a teammate. No one has to relay the message.
           </Empty>
+        )}
+        {(hasMoreLocal ||
+          canLoadOlderServerMessages ||
+          (totalItems > pageStep && visibleItemCount > pageStep)) && (
+          <nav className="discussion-pagination" aria-label="Discussion pagination">
+            <span className="discussion-pagination-status">
+              {hasMoreLocal
+                ? `Showing 1–${visibleItemCount} of ${totalItems} ${itemNoun}`
+                : `Showing all ${totalItems} ${itemNoun}`}
+            </span>
+            <div className="discussion-pagination-actions">
+              {hasMoreLocal && (
+                <>
+                  <button
+                    type="button"
+                    className="discussion-page-btn discussion-page-btn-primary"
+                    onClick={() => setVisibleCount((current) => current + pageStep)}
+                  >
+                    Show next {pageStep}
+                  </button>
+                  <button
+                    type="button"
+                    className="discussion-page-btn"
+                    onClick={() => setVisibleCount(Number.POSITIVE_INFINITY)}
+                  >
+                    Show all ({totalItems})
+                  </button>
+                </>
+              )}
+              {canLoadOlderServerMessages && (
+                <button
+                  type="button"
+                  className="discussion-page-btn"
+                  disabled={loadingOlder}
+                  onClick={() => void loadOlderMessages()}
+                >
+                  {loadingOlder ? 'Loading older messages…' : 'Load older messages'}
+                </button>
+              )}
+              {(visibleItemCount > pageStep || hasMoreLocal) && (
+                <button
+                  type="button"
+                  className="discussion-page-btn"
+                  onClick={() => {
+                    topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                  }}
+                >
+                  <ArrowUp size={13} aria-hidden="true" />
+                  Back to top
+                </button>
+              )}
+            </div>
+            {olderError && (
+              <div className="inline-error" role="alert">
+                {olderError}
+              </div>
+            )}
+          </nav>
         )}
         <div ref={bottom} />
       </div>
@@ -830,14 +1118,185 @@ export function Discussion({
   )
 }
 
+function FoldedStrip({
+  buttonRef,
+  actorHandle,
+  createdAt,
+  body,
+  replyCount = 0,
+  onExpand,
+}: {
+  buttonRef: RefObject<HTMLButtonElement | null>
+  actorHandle: string
+  createdAt: number
+  body: string
+  replyCount?: number
+  onExpand: () => void
+}) {
+  const summaryId = useId()
+  const replyLabel = `${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}`
+  return (
+    <div className="thread-folded-strip">
+      <button
+        ref={buttonRef}
+        type="button"
+        className="thread-folded-expand-btn"
+        aria-expanded={false}
+        aria-label="Expand conversation"
+        aria-describedby={summaryId}
+        title="Expand conversation"
+        onClick={onExpand}
+      >
+        [+]
+      </button>
+      <span id={summaryId} className="thread-folded-summary">
+        <span className="thread-folded-author">@{actorHandle}</span>
+        <span className="thread-folded-sep" aria-hidden="true">
+          ·
+        </span>
+        <span className="thread-folded-time">{timeAgo(createdAt)}</span>
+        <span className="thread-folded-sep" aria-hidden="true">
+          ·
+        </span>
+        <span className="thread-folded-snippet">&ldquo;{messageSnippet(body, 88)}&rdquo;</span>
+        {replyCount > 0 && (
+          <>
+            <span className="thread-folded-sep" aria-hidden="true">
+              ·
+            </span>
+            <span className="thread-folded-replies">({replyLabel})</span>
+          </>
+        )}
+      </span>
+    </div>
+  )
+}
+
+function ChronologicalItem({
+  message,
+  parentId,
+  parentMessage,
+  state,
+  projectAgents,
+  agentsLoading,
+  isFolded,
+  onToggleFold,
+  bodyExpanded,
+  onToggleBodyExpand,
+  isReplyTarget,
+  onReply,
+  onTask,
+  onArtifact,
+  onPromoteMessage,
+  onOpenMessage,
+}: {
+  message: Message
+  parentId: string | null
+  parentMessage?: Message
+  state: WorkspaceState
+  projectAgents: Agent[]
+  agentsLoading: boolean
+  isFolded: boolean
+  onToggleFold: (id: string) => void
+  bodyExpanded: boolean
+  onToggleBodyExpand: (id: string) => void
+  isReplyTarget: boolean
+  onReply: (message: Message) => void
+  onTask: (id: string) => void
+  onArtifact: (id: string) => void
+  onPromoteMessage?: (message: Message, agent: Principal, kind: 'analysis' | 'experiment') => void
+  onOpenMessage?: (id: string) => void
+}) {
+  const actor = state.principals.find((p) => p.id === message.actor_id)
+  const parentActor = parentMessage
+    ? state.principals.find((p) => p.id === parentMessage.actor_id)
+    : undefined
+  const foldBtnRef = useRef<HTMLButtonElement>(null)
+  const focusFoldAfterChangeRef = useRef(false)
+
+  useEffect(() => {
+    if (focusFoldAfterChangeRef.current) {
+      focusFoldAfterChangeRef.current = false
+      foldBtnRef.current?.focus()
+    }
+  }, [isFolded])
+
+  const handleToggleFold = () => {
+    focusFoldAfterChangeRef.current = true
+    onToggleFold(message.id)
+  }
+
+  return (
+    <div
+      className={`chronological-item ${isFolded ? 'thread-folded' : ''}`}
+      data-message-id={message.id}
+      data-folded={isFolded ? 'true' : undefined}
+    >
+      {isFolded ? (
+        <FoldedStrip
+          buttonRef={foldBtnRef}
+          actorHandle={actor?.handle ?? 'participant'}
+          createdAt={message.created_at}
+          body={message.body}
+          onExpand={handleToggleFold}
+        />
+      ) : (
+        <>
+          {parentId && (
+            <div className="message-parent-note">
+              <CornerDownRight size={13} />
+              {parentMessage ? (
+                <span>
+                  Replying to <strong>@{parentActor?.handle ?? 'participant'}</strong>:{' '}
+                  {messageSnippet(parentMessage.body, 72)}
+                </span>
+              ) : onOpenMessage ? (
+                <button
+                  type="button"
+                  className="message-parent-link"
+                  onClick={() => onOpenMessage(parentId)}
+                >
+                  Replying to earlier message
+                </button>
+              ) : (
+                <span>Replying to earlier message</span>
+              )}
+            </div>
+          )}
+          <MessageCard
+            message={message}
+            state={state}
+            projectAgents={projectAgents}
+            agentsLoading={agentsLoading}
+            onTask={onTask}
+            onArtifact={onArtifact}
+            onPromoteMessage={onPromoteMessage}
+            onReply={onReply}
+            isReplyTarget={isReplyTarget}
+            clampLongBody
+            bodyExpanded={bodyExpanded}
+            onToggleBodyExpand={() => onToggleBodyExpand(message.id)}
+            foldButtonRef={foldBtnRef}
+            onToggleFold={handleToggleFold}
+          />
+        </>
+      )}
+    </div>
+  )
+}
+
 function ThreadBranch({
   node,
   depth,
   state,
   projectAgents,
   agentsLoading,
+  folded,
+  onToggleFold,
   collapsed,
   onToggleCollapse,
+  expandedBodies,
+  onToggleBodyExpand,
   replyTargetId,
   onReply,
   onTask,
@@ -850,8 +1309,12 @@ function ThreadBranch({
   state: WorkspaceState
   projectAgents: Agent[]
   agentsLoading: boolean
+  folded: Set<string>
+  onToggleFold: (id: string) => void
   collapsed: Set<string>
   onToggleCollapse: (id: string) => void
+  expandedBodies: Set<string>
+  onToggleBodyExpand: (id: string) => void
   replyTargetId?: string
   onReply: (message: Message) => void
   onTask: (id: string) => void
@@ -859,16 +1322,52 @@ function ThreadBranch({
   onPromoteMessage?: (message: Message, agent: Principal, kind: 'analysis' | 'experiment') => void
   onOpenMessage?: (id: string) => void
 }) {
+  const isFolded = folded.has(node.message.id)
   const isCollapsed = collapsed.has(node.message.id)
   const hasChildren = node.children.length > 0
   const replyLabel = `${node.descendantCount} ${node.descendantCount === 1 ? 'reply' : 'replies'}`
   const indentCapped = depth >= MAX_VISUAL_INDENT_DEPTH
   const parentId = rawParentId(node.message)
+  const actor = state.principals.find((p) => p.id === node.message.actor_id)
   const toggleBtnRef = useRef<HTMLButtonElement>(null)
+  const foldBtnRef = useRef<HTMLButtonElement>(null)
+  const focusFoldAfterChangeRef = useRef(false)
+
+  useEffect(() => {
+    if (focusFoldAfterChangeRef.current) {
+      focusFoldAfterChangeRef.current = false
+      foldBtnRef.current?.focus()
+    }
+  }, [isFolded])
+
+  const handleToggleFold = () => {
+    focusFoldAfterChangeRef.current = true
+    onToggleFold(node.message.id)
+  }
 
   const handleRailCollapse = () => {
     onToggleCollapse(node.message.id)
     window.setTimeout(() => toggleBtnRef.current?.focus(), 0)
+  }
+
+  if (isFolded) {
+    return (
+      <div
+        className={`thread-branch ${depth === 0 ? 'thread-root' : 'thread-nested'} ${indentCapped ? 'thread-depth-capped' : ''} thread-folded`}
+        data-message-id={node.message.id}
+        data-depth={depth}
+        data-folded="true"
+      >
+        <FoldedStrip
+          buttonRef={foldBtnRef}
+          actorHandle={actor?.handle ?? 'participant'}
+          createdAt={node.message.created_at}
+          body={node.message.body}
+          replyCount={node.descendantCount}
+          onExpand={handleToggleFold}
+        />
+      </div>
+    )
   }
 
   return (
@@ -904,6 +1403,11 @@ function ThreadBranch({
         onReply={onReply}
         isReplyTarget={replyTargetId === node.message.id}
         depth={depth}
+        clampLongBody
+        bodyExpanded={expandedBodies.has(node.message.id)}
+        onToggleBodyExpand={() => onToggleBodyExpand(node.message.id)}
+        foldButtonRef={foldBtnRef}
+        onToggleFold={handleToggleFold}
       />
       {hasChildren && (
         <div className="thread-controls">
@@ -931,8 +1435,12 @@ function ThreadBranch({
                 state={state}
                 projectAgents={projectAgents}
                 agentsLoading={agentsLoading}
+                folded={folded}
+                onToggleFold={onToggleFold}
                 collapsed={collapsed}
                 onToggleCollapse={onToggleCollapse}
+                expandedBodies={expandedBodies}
+                onToggleBodyExpand={onToggleBodyExpand}
                 replyTargetId={replyTargetId}
                 onReply={onReply}
                 onTask={onTask}
@@ -960,8 +1468,12 @@ function ThreadBranch({
                   state={state}
                   projectAgents={projectAgents}
                   agentsLoading={agentsLoading}
+                  folded={folded}
+                  onToggleFold={onToggleFold}
                   collapsed={collapsed}
                   onToggleCollapse={onToggleCollapse}
+                  expandedBodies={expandedBodies}
+                  onToggleBodyExpand={onToggleBodyExpand}
                   replyTargetId={replyTargetId}
                   onReply={onReply}
                   onTask={onTask}
@@ -988,6 +1500,11 @@ export function MessageCard({
   onReply,
   isReplyTarget = false,
   depth,
+  clampLongBody = false,
+  bodyExpanded,
+  onToggleBodyExpand,
+  foldButtonRef,
+  onToggleFold,
 }: {
   message: Message
   state: WorkspaceState
@@ -999,8 +1516,15 @@ export function MessageCard({
   onReply?: (message: Message) => void
   isReplyTarget?: boolean
   depth?: number
+  clampLongBody?: boolean
+  bodyExpanded?: boolean
+  onToggleBodyExpand?: () => void
+  foldButtonRef?: RefObject<HTMLButtonElement | null>
+  onToggleFold?: () => void
 }) {
   const navigate = useNavigate()
+  const bodyWrapId = useId()
+  const [localBodyExpanded, setLocalBodyExpanded] = useState(false)
   const actor = state.principals.find((p) => p.id === message.actor_id)
   const cp = state.checkpoints.find((c) => c.id === message.checkpoint_id)
   const task = state.tasks.find((t) => t.id === message.task_id)
@@ -1020,6 +1544,14 @@ export function MessageCard({
       ? findPostedMessageAgents(message, state.principals)
       : []
   const hasCheckpoint = state.checkpoints.length > 0
+  const isLongBody = clampLongBody && isLongMessageBody(message.body)
+  const isBodyExpanded = bodyExpanded ?? localBodyExpanded
+  const isBodyClamped = isLongBody && !isBodyExpanded
+  const lineCount = isLongBody ? countMessageLines(message.body) : 0
+  const handleToggleBody = () => {
+    if (onToggleBodyExpand) onToggleBodyExpand()
+    else setLocalBodyExpanded((current) => !current)
+  }
   return (
     <article
       className={`message ${isAgent ? 'message-agent' : ''} ${isResult ? 'message-result' : ''} ${isReplyTarget ? 'message-reply-target' : ''}`}
@@ -1028,6 +1560,19 @@ export function MessageCard({
       <Avatar name={actor?.name ?? 'Participant'} agent={isAgent} />
       <div className="message-body">
         <div className="message-meta">
+          {onToggleFold && (
+            <button
+              ref={foldButtonRef}
+              type="button"
+              className="thread-fold-btn"
+              aria-expanded={true}
+              aria-label="Fold conversation"
+              title="Fold conversation"
+              onClick={onToggleFold}
+            >
+              [−]
+            </button>
+          )}
           <strong>{actor?.name ?? 'Participant'}</strong>
           {isAgent && <Badge tone="sage">agent</Badge>}
           {!isAgent &&
@@ -1099,7 +1644,41 @@ export function MessageCard({
             {recipients.map((p) => `@${p!.handle}`).join(', ')}
           </div>
         )}
-        <Markdown compact={!isResult}>{message.body}</Markdown>
+        {isLongBody ? (
+          <>
+            <div
+              id={bodyWrapId}
+              className={`message-markdown-wrap ${isBodyClamped ? 'message-markdown-clamped' : ''}`}
+            >
+              <Markdown compact={!isResult}>{message.body}</Markdown>
+            </div>
+            <div className="message-expand-row">
+              <button
+                type="button"
+                className="message-expand-btn"
+                aria-expanded={isBodyExpanded}
+                aria-controls={bodyWrapId}
+                onClick={handleToggleBody}
+              >
+                {isBodyExpanded ? (
+                  <>
+                    <ChevronUp size={13} aria-hidden="true" />
+                    Show less
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown size={13} aria-hidden="true" />
+                    {lineCount > LONG_MESSAGE_LINE_THRESHOLD
+                      ? `Show more · ${lineCount} lines`
+                      : 'Show more'}
+                  </>
+                )}
+              </button>
+            </div>
+          </>
+        ) : (
+          <Markdown compact={!isResult}>{message.body}</Markdown>
+        )}
         {attachments.length > 0 && (
           <ul className="attachment-list">
             {attachments.map((attachment) => (

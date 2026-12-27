@@ -340,6 +340,27 @@ without changing the frozen-input, human-acceptance model.
     reporting), a 3-step **Connect existing session / runner** guided dialog (OpenCode / ACP /
     Runner) with Disconnect buttons on **People & agents**, live session indicators in
     `WorkspaceOrg`, and context-sharing radio controls in `TaskDrawer`.
+- **Compact Discussion UX: sort order, Reddit-style `[−]`/`[+]` folding, long-message clamping,
+  and per-page pagination** ([#111](https://github.com/cshjin/markov/issues/111); no schema
+  migration required):
+  - **Sort order (`Oldest first` / `Newest first`)**: added an accessible sort control beside the
+    **Threaded** / **Chronological** layout toggle (defaulting to **Oldest first**). In Threaded
+    mode, **Newest first** bubbles conversations by latest subtree activity (`latestActivityAt`)
+    while keeping nested replies inside each conversation chronological; in Chronological mode it
+    reverses the flat message timeline.
+  - **Reddit-style `[−]` / `[+]` fold & expand**: every top-level conversation and nested branch
+    header includes a `[−]` toggle that folds both the message body and all descendant replies
+    into a compact 1-line summary strip (`[+] @author · <time> · "<snippet>" · (N replies)`) with
+    keyboard focus preserved across toggles, alongside toolbar **Fold all** / **Expand all**
+    controls and the existing vertical thread rail collapse.
+  - **Compact long messages (`Show more` / `Show less`)**: deterministic threshold clamping
+    (`> 520` chars or `> 9` lines) clamps only the Markdown body (`max-height: 220px` with
+    surface-matched bottom fade) while keeping provenance, source chips, inline task cards,
+    promotion actions, and **Reply** always visible.
+  - **Per-page pagination**: toolbar **Per page** selector (`10` [default], `25`, `50`, `All`)
+    with compact **Showing 1–N of M**, **Show next N**, **Show all (M)**, **Back to top**, and
+    server-side **Load older messages** controls, verified for zero horizontal overflow on
+    `390×844` / `320px` mobile viewports and WCAG 2.1 AA contrast.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
