@@ -101,7 +101,7 @@ quality or independently verify science.
 
 `npm --prefix desktop test` also covers the MarkovStudio home and its migration from the
 previous profile, the host shell environment sanitizer, and the import scanner and writer
-(14 tests): a custom `OPENCODE_DB`, Antigravity's real `conversation_summaries.db`,
+(16 tests): a custom `OPENCODE_DB`, Antigravity's real `conversation_summaries.db`,
 fallbacks, temporary-copy cleanup, Windows path identity and the target configuration. Only
 project names, folders and an OpenCode configuration are read, and one directory is offered
 once across sources.

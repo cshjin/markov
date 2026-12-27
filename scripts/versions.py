@@ -28,10 +28,10 @@ ENGINE = "desktop/src/native/jobs.ts"
 # published build and keep the OpenCode version that build shipped.
 GUIDES = ("docs/opencode-desktop.md", "docs/opencode-desktop.zh-CN.md", "desktop/README.md")
 GUIDE_PATTERNS = (
-    ("opencode", r"OpenCode\s+\*{0,2}v?(\d+\.\d+\.\d+)"),
+    ("opencode", r"OpenCode\s+[*`]{0,3}v?(\d+\.\d+\.\d+)"),
     ("opencode_env", r"OPENCODE_VERSION=(\d+\.\d+\.\d+)"),
     ("commit", r"`([0-9a-f]{40})`"),
-    ("bun", r"Bun\s+\*{0,2}(\d+\.\d+\.\d+)"),
+    ("bun", r"Bun\s+[*`]{0,3}(\d+\.\d+\.\d+)"),
     ("electron", r"Electron is pinned to (\d+\.\d+\.\d+)"),
 )
 GUIDE_REQUIRED = {
@@ -237,13 +237,22 @@ def pin_problems(root: Path) -> list[str]:
         "bun": pin["bun_version"],
         "electron": pin["electron_version"],
     }
+    ceiling_version = (
+        ".".join(str(part) for part in OPENCODE_COMPATIBLE_CEILING)
+        if STABLE.fullmatch(tag)
+        and release_key(tag)[0] == OPENCODE_COMPATIBLE_CEILING[0]
+        and release_key(tag) < OPENCODE_COMPATIBLE_CEILING
+        else None
+    )
     for guide in GUIDES:
         if guide in missing:
             continue
         text = read(root, guide)
         required = GUIDE_REQUIRED.get(guide, frozenset())
         for key, pattern in GUIDE_PATTERNS:
-            found = re.findall(pattern, text)
+            found: list[str | None] = re.findall(pattern, text)
+            if key == "opencode" and ceiling_version is not None:
+                found = [value for value in found if value != ceiling_version]
             if not found and key in required:
                 found = [None]
             for value in found:
@@ -266,13 +275,14 @@ def release_key(tag: str) -> tuple[int, int, int]:
 def upstream_status(pinned: str, releases: list[dict]) -> dict:
     """Compatible stable releases newer than the pin, plus any newer architecture or major line."""
     current = release_key(pinned)
-    stable = sorted(
-        (release_key(release["tag_name"]), release["tag_name"])
-        for release in releases
-        if not release.get("draft")
-        and not release.get("prerelease")
-        and STABLE.fullmatch(release["tag_name"])
-    )
+    stable: list[tuple[tuple[int, int, int], str]] = []
+    for release in releases:
+        if not isinstance(release, dict) or not isinstance(release.get("tag_name"), str):
+            raise ValueError("OpenCode release entry must be a JSON object with a string tag_name.")
+        tag = release["tag_name"]
+        if not release.get("draft") and not release.get("prerelease") and STABLE.fullmatch(tag):
+            stable.append((release_key(tag), tag))
+    stable.sort()
     ceiling = (
         OPENCODE_COMPATIBLE_CEILING
         if current[0] == OPENCODE_COMPATIBLE_CEILING[0] and current < OPENCODE_COMPATIBLE_CEILING
@@ -299,9 +309,12 @@ def upstream_status(pinned: str, releases: list[dict]) -> dict:
 
 def next_link(header: str | None) -> str | None:
     match = NEXT_LINK.search(header or "")
-    if match and match.group(1).startswith("https://api.github.com/"):
-        return match.group(1)
-    return None
+    if not match:
+        return None
+    target = match.group(1)
+    if not target.startswith("https://api.github.com/"):
+        raise ValueError(f"Unexpected pagination link host: {target!r}")
+    return target
 
 
 def fetch_releases() -> list[dict]:
@@ -313,15 +326,23 @@ def fetch_releases() -> list[dict]:
     url: str | None = RELEASES
     for _ in range(MAX_RELEASE_PAGES):
         if not url:
-            break
+            return releases
         with urllib.request.urlopen(
             urllib.request.Request(url, headers=headers), timeout=30
         ) as response:
             page = json.load(response)
             if not isinstance(page, list):
                 raise ValueError("GitHub releases response is not a JSON list.")
+            for item in page:
+                if not isinstance(item, dict) or not isinstance(item.get("tag_name"), str):
+                    raise ValueError("GitHub releases entry is missing a string tag_name.")
             releases.extend(page)
             url = next_link(response.headers.get("Link"))
+    if url:
+        raise ValueError(
+            f"GitHub releases pagination exceeded {MAX_RELEASE_PAGES} pages; "
+            "release list is incomplete."
+        )
     return releases
 
 

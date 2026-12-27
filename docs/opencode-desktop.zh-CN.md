@@ -224,8 +224,11 @@ runner、Slurm、版本化图表、共享知识，以及项目所有者登记的
 
 个人研究服务把 `identity.json` 和 `personal.sqlite3` 放在 `<home>/personal/`（Linux 为
 `~/.markov/personal/`，Windows 为 `%USERPROFILE%\.markov\personal\`）。会话关联、加密
-凭据和结果投递使用 `<home>/desktop/` 中的应用 profile（`drafts.sqlite`）。备份前先关闭桌面，
-并保留整个数据目录，尤其是身份标记和个人数据库。
+凭据和结果投递使用 `<home>/desktop/` 中的应用 profile（`drafts.sqlite`）。关闭桌面后，本地
+会话引擎默认仍在后台运行；为了得到 SQLite 一致的数据目录备份，请先在 **设置 → 通用** 中关闭
+**Keep running in the background** 后退出（或先停止本地引擎 / 对
+`engine/data/opencode/opencode.db` 执行 `sqlite3 ... ".backup ..."`），并保留整个数据目录，
+尤其是身份标记和个人数据库。
 
 ## 自动检查与人工验收
 
@@ -263,5 +266,7 @@ Link to my session，用 Use in my session 附加已发表的 checkpoint，能�
 是不同操作，已发表的研究状态和新的桌面 profile 应保留。2.4.2 迁移与 2.5.1 升级（在
 2.4.2 基础上又新增 11 个向前单向 SQLite 引擎迁移）都会把 Markov 主目录中的引擎数据库
 向前迁移，较早版本（2.2.5 或 2.4.2）的引擎之后可能无法打开，因此从 2.2.5 或 2.4.2 试用
-2.5.1 构建前请先备份 `~/.markov`（Windows 上为 `%USERPROFILE%\.markov`）。旧版本保存的
+2.5.1 构建前请先备份 `~/.markov`（Windows 上为 `%USERPROFILE%\.markov`；关闭桌面后本地
+引擎默认仍在后台运行，请先关闭后台运行选项后退出，或停止引擎 / 使用 `sqlite3 ... ".backup ..."`
+以保证 SQLite 备份一致）。旧版本保存的
 会话关联和服务器条目会被沿用；旧的按窗口选择改为全局位置，并从 Local 开始。

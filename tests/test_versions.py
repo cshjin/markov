@@ -146,6 +146,14 @@ def test_a_missing_required_pin_reference_in_a_guide_is_named(tree):
     ]
 
 
+def test_a_backticked_stale_opencode_pin_in_a_guide_is_named(tree):
+    pin = json.loads((tree / "desktop/upstream.json").read_text())
+    sdk = pin["sdk_version"]
+    guide = tree / versions.GUIDES[0]
+    guide.write_text(guide.read_text().replace(f"**v{sdk}**", "`v2.4.2`"))
+    assert versions.pin_problems(tree) == [f"{versions.GUIDES[0]}: 2.4.2 (expected {sdk})"]
+
+
 def test_upstream_follows_stable_releases_in_the_pinned_major_line():
     releases = [
         {"tag_name": tag, "draft": False, "prerelease": False}
@@ -257,7 +265,7 @@ def test_upstream_separates_electron_releases_from_the_v2_6_rune_rewrite():
     assert "v3.0.0 starts a newer major line; moving is a separate decision." in message
 
 
-def test_fetch_releases_follows_github_pagination_and_rejects_non_list(monkeypatch):
+def test_fetch_releases_follows_github_pagination_and_rejects_invalid_pages(monkeypatch):
     page2 = "https://api.github.com/repos/anomalyco/opencode/releases?per_page=100&page=2"
     responses = {
         versions.RELEASES: (
@@ -266,7 +274,7 @@ def test_fetch_releases_follows_github_pagination_and_rejects_non_list(monkeypat
         ),
         page2: (
             [{"tag_name": "v2.5.2", "draft": False, "prerelease": False}],
-            '<https://evil.example/page3>; rel="next"',
+            None,
         ),
     }
     seen: list[str] = []
@@ -292,7 +300,29 @@ def test_fetch_releases_follows_github_pagination_and_rejects_non_list(monkeypat
     assert seen == [versions.RELEASES, page2]
     assert [item["tag_name"] for item in found] == ["v2.6.7", "v2.5.2"]
 
-    # Non-list JSON raises ValueError instead of iterating dict keys.
+    # An untrusted pagination host raises instead of silently truncating the release list.
+    monkeypatch.setattr(
+        versions.urllib.request,
+        "urlopen",
+        lambda request, timeout=30: FakeResponse(
+            b'[{"tag_name":"v2.6.7"}]', '<https://evil.example/page2>; rel="next"'
+        ),
+    )
+    with pytest.raises(ValueError, match="Unexpected pagination link host"):
+        versions.fetch_releases()
+
+    # Hitting MAX_RELEASE_PAGES while rel="next" remains raises instead of returning a partial list.
+    monkeypatch.setattr(
+        versions.urllib.request,
+        "urlopen",
+        lambda request, timeout=30: FakeResponse(
+            b'[{"tag_name":"v2.6.7"}]', f'<{page2}>; rel="next"'
+        ),
+    )
+    with pytest.raises(ValueError, match="pagination exceeded"):
+        versions.fetch_releases()
+
+    # Non-list JSON and malformed entries raise ValueError instead of crashing later.
     monkeypatch.setattr(
         versions.urllib.request,
         "urlopen",
@@ -300,6 +330,17 @@ def test_fetch_releases_follows_github_pagination_and_rejects_non_list(monkeypat
     )
     with pytest.raises(ValueError, match="not a JSON list"):
         versions.fetch_releases()
+
+    monkeypatch.setattr(
+        versions.urllib.request,
+        "urlopen",
+        lambda request, timeout=30: FakeResponse(b"[null, {}]", None),
+    )
+    with pytest.raises(ValueError, match="string tag_name"):
+        versions.fetch_releases()
+
+    with pytest.raises(ValueError, match="string tag_name"):
+        versions.upstream_status("v2.5.1", [None, {}])  # type: ignore[list-item]
 
 
 def test_main_upstream_exit_codes_and_streams(monkeypatch, capsys):

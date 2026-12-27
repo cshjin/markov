@@ -121,7 +121,7 @@ test("a new installation creates the home without a migration marker", async () 
   assert.equal(existsSync(join(result.layout.home, "migration.json")), false)
 })
 
-test("activeMarkovEngine yields to isolated, reuse, local-channel and cleared-home modes", () => {
+test("activeMarkovEngine yields to unpackaged dev overrides while packaged builds own routing", () => {
   const home = join("/data", "markov")
 
   assert.equal(activeMarkovEngine({ packaged: false, env: { MARKOV_HOME: home } })?.home, home)
@@ -139,16 +139,34 @@ test("activeMarkovEngine yields to isolated, reuse, local-channel and cleared-ho
     activeMarkovEngine({ packaged: false, env: { MARKOV_HOME: home, OPENCODE_DESKTOP_SERVER_CHANNEL: "local" } }),
     undefined,
   )
+  // Packaged builds always own MarkovStudio's engine and ignore unpackaged development overrides.
   assert.equal(
-    activeMarkovEngine({ packaged: true, env: { MARKOV_HOME: home, OPENCODE_DESKTOP_SERVER_CHANNEL: "local" } }),
-    undefined,
+    activeMarkovEngine({ packaged: true, env: { MARKOV_HOME: home, OPENCODE_DESKTOP_SERVER_CHANNEL: "local" } })?.home,
+    home,
   )
-  // Packaged builds ignore development-only reuse/isolated flags, matching upstream BackgroundService.
   assert.equal(
     activeMarkovEngine({
       packaged: true,
-      env: { MARKOV_HOME: home, OPENCODE_DESKTOP_REUSE_SERVER: "1", OPENCODE_DESKTOP_ISOLATED_SERVER: "1" },
+      env: {
+        MARKOV_HOME: home,
+        OPENCODE_DESKTOP_REUSE_SERVER: "1",
+        OPENCODE_DESKTOP_ISOLATED_SERVER: "1",
+        OPENCODE_DESKTOP_SERVER_CHANNEL: "local",
+      },
     })?.home,
     home,
   )
+})
+
+test("activeMarkovEngine does not read ambient process.env.MARKOV_HOME when an explicit env omits it", () => {
+  const previous = process.env.MARKOV_HOME
+  process.env.MARKOV_HOME = join("/ambient", "markov")
+  try {
+    assert.equal(activeMarkovEngine({ packaged: false, env: {} }), undefined)
+    assert.equal(activeMarkovEngine({ packaged: true, env: {} }), undefined)
+    assert.equal(activeMarkovEngine({ packaged: true, env: { MARKOV_HOME: "   " } }), undefined)
+  } finally {
+    if (previous === undefined) delete process.env.MARKOV_HOME
+    else process.env.MARKOV_HOME = previous
+  }
 })

@@ -336,8 +336,11 @@ be registered this way. That is a launch descriptor, not a Bohrium API adapter.
 The personal research service keeps `identity.json` and `personal.sqlite3` under
 `<home>/personal/` (on Linux, `~/.markov/personal/`; on Windows,
 `%USERPROFILE%\.markov\personal\`). Bindings, encrypted credentials and the result
-outbox use the app profile under `<home>/desktop/` (`drafts.sqlite`). Close the desktop
-before backing up that home. Preserve both the identity marker and the personal
+outbox use the app profile under `<home>/desktop/` (`drafts.sqlite`). Closing the desktop
+leaves the local session engine running in the background by default; before copying that
+home for a SQLite-consistent backup, turn off **Settings → General → Keep running in the
+background** and quit (or stop the engine / back up `engine/data/opencode/opencode.db` with
+`sqlite3 ... ".backup ..."`). Preserve both the identity marker and the personal
 database. A second owner process is rejected;
 EOF on the owning private pipe shuts down the service and revokes its temporary
 credential.
@@ -447,6 +450,8 @@ published server database intact; restoring an older database is a separate reco
 decision. Both the 2.4.2 migration and the 2.5.1 upgrade (which adds 11 further
 forward-only SQLite engine migrations) move the engine database in the Markov home
 forward so an earlier engine (`2.2.5` or `2.4.2`) may not open it afterwards; back up
-`~/.markov` (`%USERPROFILE%\.markov` on Windows) before trying a newer build. Saved
-session links and server entries from the earlier preview are reused; its per-window
-selection becomes the global location, starting with Local.
+`~/.markov` (`%USERPROFILE%\.markov` on Windows) before trying a newer build — turning off
+**Settings → General → Keep running in the background** before quitting (or stopping the
+engine / running `sqlite3 ... ".backup ..."`) so the SQLite engine database is not copied
+while live. Saved session links and server entries from the earlier preview are reused;
+its per-window selection becomes the global location, starting with Local.

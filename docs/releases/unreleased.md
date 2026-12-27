@@ -116,4 +116,7 @@ without changing the frozen-input, human-acceptance model.
   Windows) before opening a `v2.5.1` desktop build on either an `alpha.5` (`v2.2.5`)
   or a `v2.4.2` home; upstream added forward-only SQLite engine migrations in both
   `v2.4.2` and `v2.5.1` (11 new migrations between `v2.4.2` and `v2.5.1`), so earlier
-  engines may not reopen the migrated database.
+  engines may not reopen the migrated database. Because the local engine stays running
+  in the background by default after quitting the desktop, turn off **Settings →
+  General → Keep running in the background** before quitting (or stop the engine /
+  use `sqlite3 ... ".backup ..."`) before copying `~/.markov`.
