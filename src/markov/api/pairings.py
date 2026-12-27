@@ -4,13 +4,15 @@ from typing import Literal
 from fastapi import APIRouter
 from sqlalchemy import select
 
-from markov.api.dependencies import DB, Config, Endpoint, Human, Version
+from markov.api.dependencies import DB, Config, Endpoint, Human, StopAckEndpoint, Version
 from markov.db import persist
 from markov.errors import Problem, conflict
 from markov.events import emit
-from markov.models import Pairing, Runner, WorkingCopy
+from markov.models import Agent, Pairing, Runner, WorkingCopy, Workspace
 from markov.policy import (
     active_runner,
+    lock_project_no_key_update,
+    lock_runner_identity,
     pairing_access,
     project_access,
     working_copy_access,
@@ -113,8 +115,38 @@ def preview_pairing(data: PairingPreview, user: Human, db: DB) -> dict:
 
 @router.post("/pairings", status_code=201)
 def create_pairing(data: PairingCreate, user: Human, db: DB) -> dict:
-    space = workspace_access(db, user.id, data.workspace_id)
-    db.refresh(space, with_for_update=True)
+    # Check read access unlocked first so outsiders receive 404 before locking rows.
+    space_preview = workspace_access(db, user.id, data.workspace_id)
+    copy = working_copy_access(db, user.id, data.working_copy_id)
+    runner_preview = db.get(Runner, copy.runner_id)
+    if not runner_preview or runner_preview.owner_id != user.id:
+        raise Problem(404, "NOT_FOUND", "The execution endpoint is unavailable.")
+    # Lock Project (FOR NO KEY UPDATE) -> Agent -> Runner -> Workspace to match global lock order
+    # and serialize against concurrent suspension or project emergency stop.
+    lock_project_no_key_update(db, space_preview.project_id)
+    db.scalar(
+        select(Agent)
+        .where(Agent.id == runner_preview.agent_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    db.scalar(
+        select(Runner)
+        .where(Runner.id == runner_preview.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    locked_space = db.scalar(
+        select(Workspace)
+        .where(Workspace.id == data.workspace_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    if not locked_space:
+        raise Problem(404, "NOT_FOUND", "The research space is unavailable.")
+    space = workspace_access(db, user.id, locked_space.id)
+    if space.status == "archived":
+        raise conflict("Reopen this exploration before authorizing a new pairing.")
     prepared = preview(data, user.id, db)
     if prepared["manifest_sha256"] != data.manifest_sha256:
         raise conflict("The pairing scope changed. Inspect a fresh preview before authorizing.")
@@ -215,10 +247,13 @@ def runner_pairing(pairing_id: str, runner: Endpoint, db: DB) -> dict:
 
 
 @router.post("/runner/pairings/{pairing_id}/stopped")
-def acknowledge_stop(pairing_id: str, runner: Endpoint, db: DB, version: Version) -> dict:
+def acknowledge_stop(pairing_id: str, runner: StopAckEndpoint, db: DB, version: Version) -> dict:
     pairing = pairing_access(db, runner.owner_id, pairing_id, lock=True)
     if pairing.runner_id != runner.id:
         raise Problem(404, "NOT_FOUND", "This pairing belongs to another execution endpoint.")
+    # Re-check runner under lock (Pairing -> Agent -> Runner order) so a concurrently revoked
+    # runner cannot acknowledge a stop, while a non-revoked runner on a paused agent can.
+    lock_runner_identity(db, runner, allow_paused=True)
     if pairing.version != version or pairing.status == "active":
         raise conflict("No current stop request matches this acknowledgement.")
     pairing.stop_acknowledged_at = pairing.stop_acknowledged_at or time.time()

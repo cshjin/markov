@@ -9,6 +9,7 @@ from markov.api.dependencies import (
     Endpoint,
     Human,
     OptionalIdempotencyKey,
+    StopAckEndpoint,
     Version,
 )
 from markov.db import persist
@@ -434,7 +435,9 @@ def failed(task_id: str, attempt_id: str, data: AttemptFailure, endpoint: Endpoi
 
 
 @router.post("/tasks/{task_id}/attempts/{attempt_id}/cancelled")
-def cancelled(task_id: str, attempt_id: str, data: LeaseInput, endpoint: Endpoint, db: DB) -> dict:
+def cancelled(
+    task_id: str, attempt_id: str, data: LeaseInput, endpoint: StopAckEndpoint, db: DB
+) -> dict:
     return runner_task_view(
         db,
         fail_attempt(

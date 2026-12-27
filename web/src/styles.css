@@ -9311,3 +9311,135 @@ body {
   border-bottom: 1px solid #e7e5dd;
   background: #fbfaf6;
 }
+
+/* Issue #92: Instant audited agent suspension and project emergency kill switch */
+.danger-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 15px;
+  border: 1px solid #eac4bc;
+  border-radius: 9px;
+  background: #fdf4f2;
+  color: #6e1f14;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.danger-callout svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: #8c2415;
+}
+.danger-callout strong {
+  display: block;
+  color: #5e180e;
+  margin-bottom: 4px;
+}
+.danger-callout p {
+  margin: 0;
+  color: #6e1f14;
+}
+.danger-callout ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.kill-switch-options {
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 10px 14px 12px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--paper);
+}
+.kill-switch-options legend {
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.kill-switch-receipt {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.kill-switch-receipt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+.kill-switch-receipt-grid > div {
+  padding: 11px 13px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.kill-switch-receipt-grid dt {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.kill-switch-receipt-grid dd {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 620;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.audit-entry-governance {
+  border-color: #eac4bc;
+  border-left: 3px solid #8c2415;
+  background: #fffbfa;
+}
+.audit-governance-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fdf4f2;
+  border: 1px solid #f0d3cd;
+  color: #6e1f14;
+  font-size: 12px;
+}
+.audit-governance-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 620;
+  color: #7c1f12;
+}
+.audit-governance-reason {
+  margin: 0;
+  color: #5e180e;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.audit-governance-counts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.audit-governance-counts li {
+  color: #6e1f14;
+  font-variant-numeric: tabular-nums;
+}
+.audit-governance-counts strong {
+  color: #4f140b;
+}
+@media (max-width: 560px) {
+  .kill-switch-receipt-grid {
+    grid-template-columns: 1fr;
+  }
+}

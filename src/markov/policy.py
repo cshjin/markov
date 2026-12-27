@@ -30,6 +30,7 @@ from markov.models import (
     SlackIdentity,
     StandingRequest,
     StandingRequestVersion,
+    Team,
     User,
     WorkingCopy,
     Workspace,
@@ -451,7 +452,9 @@ def recipient_access(db: Session, workspace: Workspace, kind: str, principal_id:
     return user_id
 
 
-def active_runner(db: Session, user_id: str, runner_id: str) -> Runner:
+def active_runner(
+    db: Session, user_id: str, runner_id: str, *, allow_paused: bool = False
+) -> Runner:
     runner = db.get(Runner, runner_id, populate_existing=True)
     if not runner or runner.owner_id != user_id:
         raise not_found()
@@ -459,7 +462,7 @@ def active_runner(db: Session, user_id: str, runner_id: str) -> Runner:
     db.refresh(agent)
     if runner.status == "revoked":
         raise Problem(403, "RUNNER_REVOKED", "This runner has been revoked.")
-    if agent.paused or runner.status == "paused":
+    if not allow_paused and (agent.paused or runner.status == "paused"):
         raise Problem(409, "AGENT_PAUSED", "This agent or runner is paused.")
     return runner
 
@@ -551,7 +554,7 @@ def lock_claim_identity(db: Session, owner_id: str, agent_id: str) -> Fleet | No
     return fleet
 
 
-def lock_runner_identity(db: Session, runner: Runner) -> None:
+def lock_runner_identity(db: Session, runner: Runner, *, allow_paused: bool = False) -> None:
     """One lock order for execution writes: agent, runner, then task.
 
     Refresh after acquiring locks so an ORM object loaded during authentication
@@ -564,7 +567,7 @@ def lock_runner_identity(db: Session, runner: Runner) -> None:
         .execution_options(populate_existing=True)
     )
     db.refresh(runner, with_for_update=True)
-    active_runner(db, runner.owner_id, runner.id)
+    active_runner(db, runner.owner_id, runner.id, allow_paused=allow_paused)
 
 
 def require_standing_mutation_client(client_header: str | None) -> None:
@@ -895,3 +898,78 @@ def resolve_slack_channel_workspace(
     if (binding.tenant_id, binding.project_id) != (workspace.tenant_id, workspace.project_id):
         raise not_found()
     return binding, workspace
+
+
+def require_governance_mutation_client(client_header: str | None) -> None:
+    """MCP clients cannot suspend agents or activate the project emergency kill switch."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients cannot suspend agents or activate the project emergency kill switch.",
+        )
+
+
+def _is_project_or_team_owner(db: Session, user_id: str, project: Project) -> bool:
+    """Whether an already project-authorized caller is a project owner or the team owner."""
+    if project.owner_id == user_id:
+        return True
+    role = db.scalar(
+        select(ProjectMember.role).where(
+            ProjectMember.project_id == project.id,
+            ProjectMember.tenant_id == project.tenant_id,
+            ProjectMember.user_id == user_id,
+            ProjectMember.active.is_(True),
+        )
+    )
+    if role == "owner":
+        return True
+    team = db.get(Team, project.tenant_id)
+    return bool(team and team.owner_id == user_id)
+
+
+def agent_suspend_access(
+    db: Session,
+    user_id: str,
+    agent_id: str,
+    *,
+    client_header: str | None = None,
+) -> tuple[Agent, Project]:
+    """Authorize instant agent suspension: agent owner, project owner, or team owner.
+
+    Read access is checked first so outsiders and removed members always receive 404.
+    """
+    agent = agent_access(db, user_id, agent_id)
+    project = project_access(db, user_id, agent.project_id)
+    if agent.tenant_id != project.tenant_id:
+        raise not_found()
+    require_governance_mutation_client(client_header)
+    if agent.owner_id != user_id and not _is_project_or_team_owner(db, user_id, project):
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "Only this agent's owner, a project owner, or the team owner can suspend it.",
+        )
+    return agent, project
+
+
+def project_kill_switch_access(
+    db: Session,
+    user_id: str,
+    project_id: str,
+    *,
+    client_header: str | None = None,
+) -> Project:
+    """Authorize the project emergency kill switch: project owner or team owner.
+
+    Read access is checked first so outsiders and removed members always receive 404.
+    """
+    project = project_access(db, user_id, project_id)
+    require_governance_mutation_client(client_header)
+    if not _is_project_or_team_owner(db, user_id, project):
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "Only a project owner or the team owner can activate the emergency kill switch.",
+        )
+    return project

@@ -10,10 +10,17 @@ from markov.api.dependencies import DB, Config, Human
 from markov.db import persist
 from markov.errors import Problem, not_found
 from markov.events import emit
+from markov.governance import suspend_agent
 from markov.insights import agent_audit
 from markov.models import Agent, Credential, Enrollment, Project, Runner
 from markov.policy import agent_access, project_access, project_handle_available
-from markov.schemas import AgentCreate, AgentUpdate, RunnerEnroll
+from markov.schemas import (
+    AgentCreate,
+    AgentSuspendReceipt,
+    AgentSuspendRequest,
+    AgentUpdate,
+    RunnerEnroll,
+)
 from markov.security import canonical_hash, issue_credential, sha256
 from markov.views import agent_view, runner_view
 
@@ -40,6 +47,8 @@ def _validate_model_profile(execution_mode: str, model_profile: str | None, conf
 @router.post("/agents", status_code=201)
 def create_agent(data: AgentCreate, user: Human, db: DB, config: Config) -> dict:
     project = project_access(db, user.id, data.project_id)
+    # Serializes handle reservation and concurrent project kill-switch activation via
+    # lock_project_no_key_update (Level 1 in the global lock hierarchy).
     project_handle_available(db, project, data.handle)
     _validate_model_profile(data.execution_mode, data.model_profile, config)
     payload = data.model_dump()
@@ -108,6 +117,26 @@ def get_agent_audit(
     return agent_audit(db, user.id, agent_id, config, limit=limit, cursor=cursor)
 
 
+@router.post("/agents/{agent_id}/suspend", response_model=AgentSuspendReceipt)
+def suspend_agent_route(
+    agent_id: str,
+    data: AgentSuspendRequest,
+    user: Human,
+    db: DB,
+    config: Config,
+    request: Request,
+) -> dict:
+    """Instant audited agent suspension: pause, revoke runners, stop active tasks, pause rules."""
+    return suspend_agent(
+        db,
+        user.id,
+        agent_id,
+        data,
+        config,
+        client_header=request.headers.get("x-markov-client"),
+    )
+
+
 @router.post("/agents/{agent_id}/enrollments", status_code=201)
 def create_enrollment(agent_id: str, user: Human, db: DB) -> dict:
     agent = agent_access(db, user.id, agent_id, owner=True)
@@ -131,10 +160,34 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
     request.app.state.limiter.check(
         f"enroll:{request.client.host if request.client else 'local'}", 15
     )
+    enrollment_preview = db.scalar(
+        select(Enrollment).where(Enrollment.token_hash == sha256(data.enrollment_token))
+    )
+    if (
+        not enrollment_preview
+        or enrollment_preview.used
+        or enrollment_preview.expires_at <= time.time()
+    ):
+        raise Problem(
+            401, "ENROLLMENT_EXPIRED", "This one-use enrollment token is invalid or expired."
+        )
+    # Lock Agent BEFORE Enrollment (matching governance's Agent -> Runner -> Enrollment order)
+    # so inserting Runner (FK FOR KEY SHARE on agents.id) cannot deadlock concurrent suspension.
+    locked_agent = db.scalar(
+        select(Agent)
+        .where(Agent.id == enrollment_preview.agent_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if not locked_agent:
+        raise Problem(
+            401, "ENROLLMENT_EXPIRED", "This one-use enrollment token is invalid or expired."
+        )
     enrollment = db.scalar(
         select(Enrollment)
-        .where(Enrollment.token_hash == sha256(data.enrollment_token))
+        .where(Enrollment.id == enrollment_preview.id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if not enrollment or enrollment.used or enrollment.expires_at <= time.time():
         raise Problem(

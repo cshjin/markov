@@ -20,7 +20,12 @@ from markov.models import (
     Runner,
     Workspace,
 )
-from markov.policy import pairing_access, research_access, workspace_access
+from markov.policy import (
+    lock_project_no_key_update,
+    pairing_access,
+    research_access,
+    workspace_access,
+)
 from markov.research import confirmed, publication_ref
 from markov.research_runs import create_run, run_view
 from markov.security import canonical_hash
@@ -64,12 +69,26 @@ def stale_inputs(db: Session, publication: ResearchPublication) -> list[str]:
 
 
 def create_campaign(db: Session, user_id: str, space_id: str, data: CampaignCreate) -> Campaign:
-    space = workspace_access(db, user_id, space_id)
+    # Check read access first, then lock Project (FOR NO KEY UPDATE) -> Pairing -> Workspace
+    # to match the global lock hierarchy and serialize against emergency stops.
+    space_preview = workspace_access(db, user_id, space_id)
+    lock_project_no_key_update(db, space_preview.project_id)
     operation = "submit_job" if data.facility else "local_compute"
-    pairing = pairing_access(db, user_id, data.pairing_id, action=operation)
+    pairing = pairing_access(db, user_id, data.pairing_id, action=operation, lock=True)
     pairing_access(db, user_id, data.pairing_id, action="publish_result")
-    if pairing.workspace_id != space.id:
+    if pairing.workspace_id != space_id:
         raise Problem(404, "NOT_FOUND", "The pairing is outside this research space.")
+    locked_space = db.scalar(
+        select(Workspace)
+        .where(Workspace.id == space_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    if not locked_space:
+        raise Problem(404, "NOT_FOUND", "The research space is unavailable.")
+    space = workspace_access(db, user_id, locked_space.id)
+    if space.status == "archived":
+        raise conflict("Reopen this exploration before proposing a campaign.")
     if not time.time() < data.expires_at <= pairing.expires_at:
         raise Problem(
             422, "INVALID_EXPIRY", "A campaign must expire within its pairing's authorization."
@@ -156,7 +175,6 @@ def create_campaign(db: Session, user_id: str, space_id: str, data: CampaignCrea
         "expires_at": data.expires_at,
         "allow_superseded_inputs": data.allow_superseded_inputs,
     }
-    db.refresh(space, with_for_update=True)
     digest = canonical_hash(manifest)
     existing = db.scalar(
         select(Campaign).where(

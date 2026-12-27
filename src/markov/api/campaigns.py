@@ -14,7 +14,7 @@ from markov.campaigns import (
 from markov.errors import Problem, conflict
 from markov.events import emit
 from markov.models import Campaign, ResearchRun
-from markov.policy import campaign_access, workspace_access
+from markov.policy import campaign_access, lock_project_no_key_update, workspace_access
 from markov.studio_schemas import CampaignApprove, CampaignCreate
 
 router = APIRouter(prefix="/v1", tags=["research campaigns"])
@@ -57,11 +57,15 @@ def get_campaign(campaign_id: str, user: Human, db: DB) -> dict:
 
 @router.post("/research/campaigns/{campaign_id}/approve")
 def approve(campaign_id: str, data: CampaignApprove, user: Human, db: DB, request: Request) -> dict:
-    campaign = campaign_access(db, user.id, campaign_id, owner=True, lock=True)
+    # Pre-check access unlocked, then lock Project (FOR NO KEY UPDATE) BEFORE Campaign so
+    # concurrent emergency stop / suspension cannot be bypassed and lock order stays strictly acyclic.
+    preview = campaign_access(db, user.id, campaign_id, owner=True, lock=False)
     if request.headers.get("x-markov-client") == "mcp":
         raise Problem(
             403, "HUMAN_APPROVAL_REQUIRED", "Approve this execution plan from the web or human CLI."
         )
+    lock_project_no_key_update(db, preview.project_id)
+    campaign = campaign_access(db, user.id, preview.id, owner=True, lock=True)
     return campaign_view(db, approve_campaign(db, campaign, data.manifest_sha256))
 
 
@@ -73,7 +77,12 @@ def control_campaign(
     db: DB,
     version: Version,
 ) -> dict:
-    campaign = campaign_access(db, user.id, campaign_id, owner=True, lock=True)
+    if action == "resume":
+        preview = campaign_access(db, user.id, campaign_id, owner=True, lock=False)
+        lock_project_no_key_update(db, preview.project_id)
+        campaign = campaign_access(db, user.id, preview.id, owner=True, lock=True)
+    else:
+        campaign = campaign_access(db, user.id, campaign_id, owner=True, lock=True)
     if campaign.version != version or campaign.status == "stopped":
         raise conflict("Refresh this campaign. A stopped plan cannot be restarted.")
     if (action == "pause" and campaign.status != "active") or (

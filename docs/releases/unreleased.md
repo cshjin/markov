@@ -229,6 +229,30 @@ without changing the frozen-input, human-acceptance model.
   cross-exploration audience guards and full metadata preservation across Back-to-editing
   in `NewCheckpointModal`, and the inline Unified/Split `DiffViewer` review panel with
   base/proposed source downloads in `TaskDrawer`.
+- **Instant audited agent suspension and project emergency kill switch**
+  ([#92](https://github.com/cshjin/markov/issues/92), refs
+  [#55](https://github.com/cshjin/markov/issues/55); no schema migration required):
+  - `POST /v1/agents/{id}/suspend` (agent owner, project owner, or team owner) atomically
+    pauses the agent, revokes all non-revoked external runners (active and paused) and pending
+    enrollments, cancels `queued` and `approval_required` tasks naming the agent as lead or
+    secondary collaboration seat (resolving pending approvals), marks matching `running` tasks
+    `cancellation_requested` without deleting attempts, pauses every active standing request
+    naming that agent (target, challenger, gap-finder, or roundtable), sanitizes `reason`
+    with `redact_diagnostic_text` (tokens, auth headers, PEM blocks, ANSI escapes), and
+    records a project-scoped `agent.suspended` audit event.
+  - `POST /v1/projects/{id}/kill-switch` (project owner or team owner only) serializes against
+    concurrent creation via `Project FOR NO KEY UPDATE`, atomically halts all project agents,
+    revokes non-revoked external runners, stops active tasks while preserving reconciliation
+    state, pauses all active standing requests, active working-copy pairings, and active
+    campaigns bound to paused pairings, and records `project.kill_switch_activated`.
+  - Both routes check read access first (`404` for outsiders/removed members), refuse runner
+    credentials and MCP clients (`403`), omit `agent.stats` and filter workspace receipt counts
+    strictly through `can_see_workspace` with project-only `refs` on project events so
+    restricted explorations never leak, allow narrowly scoped stop acknowledgements for
+    non-revoked runners on paused agents, and allow owner reconciliation of active facility
+    jobs whose monitoring runner was revoked. Adds `markov agent suspend` and
+    `markov project emergency-stop`, confirmation + receipt dialogs (with external HPC/facility
+    job warnings) on **People & agents**, and governance event rendering in `AgentAuditDialog`.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)

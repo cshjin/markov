@@ -66,6 +66,15 @@ def runner(request: Request, db: DB) -> Runner:
 Endpoint = Annotated[Runner, Depends(runner)]
 
 
+def stop_ack_runner(request: Request, db: DB) -> Runner:
+    """Narrowly allow a non-revoked runner on a paused agent to acknowledge a requested stop."""
+    auth = authenticate(db, request_token(request), runner=True)
+    return active_runner(db, auth.user.id, auth.credential.runner_id or "", allow_paused=True)
+
+
+StopAckEndpoint = Annotated[Runner, Depends(stop_ack_runner)]
+
+
 def client_source(request: Request) -> str:
     raw = (request.headers.get("x-markov-client") or "api").strip().casefold()
     return raw if raw in {"web", "cli", "mcp", "opencode"} else "api"

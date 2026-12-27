@@ -100,12 +100,15 @@ _SAFE_AUDIT_DETAIL_KEYS = frozenset(
         "outcome",
         "parent_task_id",
         "paused",
+        "paused_agents",
         "policy",
         "profile",
+        "project_id",
         "raised_objections",
         "reason",
         "request_id",
         "review_status",
+        "revoked_runners",
         "runner_id",
         "severity",
         "skill_ids",
@@ -500,6 +503,7 @@ def _event_belongs_to_agent(
     return (
         (actor_kind in {"agent", "system"} and actor_id == agent_id)
         or ev_agent_id == agent_id
+        or (workspace_id is None and kind == "project.kill_switch_activated")
         or (ev_runner_id is not None and ev_runner_id in runner_ids)
         or (workspace_id is not None and ev_task_id is not None and ev_task_id in visible_task_ids)
         or (
@@ -707,6 +711,7 @@ def agent_audit(
     agent_match_clauses: list[ColumnElement[bool]] = [
         Event.actor_kind.in_(["agent", "system"]) & (Event.actor_id == agent.id),
         Event.refs["agent_id"].as_string() == agent.id,
+        Event.workspace_id.is_(None) & (Event.kind == "project.kill_switch_activated"),
         Event.refs["runner_id"].as_string().in_(agent_runner_subq),
     ]
     if visible_task_ids:

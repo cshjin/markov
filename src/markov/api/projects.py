@@ -1,13 +1,14 @@
 import secrets
 import time
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from sqlalchemy import select
 
 from markov.api.dependencies import DB, Config, Human, Version
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
+from markov.governance import activate_project_kill_switch
 from markov.insights import project_outcomes
 from markov.models import (
     Agent,
@@ -35,6 +36,8 @@ from markov.schemas import (
     InviteCreate,
     OnboardingVisibility,
     ProjectCreate,
+    ProjectKillSwitchReceipt,
+    ProjectKillSwitchRequest,
     WorkspaceCreate,
     WorkspaceUpdate,
 )
@@ -149,6 +152,24 @@ def get_project_outcomes(
 ) -> dict:
     """Work-completed outcomes, failure classes, and honest usage over visible explorations."""
     return project_outcomes(db, user.id, project_id, days=days, workspace_id=workspace_id)
+
+
+@router.post("/projects/{project_id}/kill-switch", response_model=ProjectKillSwitchReceipt)
+def project_kill_switch_route(
+    project_id: str,
+    data: ProjectKillSwitchRequest,
+    user: Human,
+    db: DB,
+    request: Request,
+) -> dict:
+    """Emergency project-wide kill switch: halt all agents, runners, tasks, rules, and pairings."""
+    return activate_project_kill_switch(
+        db,
+        user.id,
+        project_id,
+        data,
+        client_header=request.headers.get("x-markov-client"),
+    )
 
 
 @router.post("/projects/{project_id}/invitations", status_code=201)

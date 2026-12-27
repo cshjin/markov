@@ -27,6 +27,7 @@ from markov.acp_contract import (
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 Body = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16000)]
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 Handle = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{1,31}$")]
 AcpProfileName = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$")]
 EnvVarName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")]
@@ -188,6 +189,57 @@ class AgentUpdate(Input):
             seen.add(key)
             normalized.append(cleaned)
         return normalized
+
+
+class AgentSuspendRequest(Input):
+    reason: Reason
+    revoke_runners: bool = True
+    cancel_active_tasks: bool = True
+    pause_standing_requests: bool = True
+
+    @field_validator("reason")
+    @classmethod
+    def no_nul_reason(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("Reason cannot contain NUL characters.")
+        return value
+
+
+class AgentSuspendReceipt(BaseModel):
+    agent: dict[str, Any]
+    reason: str
+    revoked_runners: int
+    cancelled_tasks: int
+    cancellation_requested_tasks: int
+    paused_standing_requests: int
+    event_id: str
+
+
+class ProjectKillSwitchRequest(Input):
+    reason: Reason
+    revoke_runners: bool = True
+    cancel_active_tasks: bool = True
+    pause_standing_requests: bool = True
+    pause_pairings: bool = True
+
+    @field_validator("reason")
+    @classmethod
+    def no_nul_reason(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("Reason cannot contain NUL characters.")
+        return value
+
+
+class ProjectKillSwitchReceipt(BaseModel):
+    project_id: str
+    reason: str
+    paused_agents: int
+    revoked_runners: int
+    cancelled_tasks: int
+    cancellation_requested_tasks: int
+    paused_standing_requests: int
+    paused_pairings: int
+    event_id: str
 
 
 class FleetPoolPolicy(Input):
