@@ -1141,6 +1141,76 @@
         }
       }
     },
+    "/v1/workspaces/{workspace_id}/git-binding": {
+      "patch": {
+        "tags": [
+          "shared work"
+        ],
+        "summary": "Update Workspace Git Binding",
+        "operationId": "update_workspace_git_binding_v1_workspaces__workspace_id__git_binding_patch",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitBindingUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Update Workspace Git Binding V1 Workspaces  Workspace Id  Git Binding Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/workspaces/{workspace_id}/messages": {
       "post": {
         "tags": [
@@ -1235,6 +1305,24 @@
                 }
               ],
               "title": "Before"
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Id"
             }
           },
           {
@@ -11939,6 +12027,66 @@
         "title": "FromReview",
         "description": "Saved from a person's review of a task's result, under that person's name."
       },
+      "GitBindingUpdate": {
+        "properties": {
+          "clear": {
+            "type": "boolean",
+            "title": "Clear",
+            "default": false
+          },
+          "repo_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo Url"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "subdir": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subdir"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "GitBindingUpdate"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -12129,6 +12277,19 @@
               }
             ],
             "title": "Reply To"
+          },
+          "parent_message_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Message Id"
           },
           "attachment_ids": {
             "items": {
@@ -12994,6 +13155,41 @@
             "pattern": "^([0-9a-fA-F]{7,64})?$",
             "title": "Base Commit",
             "default": ""
+          },
+          "git_branch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Branch"
+          },
+          "git_subdir": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Subdir"
+          },
+          "git_dirty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Dirty"
           },
           "coverage": {
             "type": "string",
@@ -14057,6 +14253,19 @@
                 "type": "null"
               }
             ]
+          },
+          "parent_message_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Message Id"
           },
           "skill_ids": {
             "items": {
@@ -15149,6 +15358,41 @@
             "pattern": "^([0-9a-fA-F]{7,64})?$",
             "title": "Base Commit",
             "default": ""
+          },
+          "git_branch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Branch"
+          },
+          "git_subdir": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Subdir"
+          },
+          "git_dirty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Dirty"
           },
           "coverage": {
             "type": "string",

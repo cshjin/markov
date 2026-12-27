@@ -267,7 +267,6 @@ export function NewRequestModal({
   state,
   checkpoint,
   onClose,
-  onSubmitted,
   originWorkspaceId,
   initialTitle,
   initialBody = '',
@@ -276,11 +275,12 @@ export function NewRequestModal({
   sourceTask,
   rerunOf,
   sourceComment,
+  parentMessageId,
+  onSubmitted,
 }: {
   state: WorkspaceState
   checkpoint?: Checkpoint
   onClose: () => void
-  onSubmitted?: () => void
   originWorkspaceId?: string
   initialTitle?: string
   initialBody?: string
@@ -291,6 +291,10 @@ export function NewRequestModal({
   rerunOf?: Task
   /** Explicitly promote an anchored artifact comment into a bounded work request. */
   sourceComment?: ArtifactComment
+  /** Optional parent discussion message ID so this request nests inside a thread. */
+  parentMessageId?: string
+  /** Called immediately after the work request is accepted by the server. */
+  onSubmitted?: () => void
 }) {
   const { project: projectCtx, me } = useApp()
   const navigate = useNavigate()
@@ -599,6 +603,7 @@ export function NewRequestModal({
         target_kind: human ? 'human' : 'agent',
         target_id: effectiveTarget,
         kind,
+        ...(parentMessageId ? { parent_message_id: parentMessageId } : {}),
       }
       if (kind === 'analysis' && agent?.execution_mode === 'hosted') {
         if (mode === 'peer' && peer) data.peer_agent_id = peer
@@ -1376,7 +1381,16 @@ export function NewCheckpointModal({
   }, [initialSnapshot, startingCheckpoint])
   const preservedRepository = initialSnapshot
     ? initialSnapshot.repository
-    : (project?.project.repository ?? '')
+    : startingCheckpoint?.manifest.repository ||
+      state.workspace.git_binding?.repo_url ||
+      project?.project.repository ||
+      ''
+  const preservedGitBranch =
+    initialSnapshot?.git_branch ?? startingCheckpoint?.manifest.git_branch ?? null
+  const preservedGitSubdir =
+    initialSnapshot?.git_subdir ?? startingCheckpoint?.manifest.git_subdir ?? null
+  const preservedGitDirty =
+    initialSnapshot?.git_dirty ?? startingCheckpoint?.manifest.git_dirty ?? null
   const preservedBaseCheckpointId =
     initialSnapshot?.base_checkpoint_id ?? startingCheckpoint?.id ?? undefined
   const preservedSourceTaskId = initialSnapshot?.source_task_id ?? sourceTask?.id ?? undefined
@@ -1390,6 +1404,10 @@ export function NewCheckpointModal({
         : files.length
           ? 'selected_files'
           : 'document_only'
+    // Editing/replacing files in the browser diverges from any recorded base_commit;
+    // disclose git_dirty: true honestly rather than claiming the commit matches verbatim.
+    const effectiveGitDirty =
+      filesDirty && (baseCommit.trim() || preservedRepository) ? true : preservedGitDirty
     return {
       title,
       summary,
@@ -1402,6 +1420,9 @@ export function NewCheckpointModal({
         initialSnapshot && !risksDirty ? initialSnapshot.risks : risks.split('\n').filter(Boolean),
       repository: preservedRepository,
       base_commit: baseCommit,
+      ...(preservedGitBranch ? { git_branch: preservedGitBranch } : {}),
+      ...(preservedGitSubdir ? { git_subdir: preservedGitSubdir } : {}),
+      ...(typeof effectiveGitDirty === 'boolean' ? { git_dirty: effectiveGitDirty } : {}),
       coverage,
       deleted_paths: activeDeletedPaths,
       ...(preservedSourceTaskId ? { source_task_id: preservedSourceTaskId } : {}),

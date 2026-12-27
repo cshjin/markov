@@ -132,6 +132,7 @@ class Workspace(Record, ProjectScoped, Base):
     checkpoint_seq: Mapped[int] = mapped_column(Integer, default=0)
     current_checkpoint_id: Mapped[str | None] = mapped_column(String(32))
     accepted_checkpoint_id: Mapped[str | None] = mapped_column(String(32))
+    git_binding: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True, default=None)
     updated_at: Mapped[float] = mapped_column(Float, default=time.time, index=True)
 
 
@@ -364,8 +365,14 @@ class Message(Record, ProjectScoped, Base):
     recipients: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list)
     checkpoint_id: Mapped[str | None] = mapped_column(ForeignKey("checkpoints.id"))
     task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"))
-    request_id: Mapped[str | None] = mapped_column(ForeignKey("work_requests.id"))
+    request_id: Mapped[str | None] = mapped_column(ForeignKey("work_requests.id"), index=True)
     reply_to: Mapped[str | None] = mapped_column(ForeignKey("messages.id"))
+    parent_message_id: Mapped[str | None] = mapped_column(
+        String(32),
+        ForeignKey("messages.id", name="fk_messages_parent_message_id"),
+        index=True,
+        nullable=True,
+    )
     idempotency_key: Mapped[str | None] = mapped_column(String(100))
     payload_sha256: Mapped[str | None] = mapped_column(String(64))
     provenance: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
