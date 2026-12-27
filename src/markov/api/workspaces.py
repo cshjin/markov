@@ -131,7 +131,10 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
             record(e)
             for e in db.scalars(
                 select(Evidence)
-                .where(Evidence.workspace_id == workspace.id)
+                .where(
+                    Evidence.workspace_id == workspace.id,
+                    Evidence.kind != "failure_diagnostic",
+                )
                 .order_by(Evidence.created_at.desc())
                 .limit(100)
             )

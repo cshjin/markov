@@ -758,56 +758,67 @@ export function WorkspacePage() {
                 different kinds of information. Markov keeps their origins visible.
               </p>
             </div>
-            {state.evidence.length ? (
-              <div className="evidence-grid">
-                {state.evidence.map((evidence) => {
-                  const task = state.tasks.find((t) => t.id === evidence.task_id)
-                  const cp = state.checkpoints.find((c) => c.id === evidence.checkpoint_id)
-                  return (
-                    <button
-                      className="panel evidence-card"
-                      key={evidence.id}
-                      onClick={() => openTask(evidence.task_id)}
-                    >
-                      <div className="evidence-card-top">
-                        <span
-                          className={`evidence-icon ${evidence.kind === 'test_run' ? 'blue' : ''}`}
-                        >
-                          {evidence.kind === 'test_run' ? (
-                            <FileCode2 size={21} />
-                          ) : (
-                            <Bot size={21} />
-                          )}
-                        </span>
-                        <Badge tone={evidence.trust === 'synthetic' ? 'amber' : 'sage'}>
-                          {evidence.trust.replaceAll('_', ' ')}
-                        </Badge>
-                        <ArrowUpRight size={16} />
-                      </div>
-                      <h3>{task?.title ?? 'Execution record'}</h3>
-                      <p>
-                        {evidence.kind === 'test_run'
-                          ? `Named recipe · exit code ${evidence.details.exit_code}`
-                          : `${evidence.details.model ?? 'Model'} · no experiment run`}
-                      </p>
-                      <div className="evidence-card-facts">
-                        <span>
-                          <GitCommitHorizontal size={14} />c{cp?.sequence}
-                        </span>
-                        <span>{evidence.details.duration_seconds?.toFixed(1) ?? '—'}s runtime</span>
-                        <span>{timeAgo(evidence.created_at)}</span>
-                      </div>
-                      <code>sha256 {evidence.sha256.slice(0, 20)}…</code>
-                    </button>
-                  )
-                })}
-              </div>
-            ) : (
-              <Empty icon={SearchCheck} title="No evidence recorded yet.">
-                Agent analyses and runner reports will appear here, with their sources and limits
-                attached. A planned experiment is not an executed one.
-              </Empty>
-            )}
+            {(() => {
+              const evidenceItems = state.evidence.filter(
+                (item) => item.kind !== 'failure_diagnostic',
+              )
+              return evidenceItems.length ? (
+                <div className="evidence-grid">
+                  {evidenceItems.map((evidence) => {
+                    const task = state.tasks.find((t) => t.id === evidence.task_id)
+                    const cp = state.checkpoints.find((c) => c.id === evidence.checkpoint_id)
+                    return (
+                      <button
+                        className="panel evidence-card"
+                        key={evidence.id}
+                        onClick={() => openTask(evidence.task_id)}
+                      >
+                        <div className="evidence-card-top">
+                          <span
+                            className={`evidence-icon ${evidence.kind === 'test_run' ? 'blue' : ''}`}
+                          >
+                            {evidence.kind === 'test_run' ? (
+                              <FileCode2 size={21} />
+                            ) : (
+                              <Bot size={21} />
+                            )}
+                          </span>
+                          <Badge tone={evidence.trust === 'synthetic' ? 'amber' : 'sage'}>
+                            {evidence.trust.replaceAll('_', ' ')}
+                          </Badge>
+                          <ArrowUpRight size={16} />
+                        </div>
+                        <h3>{task?.title ?? 'Execution record'}</h3>
+                        <p>
+                          {evidence.kind === 'test_run'
+                            ? `Named recipe · exit code ${evidence.details.exit_code}`
+                            : `${typeof evidence.details.model === 'string' && evidence.details.model ? evidence.details.model : 'Model'} · no experiment run`}
+                        </p>
+                        <div className="evidence-card-facts">
+                          <span>
+                            <GitCommitHorizontal size={14} />c{cp?.sequence}
+                          </span>
+                          <span>
+                            {typeof evidence.details.duration_seconds === 'number' &&
+                            Number.isFinite(evidence.details.duration_seconds)
+                              ? evidence.details.duration_seconds.toFixed(1)
+                              : '—'}
+                            s runtime
+                          </span>
+                          <span>{timeAgo(evidence.created_at)}</span>
+                        </div>
+                        <code>sha256 {evidence.sha256.slice(0, 20)}…</code>
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <Empty icon={SearchCheck} title="No evidence recorded yet.">
+                  Agent analyses and runner reports will appear here, with their sources and limits
+                  attached. A planned experiment is not an executed one.
+                </Empty>
+              )
+            })()}
           </div>
         )}
         {tab === 'decisions' && (
@@ -947,6 +958,7 @@ export function WorkspacePage() {
       )}
       {params.get('task') && (
         <TaskDrawer
+          key={params.get('task')!}
           taskId={params.get('task')!}
           onClose={() => selectParam('task')}
           onArtifact={openArtifact}

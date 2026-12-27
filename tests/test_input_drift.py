@@ -841,3 +841,363 @@ def test_describe_reads_full_drift_and_summaries():
         "current_sequence": 3,
     }
     assert describe(summary) == "Inputs drifted after freezing (since c3): decision added x2."
+
+
+def test_objection_disputes_after_freezing_cause_material_drift_and_wake_runners(
+    client, team, database, config
+):
+    from test_objections import reviewed_task
+
+    source, challenger, gap_finder = reviewed_task(client, team, database, config)
+    source_id = source["id"]
+    dispute_url = f"/v1/tasks/{source_id}/objections"
+
+    # Pre-freezing dispute on obj-2 is frozen into open_objections and must NOT be drift.
+    client.post(
+        f"{dispute_url}/obj-2/disputes",
+        headers=team["bob"]["headers"],
+        json={"note": "Frozen before follow-up."},
+    ).raise_for_status()
+
+    followup = create_request(
+        client, team, title="Follow-up on reviewed draft", source_task_id=source_id
+    ).json()["task"]
+    unrelated = create_request(client, team, title="Unrelated solo task").json()["task"]
+    assert followup["input_drift"]["items"] == [] and followup["input_drift"]["material"] is False
+    assert followup["manifest"]["dispute_cursor"] > 0
+
+    # Enroll a connector runner to verify lease renewal sees objection.disputed via RELEVANT_EVENTS.
+    with database.session(write=True) as db:
+        from markov.models import Agent
+
+        db.get(Agent, team["agent"]["id"]).execution_mode = "connector"
+    runner = enroll(client, team)
+    work = claim(client, runner)
+    assert work["task"]["id"] == followup["id"]
+    attempt_route = f"/v1/tasks/{followup['id']}/attempts/{work['attempt']['id']}"
+    epoch = {"epoch": work["attempt"]["epoch"]}
+    ack = client.post(attempt_route + "/ack", headers=runner["headers"], json=epoch).json()
+    assert ack["input_drift"]["material"] is False
+    cursor = ack["drift_cursor"]
+    assert (
+        client.post(
+            attempt_route + "/heartbeat",
+            headers=runner["headers"],
+            json={**epoch, "drift_cursor": cursor},
+        ).json()["input_drift"]
+        is None
+    )
+
+    # Record new disputes AFTER freezing: one on previously undisputed obj-1 and a second on obj-2.
+    secret_title_note = "Sensitive private disagreement detail"
+    ev1 = client.post(
+        f"{dispute_url}/obj-1/disputes",
+        headers=team["alice"]["headers"],
+        json={"note": secret_title_note},
+    )
+    assert ev1.status_code == 201, ev1.text
+    ev2 = client.post(
+        f"{dispute_url}/obj-2/disputes",
+        headers=team["alice"]["headers"],
+        json={"note": "Second disagreement after freezing."},
+    )
+    assert ev2.status_code == 201, ev2.text
+
+    # Lease renewal immediately detects objection.disputed and returns a summary without titles/notes.
+    renewed = client.post(
+        attempt_route + "/heartbeat",
+        headers=runner["headers"],
+        json={**epoch, "drift_cursor": cursor},
+    )
+    assert renewed.status_code == 200, renewed.text
+    assert set(renewed.json()["input_drift"]) == SUMMARY_KEYS
+    assert renewed.json()["input_drift"]["material"] is True
+    assert renewed.json()["input_drift"]["counts"] == {"objection_disputed": 2}
+    assert secret_title_note not in renewed.text and source["title"] not in renewed.text
+
+    # Human task view sees full material drift items, ordered alongside source_review_changed.
+    current_source = detail(client, team, source_id).json()
+    reviewed = client.post(
+        f"/v1/tasks/{source_id}/review",
+        headers={**team["bob"]["headers"], "If-Match": str(current_source["version"])},
+        json={
+            "status": "changes_requested",
+            "criteria": [{"criterion_id": "ac-1", "status": "not_met"}],
+        },
+    )
+    assert reviewed.status_code == 200, reviewed.text
+    publish(client, team, {"proposal.md": PROPOSAL + "\nChanged later."})
+    drift = drift_of(client, team, followup["id"])
+    assert drift["material"] is True
+    assert codes(drift) == [
+        "source_review_changed",
+        "objection_disputed",
+        "objection_disputed",
+        "input_changed",
+        "checkpoint_advanced",
+    ]
+    disputed_items = [item for item in drift["items"] if item["code"] == "objection_disputed"]
+    assert [
+        (i["objection_id"], i["disputes"], i["status"], i["severity"]) for i in disputed_items
+    ] == [
+        ("obj-1", 1, "addressed", "blocker"),
+        ("obj-2", 1, "rejected", "major"),
+    ]
+    assert disputed_items[0]["task_id"] == source_id
+    assert disputed_items[0]["title"] == source["title"]
+    assert disputed_items[0]["event_id"] == ev1.json()["id"]
+    assert "obj-1" in disputed_items[0]["summary"]
+    assert secret_title_note not in str(drift)
+
+    # Unrelated tasks never receive objection_disputed drift.
+    assert "objection_disputed" not in drift_of(client, team, unrelated["id"])["counts"]
+    assert "objection disputed x2" in describe(drift)
+
+    # Brief lists the drifted follow-up task.
+    brief = client.get(
+        f"/v1/workspaces/{team['workspace']['id']}/brief", headers=team["bob"]["headers"]
+    ).json()
+    brief_item = next(item for item in brief["input_drift"] if item["task_id"] == followup["id"])
+    assert brief_item["counts"]["objection_disputed"] == 2
+    assert challenger["id"] and gap_finder["id"]
+
+
+def test_objection_disputed_drift_across_hops_and_legacy_manifests(client, team, database, config):
+    from test_objections import reviewed_task, run
+
+    source, challenger, gap_finder = reviewed_task(client, team, database, config)
+    source_id = source["id"]
+    # Pre-freezing dispute on obj-2 so open_objections has obj-2 (dispute_count=1) and obj-3 (0).
+    client.post(
+        f"/v1/tasks/{source_id}/objections/obj-2/disputes",
+        headers=team["bob"]["headers"],
+        json={"note": "Before hop 1."},
+    ).raise_for_status()
+
+    plain_hop1 = create_request(client, team, title="Plain hop 1", source_task_id=source_id).json()[
+        "task"
+    ]
+    run(database, config, plain_hop1["id"])
+    reviewed_hop1 = create_request(
+        client,
+        team,
+        title="Reviewed hop 1",
+        source_task_id=source_id,
+        acceptance_criteria=["Name remaining gaps."],
+        peer_agent_id=challenger["id"],
+        gap_finder_agent_id=gap_finder["id"],
+    ).json()["task"]
+    run(database, config, reviewed_hop1["id"])
+    plain_hop2 = create_request(
+        client, team, title="Plain hop 2", source_task_id=plain_hop1["id"]
+    ).json()["task"]
+    after_reviewed = create_request(
+        client, team, title="After reviewed hop", source_task_id=reviewed_hop1["id"]
+    ).json()["task"]
+
+    # Simulate a legacy manifest frozen before dispute_cursor existed.
+    legacy = create_request(
+        client, team, title="Legacy follow-up", source_task_id=source_id
+    ).json()["task"]
+    with database.session(write=True) as db:
+        row = db.get(Task, legacy["id"])
+        assert row is not None
+        del row.manifest["dispute_cursor"]
+        flag_modified(row, "manifest")
+    assert drift_of(client, team, legacy["id"])["items"] == []
+
+    # Dispute obj-3 (carried by plain_hop2) and obj-1 (NOT carried by plain_hop2) on `source`.
+    client.post(
+        f"/v1/tasks/{source_id}/objections/obj-3/disputes",
+        headers=team["alice"]["headers"],
+        json={"note": "Disputing carried obj-3."},
+    ).raise_for_status()
+    client.post(
+        f"/v1/tasks/{source_id}/objections/obj-1/disputes",
+        headers=team["alice"]["headers"],
+        json={"note": "Disputing obj-1."},
+    ).raise_for_status()
+
+    # Direct follow-ups see both obj-1 and obj-3; plain_hop2 sees only inherited obj-3;
+    # after_reviewed (past a task with its own critique round) sees neither from `source`.
+    assert [i["objection_id"] for i in drift_of(client, team, plain_hop1["id"])["items"]] == [
+        "obj-1",
+        "obj-3",
+    ]
+    assert [i["objection_id"] for i in drift_of(client, team, plain_hop2["id"])["items"]] == [
+        "obj-3"
+    ]
+    assert drift_of(client, team, after_reviewed["id"])["items"] == []
+    assert [i["objection_id"] for i in drift_of(client, team, legacy["id"])["items"]] == [
+        "obj-1",
+        "obj-3",
+    ]
+
+
+def test_plain_followup_chain_refreshes_intervening_disputes_and_ignores_pending_seq(
+    client, team, database, config
+):
+    from test_objections import reviewed_task, run
+
+    from markov.events import emit
+    from markov.objections import dispute_events_for
+
+    source, _, _ = reviewed_task(client, team, database, config)
+    source_id = source["id"]
+
+    # Plain follow-up B freezes A's initial open objection (obj-3, 0 disputes).
+    hop_b = create_request(client, team, title="Plain B", source_task_id=source_id).json()["task"]
+    assert [(o["id"], o["dispute_count"]) for o in hop_b["manifest"]["open_objections"]] == [
+        ("obj-3", 0)
+    ]
+    run(database, config, hop_b["id"])
+
+    # Between B and C, people dispute both obj-3 (open) and obj-1 (previously addressed).
+    client.post(
+        f"/v1/tasks/{source_id}/objections/obj-3/disputes",
+        headers=team["bob"]["headers"],
+        json={"note": "Still missing lease expiry."},
+    ).raise_for_status()
+    client.post(
+        f"/v1/tasks/{source_id}/objections/obj-1/disputes",
+        headers=team["alice"]["headers"],
+        json={"note": "The quoted revision omits fencing."},
+    ).raise_for_status()
+
+    # Plain follow-up C (source_task_id=B) refreshes from A's ledger + current disputes!
+    hop_c = create_request(client, team, title="Plain C", source_task_id=hop_b["id"]).json()["task"]
+    carried_c = hop_c["manifest"]["open_objections"]
+    assert [(o["id"], o["dispute_count"]) for o in carried_c] == [("obj-1", 1), ("obj-3", 1)]
+    assert carried_c[0]["disputes"] == ["The quoted revision omits fencing."]
+    assert carried_c[1]["disputes"] == ["Still missing lease expiry."]
+    # Nothing changed after C froze its inputs -> no false drift on C, while B does drift.
+    assert hop_c["input_drift"]["items"] == [] and hop_c["input_drift"]["material"] is False
+    assert [i["objection_id"] for i in drift_of(client, team, hop_b["id"])["items"]] == [
+        "obj-1",
+        "obj-3",
+    ]
+
+    # Legacy inherited manifest without dispute_cursor must NOT report pre-C disputes as drift.
+    legacy_c = create_request(
+        client, team, title="Legacy Plain C", source_task_id=hop_b["id"]
+    ).json()["task"]
+    with database.session(write=True) as db:
+        row = db.get(Task, legacy_c["id"])
+        assert row is not None
+        del row.manifest["dispute_cursor"]
+        # Simulate pre-fix stale inherited count (0) from B.
+        for item in row.manifest["open_objections"]:
+            item["disputes"] = []
+            item["dispute_count"] = 0
+        flag_modified(row, "manifest")
+    assert drift_of(client, team, legacy_c["id"])["items"] == []
+
+    # A later dispute AFTER C was created DOES trigger material drift on C (and legacy_c).
+    time.sleep(0.01)
+    client.post(
+        f"/v1/tasks/{source_id}/objections/obj-3/disputes",
+        headers=team["alice"]["headers"],
+        json={"note": "Post-C disagreement on obj-3."},
+    ).raise_for_status()
+    drift_c = drift_of(client, team, hop_c["id"])
+    assert drift_c["material"] is True
+    assert [(i["objection_id"], i["disputes"]) for i in drift_c["items"]] == [("obj-3", 1)]
+    assert [i["objection_id"] for i in drift_of(client, team, legacy_c["id"])["items"]] == ["obj-3"]
+
+    # Low #7: uncommitted negative-seq disputes are consistently excluded when committed_only=True.
+    with database.session(write=True) as db:
+        ws = db.get(Workspace, team["workspace"]["id"])
+        assert ws is not None
+        before_count = len(dispute_events_for(db, ws.id, [source_id], committed_only=True))
+        pending = emit(
+            db,
+            ws,
+            "objection.disputed",
+            "Pending same-tx dispute",
+            team["bob"]["user"]["id"],
+            refs={"task_id": source_id, "objection_id": "obj-2", "note": "Uncommitted"},
+        )
+        assert pending.seq < 0
+        after_count = len(dispute_events_for(db, ws.id, [source_id], committed_only=True))
+        assert after_count == before_count
+        db.rollback()
+
+
+def test_many_disputes_on_other_tasks_or_objections_never_hide_watched_disputes(
+    client, team, database, config
+):
+    from test_objections import CRITERIA, reviewed_task, run
+
+    watched, challenger, gap_finder = reviewed_task(client, team, database, config)
+    noisy_created = create_request(
+        client,
+        team,
+        title="Noisy sibling task",
+        acceptance_criteria=CRITERIA,
+        peer_agent_id=challenger["id"],
+        gap_finder_agent_id=gap_finder["id"],
+    )
+    assert noisy_created.status_code == 201, noisy_created.text
+    noisy_id = noisy_created.json()["task"]["id"]
+    run(database, config, noisy_id)
+
+    # Record an early dispute on watched/obj-2, followed by many disputes on obj-1 and noisy.
+    client.post(
+        f"/v1/tasks/{watched['id']}/objections/obj-2/disputes",
+        headers=team["bob"]["headers"],
+        json={"note": "Early watched obj-2 disagreement."},
+    ).raise_for_status()
+    for index in range(25):
+        client.post(
+            f"/v1/tasks/{watched['id']}/objections/obj-1/disputes",
+            headers=team["bob"]["headers"],
+            json={"note": f"Watched obj-1 dispute #{index}"},
+        ).raise_for_status()
+        client.post(
+            f"/v1/tasks/{noisy_id}/objections/obj-1/disputes",
+            headers=team["alice"]["headers"],
+            json={"note": f"Noisy task dispute #{index}"},
+        ).raise_for_status()
+
+    fu_watched = create_request(
+        client, team, title="Follow-up watched", source_task_id=watched["id"]
+    ).json()["task"]
+    fu_noisy = create_request(
+        client, team, title="Follow-up noisy", source_task_id=noisy_id
+    ).json()["task"]
+    carried_by_id = {item["id"]: item for item in fu_watched["manifest"]["open_objections"]}
+    assert set(carried_by_id) == {"obj-1", "obj-2", "obj-3"}
+    assert carried_by_id["obj-2"]["disputes"] == ["Early watched obj-2 disagreement."]
+    assert carried_by_id["obj-1"]["dispute_count"] == 25
+
+    # Now record post-freeze disputes: 1 early on watched/obj-2, then 25 on noisy and watched/obj-1.
+    client.post(
+        f"/v1/tasks/{watched['id']}/objections/obj-2/disputes",
+        headers=team["alice"]["headers"],
+        json={"note": "Post-freeze obj-2 disagreement."},
+    ).raise_for_status()
+    for index in range(25):
+        client.post(
+            f"/v1/tasks/{watched['id']}/objections/obj-1/disputes",
+            headers=team["alice"]["headers"],
+            json={"note": f"Post-freeze watched obj-1 #{index}"},
+        ).raise_for_status()
+        client.post(
+            f"/v1/tasks/{noisy_id}/objections/obj-1/disputes",
+            headers=team["bob"]["headers"],
+            json={"note": f"Post-freeze noisy obj-1 #{index}"},
+        ).raise_for_status()
+
+    ws_tasks = {
+        item["id"]: item["input_drift"]
+        for item in client.get(
+            f"/v1/workspaces/{team['workspace']['id']}", headers=team["bob"]["headers"]
+        ).json()["tasks"]
+    }
+    assert [(i["objection_id"], i["disputes"]) for i in ws_tasks[fu_watched["id"]]["items"]] == [
+        ("obj-1", 25),
+        ("obj-2", 1),
+    ]
+    assert [(i["objection_id"], i["disputes"]) for i in ws_tasks[fu_noisy["id"]]["items"]] == [
+        ("obj-1", 25)
+    ]

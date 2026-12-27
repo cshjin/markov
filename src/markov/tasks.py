@@ -32,9 +32,13 @@ from markov.models import (
 )
 from markov.objections import (
     allowed_sources,
+    carry_objections,
     critique_agent_ids,
+    dispute_events_for,
+    dispute_view,
+    inherited_source_tasks,
     redacted,
-    unresolved,
+    sanitize_failure_diagnostic,
     validate_ledger,
 )
 from markov.policy import (
@@ -345,6 +349,40 @@ def make_task(
             "sequence": standing_version.sequence if standing_version else None,
             "sha256": standing_version.sha256 if standing_version else None,
         }
+    watched_sources = set(source_task_ids)
+    ledger_ancestors: list[Task] = []
+    if previous_task:
+        watched_sources.add(previous_task.id)
+        ledger_ancestors = inherited_source_tasks(db, previous_task)
+        watched_sources.update(ancestor.id for ancestor in ledger_ancestors)
+        if not (previous_task.result or {}).get("ledger"):
+            watched_sources.update(
+                str(item["source_task_id"])
+                for item in (previous_task.manifest or {}).get("open_objections", [])
+                if item.get("source_task_id")
+            )
+    # Only committed (seq > 0) disputes enter open_objections and dispute_cursor so a
+    # same-transaction pending dispute can never diverge between freezing and drift.
+    dispute_events = (
+        dispute_events_for(db, workspace.id, sorted(watched_sources), committed_only=True)
+        if watched_sources
+        else []
+    )
+    dispute_cursor = max((event.seq for event in dispute_events), default=0)
+    if previous_task:
+        disputes_by_task: dict[str, list[dict[str, Any]]] = {}
+        for event in dispute_events:
+            disputes_by_task.setdefault(str(event.refs.get("task_id")), []).append(
+                dispute_view(event)
+            )
+        open_objections, open_objections_omitted = carry_objections(
+            db,
+            previous_task,
+            found_by_task=disputes_by_task,
+            ancestors=ledger_ancestors,
+        )
+    else:
+        open_objections, open_objections_omitted = [], 0
     manifest = {
         "schema_version": "1.0",
         "task_id": task_id,
@@ -426,7 +464,9 @@ def make_task(
         ],
         # Critique seats must raise structured objections, each answered by the synthesis.
         "objection_protocol": "1.0" if peer or gap_finder else None,
-        "open_objections": unresolved(db, previous_task) if previous_task else [],
+        "open_objections": open_objections,
+        **({"open_objections_omitted": open_objections_omitted} if open_objections_omitted else {}),
+        **({"dispute_cursor": dispute_cursor} if watched_sources else {}),
         # Exact skill versions, resolved once: publishing a new version never changes this task.
         "skills": skills,
         "inputs": [
@@ -1127,6 +1167,7 @@ def fail_attempt(
     *,
     cancelled: bool = False,
     reason: str | None = None,
+    diagnostic: dict[str, Any] | None = None,
 ) -> Task:
     task, attempt, workspace = check_lease(db, runner, task_id, attempt_id, epoch)
     if cancelled and task.status != "cancellation_requested":
@@ -1147,8 +1188,47 @@ def fail_attempt(
             "The runner stopped because this task's inputs changed after they were frozen. "
             f"Nothing was rerun. {error}"
         )
+    elif reason and not cancelled:
+        refs["reason"] = reason
+    if diagnostic and not cancelled:
+        try:
+            details = sanitize_failure_diagnostic(diagnostic)
+        except Exception:  # noqa: BLE001 - malformed metadata must never stall task failure
+            details = {
+                "reason": str(reason or "incomplete_ledger")[:60],
+                "error_code": (
+                    "INCOMPLETE_LEDGER" if reason == "incomplete_ledger" else "TASK_FAILED"
+                ),
+                "published": False,
+                "diagnostic_unavailable": True,
+            }
+        trust = (
+            "synthetic"
+            if details.get("provider") == "mock"
+            else ("shared_context" if runner.adapter == "hosted" else "self_reported")
+        )
+        evidence = persist(
+            db,
+            Evidence(
+                **scope_fields(workspace),
+                checkpoint_id=task.checkpoint_id,
+                task_id=task.id,
+                attempt_id=attempt.id,
+                kind="failure_diagnostic",
+                trust=trust,
+                details=details,
+                sha256=canonical_hash(details),
+            ),
+        )
+        refs["evidence_id"] = evidence.id
+        if "missing_objection_ids" in details:
+            refs["missing_objection_ids"] = details["missing_objection_ids"]
+        if "raised_objections" in details:
+            refs["raised_objections"] = details["raised_objections"]
     task.status = "cancelled" if cancelled else "failed"
-    task.error = redact_secrets(error)[:2000]
+    from markov.snapshots import redact_diagnostic_text
+
+    task.error = redact_diagnostic_text(error)[:2000]
     task.finished_at = time.time()
     task.version += 1
     attempt.status = "cancelled" if cancelled else "failed"

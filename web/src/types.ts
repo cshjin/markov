@@ -499,6 +499,7 @@ export type InputDriftCode =
   | 'decision_added'
   | 'response_added'
   | 'source_review_changed'
+  | 'objection_disputed'
 export interface InputDriftItem {
   code: InputDriftCode
   material: boolean
@@ -523,6 +524,12 @@ export interface InputDriftItem {
   task_id?: string
   frozen_review_status?: string | null
   current_review_status?: string
+  objection_id?: string
+  status?: Disposition['status'] | string | null
+  severity?: Objection['severity'] | string | null
+  disputes?: number
+  event_id?: string
+  summary?: string
 }
 export interface InputDrift {
   schema_version: string
@@ -634,7 +641,10 @@ export interface Task extends RecordBase {
       source_task_id: string
       disposition: Partial<Disposition>
       disputes: string[]
+      dispute_count?: number
     })[]
+    open_objections_omitted?: number
+    dispute_cursor?: number
     skills?: FrozenSkill[]
     standing_request?: StandingRequestRef | null
   }
@@ -670,6 +680,17 @@ export interface Evidence extends RecordBase {
     stdout?: string | null
     stderr?: string | null
     environment?: Record<string, string>
+    reason?: string | null
+    error_code?: string | null
+    published?: boolean
+    raised_objections?: number
+    usable_dispositions?: number
+    missing_objection_ids?: string[]
+    problems?: string[]
+    seats?: SeatOutcome[]
+    discarded_summary_preview?: string | null
+    discarded_summary_truncated?: boolean
+    discarded_summary_chars?: number
     [key: string]: unknown
   }
 }
