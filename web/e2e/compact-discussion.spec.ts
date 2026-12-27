@@ -708,7 +708,10 @@ test('unified post-submission reveal handles Chronological reply, Threaded Newes
     .fill('Case 3 modal reply body under folded root 1.')
   await modal.getByRole('button', { name: 'Hand off work', exact: true }).click()
   await expect(modal).toHaveCount(0)
-  await page.keyboard.press('Escape')
+  const taskDrawer = page.getByRole('dialog', { name: 'The handoff, in detail.' })
+  await expect(taskDrawer).toBeVisible()
+  await taskDrawer.getByRole('button', { name: 'Close dialog' }).click()
+  await expect(taskDrawer).toHaveCount(0)
   await expect(
     page.locator('article.message:not(.message-agent)', {
       hasText: 'Case 3 modal reply body under folded root 1.',
