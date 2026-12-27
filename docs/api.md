@@ -83,7 +83,12 @@ returned `cursor` back as `after`. The browser uses these endpoints instead of f
 polling; a client that misses events can always re-read `/v1/workspaces/{id}`.
 
 Waiting requests hold no database lock: the endpoint wakes on an in-process signal
-and otherwise polls on a short interval, so a pending wait never blocks writers.
+sent after each commit and otherwise polls on a short interval, so a pending wait
+never blocks writers. Positions are assigned at commit, in commit order, so a client
+that has seen `cursor` never later receives an event below it. Each pass checks the
+credential and access again: a caller who loses access while waiting gets `401` or
+`404`, not the events that follow. An activity wait's events and `cursor` leave out
+restricted explorations the caller cannot open.
 
 ## Message attachments
 
