@@ -558,9 +558,16 @@ async def suggest_request(
         settings,
         DRAFT_SYSTEM,
         json.dumps(context, ensure_ascii=False),
-        truncated="The drafting response was truncated; try a shorter selection.",
-        empty="The model returned no draft.",
+        truncated=(
+            "The model exhausted the output budget while drafting the handoff; "
+            "try a shorter selection or increase MARKOV_MODEL_MAX_TOKENS."
+        ),
+        empty=(
+            "The model returned no draft. Its reasoning may have exhausted the output "
+            "budget; increase MARKOV_MODEL_MAX_TOKENS."
+        ),
         timeout="The model request timed out while drafting the handoff.",
+        max_tokens=settings.model_max_tokens,
     )
     # A compliant draft has title and body keys and no summary key.
     return json_object(content) or {}

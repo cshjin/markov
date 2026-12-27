@@ -7,7 +7,7 @@ import { useApp } from '../context'
 import { useAction } from '../hooks'
 import type { Agent, FrozenSkill, Skill, SkillBinding, SkillProvenance, Task } from '../types'
 
-const HANDLE = '[a-z][a-z0-9-]{1,39}'
+const HANDLE = '[a-z][a-z0-9\\-]{1,39}'
 
 function provenanceLabel(provenance: SkillProvenance): string {
   switch (provenance.kind) {

@@ -223,7 +223,7 @@ function AuthScreen() {
                     <span>@</span>
                     <input
                       required
-                      pattern="[a-z][a-z0-9_-]{1,31}"
+                      pattern="[a-z][a-z0-9_\-]{1,31}"
                       autoComplete="username"
                       placeholder="hongwei"
                       value={handle}

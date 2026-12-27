@@ -445,7 +445,7 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
             <input
               required
               disabled={!!existing}
-              pattern="[a-z][a-z0-9_-]{1,31}"
+              pattern="[a-z][a-z0-9_\-]{1,31}"
               value={handle}
               onChange={(e) => setHandle(e.target.value.toLowerCase())}
             />

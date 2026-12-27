@@ -456,7 +456,7 @@ function FleetEditor({
             <input
               required
               disabled={!!fleet}
-              pattern="[a-z][a-z0-9_-]{1,31}"
+              pattern="[a-z][a-z0-9_\-]{1,31}"
               maxLength={32}
               value={handle}
               onChange={(event) => setHandle(event.target.value.toLowerCase())}

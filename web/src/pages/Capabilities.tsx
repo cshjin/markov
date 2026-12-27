@@ -249,7 +249,7 @@ function CapabilityModal({ existing, onClose }: { existing?: Capability; onClose
             <input
               required
               disabled={!!existing}
-              pattern="[a-z][a-z0-9_-]{1,79}"
+              pattern="[a-z][a-z0-9_\-]{1,79}"
               value={key}
               onChange={(e) => setKey(e.target.value.toLowerCase())}
             />

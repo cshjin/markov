@@ -565,6 +565,7 @@ def test_model_answers_are_parsed_with_or_without_fences(monkeypatch):
     settings = Settings(_env_file=None, model_provider="openai")
 
     async def answer(*args, **kwargs):
+        assert kwargs["max_tokens"] == settings.model_max_tokens
         return '```json\n{"title": "Check leases", "body": "Look again.", "kind": "analysis"}\n```'
 
     monkeypatch.setattr("markov.providers._complete", answer)

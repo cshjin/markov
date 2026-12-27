@@ -186,7 +186,7 @@ export function DefinitionForm({
           <Field label="Version family key">
             <input
               required
-              pattern="[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}"
+              pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,99}"
               disabled={!!initial}
               value={key}
               onChange={(e) => setKey(e.target.value)}
@@ -599,7 +599,7 @@ export function FigureForm({
             <Field label="Figure key">
               <input
                 required
-                pattern="[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}"
+                pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,99}"
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
               />
@@ -811,7 +811,7 @@ export function CheckpointForm({
             <Field label="Research checkpoint key">
               <input
                 required
-                pattern="[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}"
+                pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,99}"
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
               />
