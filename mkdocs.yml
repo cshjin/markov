@@ -105,6 +105,7 @@ nav:
           - Exploration brief: adr/0009-exploration-brief.md
           - Coding agents through ACP (proposed): adr/0010-acp-coding-agents.md
           - Standing requests: adr/0011-standing-requests.md
+          - OpenCode Rust/Rune desktop migration (proposed): adr/0012-opencode-rune-migration.md
           - Local-to-group promotion: adr/0013-local-to-group-promotion.md
   - Development:
       - Contributing: contributing.md
