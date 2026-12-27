@@ -101,6 +101,15 @@ export function TaskDrawer({
           <div className="task-detail">
             <div className="task-detail-status">
               <Status value={task.status} />
+              {(task.manifest?.standing_request || task.standing_request) && (
+                <Badge tone="blue">
+                  Standing request{' '}
+                  {(task.manifest?.standing_request ?? task.standing_request)!.id.slice(0, 8)}
+                  {(task.manifest?.standing_request ?? task.standing_request)!.sequence
+                    ? ` · v${(task.manifest?.standing_request ?? task.standing_request)!.sequence}`
+                    : ''}
+                </Badge>
+              )}
               <span className="mono">TASK / {task.id.slice(0, 8)}</span>
             </div>
             <h2 className="task-title">{task.title}</h2>

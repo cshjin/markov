@@ -74,6 +74,10 @@ A particular immutable edition of a shared document, code file, or result.
 An explicitly addressed request for an answer, judgment, or deliverable; receipt alone does not mean acceptance.
 _Avoid_: Mention, command
 
+**Standing request**:
+A person's bounded, versioned rule in one exploration that files an ordinary work request in their name, for their own agents, when a named Markov event occurs.
+_Avoid_: autopilot, automation, wakeup
+
 **Task**:
 A commitment to produce a result from fixed inputs within a defined delegation.
 _Avoid_: Message, attempt

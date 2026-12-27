@@ -281,6 +281,87 @@ export interface Principal {
   tagline?: string
   capabilities?: string[]
 }
+export interface StandingRequestRef {
+  id: string
+  version_id: string | null
+  sequence?: number | null
+  sha256?: string | null
+}
+export interface StandingTemplate {
+  title: string
+  body: string
+  target_id: string
+  kind: 'analysis' | 'experiment'
+  runner_id: string | null
+  recipe_id: string | null
+  acceptance_criteria: string[]
+  skill_ids: string[]
+  peer_agent_id: string | null
+  gap_finder_agent_id: string | null
+  roundtable_agent_ids: string[]
+}
+export interface StandingRequestVersion extends RecordBase {
+  workspace_id: string
+  standing_request_id: string
+  sequence: number
+  template: StandingTemplate
+  sha256: string
+  created_by: string
+}
+export interface StandingRequestFiring extends RecordBase {
+  workspace_id: string
+  standing_request_id: string
+  version_id: string
+  creator_id: string
+  trigger_key: string
+  event_id: string | null
+  outcome: 'fired' | 'skipped' | 'refused'
+  reason: string | null
+  request_id: string | null
+  task_id: string | null
+}
+export type StandingTriggerKind =
+  'checkpoint_published' | 'task_ended' | 'fleet_barrier' | 'request_answered'
+export interface StandingRequest extends RecordBase {
+  project_id: string
+  workspace_id: string
+  creator_id: string
+  status: 'active' | 'paused' | 'exhausted' | 'expired' | 'cancelled'
+  trigger_kind: StandingTriggerKind
+  trigger_config: Record<string, string>
+  cursor_seq: number
+  max_firings: number
+  firings_used: number
+  consecutive_failures: number
+  expires_at: number
+  paused_reason: string | null
+  current_version_id: string | null
+  version: number
+  updated_at: number
+  expired: boolean
+  summary: string
+  current_version: StandingRequestVersion | null
+  can_edit: boolean
+  can_pause: boolean
+  can_resume: boolean
+  can_cancel: boolean
+  versions?: StandingRequestVersion[]
+  firings?: StandingRequestFiring[]
+}
+export interface BriefWaitingFor {
+  id: string
+  trigger_kind: StandingTriggerKind
+  trigger_config: Record<string, string>
+  summary: string
+  target_agent_id: string | null
+  target_handle: string
+  title: string
+  creator_id: string
+  firings_used: number
+  max_firings: number
+  expires_at: number
+  created_at: number
+}
 export interface Provenance {
   trust?: string
   rerun?: boolean
@@ -293,6 +374,7 @@ export interface Provenance {
   artifact_id?: string
   mode?: string
   client?: string
+  standing_request?: StandingRequestRef
 }
 export interface Message extends RecordBase {
   workspace_id: string
@@ -331,6 +413,8 @@ export interface WorkRequest extends RecordBase {
   status: string
   response: string | null
   task_id: string | null
+  standing_request_id?: string | null
+  standing_request_version_id?: string | null
 }
 export interface Approval extends RecordBase {
   id: string
@@ -502,6 +586,8 @@ export interface Task extends RecordBase {
   objection_disputes?: ObjectionDispute[]
   /** The collaboration pattern, present in list views that omit the manifest. */
   collaboration?: { mode: 'solo' | 'peer_review' | 'roundtable'; roles: string[] }
+  /** Standing request provenance, present in both list and detail views. */
+  standing_request?: StandingRequestRef | null
   /** A runner's structured reason for a failure, such as `inputs_drifted`. */
   failure_reason?: string | null
   readiness?: TaskReadiness
@@ -549,6 +635,7 @@ export interface Task extends RecordBase {
       disputes: string[]
     })[]
     skills?: FrozenSkill[]
+    standing_request?: StandingRequestRef | null
   }
   attempts?: Attempt[]
   evidence?: Evidence[]
@@ -677,6 +764,7 @@ export interface ExplorationBrief {
     addressee: { kind: 'human' | 'agent'; id: string; name: string; handle: string }
     requests: BriefRequest[]
   }[]
+  waiting_for?: BriefWaitingFor[]
   awaiting_review: {
     task_id: string
     title: string
@@ -775,6 +863,7 @@ export interface WorkspaceState {
   decisions: Decision[]
   evidence: Evidence[]
   events: Event[]
+  standing_requests?: StandingRequest[]
   principals: Principal[]
 }
 export interface RequestInput {

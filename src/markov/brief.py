@@ -67,7 +67,14 @@ CITABLE: dict[str, Any] = {
     "message": Message,
 }
 # Event references that name a record a reader may want to open.
-REFERENCES = ("checkpoint_id", "decision_id", "request_id", "task_id", "message_id")
+REFERENCES = (
+    "checkpoint_id",
+    "decision_id",
+    "request_id",
+    "task_id",
+    "message_id",
+    "standing_request_id",
+)
 
 
 def _clip(text: str | None, limit: int) -> str:
@@ -228,8 +235,12 @@ def exploration_brief(
     decisions = _decisions(db, workspace.id, sequences)
     since_block = _since(db, user_id, workspace.id, cursor, marker, since) if since else None
     open_objections = _open_objections(db, workspace.id)
+    from markov.standing import brief_waiting_for
+
+    waiting_for = brief_waiting_for(db, workspace)
     shown = _shown_ids(current, accepted, decisions, open_requests, reviews)
     shown.update(item["task_id"] for item in open_objections)
+    shown.update(item["id"] for item in waiting_for)
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": time.time(),
@@ -252,6 +263,7 @@ def exploration_brief(
         },
         "decisions": decisions,
         "open_requests": open_requests,
+        "waiting_for": waiting_for,
         "awaiting_review": [_review(db, workspace, task, drift[task.id]) for task in reviews],
         "totals": totals,
         "truncated": {
@@ -640,6 +652,16 @@ def summary_input(
             }
             for group in brief["open_requests"]
         ],
+        "waiting_for": [
+            {
+                "id": item["id"],
+                "summary": item["summary"],
+                "creator": who(item["creator_id"]),
+                "firings_used": item["firings_used"],
+                "max_firings": item["max_firings"],
+            }
+            for item in brief.get("waiting_for", [])
+        ],
         "results_awaiting_review": [
             {
                 "task_id": item["task_id"],
@@ -684,6 +706,7 @@ TRIM_ORDER = (
     "messages",
     "activity",
     "superseded_decisions",
+    "waiting_for",
     "results_awaiting_review",
     "material_input_drift",
     "open_objections",

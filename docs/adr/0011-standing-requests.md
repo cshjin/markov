@@ -1,8 +1,6 @@
 # Standing requests: a person's rule that files ordinary requests
 
-Status: proposed. Implementation of [#61](https://github.com/cshjin/markov/issues/61)
-waits for this record to be accepted, and for the manual-relay counts from the
-[#21](https://github.com/cshjin/markov/issues/21) pilot to choose the first triggers.
+Status: accepted. Implemented in [#61](https://github.com/cshjin/markov/issues/61).
 The domain term is **standing request** (_Avoid_: autopilot, automation, wakeup).
 
 Research work waits on things: a colleague publishes a checkpoint, a long task

@@ -14,6 +14,7 @@ from markov.models import (
     Agent,
     Checkpoint,
     Decision,
+    Fleet,
     InboxItem,
     Message,
     MessageAttachment,
@@ -169,6 +170,12 @@ def submit_request(
     idempotency_key: str,
     settings: Settings,
     client_source: str = "web",
+    *,
+    standing_request_id: str | None = None,
+    standing_request_version_id: str | None = None,
+    standing_request_sequence: int | None = None,
+    fleet: Fleet | None = None,
+    notify_request: bool = True,
 ) -> WorkRequest:
     workspace = workspace_access(db, user_id, workspace_id)
     if workspace.status == "archived":
@@ -255,12 +262,24 @@ def submit_request(
             kind=data.kind,
             title=data.title,
             body=data.body,
+            fleet_id=fleet.id if fleet else None,
+            standing_request_id=standing_request_id,
+            standing_request_version_id=standing_request_version_id,
             idempotency_key=idempotency_key,
             payload_sha256=digest,
         ),
     )
     if data.target_kind == "agent":
-        make_task(db, workspace, request, data, settings)
+        make_task(db, workspace, request, data, settings, fleet=fleet)
+    provenance: dict[str, Any] = {"client": client_source}
+    if fleet:
+        provenance["fleet_id"] = fleet.id
+    if standing_request_id:
+        provenance["standing_request"] = {
+            "id": standing_request_id,
+            "version_id": standing_request_version_id,
+            "sequence": standing_request_sequence,
+        }
     message = persist(
         db,
         Message(
@@ -269,28 +288,36 @@ def submit_request(
             actor_id=user_id,
             on_behalf_of=user_id,
             body=data.body,
-            intent="question" if data.kind == "analysis" else data.kind,
+            intent="delegation"
+            if fleet
+            else ("question" if data.kind == "analysis" else data.kind),
             recipients=[{"kind": data.target_kind, "id": data.target_id}],
             checkpoint_id=data.checkpoint_id,
             request_id=request.id,
             task_id=request.task_id,
-            provenance={"client": client_source},
+            provenance=provenance,
         ),
     )
     workspace.updated_at = time.time()
+    refs: dict[str, Any] = {
+        "request_id": request.id,
+        "task_id": request.task_id,
+        "message_id": message.id,
+        "checkpoint_id": data.checkpoint_id,
+    }
+    if fleet:
+        refs["fleet_id"] = fleet.id
+    if standing_request_id:
+        refs["standing_request_id"] = standing_request_id
+        refs["standing_request_version_id"] = standing_request_version_id
     emit(
         db,
         workspace,
-        "request.created",
+        "fleet.delegation.created" if fleet else "request.created",
         data.title,
         user_id,
-        refs={
-            "request_id": request.id,
-            "task_id": request.task_id,
-            "message_id": message.id,
-            "checkpoint_id": data.checkpoint_id,
-        },
-        notify=[(data.target_kind, data.target_id)],
+        refs=refs,
+        notify=[(data.target_kind, data.target_id)] if notify_request else [],
         inbox_kind="agent_task" if data.target_kind == "agent" else "human_request",
     )
     return request

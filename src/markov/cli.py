@@ -58,6 +58,7 @@ from markov.schemas import FleetDelegationCreate, FleetPolicy, Snapshot
 from markov.seed import seed_demo
 from markov.skill_cli import app as skill_app
 from markov.snapshots import prepare_snapshot
+from markov.standing_cli import app as standing_app
 from markov.studio_cli import app as studio_app
 from markov.worker import HostedWorker
 
@@ -91,6 +92,7 @@ app.add_typer(fleet_app, name="fleet")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(studio_app, name="studio")
 app.add_typer(skill_app, name="skill")
+app.add_typer(standing_app, name="standing")
 app.command("brief")(brief_command)
 console = Console(highlight=False)
 

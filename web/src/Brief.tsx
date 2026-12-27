@@ -25,6 +25,7 @@ export interface BriefTargets {
   request: (id: string) => void
   task: (id: string) => void
   message: (id: string) => void
+  standing?: (id: string) => void
 }
 
 /** A catch-up on one exploration, computed from current records. Nothing here is stored. */
@@ -239,9 +240,11 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
             </button>
           )}
           {!current && <p className="muted">No checkpoint has been published.</p>}
-          {!data.open_requests.length && !data.awaiting_review.length && (
-            <p className="muted">No open requests and no results waiting for review.</p>
-          )}
+          {!data.open_requests.length &&
+            !data.awaiting_review.length &&
+            !(data.waiting_for?.length ?? 0) && (
+              <p className="muted">No open requests and no results waiting for review.</p>
+            )}
           {data.truncated.open_requests && (
             <p className="muted text-small">
               Showing the oldest open requests; {data.totals.open_requests} are open in all.
@@ -277,6 +280,30 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
               </ul>
             </Fragment>
           ))}
+          {!!data.waiting_for?.length && (
+            <>
+              <h3>Waiting for ({data.waiting_for.length})</h3>
+              <ul className="brief-list">
+                {data.waiting_for.map((item) => (
+                  <li key={item.id}>
+                    {open.standing ? (
+                      <button className="brief-link" onClick={() => open.standing!(item.id)}>
+                        {item.summary}
+                      </button>
+                    ) : (
+                      <strong>{item.summary}</strong>
+                    )}{' '}
+                    <Badge tone="blue">Standing request</Badge> {isNew(item.id)}
+                    <small className="brief-reason">
+                      By {personName(item.creator_id, people)} · {item.firings_used}/
+                      {item.max_firings} firing{item.max_firings === 1 ? '' : 's'} · expires{' '}
+                      {fullDate(item.expires_at)}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           {!!data.awaiting_review.length && (
             <>
               <h3>Results awaiting review ({data.totals.awaiting_review})</h3>

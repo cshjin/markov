@@ -35,6 +35,7 @@ from markov.api import (
     research_links,
     research_runs,
     skills,
+    standing,
     work,
     workspaces,
 )
@@ -45,6 +46,7 @@ from markov.middleware import BodyLimitMiddleware
 from markov.migration import upgrade_database
 from markov.models import new_id
 from markov.security import RateLimiter
+from markov.standing import StandingEvaluator
 from markov.worker import HostedWorker
 
 logger = logging.getLogger("markov.api")
@@ -67,7 +69,14 @@ def create_app(
             if config.embedded_worker
             else None
         )
+        evaluator = StandingEvaluator(storage, config) if config.standing_evaluator else None
+        evaluator_task = asyncio.create_task(evaluator.run()) if evaluator else None
         yield
+        if evaluator and evaluator_task:
+            evaluator.stop()
+            evaluator_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await evaluator_task
         if worker_task:
             worker_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -243,6 +252,7 @@ def create_app(
         event_feed.router,
         capabilities.router,
         skills.router,
+        standing.router,
     ]:
         app.include_router(router)
 

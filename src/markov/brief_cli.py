@@ -133,6 +133,13 @@ def render(data: dict[str, Any], model: dict[str, Any] | None) -> None:
                 f"    - {escape(item['title'])} [dim]({item['status']}, {identifier})[/dim]\n"
                 f"      {escape(item['readiness']['summary'])}"
             )
+    if data.get("waiting_for"):
+        console.print(f"  Waiting for ({len(data['waiting_for'])} standing request(s)):")
+        for item in data["waiting_for"]:
+            console.print(
+                f"    - {escape(item['summary'])} "
+                f"[dim]({item['firings_used']}/{item['max_firings']} firings, {item['id']})[/dim]"
+            )
     if data["awaiting_review"]:
         shown = len(data["awaiting_review"])
         total = data["totals"]["awaiting_review"]

@@ -40,6 +40,7 @@ from markov.tasks import (
     reconcile_task,
     renew_lease,
     scope_fields,
+    standing_event_refs,
     submit_result,
 )
 from markov.views import message_view, record, runner_task_view, task_view
@@ -132,6 +133,7 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
             "result_sha256": canonical_hash(task.result),
             # The drift in front of the reviewer when this judgment was recorded.
             "drift_at_review": drift_summary(drift),
+            **standing_event_refs(task),
         },
         notify=[
             ("human", recipient)

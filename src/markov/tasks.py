@@ -24,6 +24,7 @@ from markov.models import (
     InboxItem,
     Message,
     Runner,
+    StandingRequestVersion,
     Task,
     WorkRequest,
     Workspace,
@@ -60,6 +61,17 @@ def scope_fields(workspace: Workspace) -> dict[str, str]:
         "tenant_id": workspace.tenant_id,
         "project_id": workspace.project_id,
         "workspace_id": workspace.id,
+    }
+
+
+def standing_event_refs(task: Task) -> dict[str, Any]:
+    """Provenance references carried on every event for a task filed by a standing request."""
+    meta = (task.manifest or {}).get("standing_request")
+    if not isinstance(meta, dict) or not meta.get("id"):
+        return {}
+    return {
+        "standing_request_id": meta["id"],
+        "standing_request_version_id": meta.get("version_id"),
     }
 
 
@@ -320,6 +332,19 @@ def make_task(
             f"{settings.context_max_chars} characters. Ask the agent's owner to make one "
             "optional or pin a smaller version, or raise MARKOV_CONTEXT_MAX_CHARS.",
         )
+    standing_meta: dict[str, Any] | None = None
+    if request.standing_request_id:
+        standing_version = (
+            db.get(StandingRequestVersion, request.standing_request_version_id)
+            if request.standing_request_version_id
+            else None
+        )
+        standing_meta = {
+            "id": request.standing_request_id,
+            "version_id": request.standing_request_version_id,
+            "sequence": standing_version.sequence if standing_version else None,
+            "sha256": standing_version.sha256 if standing_version else None,
+        }
     manifest = {
         "schema_version": "1.0",
         "task_id": task_id,
@@ -337,6 +362,7 @@ def make_task(
             "id": workspace.current_checkpoint_id,
             "sequence": workspace.checkpoint_seq,
         },
+        "standing_request": standing_meta,
         "goal": data.body,
         "acceptance_criteria": [
             {"id": f"ac-{index}", "description": description}
@@ -467,6 +493,7 @@ def make_task(
             request_id=request.id,
             checkpoint_id=checkpoint.id,
             fleet_id=fleet.id if fleet else None,
+            parent_task_id=parent.id if parent else None,
             requester_id=request.requester_id,
             agent_id=agent.id,
             peer_agent_id=peer.id if peer else None,
@@ -517,6 +544,7 @@ def create_approval(db: Session, workspace: Workspace, task: Task, owner_id: str
             "task_id": task.id,
             "approval_id": approval.id,
             "manifest_sha256": task.manifest_sha256,
+            **standing_event_refs(task),
         },
         notify=[("human", owner_id)],
         inbox_kind="approval",
@@ -585,7 +613,13 @@ def approve_task(
         "approval.approved" if approved else "approval.declined",
         f"{'Approved' if approved else 'Declined'}: {task.title}",
         user_id,
-        refs={"task_id": task.id, "approval_id": approval.id, "manifest_sha256": expected_hash},
+        refs={
+            "task_id": task.id,
+            "approval_id": approval.id,
+            "manifest_sha256": expected_hash,
+            **({"parent_task_id": task.parent_task_id} if not approved else {}),
+            **standing_event_refs(task),
+        },
         notify=notify,
     )
     return task
@@ -826,6 +860,7 @@ def claim_task(
                 "attempt_id": attempt.id,
                 "runner_id": runner.id,
                 "epoch": task.epoch,
+                **standing_event_refs(task),
             },
         )
         return task, attempt, package
@@ -906,7 +941,7 @@ def renew_lease(
             runner.agent_id,
             actor_kind="agent",
             on_behalf_of=runner.owner_id,
-            refs={"task_id": task.id, "attempt_id": attempt.id},
+            refs={"task_id": task.id, "attempt_id": attempt.id, **standing_event_refs(task)},
         )
     return {
         "expires_at": attempt.expires_at,
@@ -1063,11 +1098,13 @@ def submit_result(
         on_behalf_of=runner.owner_id,
         refs={
             "task_id": task.id,
+            "parent_task_id": task.parent_task_id,
             "attempt_id": attempt.id,
             "evidence_id": evidence.id,
             "message_id": message.id,
             "artifact_id": artifact.id,
             "drift_at_publication": drift_summary(payload["drift_at_publication"]),
+            **standing_event_refs(task),
         },
         notify=[("human", task.requester_id)],
         inbox_kind="result",
@@ -1089,7 +1126,12 @@ def fail_attempt(
     task, attempt, workspace = check_lease(db, runner, task_id, attempt_id, epoch)
     if cancelled and task.status != "cancellation_requested":
         raise conflict("Cancellation has not been requested.")
-    refs: dict[str, Any] = {"task_id": task.id, "attempt_id": attempt.id}
+    refs: dict[str, Any] = {
+        "task_id": task.id,
+        "parent_task_id": task.parent_task_id,
+        "attempt_id": attempt.id,
+        **standing_event_refs(task),
+    }
     summary = f"{'Cancelled' if cancelled else 'Execution failed'}: {task.title}"
     if reason == "inputs_drifted" and not cancelled:
         # A runner may stop instead of finishing on inputs that changed after freezing.
@@ -1173,7 +1215,7 @@ def expire_leases(db: Session) -> int:
             f"Outcome needs confirmation: {task.title}",
             task.agent_id,
             actor_kind="system",
-            refs={"task_id": task.id, "attempt_id": attempt.id},
+            refs={"task_id": task.id, "attempt_id": attempt.id, **standing_event_refs(task)},
             notify=recipients,
             inbox_kind="blocked",
         )
@@ -1214,7 +1256,11 @@ def cancel_task(db: Session, user_id: str, task_id: str) -> Task:
         else "task.cancelled",
         f"Cancellation {'requested' if task.status == 'cancellation_requested' else 'confirmed'}: {task.title}",
         user_id,
-        refs={"task_id": task.id},
+        refs={
+            "task_id": task.id,
+            **({"parent_task_id": task.parent_task_id} if task.status == "cancelled" else {}),
+            **standing_event_refs(task),
+        },
     )
     return task
 
@@ -1245,6 +1291,12 @@ def reconcile_task(db: Session, user_id: str, task_id: str, outcome: str, note: 
         "task.reconciled",
         f"Outcome confirmed as {outcome}: {task.title}",
         user_id,
-        refs={"task_id": task.id, "note": note},
+        refs={
+            "task_id": task.id,
+            "parent_task_id": task.parent_task_id,
+            "outcome": outcome,
+            "note": note,
+            **standing_event_refs(task),
+        },
     )
     return task
