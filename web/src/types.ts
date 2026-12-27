@@ -1266,3 +1266,48 @@ export interface CapabilityCatalog {
   capabilities: Capability[]
   scope: string
 }
+
+export interface SlackIdentity extends RecordBase {
+  user_id: string
+  slack_team_id: string
+  slack_user_id: string
+  slack_username: string
+}
+
+export interface SlackStatus {
+  configured: boolean
+  signing_configured: boolean
+  bot_configured: boolean
+  app_token_configured: boolean
+  socket_mode: boolean
+  webhook_urls: {
+    commands: string
+    events: string
+    interactions: string
+  }
+  identities: SlackIdentity[]
+}
+
+export interface SlackLinkCodeResponse {
+  code: string
+  command: string
+  expires_at: number
+}
+
+export interface SlackManifestResponse {
+  mode: 'socket' | 'http'
+  app_url: string
+  manifest: Record<string, unknown>
+  yaml: string
+}
+
+export interface SlackChannelBinding extends RecordBase {
+  tenant_id: string
+  project_id: string
+  workspace_id: string
+  slack_team_id: string
+  slack_channel_id: string
+  channel_name: string
+  rich_previews: boolean
+  created_by: string
+}

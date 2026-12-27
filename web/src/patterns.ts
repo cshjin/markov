@@ -6,3 +6,5 @@ export const SKILL_HANDLE_PATTERN = String.raw`[a-z][a-z0-9\-]{1,39}`
 export const CAPABILITY_KEY_PATTERN = String.raw`[a-z][a-z0-9_\-]{1,79}`
 export const RESEARCH_KEY_PATTERN = String.raw`[a-zA-Z0-9][a-zA-Z0-9_.\-]{0,99}`
 export const MODEL_PROFILE_KEY_PATTERN = String.raw`[a-z][a-z0-9_\-]{1,63}`
+export const SLACK_TEAM_ID_PATTERN = String.raw`[TE][A-Z0-9_\-]{2,63}`
+export const SLACK_CHANNEL_ID_PATTERN = String.raw`[CG][A-Z0-9_\-]{2,63}`

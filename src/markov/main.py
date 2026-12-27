@@ -37,6 +37,7 @@ from markov.api import (
     research_links,
     research_runs,
     skills,
+    slack,
     standing,
     work,
     workspaces,
@@ -48,6 +49,7 @@ from markov.middleware import BodyLimitMiddleware
 from markov.migration import upgrade_database
 from markov.models import new_id
 from markov.security import RateLimiter
+from markov.slack import SlackNotifier
 from markov.standing import StandingEvaluator
 from markov.worker import HostedWorker
 
@@ -73,9 +75,22 @@ def create_app(
         )
         evaluator = StandingEvaluator(storage, config) if config.standing_evaluator else None
         evaluator_task = asyncio.create_task(evaluator.run()) if evaluator else None
+        slack_notifier = (
+            SlackNotifier(storage, config)
+            if config.slack_bot_token and config.embedded_worker
+            else None
+        )
+        slack_notifier_task = asyncio.create_task(slack_notifier.run()) if slack_notifier else None
         try:
             yield
         finally:
+            slack_idle = True
+            if slack_notifier and slack_notifier_task:
+                slack_notifier.stop()
+                slack_notifier_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await slack_notifier_task
+                slack_idle = await asyncio.to_thread(slack_notifier.wait_idle, 5.0)
             evaluator_idle = True
             if evaluator and evaluator_task:
                 evaluator.stop()
@@ -97,7 +112,7 @@ def create_app(
                 worker_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await worker_task
-            if database is None and evaluator_idle:
+            if database is None and evaluator_idle and slack_idle:
                 await asyncio.to_thread(storage.close)
 
     app = FastAPI(
@@ -269,6 +284,7 @@ def create_app(
         event_feed.router,
         capabilities.router,
         skills.router,
+        slack.router,
         standing.router,
         promotions.router,
     ]:

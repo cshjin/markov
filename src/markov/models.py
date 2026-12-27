@@ -769,6 +769,76 @@ class PromotionReceipt(Record, ProjectScoped, Base):
     updated_at: Mapped[float] = mapped_column(Float, default=time.time, index=True)
 
 
+class SlackLinkCode(Record, Base):
+    """One-use, short-lived Slack identity link code; only its SHA-256 hash is stored."""
+
+    __tablename__ = "slack_link_codes"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[float] = mapped_column(Float)
+    consumed_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class SlackIdentity(Record, Base):
+    """Explicit link between one Slack workspace user and one Markov user account."""
+
+    __tablename__ = "slack_identities"
+    __table_args__ = (UniqueConstraint("slack_team_id", "slack_user_id"),)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    slack_team_id: Mapped[str] = mapped_column(String(64))
+    slack_user_id: Mapped[str] = mapped_column(String(64))
+    slack_username: Mapped[str] = mapped_column(String(128), default="")
+
+
+class SlackChannelBinding(Record, ProjectScoped, Base):
+    """Binds one Slack channel to one Markov exploration under Markov's own audience rules."""
+
+    __tablename__ = "slack_channel_bindings"
+    __table_args__ = (UniqueConstraint("slack_team_id", "slack_channel_id"),)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    slack_team_id: Mapped[str] = mapped_column(String(64))
+    slack_channel_id: Mapped[str] = mapped_column(String(64))
+    channel_name: Mapped[str] = mapped_column(String(128), default="")
+    rich_previews: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+
+
+class SlackDelivery(Record, Base):
+    """Durable deduplication log so Slack retries never duplicate requests, approvals, or messages."""
+
+    __tablename__ = "slack_deliveries"
+    dedup_key: Mapped[str] = mapped_column(String(160), unique=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(24), default="processed")
+    response_summary: Mapped[str] = mapped_column(Text, default="")
+
+
+class SlackThreadLink(Record, Base):
+    """Tracks which Slack thread receives summary, approval, and result updates for Markov work."""
+
+    __tablename__ = "slack_thread_links"
+    __table_args__ = (
+        Index(
+            "ix_slack_thread_links_channel_thread",
+            "slack_team_id",
+            "slack_channel_id",
+            "slack_thread_ts",
+        ),
+    )
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    request_id: Mapped[str | None] = mapped_column(
+        ForeignKey("work_requests.id"), index=True, nullable=True
+    )
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), index=True, nullable=True)
+    approval_id: Mapped[str | None] = mapped_column(
+        ForeignKey("approvals.id"), index=True, nullable=True
+    )
+    slack_team_id: Mapped[str] = mapped_column(String(64))
+    slack_channel_id: Mapped[str] = mapped_column(String(64))
+    slack_thread_ts: Mapped[str] = mapped_column(String(64))
+    last_notified_status: Mapped[str] = mapped_column(String(32), default="")
+
+
 @event.listens_for(Checkpoint, "before_update")
 def _checkpoints_are_immutable(mapper: Any, connection: Any, target: Checkpoint) -> None:
     raise ValueError(
