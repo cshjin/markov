@@ -62,7 +62,7 @@ export function GitHeaderBar({
   const commitUrl = buildWebCommitUrl(gitContext)
   const branchUrl = buildWebBranchUrl(gitContext)
   const copyRefValue = [
-    gitContext.displayName,
+    gitContext.repoUrl ? gitContext.displayName : '',
     gitContext.commit ? gitContext.commit.slice(0, 7) : gitContext.branch,
   ]
     .filter(Boolean)
@@ -94,7 +94,7 @@ export function GitHeaderBar({
             <ExternalLink size={12} aria-hidden="true" />
           </a>
         ) : (
-          <code className="git-repo-code" title={gitContext.repoUrl}>
+          <code className="git-repo-code" title={gitContext.repoUrl || gitContext.displayName}>
             {gitContext.displayName}
           </code>
         )}
@@ -142,6 +142,9 @@ export function GitHeaderBar({
             <code>{gitContext.subdir}</code>
           </span>
         )}
+        {gitContext.checkpointRepoNote && (
+          <Badge tone="amber">Selected checkpoint from {gitContext.checkpointRepoNote}</Badge>
+        )}
         {gitContext.gitDirty && (
           <Badge tone="amber">
             <AlertTriangle size={11} aria-hidden="true" />
@@ -150,7 +153,7 @@ export function GitHeaderBar({
         )}
       </div>
       <div className="git-header-actions">
-        <CopyButton value={copyRefValue} label="Copy git ref" />
+        {copyRefValue && <CopyButton value={copyRefValue} label="Copy git ref" />}
         {canManage && (
           <Button
             type="button"
@@ -222,7 +225,7 @@ export function GitFileLinkBar({
       aria-label="Git source reference"
     >
       <code className="git-file-ref">{refLabel}</code>
-      <CopyButton value={refLabel} label={compact ? 'Copy git ref' : 'Copy git ref'} />
+      <CopyButton value={refLabel} label="Copy git ref" />
       {blobUrl && (
         <a
           className="git-external-link git-blob-link"
@@ -233,6 +236,9 @@ export function GitFileLinkBar({
           <span>{externalLabel}</span>
           <ExternalLink size={12} aria-hidden="true" />
         </a>
+      )}
+      {gitContext.repoMismatch && (
+        <Badge tone="neutral">Checkpoint repo: {gitContext.displayName}</Badge>
       )}
       {rangeText && onClearLines && (
         <button type="button" className="git-clear-lines" onClick={onClearLines}>
@@ -267,18 +273,27 @@ export function GitBindingDialog({
 
   const save = useAction(
     () =>
-      patch<Workspace>(`/workspaces/${workspace.id}/git-binding`, {
-        repo_url: repoUrl.trim(),
-        branch: branch.trim() || null,
-        commit: commit.trim() || null,
-        subdir: subdir.trim() || null,
-      }),
+      patch<Workspace>(
+        `/workspaces/${workspace.id}/git-binding`,
+        {
+          repo_url: repoUrl.trim(),
+          branch: branch.trim() || null,
+          commit: commit.trim() || null,
+          subdir: subdir.trim() || null,
+        },
+        workspace.version,
+      ),
     onClose,
     'Git repository binding saved.',
   )
 
   const clearBinding = useAction(
-    () => patch<Workspace>(`/workspaces/${workspace.id}/git-binding`, { clear: true }),
+    () =>
+      patch<Workspace>(
+        `/workspaces/${workspace.id}/git-binding`,
+        { clear: true },
+        workspace.version,
+      ),
     onClose,
     'Git repository unbound from this exploration.',
   )
@@ -333,9 +348,12 @@ export function GitBindingDialog({
                 onChange={(event) => setBranch(event.target.value)}
               />
             </Field>
-            <Field label="Commit SHA (optional)" hint="7–40 hexadecimal characters.">
+            <Field
+              label="Commit SHA (optional)"
+              hint="7–64 hexadecimal characters (SHA-1 or SHA-256)."
+            >
               <input
-                maxLength={40}
+                maxLength={64}
                 pattern={GIT_COMMIT_PATTERN}
                 placeholder="a1b2c3d"
                 value={commit}

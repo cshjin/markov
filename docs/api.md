@@ -110,24 +110,27 @@ exposed on `GET /v1/workspaces/{id}`, project workspace lists, and
 references without writing to GitHub or storing any Git credentials.
 
 - `PATCH /v1/workspaces/{id}/git-binding` accepts `{repo_url, branch?, commit?, subdir?}` or
-  `{"clear": true}`. Authorization checks `workspace_access` first (`404` for outsiders,
-  removed members, or hidden restricted explorations), refuses runner credentials and MCP
-  clients (`403`), requires the exploration owner or an active project owner (`403`), and
-  rejects archived explorations (`409 WORKSPACE_ARCHIVED`).
+  `{"clear": true}` and requires `If-Match: VERSION` (`428 VERSION_REQUIRED` when missing,
+  `422 INVALID_VERSION` when malformed, `409 VERSION_CONFLICT` on stale updates).
+  Authorization checks `workspace_access` first (`404` for outsiders, removed members, or
+  hidden restricted explorations), refuses runner credentials and MCP clients (`403`),
+  requires the exploration owner or an active project owner (`403`), and rejects archived
+  explorations (`409 WORKSPACE_ARCHIVED`).
 - Repository URLs accept `https://`, `ssh://`, and SCP-style `git@host:path` remotes and
   auto-detect `provider` (`github`, `gitlab`, or `generic`). Embedded credentials
   (`https://user:token@...`), query strings, fragments, whitespace, control characters, and
   unsafe schemes (`javascript:`, `file:`, `http:`, etc.) are rejected with
-  `422 INVALID_GIT_URL`. Safe Git branch names (`422 INVALID_GIT_BRANCH`), 7–40 hex commit
-  SHAs (`422 INVALID_GIT_COMMIT`), and safe relative POSIX subdirectories
-  (`422 INVALID_GIT_SUBDIR`) are validated server-side.
+  `422 INVALID_GIT_URL`. Safe Git branch names (`422 INVALID_GIT_BRANCH`), 7–64 hex commit
+  SHAs (`422 INVALID_GIT_COMMIT`, supporting both SHA-1 and SHA-256 Git object IDs), and safe
+  relative POSIX subdirectories (`422 INVALID_GIT_SUBDIR`) are validated server-side.
 - Updates emit an audited `workspace.git_binding_updated` event carrying sanitized non-secret
   references only (`action`, `provider`, `owner_repo`, `branch`, `commit`, `subdir`).
 - Checkpoint snapshots (`POST /v1/workspaces/{id}/checkpoint-drafts` and
-  `markov checkpoint preview`) also accept optional `git_branch` and `git_dirty` metadata
-  alongside `repository` and `base_commit` (omitted from legacy manifests when unset so
-  earlier manifest hashes stay unchanged). When `git_dirty` is `true`, the UI and CLI
-  disclose that snapshot files may differ from the remote commit.
+  `markov checkpoint preview`) also accept optional `git_branch`, `git_subdir`, and
+  `git_dirty` metadata alongside `repository` and `base_commit` (omitted from legacy
+  manifests and promotion receipts when unset so earlier hashes stay unchanged). When
+  `git_dirty` is `true` (including after browser file edits or server-applied section edits),
+  the UI and CLI disclose that snapshot files may differ from the remote commit.
 
 ## Anchored artifact comments
 

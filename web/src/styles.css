@@ -9456,6 +9456,10 @@ body {
   border: 1px solid var(--rule);
   border-radius: 9px;
   background: var(--surface);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .git-header-bar-empty {
   background: #fbfaf6;
@@ -9466,6 +9470,8 @@ body {
   gap: 7px;
   font-size: 12px;
   color: var(--ink-2);
+  min-width: 0;
+  max-width: 100%;
 }
 .git-header-items {
   display: flex;
@@ -9473,6 +9479,14 @@ body {
   align-items: center;
   gap: 8px 10px;
   min-width: 0;
+  max-width: 100%;
+}
+.git-header-items .badge,
+.git-file-bar .badge {
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .git-header-actions {
   display: flex;
@@ -9480,10 +9494,16 @@ body {
   align-items: center;
   gap: 8px;
   margin-left: auto;
+  min-width: 0;
+  max-width: 100%;
 }
 .git-repo-link {
   font-size: 13px;
   font-weight: 580;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .git-repo-code {
   font-size: 12px;
@@ -9492,10 +9512,15 @@ body {
   padding: 2px 7px;
   border-radius: 5px;
   border: 1px solid var(--rule);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .git-ref-chip {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
   padding: 3px 8px;
   border-radius: 6px;
@@ -9504,6 +9529,17 @@ body {
   color: var(--ink);
   font-size: 12px;
   line-height: 1.3;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.git-ref-chip code,
+.git-ref-chip span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .git-ref-chip code {
   font-size: 11px;
@@ -9518,6 +9554,10 @@ body {
   text-decoration: underline;
   text-decoration-color: #9bb8d3;
   text-underline-offset: 2px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 #root .git-external-link:hover {
   color: #0e3352;
@@ -9533,6 +9573,10 @@ body {
   border-radius: 8px;
   background: #fbfaf6;
   font-size: 12px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .git-file-bar-compact {
   padding: 6px 10px;
@@ -9547,11 +9591,17 @@ body {
   border: 1px solid var(--rule);
   border-radius: 4px;
   padding: 2px 6px;
+  min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .git-blob-link {
   font-size: 12px;
-  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .git-file-bar-compact .git-blob-link {
   font-size: 11px;
@@ -9580,6 +9630,10 @@ body {
   border: 1px solid #f0dca8;
   border-radius: 7px;
   background: #fffcf2;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .git-dialog-actions {
   justify-content: space-between;
@@ -9596,6 +9650,7 @@ body {
   align-items: center;
   gap: 10px;
   border-top: 1px solid #f4f2ea;
+  min-width: 0;
 }
 .source-file-row:first-child {
   border-top: 0;
@@ -9654,7 +9709,16 @@ body {
   font-weight: 650;
 }
 @media (max-width: 680px) {
+  .git-header-actions {
+    margin-left: 0;
+  }
   .source-file-button > code {
     display: none;
+  }
+}
+@media (max-width: 480px) {
+  .source-file-row {
+    flex-wrap: wrap;
+    padding-bottom: 8px;
   }
 }

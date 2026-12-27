@@ -1362,7 +1362,16 @@ export function NewCheckpointModal({
   }, [initialSnapshot, startingCheckpoint])
   const preservedRepository = initialSnapshot
     ? initialSnapshot.repository
-    : (project?.project.repository ?? '')
+    : startingCheckpoint?.manifest.repository ||
+      state.workspace.git_binding?.repo_url ||
+      project?.project.repository ||
+      ''
+  const preservedGitBranch =
+    initialSnapshot?.git_branch ?? startingCheckpoint?.manifest.git_branch ?? null
+  const preservedGitSubdir =
+    initialSnapshot?.git_subdir ?? startingCheckpoint?.manifest.git_subdir ?? null
+  const preservedGitDirty =
+    initialSnapshot?.git_dirty ?? startingCheckpoint?.manifest.git_dirty ?? null
   const preservedBaseCheckpointId =
     initialSnapshot?.base_checkpoint_id ?? startingCheckpoint?.id ?? undefined
   const preservedSourceTaskId = initialSnapshot?.source_task_id ?? sourceTask?.id ?? undefined
@@ -1376,6 +1385,10 @@ export function NewCheckpointModal({
         : files.length
           ? 'selected_files'
           : 'document_only'
+    // Editing/replacing files in the browser diverges from any recorded base_commit;
+    // disclose git_dirty: true honestly rather than claiming the commit matches verbatim.
+    const effectiveGitDirty =
+      filesDirty && (baseCommit.trim() || preservedRepository) ? true : preservedGitDirty
     return {
       title,
       summary,
@@ -1388,6 +1401,9 @@ export function NewCheckpointModal({
         initialSnapshot && !risksDirty ? initialSnapshot.risks : risks.split('\n').filter(Boolean),
       repository: preservedRepository,
       base_commit: baseCommit,
+      ...(preservedGitBranch ? { git_branch: preservedGitBranch } : {}),
+      ...(preservedGitSubdir ? { git_subdir: preservedGitSubdir } : {}),
+      ...(typeof effectiveGitDirty === 'boolean' ? { git_dirty: effectiveGitDirty } : {}),
       coverage,
       deleted_paths: activeDeletedPaths,
       ...(preservedSourceTaskId ? { source_task_id: preservedSourceTaskId } : {}),

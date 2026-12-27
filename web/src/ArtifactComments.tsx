@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { ArrowRight, Check, MessageSquare } from 'lucide-react'
 import {
@@ -33,7 +33,11 @@ export function ArtifactComments({
   artifact,
   state,
   gitContext,
-  selectedLines,
+  lineStart: controlledLineStart,
+  lineEnd: controlledLineEnd,
+  onLineStartChange,
+  onLineEndChange,
+  onClearLineRange,
   onPromote,
   onOpenTask,
   onOpenRequest,
@@ -41,35 +45,37 @@ export function ArtifactComments({
   artifact: Artifact
   state: WorkspaceState
   gitContext?: ResolvedGitContext | null
-  selectedLines?: { start: number; end: number } | null
+  lineStart?: string
+  lineEnd?: string
+  onLineStartChange?: (value: string) => void
+  onLineEndChange?: (value: string) => void
+  onClearLineRange?: () => void
   onPromote: (comment: ArtifactComment) => void
   onOpenTask: (taskId: string) => void
   onOpenRequest: (requestId: string) => void
 }) {
   const { me } = useApp()
   const [filter, setFilter] = useState<'all' | 'open' | 'resolved'>('all')
-  const [lineStart, setLineStart] = useState('')
-  const [lineEnd, setLineEnd] = useState('')
+  const [localLineStart, setLocalLineStart] = useState('')
+  const [localLineEnd, setLocalLineEnd] = useState('')
   const [body, setBody] = useState('')
   const submitKey = useRef(idempotency())
-  const prevSelected = useRef<{ start: number; end: number } | null | undefined>(undefined)
 
-  useEffect(() => {
-    if (prevSelected.current === undefined) {
-      prevSelected.current = selectedLines ?? null
-      if (!selectedLines) return
-    }
-    if (selectedLines) {
-      setLineStart(String(selectedLines.start))
-      setLineEnd(String(selectedLines.end))
-      submitKey.current = idempotency()
-    } else if (prevSelected.current) {
-      setLineStart('')
-      setLineEnd('')
-      submitKey.current = idempotency()
-    }
-    prevSelected.current = selectedLines ?? null
-  }, [selectedLines])
+  const isControlled = controlledLineStart !== undefined && controlledLineEnd !== undefined
+  const lineStart = isControlled ? controlledLineStart : localLineStart
+  const lineEnd = isControlled ? controlledLineEnd : localLineEnd
+
+  const updateLineStart = (value: string) => {
+    if (onLineStartChange) onLineStartChange(value)
+    else setLocalLineStart(value)
+    submitKey.current = idempotency()
+  }
+
+  const updateLineEnd = (value: string) => {
+    if (onLineEndChange) onLineEndChange(value)
+    else setLocalLineEnd(value)
+    submitKey.current = idempotency()
+  }
 
   const query = useInfiniteQuery({
     queryKey: ['artifact-comments', artifact.id, filter],
@@ -103,8 +109,12 @@ export function ArtifactComments({
     },
     () => {
       setBody('')
-      setLineStart('')
-      setLineEnd('')
+      if (onClearLineRange) {
+        onClearLineRange()
+      } else {
+        setLocalLineStart('')
+        setLocalLineEnd('')
+      }
       submitKey.current = idempotency()
     },
     'Comment posted. No work request was created.',
@@ -297,10 +307,7 @@ export function ArtifactComments({
                     inputMode="numeric"
                     placeholder="e.g. 1"
                     value={lineStart}
-                    onChange={(event) => {
-                      setLineStart(event.target.value)
-                      submitKey.current = idempotency()
-                    }}
+                    onChange={(event) => updateLineStart(event.target.value)}
                   />
                 </Field>
                 <Field
@@ -315,10 +322,7 @@ export function ArtifactComments({
                     inputMode="numeric"
                     placeholder={lineStart || 'e.g. 2'}
                     value={lineEnd}
-                    onChange={(event) => {
-                      setLineEnd(event.target.value)
-                      submitKey.current = idempotency()
-                    }}
+                    onChange={(event) => updateLineEnd(event.target.value)}
                   />
                 </Field>
               </div>

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -28,7 +28,8 @@ _SCP_GIT_RE = re.compile(r"^([A-Za-z][A-Za-z0-9._-]{0,31})@([A-Za-z0-9.-]+):([^:
 _PATH_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._+-]+$")
 _GITHUB_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _GITHUB_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
-_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+# Accepts both SHA-1 (7..40 hex) and SHA-256 (up to 64 hex) Git object IDs.
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 _BRANCH_CHAR_RE = re.compile(r"^[A-Za-z0-9._/+-]+$")
 _SECRET_LIKE_RE = re.compile(
     r"(?:mk_[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16})"
@@ -202,28 +203,31 @@ def parse_git_url(raw: str) -> ParsedGitUrl:
                 "INVALID_GIT_URL",
                 "Use an https://, ssh://, or git@host:path Git repository URL.",
             )
-        parsed = urlsplit(raw)
+        try:
+            parsed = urlsplit(raw)
+            hostname = parsed.hostname
+            port = parsed.port
+            username = parsed.username
+            password = parsed.password
+        except ValueError as error:
+            raise Problem(422, "INVALID_GIT_URL", "Malformed Git repository URL.") from error
         if parsed.query or parsed.fragment:
             raise Problem(
                 422,
                 "INVALID_GIT_URL",
                 "Git repository URLs cannot include query strings or fragments.",
             )
-        try:
-            port = parsed.port
-        except ValueError as error:
-            raise Problem(422, "INVALID_GIT_URL", "Invalid port in Git repository URL.") from error
         if port is not None and not (1 <= port <= 65535):
             raise Problem(422, "INVALID_GIT_URL", "Invalid port in Git repository URL.")
 
         if scheme == "https":
-            if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            if username is not None or password is not None or "@" in parsed.netloc:
                 raise Problem(
                     422,
                     "INVALID_GIT_URL",
                     "Remove embedded credentials from the Git repository URL before binding.",
                 )
-            host = _validate_hostname(parsed.hostname)
+            host = _validate_hostname(hostname)
             segments, had_git_suffix = _parse_repo_segments(parsed.path)
             return _classify_provider(
                 host, segments, scheme="https", port=port, had_git_suffix=had_git_suffix
@@ -233,7 +237,7 @@ def parse_git_url(raw: str) -> ParsedGitUrl:
         if parsed.netloc.count("@") > 1:
             raise Problem(422, "INVALID_GIT_URL", "Invalid userinfo in SSH Git URL.")
         userinfo = parsed.netloc.split("@", 1)[0] if "@" in parsed.netloc else ""
-        if parsed.password is not None or ":" in userinfo:
+        if password is not None or ":" in userinfo:
             raise Problem(
                 422,
                 "INVALID_GIT_URL",
@@ -244,7 +248,7 @@ def parse_git_url(raw: str) -> ParsedGitUrl:
             if not _SSH_USER_RE.fullmatch(userinfo):
                 raise Problem(422, "INVALID_GIT_URL", "Invalid SSH username in Git repository URL.")
             ssh_user = userinfo
-        host = _validate_hostname(parsed.hostname)
+        host = _validate_hostname(hostname)
         segments, had_git_suffix = _parse_repo_segments(parsed.path)
         return _classify_provider(
             host,
@@ -287,27 +291,23 @@ def strip_git_url_credentials(raw: str) -> str:
     if not cleaned:
         return ""
     if "://" in cleaned:
-        parsed = urlsplit(cleaned)
+        try:
+            parsed = urlsplit(cleaned)
+            host = parsed.hostname or ""
+            port = parsed.port
+            password = parsed.password
+        except ValueError:
+            return ""
         scheme = parsed.scheme.lower()
         if scheme in {"http", "https"}:
-            host = parsed.hostname or ""
-            try:
-                port = parsed.port
-            except ValueError:
-                return ""
             netloc = f"{host}:{port}" if host and port else host
             return urlunsplit((scheme, netloc, parsed.path, "", ""))
         if scheme == "ssh":
-            host = parsed.hostname or ""
-            try:
-                port = parsed.port
-            except ValueError:
-                return ""
             userinfo = parsed.netloc.split("@", 1)[0] if "@" in parsed.netloc else ""
             safe_user = (
                 userinfo
                 if userinfo
-                and parsed.password is None
+                and password is None
                 and ":" not in userinfo
                 and _SSH_USER_RE.fullmatch(userinfo)
                 and not _SECRET_LIKE_RE.search(userinfo)
@@ -366,14 +366,14 @@ def validate_git_branch(branch: str | None) -> str | None:
 
 
 def validate_git_commit(commit: str | None) -> str | None:
-    """Validate an optional 7–40 hexadecimal Git commit SHA."""
+    """Validate an optional 7–64 hexadecimal Git commit SHA (SHA-1 or SHA-256)."""
     if commit is None or commit == "":
         return None
     if not _COMMIT_SHA_RE.fullmatch(commit):
         raise Problem(
             422,
             "INVALID_GIT_COMMIT",
-            "Git commit SHA must be 7 to 40 hexadecimal characters.",
+            "Git commit SHA must be 7 to 64 hexadecimal characters.",
         )
     return commit.lower()
 
@@ -641,25 +641,36 @@ def format_git_binding_view(binding: Mapping[str, Any] | None) -> dict[str, Any]
     return view
 
 
-def _run_git(root: Path, *args: str) -> tuple[bool, str]:
+def _run_git_raw(root: Path, *args: str) -> tuple[int | None, str]:
     try:
         result = subprocess.run(
-            ["git", "-C", str(root), *args],
+            ["git", "--no-optional-locks", "-C", str(root), *args],
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
         )
-        return result.returncode == 0, result.stdout
+        return result.returncode, result.stdout
     except (OSError, subprocess.TimeoutExpired):
-        return False, ""
+        return None, ""
 
 
-def inspect_local_git(root: Path) -> dict[str, Any]:
+def _run_git(root: Path, *args: str) -> tuple[bool, str]:
+    code, out = _run_git_raw(root, *args)
+    return code == 0, out
+
+
+def inspect_local_git(
+    root: Path,
+    *,
+    include_status: bool = True,
+    selected_paths: Sequence[str] | None = None,
+) -> dict[str, Any]:
     """Safely inspect a local Git working tree without failing on non-Git directories.
 
     Reads `remote get-url origin` (stripping any embedded credentials), current branch,
-    HEAD commit SHA, relative subdir prefix, and dirty status (`git status --porcelain`).
+    HEAD commit SHA (40-char SHA-1 or 64-char SHA-256), relative subdir prefix, and
+    dirty status (`bool | None`, where `None` means status was skipped or failed/timed out).
     """
     empty: dict[str, Any] = {
         "is_git_repo": False,
@@ -671,7 +682,7 @@ def inspect_local_git(root: Path) -> dict[str, Any]:
         "branch": None,
         "commit": None,
         "subdir": None,
-        "dirty": False,
+        "dirty": None,
     }
     target = Path(root)
     if not target.exists() or not target.is_dir():
@@ -717,8 +728,27 @@ def inspect_local_git(root: Path) -> dict[str, Any]:
         except Problem:
             subdir = None
 
-    ok_status, out_status = _run_git(target, "status", "--porcelain")
-    dirty = bool(out_status.strip()) if ok_status else False
+    dirty: bool | None = None
+    if include_status:
+        # --untracked-files=all overrides user/repo status.showUntrackedFiles=no
+        status_code, out_status = _run_git_raw(
+            target, "status", "--porcelain", "--untracked-files=all"
+        )
+        if status_code != 0:
+            dirty = None
+        elif out_status.strip():
+            dirty = True
+        elif selected_paths:
+            # Explicitly selected files may still be untracked & .gitignore'd; verify index tracking.
+            ls_code, _ = _run_git_raw(target, "ls-files", "--error-unmatch", "--", *selected_paths)
+            if ls_code == 0:
+                dirty = False
+            elif ls_code == 1:
+                dirty = True
+            else:
+                dirty = None
+        else:
+            dirty = False
 
     return {
         "is_git_repo": True,

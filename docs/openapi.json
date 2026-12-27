@@ -1157,6 +1157,22 @@
               "type": "string",
               "title": "Workspace Id"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
           }
         ],
         "requestBody": {
@@ -13121,6 +13137,18 @@
             ],
             "title": "Git Branch"
           },
+          "git_subdir": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Subdir"
+          },
           "git_dirty": {
             "anyOf": [
               {
@@ -15298,6 +15326,18 @@
               }
             ],
             "title": "Git Branch"
+          },
+          "git_subdir": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Git Subdir"
           },
           "git_dirty": {
             "anyOf": [

@@ -1,4 +1,5 @@
-import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useWait } from '../useWait'
@@ -70,6 +71,7 @@ import {
   buildWebCommitUrl,
   gitProviderLabel,
   resolveEffectiveGitContext,
+  resolveHeaderGitContext,
 } from '../gitRefs'
 import type { ResolvedGitContext } from '../gitRefs'
 import type {
@@ -199,7 +201,8 @@ export function WorkspacePage() {
     isOwner ||
     project?.project.owner_id === me.user.id ||
     Boolean(project?.members.some((member) => member.id === me.user.id && member.role === 'owner'))
-  const headerGit = resolveEffectiveGitContext(workspace.git_binding, checkpoint)
+  const headerGit = resolveHeaderGitContext(workspace.git_binding, checkpoint)
+  const overviewCheckpointGit = resolveEffectiveGitContext(workspace.git_binding, checkpoint)
   const boundChannels = slackBindings.data ?? []
   const activeTasks = state.tasks.filter(
     (task) => !['succeeded', 'failed', 'cancelled'].includes(task.status),
@@ -605,7 +608,7 @@ export function WorkspacePage() {
                     />
                     <SourceFiles
                       checkpoint={checkpoint}
-                      gitContext={headerGit}
+                      gitContext={overviewCheckpointGit}
                       onArtifact={openArtifact}
                     />
                     {!checkpoint.artifacts.length && (
@@ -1289,12 +1292,7 @@ function SourceFiles({
   return (
     <div className="source-file-list">
       {checkpoint.artifacts.map((artifact) => {
-        const blobUrl = effectiveGit
-          ? buildWebBlobUrl(effectiveGit, artifact.path, {
-              commit: checkpoint.manifest.base_commit || undefined,
-              branch: checkpoint.manifest.git_branch || undefined,
-            })
-          : null
+        const blobUrl = effectiveGit ? buildWebBlobUrl(effectiveGit, artifact.path) : null
         return (
           <div key={artifact.id} className="source-file-row">
             <button
@@ -1640,9 +1638,16 @@ function ArtifactDialog({
   onOpenRequest: (requestId: string) => void
 }) {
   const [view, setView] = useState('preview')
-  const [selectedLines, setSelectedLines] = useState<{ start: number; end: number } | null>(null)
+  const [lineStartInput, setLineStartInput] = useState('')
+  const [lineEndInput, setLineEndInput] = useState('')
+  const [selectionAnchorLine, setSelectionAnchorLine] = useState<number | null>(null)
+  const [focusedLine, setFocusedLine] = useState(1)
+  const lineButtonRefs = useRef<Map<number, HTMLButtonElement>>(new Map())
   useEffect(() => {
-    setSelectedLines(null)
+    setLineStartInput('')
+    setLineEndInput('')
+    setSelectionAnchorLine(null)
+    setFocusedLine(1)
   }, [artifactId])
   const artifact = useQuery({
     queryKey: ['artifact', artifactId],
@@ -1660,28 +1665,86 @@ function ArtifactDialog({
   const wrongExploration = Boolean(
     artifact.data && artifact.data.workspace_id !== state.workspace.id,
   )
-  const artifactGit = wrongExploration
-    ? null
-    : resolveEffectiveGitContext(state.workspace.git_binding, cp)
-  const handleLineClick = (lineNum: number, shiftKey: boolean) => {
-    setSelectedLines((current) => {
-      if (!current) return { start: lineNum, end: lineNum }
-      if (shiftKey) {
-        return {
-          start: Math.min(current.start, lineNum),
-          end: Math.max(current.start, lineNum),
-        }
-      }
-      if (current.start === lineNum && current.end === lineNum) return null
-      if (current.start === current.end) {
-        return {
-          start: Math.min(current.start, lineNum),
-          end: Math.max(current.start, lineNum),
-        }
-      }
-      return { start: lineNum, end: lineNum }
-    })
+  // Only attach repository links to checkpoint-backed artifacts, never generated task results.
+  const isCheckpointBacked = Boolean(
+    artifact.data && artifact.data.checkpoint_id && !artifact.data.task_id && !wrongExploration,
+  )
+  const artifactGit = isCheckpointBacked
+    ? resolveEffectiveGitContext(state.workspace.git_binding, cp)
+    : null
+
+  const selectedLines: { start: number; end: number } | null = (() => {
+    const startTrim = lineStartInput.trim()
+    if (!startTrim || sourceLines.length === 0) return null
+    const startNum = Number.parseInt(startTrim, 10)
+    if (!Number.isInteger(startNum) || startNum < 1 || startNum > sourceLines.length) return null
+    const endTrim = lineEndInput.trim()
+    if (!endTrim) return { start: startNum, end: startNum }
+    const endNum = Number.parseInt(endTrim, 10)
+    if (!Number.isInteger(endNum) || endNum < startNum || endNum > sourceLines.length) return null
+    return { start: startNum, end: endNum }
+  })()
+
+  const clearLineSelection = () => {
+    setLineStartInput('')
+    setLineEndInput('')
+    setSelectionAnchorLine(null)
   }
+
+  const handleLineStartChange = (value: string) => {
+    setLineStartInput(value)
+    const parsed = Number.parseInt(value.trim(), 10)
+    setSelectionAnchorLine(Number.isInteger(parsed) && parsed >= 1 ? parsed : null)
+  }
+
+  const handleLineClick = (lineNum: number, shiftKey: boolean) => {
+    setFocusedLine(lineNum)
+    if (shiftKey && selectionAnchorLine !== null) {
+      const start = Math.min(selectionAnchorLine, lineNum)
+      const end = Math.max(selectionAnchorLine, lineNum)
+      setLineStartInput(String(start))
+      setLineEndInput(String(end))
+      return
+    }
+    if (selectedLines && selectedLines.start === lineNum && selectedLines.end === lineNum) {
+      clearLineSelection()
+      return
+    }
+    if (selectedLines && selectedLines.start === selectedLines.end) {
+      const anchor = selectionAnchorLine ?? selectedLines.start
+      const start = Math.min(anchor, lineNum)
+      const end = Math.max(anchor, lineNum)
+      setSelectionAnchorLine(anchor)
+      setLineStartInput(String(start))
+      setLineEndInput(String(end))
+      return
+    }
+    setSelectionAnchorLine(lineNum)
+    setLineStartInput(String(lineNum))
+    setLineEndInput(String(lineNum))
+  }
+
+  const handleLineKeyDown = (event: KeyboardEvent<HTMLButtonElement>, lineNum: number) => {
+    const maxLine = sourceLines.length
+    let targetLine: number | null = null
+    if (event.key === 'ArrowDown') targetLine = Math.min(maxLine, lineNum + 1)
+    else if (event.key === 'ArrowUp') targetLine = Math.max(1, lineNum - 1)
+    else if (event.key === 'Home') targetLine = 1
+    else if (event.key === 'End') targetLine = maxLine
+    if (targetLine === null) return
+    event.preventDefault()
+    setFocusedLine(targetLine)
+    lineButtonRefs.current.get(targetLine)?.focus()
+    if (event.shiftKey) {
+      const anchor = selectionAnchorLine ?? lineNum
+      setSelectionAnchorLine(anchor)
+      setLineStartInput(String(Math.min(anchor, targetLine)))
+      setLineEndInput(String(Math.max(anchor, targetLine)))
+    }
+  }
+
+  const activeTabLine =
+    sourceLines.length > 0 ? Math.min(sourceLines.length, Math.max(1, focusedLine)) : 1
   return (
     <Dialog
       title={artifact.data?.path ?? 'Shared source'}
@@ -1752,7 +1815,7 @@ function ArtifactDialog({
                   lineStart={selectedLines?.start}
                   lineEnd={selectedLines?.end}
                   showDirtyNote
-                  onClearLines={selectedLines ? () => setSelectedLines(null) : undefined}
+                  onClearLines={selectedLines ? clearLineSelection : undefined}
                 />
               </div>
             )}
@@ -1791,11 +1854,18 @@ function ArtifactDialog({
                           className={`artifact-code-line ${isLineSelected ? 'artifact-code-line-selected' : ''}`}
                         >
                           <button
+                            ref={(node) => {
+                              if (node) lineButtonRefs.current.set(lineNum, node)
+                              else lineButtonRefs.current.delete(lineNum)
+                            }}
                             type="button"
+                            tabIndex={lineNum === activeTabLine ? 0 : -1}
                             className="artifact-line-no artifact-line-no-btn"
                             aria-pressed={isLineSelected}
                             aria-label={`Select line ${lineNum}`}
-                            title="Click a line number to select a line or range for comments and Git links"
+                            title="Click or use arrow keys + Enter/Shift to select a line or range"
+                            onFocus={() => setFocusedLine(lineNum)}
+                            onKeyDown={(event) => handleLineKeyDown(event, lineNum)}
                             onClick={(event) => handleLineClick(lineNum, event.shiftKey)}
                           >
                             {lineNum}
@@ -1837,7 +1907,11 @@ function ArtifactDialog({
                 artifact={artifact.data}
                 state={state}
                 gitContext={artifactGit}
-                selectedLines={selectedLines}
+                lineStart={lineStartInput}
+                lineEnd={lineEndInput}
+                onLineStartChange={handleLineStartChange}
+                onLineEndChange={setLineEndInput}
+                onClearLineRange={clearLineSelection}
                 onPromote={onPromote}
                 onOpenTask={onOpenTask}
                 onOpenRequest={onOpenRequest}

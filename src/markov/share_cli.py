@@ -408,6 +408,11 @@ def build_promotion_bundle(
                         else {}
                     ),
                     **(
+                        {"git_subdir": str(manifest["git_subdir"])}
+                        if isinstance(manifest.get("git_subdir"), str) and manifest["git_subdir"]
+                        else {}
+                    ),
+                    **(
                         {"git_dirty": manifest["git_dirty"]}
                         if isinstance(manifest.get("git_dirty"), bool)
                         else {}

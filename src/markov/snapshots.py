@@ -12,7 +12,7 @@ from markov.config import Settings
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
-from markov.git_refs import validate_git_branch
+from markov.git_refs import validate_git_branch, validate_git_subdir
 from markov.models import ArtifactVersion, Checkpoint, CheckpointDraft, Task
 from markov.policy import workspace_access
 from markov.schemas import Snapshot
@@ -151,6 +151,11 @@ def prepare_snapshot(
         body.pop("git_branch", None)
     else:
         body["git_branch"] = clean_branch
+    clean_subdir = validate_git_subdir(body.get("git_subdir"))
+    if clean_subdir is None:
+        body.pop("git_subdir", None)
+    else:
+        body["git_subdir"] = clean_subdir
     if body.get("git_dirty") is None:
         body.pop("git_dirty", None)
     seen: set[str] = set()

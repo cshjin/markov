@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useWait } from './useWait'
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Check,
@@ -252,6 +253,18 @@ export function TaskDrawer({
                 <GitCommitHorizontal size={12} />c{task.checkpoint_sequence}
               </Badge>
             </div>
+            {taskGit?.gitDirty && (
+              <div className="git-dirty-callout" role="note">
+                <Badge tone="amber">
+                  <AlertTriangle size={11} aria-hidden="true" />
+                  Snapshot files may differ from remote commit
+                </Badge>
+                <span className="muted text-small">
+                  Checkpoint c{task.checkpoint_sequence} was captured with local modifications or
+                  untracked files relative to its recorded Git commit.
+                </span>
+              </div>
+            )}
             <DriftPanel
               task={task}
               onArtifact={onArtifact}
@@ -278,6 +291,17 @@ export function TaskDrawer({
               const sourceComment = task.manifest?.source_comment ?? task.source_comment
               if (!sourceComment) return null
               const range = formatCommentLines(sourceComment)
+              const sourceCommentIsCheckpointBacked =
+                task.source_comment_checkpoint_backed ??
+                Boolean(
+                  workspaceState?.checkpoints.some((cp) =>
+                    cp.artifacts.some((a) => a.id === sourceComment.artifact_id),
+                  ) ||
+                  task.manifest?.inputs.some(
+                    (input) =>
+                      input.artifact_id === sourceComment.artifact_id && !input.source_task_id,
+                  ),
+                )
               return (
                 <section
                   className="task-source-comment"
@@ -295,14 +319,17 @@ export function TaskDrawer({
                       <ArrowRight size={13} />
                     </button>
                   </div>
-                  <GitFileLinkBar
-                    gitContext={taskGit}
-                    path={sourceComment.path}
-                    lineStart={sourceComment.line_start}
-                    lineEnd={sourceComment.line_end}
-                    compact
-                    linkStyle={sourceComment.line_start != null ? 'comment' : 'file'}
-                  />
+                  {sourceCommentIsCheckpointBacked && (
+                    <GitFileLinkBar
+                      gitContext={taskGit}
+                      path={sourceComment.path}
+                      lineStart={sourceComment.line_start}
+                      lineEnd={sourceComment.line_end}
+                      compact
+                      showDirtyNote
+                      linkStyle={sourceComment.line_start != null ? 'comment' : 'file'}
+                    />
+                  )}
                   {sourceComment.quote && (
                     <blockquote className="artifact-comment-quote">
                       <pre>{sourceComment.quote}</pre>
@@ -341,6 +368,7 @@ export function TaskDrawer({
                     lineStart={sectionTarget.line_start}
                     lineEnd={sectionTarget.line_end}
                     compact
+                    showDirtyNote
                     linkStyle="comment"
                   />
                   {sectionTarget.base_excerpt && (
@@ -1201,6 +1229,7 @@ function ProposedEditPanel({
         lineStart={proposedEdit.line_start}
         lineEnd={proposedEdit.line_end}
         compact
+        showDirtyNote
         linkStyle="comment"
       />
       {proposedEdit.rationale && (

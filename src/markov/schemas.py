@@ -325,6 +325,7 @@ class Snapshot(Input):
     repository: str = Field(default="", max_length=500)
     base_commit: str = Field(default="", pattern=r"^([0-9a-fA-F]{7,64})?$")
     git_branch: str | None = Field(default=None, max_length=200)
+    git_subdir: str | None = Field(default=None, max_length=300)
     git_dirty: bool | None = None
     coverage: Literal["selected_files", "document_only"] = "selected_files"
     findings: list[str] = Field(default_factory=list, max_length=20)

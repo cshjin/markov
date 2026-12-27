@@ -824,7 +824,7 @@ def bind_workspace_git(
     ] = None,
     branch: Annotated[str | None, typer.Option("--branch", help="Git branch name.")] = None,
     commit: Annotated[
-        str | None, typer.Option("--commit", help="Git commit SHA (7–40 hex characters).")
+        str | None, typer.Option("--commit", help="Git commit SHA (7–64 hex characters).")
     ] = None,
     subdir: Annotated[
         str | None,
@@ -840,19 +840,30 @@ def bind_workspace_git(
     clear: Annotated[
         bool, typer.Option("--clear", help="Unbind the Git repository from this exploration.")
     ] = False,
+    version: Annotated[
+        int | None,
+        typer.Option(
+            min=1, help="Expected exploration version for If-Match; defaults to a fresh read."
+        ),
+    ] = None,
 ) -> None:
     """Bind or clear a Git/GitHub repository reference on an exploration (stores zero credentials)."""
+    ws_path = f"/workspaces/{quote(workspace_id, safe='')}"
     if clear:
         if any(value is not None for value in (repo, branch, commit, subdir, from_local)):
             raise ClientError(
                 "Do not combine --clear with --repo, --branch, --commit, --subdir, or --from-local."
             )
         with MarkovClient() as client:
+            expected = (
+                version if version is not None else client.get(ws_path)["workspace"]["version"]
+            )
             output(
                 client.call(
                     "PATCH",
-                    f"/workspaces/{quote(workspace_id, safe='')}/git-binding",
+                    f"{ws_path}/git-binding",
                     {"clear": True},
+                    headers={"If-Match": str(expected)},
                 )
             )
         return
@@ -862,7 +873,7 @@ def bind_workspace_git(
     resolved_commit = commit
     resolved_subdir = subdir
     if from_local is not None:
-        info = inspect_local_git(from_local)
+        info = inspect_local_git(from_local, include_status=False)
         if not info["is_git_repo"]:
             raise ClientError(f"{from_local} is not inside a Git working tree.")
         if not resolved_repo:
@@ -890,11 +901,13 @@ def bind_workspace_git(
         payload["subdir"] = resolved_subdir
 
     with MarkovClient() as client:
+        expected = version if version is not None else client.get(ws_path)["workspace"]["version"]
         output(
             client.call(
                 "PATCH",
-                f"/workspaces/{quote(workspace_id, safe='')}/git-binding",
+                f"{ws_path}/git-binding",
                 payload,
+                headers={"If-Match": str(expected)},
             )
         )
 
@@ -1744,15 +1757,22 @@ def checkpoint_preview(
             f"repo {snapshot.repository}" if snapshot.repository else "",
             f"branch {snapshot.git_branch}" if snapshot.git_branch else "",
             f"commit {snapshot.base_commit[:7]}" if snapshot.base_commit else "",
+            f"subdir {snapshot.git_subdir}" if snapshot.git_subdir else "",
         )
         if bit
     ]
     if git_bits:
         console.print(f"Git metadata: {' · '.join(git_bits)}", markup=False)
-    if snapshot.git_dirty:
+    if snapshot.git_dirty is True:
         console.print(
-            "Note: local working tree has uncommitted changes (git_dirty=true). "
+            "Note: local working tree has uncommitted changes or untracked captured files (git_dirty=true). "
             "Snapshot files may differ from the remote commit; Markov never pushes to or assumes local commits exist on GitHub.",
+            style="yellow",
+            markup=False,
+        )
+    elif snapshot.git_dirty is None and (snapshot.base_commit or snapshot.repository):
+        console.print(
+            "Note: Git working-tree cleanliness could not be determined; snapshot files may differ from the recorded commit.",
             style="yellow",
             markup=False,
         )

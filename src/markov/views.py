@@ -244,9 +244,26 @@ def task_view(
                 if (task.result or {}).get("ledger")
                 else [],
                 "checkpoint_git": _checkpoint_git_summary(checkpoint),
+                **(
+                    {
+                        "source_comment_checkpoint_backed": _source_comment_checkpoint_backed(
+                            db, task
+                        )
+                    }
+                    if (task.manifest or {}).get("source_comment")
+                    else {}
+                ),
             }
         )
     return result
+
+
+def _source_comment_checkpoint_backed(db: Session, task: Task) -> bool:
+    source = (task.manifest or {}).get("source_comment")
+    if not isinstance(source, dict) or not isinstance(source.get("artifact_id"), str):
+        return False
+    artifact = db.get(ArtifactVersion, source["artifact_id"])
+    return bool(artifact and artifact.checkpoint_id is not None and artifact.task_id is None)
 
 
 def _checkpoint_git_summary(checkpoint: Checkpoint | None) -> dict[str, Any] | None:
@@ -256,13 +273,21 @@ def _checkpoint_git_summary(checkpoint: Checkpoint | None) -> dict[str, Any] | N
     repository = str(manifest.get("repository") or "")
     base_commit = str(manifest.get("base_commit") or "")
     git_branch = manifest.get("git_branch")
+    git_subdir = manifest.get("git_subdir")
     git_dirty = manifest.get("git_dirty")
-    if not repository and not base_commit and not git_branch and git_dirty is None:
+    if (
+        not repository
+        and not base_commit
+        and not git_branch
+        and not git_subdir
+        and git_dirty is None
+    ):
         return None
     return {
         "repository": repository,
         "base_commit": base_commit,
-        "git_branch": git_branch if isinstance(git_branch, str) else None,
+        "git_branch": git_branch if isinstance(git_branch, str) and git_branch else None,
+        "git_subdir": git_subdir if isinstance(git_subdir, str) and git_subdir else None,
         "git_dirty": git_dirty if isinstance(git_dirty, bool) else None,
     }
 

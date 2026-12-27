@@ -11,6 +11,9 @@ export interface ResolvedGitContext {
   subdir: string | null
   gitDirty: boolean
   source: 'binding' | 'checkpoint'
+  repoMismatch?: boolean
+  ambiguousProvenance?: boolean
+  checkpointRepoNote?: string | null
 }
 
 interface ParsedRepoRef {
@@ -24,7 +27,10 @@ interface ParsedRepoRef {
 const HOST_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
 const SCP_GIT_RE = /^([A-Za-z][A-Za-z0-9._-]{0,31})@([A-Za-z0-9.-]+):([^:@\s?#]+)$/
 const PATH_SEG_RE = /^[A-Za-z0-9._+-]+$/
-const COMMIT_RE = /^[0-9a-fA-F]{7,40}$/
+const GITHUB_OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/
+const GITHUB_REPO_RE = /^[A-Za-z0-9._-]{1,100}$/
+// Accepts both SHA-1 (7..40 hex) and SHA-256 (up to 64 hex) Git object IDs.
+const COMMIT_RE = /^[0-9a-fA-F]{7,64}$/
 
 function isValidHost(host: string): boolean {
   if (
@@ -54,6 +60,16 @@ function parseSegments(rawPath: string): { segments: string[]; hadGitSuffix: boo
     parts[parts.length - 1] = clean
   }
   return { segments: parts, hadGitSuffix }
+}
+
+function isValidGitHubSegments(segments: string[]): boolean {
+  return (
+    segments.length === 2 &&
+    GITHUB_OWNER_RE.test(segments[0]) &&
+    GITHUB_REPO_RE.test(segments[1]) &&
+    segments[1] !== '.' &&
+    segments[1] !== '..'
+  )
 }
 
 export function parseGitRepoRef(rawUrl: string | null | undefined): ParsedRepoRef | null {
@@ -90,7 +106,7 @@ export function parseGitRepoRef(rawUrl: string | null | undefined): ParsedRepoRe
     const port = parsed.port ? Number.parseInt(parsed.port, 10) : null
     if (
       host === 'github.com' &&
-      segments.length === 2 &&
+      isValidGitHubSegments(segments) &&
       (port === null || port === (isHttps ? 443 : 22))
     ) {
       const ownerRepo = `${segments[0]}/${segments[1]}`
@@ -118,6 +134,7 @@ export function parseGitRepoRef(rawUrl: string | null | undefined): ParsedRepoRe
         displayName: ownerRepo,
       }
     }
+    if (host === 'github.com' || host === 'gitlab.com') return null
     const cleanPath = segments.join('/')
     if (isHttps) {
       const portPart = port && port !== 443 ? `:${port}` : ''
@@ -151,7 +168,8 @@ export function parseGitRepoRef(rawUrl: string | null | undefined): ParsedRepoRe
   const segResult = parseSegments(rawPath)
   if (!segResult) return null
   const { segments, hadGitSuffix } = segResult
-  if (host === 'github.com' && segments.length === 2) {
+  if (host === 'github.com') {
+    if (!isValidGitHubSegments(segments)) return null
     const ownerRepo = `${segments[0]}/${segments[1]}`
     const webBase = `https://github.com/${ownerRepo}`
     return {
@@ -162,7 +180,8 @@ export function parseGitRepoRef(rawUrl: string | null | undefined): ParsedRepoRe
       displayName: ownerRepo,
     }
   }
-  if (host === 'gitlab.com' && segments.length >= 2) {
+  if (host === 'gitlab.com') {
+    if (segments.length < 2) return null
     const ownerRepo = segments.join('/')
     const webBase = `https://gitlab.com/${ownerRepo}`
     return {
@@ -183,6 +202,18 @@ export function parseGitRepoRef(rawUrl: string | null | undefined): ParsedRepoRe
   }
 }
 
+export function normalizedRepoIdentity(rawUrl: string | null | undefined): string | null {
+  const parsed = parseGitRepoRef(rawUrl)
+  if (!parsed) return null
+  if (parsed.provider === 'github' && parsed.ownerRepo) {
+    return `github:${parsed.ownerRepo.toLowerCase()}`
+  }
+  if (parsed.provider === 'gitlab' && parsed.ownerRepo) {
+    return `gitlab:${parsed.ownerRepo.toLowerCase()}`
+  }
+  return `generic:${parsed.repoUrl.toLowerCase().replace(/\.git$/, '')}`
+}
+
 function extractCheckpointGit(
   checkpointOrGit?: Checkpoint | CheckpointGitSummary | null,
 ): CheckpointGitSummary | null {
@@ -193,12 +224,46 @@ function extractCheckpointGit(
       repository: m.repository || '',
       base_commit: m.base_commit || '',
       git_branch: m.git_branch ?? null,
+      git_subdir: m.git_subdir ?? null,
       git_dirty: m.git_dirty ?? null,
     }
   }
   return checkpointOrGit
 }
 
+function contextFromBinding(workspaceBinding: GitBinding, gitDirty: boolean): ResolvedGitContext {
+  const parsed = parseGitRepoRef(workspaceBinding.repo_url)
+  const provider = workspaceBinding.provider ?? parsed?.provider ?? 'generic'
+  const ownerRepo = workspaceBinding.owner_repo ?? parsed?.ownerRepo ?? null
+  const webBaseUrl =
+    workspaceBinding.web_base_url !== undefined
+      ? workspaceBinding.web_base_url
+      : (parsed?.webBaseUrl ?? null)
+  const displayName =
+    workspaceBinding.display_name || ownerRepo || parsed?.displayName || workspaceBinding.repo_url
+  const commit =
+    workspaceBinding.commit && COMMIT_RE.test(workspaceBinding.commit)
+      ? workspaceBinding.commit.toLowerCase()
+      : null
+  return {
+    repoUrl: workspaceBinding.repo_url,
+    provider,
+    ownerRepo,
+    displayName,
+    webBaseUrl,
+    commit,
+    branch: workspaceBinding.branch ?? null,
+    subdir: workspaceBinding.subdir ?? null,
+    gitDirty,
+    source: 'binding',
+  }
+}
+
+/**
+ * Coherently resolve (repo, provider, webBaseUrl, commit, branch, subdir, gitDirty) for a
+ * checkpoint-backed view (artifact header, source files, anchored comments, TaskDrawer).
+ * Never grafts a checkpoint's commit/branch onto a different bound repository.
+ */
 export function resolveEffectiveGitContext(
   workspaceBinding?: GitBinding | null,
   checkpointOrGit?: Checkpoint | CheckpointGitSummary | null,
@@ -207,56 +272,154 @@ export function resolveEffectiveGitContext(
   const cpCommit =
     cpGit?.base_commit && COMMIT_RE.test(cpGit.base_commit) ? cpGit.base_commit.toLowerCase() : null
   const cpBranch = cpGit?.git_branch || null
-  const gitDirty = Boolean(cpGit?.git_dirty)
+  const cpSubdir = cpGit?.git_subdir || null
+  const gitDirty = cpGit?.git_dirty === true
+  const parsedCpRepo = cpGit?.repository ? parseGitRepoRef(cpGit.repository) : null
+  const cpRepoId = cpGit?.repository ? normalizedRepoIdentity(cpGit.repository) : null
+  const bindingRepoId = workspaceBinding?.repo_url
+    ? normalizedRepoIdentity(workspaceBinding.repo_url)
+    : null
 
   if (workspaceBinding?.repo_url) {
-    const parsed = parseGitRepoRef(workspaceBinding.repo_url)
-    const provider = workspaceBinding.provider ?? parsed?.provider ?? 'generic'
-    const ownerRepo = workspaceBinding.owner_repo ?? parsed?.ownerRepo ?? null
-    const webBaseUrl =
-      workspaceBinding.web_base_url !== undefined
-        ? workspaceBinding.web_base_url
-        : (parsed?.webBaseUrl ?? null)
-    const displayName =
-      workspaceBinding.display_name || ownerRepo || parsed?.displayName || workspaceBinding.repo_url
-    const bindingCommit =
-      workspaceBinding.commit && COMMIT_RE.test(workspaceBinding.commit)
-        ? workspaceBinding.commit.toLowerCase()
-        : null
+    const bindingCtx = contextFromBinding(workspaceBinding, gitDirty)
+
+    // Case 1: Checkpoint recorded a repository URL
+    if (cpGit?.repository) {
+      if (cpRepoId && bindingRepoId && cpRepoId === bindingRepoId) {
+        // Same repository: safely prefer checkpoint's own pinned commit/branch/subdir when present.
+        if (cpCommit) {
+          const sameCommit = bindingCtx.commit === cpCommit
+          return {
+            ...bindingCtx,
+            commit: cpCommit,
+            branch: cpBranch ?? (sameCommit ? bindingCtx.branch : null),
+            subdir: cpSubdir ?? bindingCtx.subdir,
+            gitDirty,
+          }
+        }
+        return {
+          ...bindingCtx,
+          branch: cpBranch ?? bindingCtx.branch,
+          subdir: cpSubdir ?? bindingCtx.subdir,
+          gitDirty,
+        }
+      }
+
+      // Different repositories: if the checkpoint has concrete pinned provenance (commit, branch, or
+      // subdir) from Repo A, keep Repo A's complete tuple and NEVER graft it onto bound Repo B.
+      if (parsedCpRepo && (cpCommit || cpBranch || cpSubdir)) {
+        return {
+          repoUrl: parsedCpRepo.repoUrl,
+          provider: parsedCpRepo.provider,
+          ownerRepo: parsedCpRepo.ownerRepo,
+          displayName: parsedCpRepo.displayName,
+          webBaseUrl: parsedCpRepo.webBaseUrl,
+          commit: cpCommit,
+          branch: cpBranch,
+          subdir: cpSubdir,
+          gitDirty,
+          source: 'checkpoint',
+          repoMismatch: true,
+        }
+      }
+
+      // Unpinned checkpoint repository string (e.g. inherited project default before explicit
+      // exploration binding): resolve completely from the exploration's explicit binding.
+      return bindingCtx
+    }
+
+    // Case 2: Checkpoint has NO repository URL, but recorded its own commit/branch
+    if (cpCommit || cpBranch) {
+      if (cpCommit && bindingCtx.commit && cpCommit === bindingCtx.commit) {
+        return {
+          ...bindingCtx,
+          commit: cpCommit,
+          branch: cpBranch ?? bindingCtx.branch,
+          subdir: cpSubdir ?? bindingCtx.subdir,
+          gitDirty,
+        }
+      }
+      // Ambiguous repository provenance for a commit with no recorded repository:
+      // suppress external web links while keeping honest copyable Git refs and dirty status.
+      return {
+        repoUrl: '',
+        provider: 'generic',
+        ownerRepo: null,
+        displayName: 'Local Git baseline',
+        webBaseUrl: null,
+        commit: cpCommit,
+        branch: cpBranch,
+        subdir: cpSubdir,
+        gitDirty,
+        source: 'checkpoint',
+        ambiguousProvenance: true,
+      }
+    }
+
+    // Case 3: Checkpoint has no Git metadata of its own -> coherent exploration binding.
+    return bindingCtx
+  }
+
+  // No exploration binding: use checkpoint's own repository / commit / branch / dirty state.
+  if (parsedCpRepo) {
     return {
-      repoUrl: workspaceBinding.repo_url,
-      provider,
-      ownerRepo,
-      displayName,
-      webBaseUrl,
-      // Prefer the checkpoint's own commit when present; else exploration git_binding.
-      commit: cpCommit ?? bindingCommit,
-      branch: workspaceBinding.branch ?? cpBranch,
-      subdir: workspaceBinding.subdir ?? null,
+      repoUrl: parsedCpRepo.repoUrl,
+      provider: parsedCpRepo.provider,
+      ownerRepo: parsedCpRepo.ownerRepo,
+      displayName: parsedCpRepo.displayName,
+      webBaseUrl: parsedCpRepo.webBaseUrl,
+      commit: cpCommit,
+      branch: cpBranch,
+      subdir: cpSubdir,
       gitDirty,
-      source: 'binding',
+      source: 'checkpoint',
     }
   }
 
-  if (cpGit?.repository) {
-    const parsed = parseGitRepoRef(cpGit.repository)
-    if (parsed) {
-      return {
-        repoUrl: parsed.repoUrl,
-        provider: parsed.provider,
-        ownerRepo: parsed.ownerRepo,
-        displayName: parsed.displayName,
-        webBaseUrl: parsed.webBaseUrl,
-        commit: cpCommit,
-        branch: cpBranch,
-        subdir: null,
-        gitDirty,
-        source: 'checkpoint',
-      }
+  // Even with no repository URL at all, preserve local commit/branch/dirty state for refs & warnings.
+  if (cpCommit || cpBranch || gitDirty) {
+    return {
+      repoUrl: '',
+      provider: 'generic',
+      ownerRepo: null,
+      displayName: 'Local Git baseline',
+      webBaseUrl: null,
+      commit: cpCommit,
+      branch: cpBranch,
+      subdir: cpSubdir,
+      gitDirty,
+      source: 'checkpoint',
     }
   }
 
   return null
+}
+
+/**
+ * Resolve the Exploration header Git bar: always shows the exploration's own binding when set
+ * (never replacing it with a different repo from an older checkpoint), while noting if the
+ * currently viewed checkpoint was captured from a different repository.
+ */
+export function resolveHeaderGitContext(
+  workspaceBinding?: GitBinding | null,
+  checkpoint?: Checkpoint | null,
+): ResolvedGitContext | null {
+  if (!workspaceBinding?.repo_url) {
+    return resolveEffectiveGitContext(null, checkpoint)
+  }
+  const effective = resolveEffectiveGitContext(workspaceBinding, checkpoint)
+  if (!effective) return contextFromBinding(workspaceBinding, false)
+  if (effective.repoMismatch) {
+    const bindingCtx = contextFromBinding(workspaceBinding, false)
+    return {
+      ...bindingCtx,
+      checkpointRepoNote: effective.displayName,
+    }
+  }
+  if (effective.ambiguousProvenance) {
+    return contextFromBinding(workspaceBinding, effective.gitDirty)
+  }
+  return effective
 }
 
 export function gitProviderLabel(provider: GitProvider): string {
@@ -271,10 +434,16 @@ function joinRepoPath(path: string, subdir?: string | null): string {
   return cleanSub ? `${cleanSub}/${cleanPath}` : cleanPath
 }
 
+/** Percent-encode each path segment matching Python's urllib.parse.quote(seg, safe=""). */
 function encodePathSegments(path: string): string {
   return path
     .split('/')
-    .map((segment) => encodeURIComponent(segment))
+    .map((segment) =>
+      encodeURIComponent(segment).replace(
+        /[!'()*]/g,
+        (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+      ),
+    )
     .join('/')
 }
 
@@ -317,7 +486,12 @@ export function buildWebBlobUrl(
     lineEnd?: number | null
   },
 ): string | null {
-  if (!ctx || (ctx.provider !== 'github' && ctx.provider !== 'gitlab') || !ctx.webBaseUrl) {
+  if (
+    !ctx ||
+    ctx.ambiguousProvenance ||
+    (ctx.provider !== 'github' && ctx.provider !== 'gitlab') ||
+    !ctx.webBaseUrl
+  ) {
     return null
   }
   const fullPath = joinRepoPath(path, ctx.subdir)
@@ -347,7 +521,12 @@ export function buildWebCommitUrl(
   ctx: ResolvedGitContext | null | undefined,
   commit?: string | null,
 ): string | null {
-  if (!ctx || (ctx.provider !== 'github' && ctx.provider !== 'gitlab') || !ctx.webBaseUrl) {
+  if (
+    !ctx ||
+    ctx.ambiguousProvenance ||
+    (ctx.provider !== 'github' && ctx.provider !== 'gitlab') ||
+    !ctx.webBaseUrl
+  ) {
     return null
   }
   const raw = commit ?? ctx.commit
@@ -362,7 +541,12 @@ export function buildWebBranchUrl(
   ctx: ResolvedGitContext | null | undefined,
   branch?: string | null,
 ): string | null {
-  if (!ctx || (ctx.provider !== 'github' && ctx.provider !== 'gitlab') || !ctx.webBaseUrl) {
+  if (
+    !ctx ||
+    ctx.ambiguousProvenance ||
+    (ctx.provider !== 'github' && ctx.provider !== 'gitlab') ||
+    !ctx.webBaseUrl
+  ) {
     return null
   }
   const raw = branch ?? ctx.branch

@@ -263,6 +263,7 @@ export interface CheckpointGitSummary {
   repository: string
   base_commit: string
   git_branch?: string | null
+  git_subdir?: string | null
   git_dirty?: boolean | null
 }
 export interface Workspace extends RecordBase {
@@ -345,6 +346,7 @@ export interface Snapshot {
   repository: string
   base_commit: string
   git_branch?: string | null
+  git_subdir?: string | null
   git_dirty?: boolean | null
   coverage: 'selected_files' | 'document_only'
   deleted_paths: string[]
@@ -389,6 +391,7 @@ export interface Checkpoint extends RecordBase {
     repository: string
     base_commit: string
     git_branch?: string | null
+    git_subdir?: string | null
     git_dirty?: boolean | null
     coverage: string
     total_bytes: number
@@ -905,6 +908,7 @@ export interface Task extends RecordBase {
   evidence?: Evidence[]
   artifacts?: Artifact[]
   checkpoint_git?: CheckpointGitSummary | null
+  source_comment_checkpoint_backed?: boolean
 }
 export interface Attempt extends RecordBase {
   task_id: string

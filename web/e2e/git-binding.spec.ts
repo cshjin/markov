@@ -22,7 +22,7 @@ async function expectAccessible(page: Page, selector: string) {
   ).toEqual([])
 }
 
-test('bind GitHub repo with branch and commit, verify header/artifact/comment line links, switch to generic Git remote without broken GitHub URLs, and pass Axe WCAG 2.1 AA', async ({
+test('bind GitHub repo with branch and commit, verify header/artifact/comment line links, roving tabIndex, controlled line sync, generic Git remote, and Axe WCAG 2.1 AA', async ({
   page,
 }) => {
   const errors: string[] = []
@@ -78,21 +78,38 @@ test('bind GitHub repo with branch and commit, verify header/artifact/comment li
   )
   await expect(viewOnGithub).toHaveAttribute('target', '_blank')
 
-  // 4. Click line 1 and line 2 in the line-numbered artifact viewer -> pre-fills inputs & updates link!
-  await artifactDialog.getByRole('button', { name: 'Select line 1', exact: true }).click()
-  await artifactDialog.getByRole('button', { name: 'Select line 2', exact: true }).click()
-  await expect(artifactDialog.getByLabel('Start line (optional)')).toHaveValue('1')
-  await expect(artifactDialog.getByLabel('End line (optional)')).toHaveValue('2')
+  // S8: Verify roving tabIndex on line-number gutter (exactly 1 tab stop!)
+  const gutterTabStops = artifactDialog.locator('.artifact-line-no-btn[tabindex="0"]')
+  await expect(gutterTabStops).toHaveCount(1)
+
+  // S5: Reverse Shift-click anchors properly (click 6 -> Shift+click 2 -> Shift+click 8)
+  await artifactDialog.getByRole('button', { name: 'Select line 6', exact: true }).click()
+  await artifactDialog
+    .getByRole('button', { name: 'Select line 2', exact: true })
+    .click({ modifiers: ['Shift'] })
+  await expect(artifactDialog.getByLabel('Start line (optional)')).toHaveValue('2')
+  await expect(artifactDialog.getByLabel('End line (optional)')).toHaveValue('6')
+  await artifactDialog
+    .getByRole('button', { name: 'Select line 8', exact: true })
+    .click({ modifiers: ['Shift'] })
+  await expect(artifactDialog.getByLabel('Start line (optional)')).toHaveValue('6')
+  await expect(artifactDialog.getByLabel('End line (optional)')).toHaveValue('8')
+
+  // S5: Typing manually in Start/End line inputs updates highlight & GitHub line link!
+  await artifactDialog.getByLabel('Start line (optional)').fill('1')
+  await artifactDialog.getByLabel('End line (optional)').fill('2')
   await expect(fileGitBar).toContainText('src/lease.py@a1b2c3d#L1-L2')
   await expect(fileGitBar.getByRole('link', { name: /View on GitHub \(L1–L2\)/ })).toHaveAttribute(
     'href',
     `https://github.com/cshjin/markov/blob/${commitSha}/src/lease.py#L1-L2`,
   )
 
-  // 5. Post a line-anchored comment and verify its "GitHub L1–L2" deep link + Axe AA
+  // 4. Post a line-anchored comment: clears selection & shows "GitHub L1–L2" deep link + Axe AA
   await artifactDialog.getByLabel('Add a comment').fill('Check lines 1–2 on GitHub binding.')
   await artifactDialog.getByRole('button', { name: 'Post comment' }).click()
 
+  await expect(artifactDialog.getByLabel('Start line (optional)')).toHaveValue('')
+  await expect(artifactDialog.getByLabel('End line (optional)')).toHaveValue('')
   const commentCard = artifactDialog.locator('.artifact-comment-card', {
     hasText: 'Check lines 1–2 on GitHub binding.',
   })
@@ -108,7 +125,7 @@ test('bind GitHub repo with branch and commit, verify header/artifact/comment li
   await artifactDialog.getByRole('button', { name: 'Close dialog' }).click()
   await expect(artifactDialog).toBeHidden()
 
-  // 6. Switch to a generic SSH Git remote and verify copyable Git ref without broken GitHub URLs
+  // 5. Switch to a generic SSH Git remote and verify copyable Git ref without broken GitHub URLs
   await gitBar.getByRole('button', { name: 'Edit Git' }).click()
   const editDialog = page.getByRole('dialog', { name: 'Edit Git repository' })
   await expect(editDialog).toBeVisible()
@@ -148,7 +165,7 @@ test('bind GitHub repo with branch and commit, verify header/artifact/comment li
   expect(errors).toEqual([])
 })
 
-test('dirty checkpoint discloses remote commit mismatch and TaskDrawer shows Git ref and GitHub line link for promoted comment', async ({
+test('dirty checkpoint discloses remote commit mismatch in TaskDrawer, rebound Repo A -> Repo B never mixes repo + commit, and 320px reflow has zero overflow', async ({
   page,
 }) => {
   const errors: string[] = []
@@ -159,37 +176,41 @@ test('dirty checkpoint discloses remote commit mismatch and TaskDrawer shows Git
   expect(projResp.ok()).toBeTruthy()
   const projectId = (await projResp.json())[0].id as string
 
-  // Create a dedicated exploration bound to GitHub and publish a dirty checkpoint with base_commit.
   const wsResp = await page.request.post(`/v1/projects/${projectId}/workspaces`, {
     headers: { 'X-Markov-Client': 'web' },
     data: {
-      title: 'Dirty Git checkout exploration',
-      goal: 'Verify dirty badge and TaskDrawer links.',
+      title: 'Dirty & rebound provenance exploration',
+      goal: 'Verify dirty TaskDrawer warning, Repo A -> Repo B coherence, and 320px reflow.',
     },
   })
   expect(wsResp.ok()).toBeTruthy()
-  const wsId = (await wsResp.json()).id as string
+  const createdWs = await wsResp.json()
+  const wsId = createdWs.id as string
 
-  const bindResp = await page.request.patch(`/v1/workspaces/${wsId}/git-binding`, {
-    headers: { 'X-Markov-Client': 'web' },
+  // Bind Repo A with a 168-char branch name to also verify 320px reflow (S8)!
+  const longBranch = `feat/${'scheduler-git-binding-reflow-check-'.repeat(4)}end`
+  const bindAResp = await page.request.patch(`/v1/workspaces/${wsId}/git-binding`, {
+    headers: { 'X-Markov-Client': 'web', 'If-Match': String(createdWs.version) },
     data: {
-      repo_url: 'https://github.com/cshjin/markov',
-      branch: 'feat/git-links',
+      repo_url: 'https://github.com/acme/repo-a',
+      branch: longBranch,
       commit: '1111111222222233333333444444445555555566',
       subdir: 'packages/core',
     },
   })
-  expect(bindResp.ok()).toBeTruthy()
+  expect(bindAResp.ok()).toBeTruthy()
 
-  const cpCommit = 'abcdef1234567890abcdef1234567890abcdef12'
+  // Publish c1 from Repo A with its own commit + subdir + git_dirty=true
+  const cpCommitA = 'abcdef1234567890abcdef1234567890abcdef12'
   const draftResp = await page.request.post(`/v1/workspaces/${wsId}/checkpoint-drafts`, {
     headers: { 'X-Markov-Client': 'web' },
     data: {
-      title: 'Dirty local snapshot',
+      title: 'Dirty local snapshot on Repo A',
       summary: 'Contains local uncommitted edits.',
-      repository: 'https://github.com/cshjin/markov',
-      base_commit: cpCommit,
-      git_branch: 'feat/git-links',
+      repository: 'https://github.com/acme/repo-a',
+      base_commit: cpCommitA,
+      git_branch: longBranch,
+      git_subdir: 'packages/core',
       git_dirty: true,
       files: [{ path: 'scheduler.py', content: 'line1 = 1\nline2 = 2\nline3 = 3\n', kind: 'code' }],
     },
@@ -202,27 +223,21 @@ test('dirty checkpoint discloses remote commit mismatch and TaskDrawer shows Git
   })
   expect(pubResp.ok()).toBeTruthy()
 
+  // 1. Check 320px viewport reflow with 168-char branch (WCAG 1.4.10)
+  await page.setViewportSize({ width: 320, height: 800 })
   await page.goto(`/explorations/${wsId}`)
   const gitBar = page.getByRole('region', { name: 'Git repository binding' })
   await expect(gitBar).toBeVisible()
-  // Prefers checkpoint's own base_commit (abcdef1) over exploration binding commit (1111111)
-  await expect(gitBar.getByRole('link', { name: 'abcdef1' })).toHaveAttribute(
-    'href',
-    `https://github.com/cshjin/markov/commit/${cpCommit}`,
+  const hasOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
   )
-  await expect(gitBar).toContainText('Snapshot files may differ from remote commit')
-  await expectAccessible(page, '.git-header-bar')
+  expect(hasOverflow).toBe(false)
+  await page.setViewportSize({ width: 1280, height: 900 })
 
-  // Open scheduler.py, post a comment on L2–L3, promote to work request, and verify TaskDrawer Git link!
+  // 2. Open scheduler.py, comment on L2-L3, promote -> verify TaskDrawer dirty badge & Repo A link
   await page.getByRole('button', { name: /scheduler\.py/ }).click()
   const artifactDialog = page.getByRole('dialog', { name: 'scheduler.py' })
   await expect(artifactDialog).toBeVisible()
-  await expect(artifactDialog.locator('.artifact-git-header')).toContainText(
-    'packages/core/scheduler.py@abcdef1',
-  )
-  await expect(artifactDialog.locator('.artifact-git-header')).toContainText(
-    'Snapshot files may differ from remote commit',
-  )
   await artifactDialog.getByRole('button', { name: 'Select line 2', exact: true }).click()
   await artifactDialog.getByRole('button', { name: 'Select line 3', exact: true }).click()
   await artifactDialog.getByLabel('Add a comment').fill('Audit lines 2–3 in scheduler.py.')
@@ -238,14 +253,44 @@ test('dirty checkpoint discloses remote commit mismatch and TaskDrawer shows Git
   await reqDialog.getByRole('button', { name: 'Hand off work' }).click()
 
   const drawer = page.getByRole('dialog')
+  // S4: Dirty disclosure visible inside TaskDrawer!
+  await expect(drawer).toContainText('Snapshot files may differ from remote commit')
   const provenance = drawer.getByRole('region', { name: 'Promoted from artifact comment' })
   await expect(provenance).toBeVisible()
   await expect(provenance).toContainText('packages/core/scheduler.py@abcdef1#L2-L3')
   await expect(provenance.getByRole('link', { name: 'GitHub L2–L3' })).toHaveAttribute(
     'href',
-    `https://github.com/cshjin/markov/blob/${cpCommit}/packages/core/scheduler.py#L2-L3`,
+    `https://github.com/acme/repo-a/blob/${cpCommitA}/packages/core/scheduler.py#L2-L3`,
   )
   await expectAccessible(page, 'dialog[open]')
+  await drawer.getByRole('button', { name: 'Close dialog' }).click()
+
+  // 3. B2: Rebind the exploration to Repo B -> c1 MUST still link to Repo A (NEVER repo-b/blob/cpCommitA!)
+  const latestWs = (await (await page.request.get(`/v1/workspaces/${wsId}`)).json()).workspace
+  const bindBResp = await page.request.patch(`/v1/workspaces/${wsId}/git-binding`, {
+    headers: { 'X-Markov-Client': 'web', 'If-Match': String(latestWs.version) },
+    data: {
+      repo_url: 'https://github.com/acme/repo-b',
+      branch: 'main',
+      commit: '9999999888888877777777666666665555555544',
+    },
+  })
+  expect(bindBResp.ok()).toBeTruthy()
+
+  await page.goto(`/explorations/${wsId}`)
+  await expect(gitBar).toContainText('acme/repo-b')
+  await expect(gitBar).toContainText('Selected checkpoint from acme/repo-a')
+
+  await page.locator('.source-file-button', { hasText: 'scheduler.py' }).click()
+  const reboundDialog = page.getByRole('dialog', { name: 'scheduler.py' })
+  await expect(reboundDialog).toBeVisible()
+  await expect(
+    reboundDialog.locator('.artifact-git-header').getByRole('link', { name: 'View on GitHub' }),
+  ).toHaveAttribute(
+    'href',
+    `https://github.com/acme/repo-a/blob/${cpCommitA}/packages/core/scheduler.py`,
+  )
+  await expect(reboundDialog.locator('a[href*="acme/repo-b"]')).toHaveCount(0)
 
   expect(errors).toEqual([])
 })

@@ -1,9 +1,9 @@
 import json
 import time
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import anyio
-from fastapi import APIRouter, File, Query, Request, Response, UploadFile
+from fastapi import APIRouter, File, Header, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, literal, or_, select
 from starlette.background import BackgroundTask
@@ -15,6 +15,7 @@ from markov.api.dependencies import (
     Human,
     IdempotencyKey,
     client_source,
+    expected_version,
     request_token,
 )
 from markov.archives import archive_chunks, checkpoint_archive
@@ -183,16 +184,24 @@ def update_workspace_git_binding(
     user: Human,
     db: DB,
     request: Request,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> dict:
     workspace = git_binding_access(
         db, user.id, workspace_id, request.headers.get("x-markov-client")
     )
+    version = expected_version(if_match)
     db.refresh(workspace, with_for_update=True)
     if workspace.status == "archived":
         raise Problem(
             409,
             "WORKSPACE_ARCHIVED",
             "Reopen this exploration before changing its Git repository binding.",
+        )
+    if workspace.version != version:
+        raise Problem(
+            409,
+            "VERSION_CONFLICT",
+            "This exploration changed. Refresh before saving.",
         )
     previous = workspace.git_binding
     now = time.time()

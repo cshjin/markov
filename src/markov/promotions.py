@@ -184,6 +184,7 @@ class PromotionCheckpointItem(Input):
     repository: str = Field(default="", max_length=500)
     base_commit: str = Field(default="", pattern=r"^([0-9a-fA-F]{7,64})?$")
     git_branch: str | None = Field(default=None, max_length=200)
+    git_subdir: str | None = Field(default=None, max_length=300)
     git_dirty: bool | None = None
     coverage: Literal["selected_files", "document_only"] = "selected_files"
     findings: list[str] = Field(default_factory=list, max_length=20)
@@ -322,6 +323,12 @@ def bundle_payload_sha256(project_id: str, bundle: PromotionBundle) -> str:
         if isinstance(bundle, PromotionExecute)
         else bundle.model_dump()
     )
+    # Preserve pre-0023 promotion receipt hashes: omit only the new optional Git fields when None,
+    # keeping explicit git_dirty=False and every pre-existing nullable field untouched.
+    for checkpoint in payload.get("checkpoints") or ():
+        for key in ("git_branch", "git_subdir", "git_dirty"):
+            if checkpoint.get(key) is None:
+                checkpoint.pop(key, None)
     return canonical_hash({"schema_version": "1.0", "project_id": project_id, "bundle": payload})
 
 
@@ -766,6 +773,7 @@ def _validate_and_prepare_bundle(
             repository=item.repository,
             base_commit=item.base_commit,
             git_branch=item.git_branch,
+            git_subdir=item.git_subdir,
             git_dirty=item.git_dirty,
             coverage=item.coverage,
             findings=item.findings,
@@ -790,6 +798,7 @@ def _validate_and_prepare_bundle(
             repository=item.repository,
             base_commit=item.base_commit,
             git_branch=item.git_branch,
+            git_subdir=item.git_subdir,
             git_dirty=item.git_dirty,
             coverage=item.coverage,
             findings=item.findings,
@@ -1165,7 +1174,7 @@ def _replay_completed_receipt(
         **receipt.summary,
         "receipt": record(receipt),
         "link": promotion_link_view(db, link),
-        "workspace": record(completed_workspace),
+        "workspace": workspace_view(completed_workspace),
         "replayed": True,
         "resumed": False,
     }
