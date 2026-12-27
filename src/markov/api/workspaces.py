@@ -22,6 +22,7 @@ from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.models import (
     Agent,
+    ArtifactComment,
     ArtifactVersion,
     BudgetReservation,
     Campaign,
@@ -49,9 +50,11 @@ from markov.models import (
     Workspace,
 )
 from markov.policy import (
+    artifact_access,
     can_see_workspace,
     fleet_access,
     project_access,
+    require_comment_mutation_client,
     visible_projects,
     visible_workspaces,
     workspace_access,
@@ -223,6 +226,9 @@ def post_request(
     http_request: Request,
 ) -> dict:
     source = http_request.headers.get("x-markov-client", "api")
+    if data.source_comment_id:
+        workspace_access(db, user.id, workspace_id)
+        require_comment_mutation_client(source)
     request = submit_request(
         db,
         user.id,
@@ -391,19 +397,13 @@ def checkpoint_detail(checkpoint_id: str, user: Human, db: DB) -> dict:
 
 @router.get("/artifacts/{artifact_id}")
 def artifact_detail(artifact_id: str, user: Human, db: DB) -> dict:
-    artifact = db.get(ArtifactVersion, artifact_id)
-    if not artifact:
-        raise not_found()
-    workspace_access(db, user.id, artifact.workspace_id)
+    artifact, _ = artifact_access(db, user.id, artifact_id)
     return artifact_view(artifact, content=True)
 
 
 @router.get("/artifacts/{artifact_id}/download")
 def artifact_download(artifact_id: str, user: Human, db: DB) -> Response:
-    artifact = db.get(ArtifactVersion, artifact_id)
-    if not artifact:
-        raise not_found()
-    workspace_access(db, user.id, artifact.workspace_id)
+    artifact, _ = artifact_access(db, user.id, artifact_id)
     return Response(
         artifact.content,
         media_type="text/plain",
@@ -715,6 +715,22 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
             select(ArtifactVersion).where(ArtifactVersion.workspace_id == workspace_id)
         )
     ]
+    from markov.comments import comment_views
+
+    data["artifact_comments"] = comment_views(
+        db,
+        list(
+            db.scalars(
+                select(ArtifactComment)
+                .where(
+                    ArtifactComment.workspace_id == workspace_id,
+                    ArtifactComment.project_id == data["workspace"]["project_id"],
+                    ArtifactComment.tenant_id == data["workspace"]["tenant_id"],
+                )
+                .order_by(ArtifactComment.created_at, ArtifactComment.id)
+            )
+        ),
+    )
     from markov.skills import exported_versions
 
     # Only the skill versions this exploration's tasks froze; other project skills stay out.

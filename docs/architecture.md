@@ -76,6 +76,9 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | Create/read standing requests | Member who can read the exploration (mutations refuse runners and MCP) |
 | Edit or resume a standing request | Rule creator |
 | Pause or cancel a standing request | Rule creator, exploration owner, or owner of any named agent |
+| Read artifact comments | Authorized exploration participant |
+| Create or promote an artifact comment | Authorized exploration participant (refuses runners and MCP) |
+| Resolve an artifact comment | Comment author or exploration owner (refuses runners and MCP) |
 
 Mention resolution is restricted to the exploration audience. It cannot add people
 to that audience. Removed members cannot replay consumed invitation links to regain
@@ -335,6 +338,19 @@ pairing, personal API tokens, and one instance-level hosted model configuration.
 SSO/OIDC, verified email, remote HTTP MCP authorization, A2A interoperability,
 OS-isolated execution, large binary/S3 storage, automatic GitHub writes, and arbitrary
 private-session resumption are extension points, not shipped claims.
+
+## Anchored artifact comments
+
+Comments attach to one immutable `ArtifactVersion`, optionally anchored to a validated
+1-based line range with a server-captured, redacted excerpt (`quote`, at most 500
+characters). Commenting and `@mentions` only notify within the exploration's current
+audience and never create a work request or task. Turning a comment into work is always an
+explicit human promotion (`POST /v1/artifact-comments/{id}/promote`) routed through the
+standard `submit_request` path, preserving recipient checks, idempotency, and exact
+approval boundaries while freezing `source_comment`
+(`{id, artifact_id, path, sha256, line_start, line_end, quote, author_id}`) into
+`task.manifest` and agent context. Comment mutations refuse runner credentials and MCP
+clients; MCP exposes only read-only `list_artifact_comments`.
 
 ## Drafting work from a discussion
 

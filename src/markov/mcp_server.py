@@ -2,6 +2,7 @@
 
 import uuid
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -65,6 +66,14 @@ def read_artifact(artifact_id: str) -> dict[str, Any]:
     """Read a specific authorized immutable artifact and its SHA-256."""
     with MarkovClient(source="mcp") as client:
         return client.get(f"/artifacts/{artifact_id}")
+
+
+@server.tool(annotations=READ)
+def list_artifact_comments(artifact_id: str, status: str | None = None) -> list[dict[str, Any]]:
+    """List anchored comments on an authorized immutable artifact (read-only; MCP clients cannot create, resolve, or promote comments)."""
+    query = f"?{urlencode({'status': status})}" if status else ""
+    with MarkovClient(source="mcp") as client:
+        return client.get(f"/artifacts/{quote(artifact_id, safe='')}/comments{query}")
 
 
 @server.tool(annotations=READ)

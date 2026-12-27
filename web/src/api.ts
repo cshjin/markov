@@ -83,3 +83,13 @@ export const bytes = (size: number) =>
 export function personName(id: string, people: { id: string; name: string }[]): string {
   return people.find((person) => person.id === id)?.name ?? 'Team member'
 }
+
+export function formatCommentLines(
+  comment: { line_start?: number | null; line_end?: number | null } | null | undefined,
+): string {
+  if (!comment || comment.line_start == null) return ''
+  if (comment.line_end == null || comment.line_end === comment.line_start) {
+    return `L${comment.line_start}`
+  }
+  return `L${comment.line_start}–L${comment.line_end}`
+}

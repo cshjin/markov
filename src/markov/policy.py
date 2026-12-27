@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from markov.errors import Problem, conflict, not_found
 from markov.models import (
     Agent,
+    ArtifactComment,
+    ArtifactVersion,
     Campaign,
     CapabilityVersion,
     FacilityJob,
@@ -267,6 +269,65 @@ def workspace_access(
     if owner and workspace.owner_id != user_id:
         raise Problem(403, "FORBIDDEN", "Only the exploration owner can make this change.")
     return workspace
+
+
+def artifact_access(
+    db: Session, user_id: str, artifact_id: str
+) -> tuple[ArtifactVersion, Workspace]:
+    """Authorize reading or annotating an immutable artifact under its exploration's audience."""
+    artifact = db.get(ArtifactVersion, artifact_id)
+    if not artifact:
+        raise not_found()
+    workspace = workspace_access(db, user_id, artifact.workspace_id)
+    if (artifact.project_id, artifact.tenant_id) != (workspace.project_id, workspace.tenant_id):
+        raise not_found()
+    return artifact, workspace
+
+
+def artifact_comment_access(
+    db: Session,
+    user_id: str,
+    comment_id: str,
+    *,
+    resolve: bool = False,
+    lock: bool = False,
+) -> tuple[ArtifactComment, ArtifactVersion, Workspace]:
+    """Authorize reading, resolving, or promoting an anchored artifact comment."""
+    query = (
+        select(ArtifactComment)
+        .where(ArtifactComment.id == comment_id)
+        .execution_options(populate_existing=True)
+    )
+    comment = db.scalar(query.with_for_update() if lock else query)
+    if not comment:
+        raise not_found()
+    workspace = workspace_access(db, user_id, comment.workspace_id)
+    if (comment.project_id, comment.tenant_id) != (workspace.project_id, workspace.tenant_id):
+        raise not_found()
+    artifact = db.get(ArtifactVersion, comment.artifact_id)
+    if (
+        not artifact
+        or artifact.workspace_id != workspace.id
+        or (artifact.project_id, artifact.tenant_id) != (workspace.project_id, workspace.tenant_id)
+    ):
+        raise not_found()
+    if resolve and comment.author_id != user_id and workspace.owner_id != user_id:
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "Only the comment author or the exploration owner can resolve this comment.",
+        )
+    return comment, artifact, workspace
+
+
+def require_comment_mutation_client(client_header: str | None) -> None:
+    """MCP clients may read artifact comments, never create, resolve, or promote them."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients can read artifact comments, not create, resolve, or promote them.",
+        )
 
 
 def result_reviewers(db: Session, task: Any, workspace: Workspace) -> set[str]:

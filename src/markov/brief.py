@@ -27,6 +27,7 @@ from markov.drift import describe, event_cursor, input_drift
 from markov.errors import Problem
 from markov.models import (
     Agent,
+    ArtifactComment,
     ArtifactVersion,
     Checkpoint,
     Decision,
@@ -76,6 +77,8 @@ REFERENCES = (
     "task_id",
     "message_id",
     "standing_request_id",
+    "comment_id",
+    "artifact_id",
 )
 
 
@@ -227,6 +230,17 @@ def exploration_brief(
                 Task.workspace_id == workspace.id,
                 Task.status == "succeeded",
                 Task.review_status == "unreviewed",
+            )
+        )
+        or 0,
+        "open_comments": db.scalar(
+            select(func.count())
+            .select_from(ArtifactComment)
+            .where(
+                ArtifactComment.workspace_id == workspace.id,
+                ArtifactComment.project_id == workspace.project_id,
+                ArtifactComment.tenant_id == workspace.tenant_id,
+                ArtifactComment.status == "open",
             )
         )
         or 0,

@@ -56,8 +56,9 @@ import { SessionLink, UseInSession } from '../DesktopActions'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
 import { EventList } from './Dashboard'
+import { ArtifactComments } from '../ArtifactComments'
 import { DiffViewer } from '../DiffViewer'
-import type { Artifact, Checkpoint, Message, Task, WorkspaceState } from '../types'
+import type { Artifact, ArtifactComment, Checkpoint, Message, Task, WorkspaceState } from '../types'
 
 const ResearchStudio = lazy(() =>
   import('../research/Studio').then((m) => ({ default: m.ResearchStudio })),
@@ -94,6 +95,7 @@ export function WorkspacePage() {
   const [requestKind, setRequestKind] = useState('analysis')
   const [requestSource, setRequestSource] = useState<Task | undefined>()
   const [rerunTask, setRerunTask] = useState<Task | undefined>()
+  const [requestComment, setRequestComment] = useState<ArtifactComment | undefined>()
   const [supersedes, setSupersedes] = useState<string | undefined>()
   const toast = useToast()
   const query = useQuery({
@@ -106,6 +108,7 @@ export function WorkspacePage() {
     workspaceId ? `/workspaces/${workspaceId}/wait` : '',
     [
       ['workspace', workspaceId],
+      ['artifact-comments'],
       ['standing-requests', workspaceId],
       ['standing-request'],
       ['projects'],
@@ -138,6 +141,8 @@ export function WorkspacePage() {
     setRequestKind(kind)
     setRequestBody('')
     setRequestSource(undefined)
+    setRerunTask(undefined)
+    setRequestComment(undefined)
     setNewRequest(true)
   }
   const updateStatus = useAction(
@@ -922,16 +927,24 @@ export function WorkspacePage() {
       {newRequest && (
         <NewRequestModal
           state={state}
-          checkpoint={rerunTask ? current : checkpoint}
+          checkpoint={
+            requestComment?.checkpoint_id
+              ? (state.checkpoints.find((c) => c.id === requestComment.checkpoint_id) ?? checkpoint)
+              : rerunTask
+                ? current
+                : checkpoint
+          }
           initialBody={requestBody}
           targetId={requestTarget}
           initialKind={requestKind}
           sourceTask={requestSource}
           rerunOf={rerunTask}
+          sourceComment={requestComment}
           onClose={() => {
             setNewRequest(false)
             setRequestSource(undefined)
             setRerunTask(undefined)
+            setRequestComment(undefined)
           }}
         />
       )}
@@ -974,6 +987,7 @@ export function WorkspacePage() {
             setRequestTarget(task.agent_id)
             setRequestKind('analysis')
             setRerunTask(undefined)
+            setRequestComment(undefined)
             setNewRequest(true)
           }}
           onRerun={(task) => {
@@ -990,6 +1004,7 @@ export function WorkspacePage() {
                   : 'analysis',
               )
               setRerunTask(task)
+              setRequestComment(undefined)
               setNewRequest(true)
             }
             const sourceId = task.manifest?.source_task_id
@@ -1016,6 +1031,18 @@ export function WorkspacePage() {
           artifactId={params.get('artifact')!}
           state={state}
           onClose={() => selectParam('artifact')}
+          onPromote={(comment) => {
+            selectParam('artifact')
+            setRequestTarget(undefined)
+            setRequestKind('analysis')
+            setRequestBody('')
+            setRequestSource(undefined)
+            setRerunTask(undefined)
+            setRequestComment(comment)
+            setNewRequest(true)
+          }}
+          onOpenTask={(taskId) => selectParams({ artifact: undefined, task: taskId })}
+          onOpenRequest={(requestId) => selectParams({ artifact: undefined, request: requestId })}
         />
       )}
       {params.get('message') && (
@@ -1120,6 +1147,7 @@ function TaskCard({
       <div className="task-card-status">
         <Status value={task.status} />
         {task.standing_request && <Badge tone="blue">Standing request</Badge>}
+        {task.source_comment && <Badge tone="blue">From comment</Badge>}
         <span className="mono">{task.id.slice(0, 5)}</span>
       </div>
       <h3>{task.title}</h3>
@@ -1308,10 +1336,16 @@ function ArtifactDialog({
   artifactId,
   state,
   onClose,
+  onPromote,
+  onOpenTask,
+  onOpenRequest,
 }: {
   artifactId: string
   state: WorkspaceState
   onClose: () => void
+  onPromote: (comment: ArtifactComment) => void
+  onOpenTask: (taskId: string) => void
+  onOpenRequest: (requestId: string) => void
 }) {
   const [view, setView] = useState('preview')
   const artifact = useQuery({
@@ -1326,6 +1360,12 @@ function ArtifactDialog({
     queryFn: () => api<Artifact>(`/artifacts/${earlier!.id}`),
     enabled: view === 'compare' && !!earlier,
   })
+  const sourceLines = (() => {
+    const raw = artifact.data?.content ?? ''
+    if (!raw) return []
+    const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+    return (normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized).split('\n')
+  })()
   return (
     <Dialog
       title={artifact.data?.path ?? 'Shared source'}
@@ -1407,9 +1447,22 @@ function ArtifactDialog({
               artifact.data.kind === 'code' ||
               artifact.data.kind === 'log' ||
               !artifact.data.path.endsWith('.md') ? (
-              <pre className="artifact-code">
-                <code>{artifact.data.content}</code>
-              </pre>
+              <div className="artifact-code" role="region" aria-label="Artifact source lines">
+                {sourceLines.length ? (
+                  <ol className="artifact-line-list">
+                    {sourceLines.map((line, index) => (
+                      <li key={index} className="artifact-code-line">
+                        <span className="artifact-line-no" aria-hidden="true">
+                          {index + 1}
+                        </span>
+                        <code>{line || ' '}</code>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="muted text-small">Empty artifact.</p>
+                )}
+              </div>
             ) : (
               <div className="artifact-preview">
                 <Markdown>{artifact.data.content ?? ''}</Markdown>
@@ -1420,6 +1473,13 @@ function ArtifactDialog({
               <code>{artifact.data.sha256}</code>
               <CopyButton value={artifact.data.sha256} />
             </div>
+            <ArtifactComments
+              artifact={artifact.data}
+              state={state}
+              onPromote={onPromote}
+              onOpenTask={onOpenTask}
+              onOpenRequest={onOpenRequest}
+            />
           </>
         )
       )}

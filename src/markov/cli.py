@@ -50,6 +50,7 @@ from markov.client import (
     read_private_json,
     write_private_json,
 )
+from markov.comment_cli import app as comment_app
 from markov.config import Settings, get_settings
 from markov.db import Database
 from markov.drift import describe
@@ -95,6 +96,7 @@ app.add_typer(workspace_app, name="workspace")
 app.add_typer(studio_app, name="studio")
 app.add_typer(skill_app, name="skill")
 app.add_typer(standing_app, name="standing")
+app.add_typer(comment_app, name="comment")
 app.command("brief")(brief_command)
 console = Console(highlight=False)
 

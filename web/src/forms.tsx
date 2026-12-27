@@ -18,7 +18,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { api, bytes, idempotency, post } from './api'
+import { api, bytes, formatCommentLines, idempotency, post } from './api'
 import { Badge, Button, CopyButton, Dialog, Field, Form, Loading, Markdown } from './components'
 import { useAction, useToast } from './hooks'
 import { useQueryClient } from '@tanstack/react-query'
@@ -26,6 +26,7 @@ import { useApp } from './context'
 import { canAnalyze } from './agents'
 import type {
   Artifact,
+  ArtifactComment,
   Checkpoint,
   DraftPreview,
   Principal,
@@ -35,6 +36,7 @@ import type {
   SnapshotFile,
   Task,
   ProjectState,
+  WorkRequest,
   Workspace,
   WorkspaceState,
 } from './types'
@@ -260,6 +262,7 @@ export function NewRequestModal({
   initialKind = 'analysis',
   sourceTask,
   rerunOf,
+  sourceComment,
 }: {
   state: WorkspaceState
   checkpoint?: Checkpoint
@@ -270,6 +273,8 @@ export function NewRequestModal({
   sourceTask?: Task
   /** Repeat this task's request on newer inputs; its result is not an input. */
   rerunOf?: Task
+  /** Explicitly promote an anchored artifact comment into a bounded work request. */
+  sourceComment?: ArtifactComment
 }) {
   const { project: projectCtx, me } = useApp()
   const navigate = useNavigate()
@@ -302,10 +307,31 @@ export function NewRequestModal({
     if (target && !targetOptions.some((p) => p.id === target)) setTarget('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.principals])
+  const commentLines = formatCommentLines(sourceComment)
+  const commentDefaultTitle = sourceComment
+    ? `${sourceComment.artifact_path || 'Artifact'}${commentLines ? ` (${commentLines})` : ''}: ${sourceComment.body.split('\n')[0]}`.slice(
+        0,
+        180,
+      )
+    : ''
+  const commentDefaultBody = sourceComment
+    ? [
+        `Promoted from comment on ${sourceComment.artifact_path || 'artifact'}${commentLines ? ` (${commentLines})` : ''}:`,
+        sourceComment.body,
+        ...(sourceComment.quote
+          ? ['', 'Anchored excerpt:', '```', sourceComment.quote, '```']
+          : []),
+      ].join('\n')
+    : ''
   const [title, setTitle] = useState(
-    rerunOf?.title ?? (initialBody ? initialBody.split('\n')[0].slice(0, 100) : ''),
+    rerunOf?.title ??
+      (sourceComment
+        ? commentDefaultTitle
+        : initialBody
+          ? initialBody.split('\n')[0].slice(0, 100)
+          : ''),
   )
-  const [body, setBody] = useState(initialBody)
+  const [body, setBody] = useState(sourceComment ? commentDefaultBody : initialBody)
   const [acceptance, setAcceptance] = useState(
     (rerunOf ?? sourceTask)?.manifest?.acceptance_criteria
       ?.map((criterion) => criterion.description)
@@ -334,7 +360,9 @@ export function NewRequestModal({
       ? `${rerunOf.manifest.operation.runner_id}:${rerunOf.manifest.operation.profile_name}`
       : ''
   const [acpProfileKey, setAcpProfileKey] = useState(rerunAcp)
-  const [cpId, setCpId] = useState(checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '')
+  const [cpId, setCpId] = useState(
+    sourceComment?.checkpoint_id ?? checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '',
+  )
   const key = useRef(idempotency())
   const selectedTarget = targetOptions.find((p) => p.id === target)
   const effectiveTarget = selectedTarget ? target : ''
@@ -465,6 +493,13 @@ export function NewRequestModal({
         data.runner_id = selectedRecipe.runner.id
         data.recipe_id = selectedRecipe.recipe.id
       }
+      if (sourceComment) {
+        return post<{ request: WorkRequest; task: Task | null; comment: ArtifactComment }>(
+          `/artifact-comments/${sourceComment.id}/promote`,
+          data,
+          key.current,
+        )
+      }
       return post<{ task: Task | null }>(
         `/workspaces/${state.workspace.id}/requests`,
         data,
@@ -575,6 +610,16 @@ export function NewRequestModal({
             </p>
           </div>
         )}
+        {sourceComment && (
+          <div className="info-callout">
+            <FileText size={18} />
+            <p>
+              Promoting comment on <code>{sourceComment.artifact_path || 'artifact'}</code>
+              {commentLines ? ` (${commentLines})` : ''}. Its exact artifact hash and anchor will be
+              frozen into this handoff.
+            </p>
+          </div>
+        )}
         {rerunOf && (
           <div className="info-callout">
             <RefreshCw size={18} />
@@ -586,8 +631,20 @@ export function NewRequestModal({
           </div>
         )}
         <div className="form-row">
-          <Field label="Based on checkpoint">
-            <select required value={cpId} onChange={(e) => setCpId(e.target.value)}>
+          <Field
+            label="Based on checkpoint"
+            hint={
+              sourceComment?.checkpoint_id
+                ? 'Anchored to the commented artifact’s checkpoint.'
+                : undefined
+            }
+          >
+            <select
+              required
+              value={cpId}
+              disabled={!!sourceComment?.checkpoint_id}
+              onChange={(e) => setCpId(e.target.value)}
+            >
               <option value="" disabled>
                 Publish a checkpoint first
               </option>

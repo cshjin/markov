@@ -26,7 +26,7 @@ from markov.models import (
     WorkRequest,
     Workspace,
 )
-from markov.policy import recipient_access, workspace_access
+from markov.policy import artifact_comment_access, recipient_access, workspace_access
 from markov.schemas import MessageCreate, RequestCreate
 from markov.security import canonical_hash
 from markov.tasks import make_task, scope_fields
@@ -196,6 +196,8 @@ def submit_request(
         payload.pop("research_publication_ids")
     if not data.source_annotation_id:
         payload.pop("source_annotation_id")
+    if not data.source_comment_id:
+        payload.pop("source_comment_id", None)
     if not data.skill_ids:
         payload.pop("skill_ids")
     if not data.acp_profile:
@@ -212,6 +214,20 @@ def submit_request(
         return previous
     check_checkpoint(db, workspace, data.checkpoint_id)
     recipient_access(db, workspace, data.target_kind, data.target_id)
+    source_comment = None
+    source_artifact = None
+    if data.source_comment_id:
+        source_comment, source_artifact, comment_ws = artifact_comment_access(
+            db, user_id, data.source_comment_id
+        )
+        if comment_ws.id != workspace.id:
+            raise not_found()
+        if source_comment.checkpoint_id and data.checkpoint_id != source_comment.checkpoint_id:
+            raise Problem(
+                422,
+                "INVALID_REQUEST",
+                "A work request promoted from a comment must stay anchored to the comment's checkpoint.",
+            )
     roundtable = data.roundtable_agent_ids
     if len({item.lower() for item in roundtable}) != len(roundtable):
         raise Problem(422, "INVALID_REQUEST", "Roundtable peers must be distinct agents.")
@@ -303,6 +319,18 @@ def submit_request(
     for seat_id in agent_ids:
         if seat_id != data.target_id:
             recipient_access(db, workspace, "agent", seat_id)
+    if data.source_comment_id:
+        source_comment, source_artifact, comment_ws = artifact_comment_access(
+            db, user_id, data.source_comment_id
+        )
+        if comment_ws.id != workspace.id:
+            raise not_found()
+        if source_comment.checkpoint_id and data.checkpoint_id != source_comment.checkpoint_id:
+            raise Problem(
+                422,
+                "INVALID_REQUEST",
+                "A work request promoted from a comment must stay anchored to the comment's checkpoint.",
+            )
     request = persist(
         db,
         WorkRequest(
@@ -318,6 +346,7 @@ def submit_request(
             fleet_id=fleet.id if fleet else None,
             standing_request_id=standing_request_id,
             standing_request_version_id=standing_request_version_id,
+            source_comment_id=source_comment.id if source_comment else None,
             idempotency_key=idempotency_key,
             payload_sha256=digest,
         ),
@@ -332,6 +361,17 @@ def submit_request(
             "id": standing_request_id,
             "version_id": standing_request_version_id,
             "sequence": standing_request_sequence,
+        }
+    if source_comment and source_artifact:
+        provenance["source_comment"] = {
+            "id": source_comment.id,
+            "artifact_id": source_artifact.id,
+            "path": source_artifact.path,
+            "sha256": source_artifact.sha256,
+            "line_start": source_comment.line_start,
+            "line_end": source_comment.line_end,
+            "quote": source_comment.quote,
+            "author_id": source_comment.author_id,
         }
     message = persist(
         db,
@@ -363,6 +403,9 @@ def submit_request(
     if standing_request_id:
         refs["standing_request_id"] = standing_request_id
         refs["standing_request_version_id"] = standing_request_version_id
+    if source_comment:
+        refs["source_comment_id"] = source_comment.id
+        refs["artifact_id"] = source_comment.artifact_id
     emit(
         db,
         workspace,
@@ -592,6 +635,7 @@ def resolve_request_with_notice(
                         source_task_id=prior.id,
                         research_publication_ids=research_publication_ids,
                         source_annotation_id=source_annotation_id,
+                        source_comment_id=(prior.manifest.get("source_comment") or {}).get("id"),
                         acceptance_criteria=[
                             criterion["description"]
                             for criterion in prior.manifest.get("acceptance_criteria", [])
