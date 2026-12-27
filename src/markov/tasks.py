@@ -70,8 +70,14 @@ from markov.policy import (
 )
 from markov.reviews import latest_review
 from markov.schemas import RequestCreate, ResultPayload
+from markov.section_edits import (
+    freeze_section_target,
+    prior_proposed_edit_summary,
+    validate_and_redact_proposed_edit,
+    verify_frozen_section_target,
+)
 from markov.security import canonical_hash, sha256
-from markov.snapshots import redact_secrets, safe_path
+from markov.snapshots import redact_secrets, safe_path, split_artifact_lines
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 ACTIVE = {"queued", "running", "approval_required", "cancellation_requested", "reconciling"}
@@ -542,6 +548,11 @@ def make_task(
                 else None,
                 "review_status": source.review_status,
                 "review": latest_review(db, source),
+                **(
+                    {"proposed_edit": prior_edit}
+                    if (prior_edit := prior_proposed_edit_summary(source.result))
+                    else {}
+                ),
             }
             for source in db.scalars(
                 select(Task)
@@ -685,6 +696,15 @@ def make_task(
             inherited_continuation=inherited_continuation,
         )
         source_comment_meta = source_comment_snapshot(source_comment, source_artifact)
+    section_target_meta: dict[str, Any] | None = None
+    if data.section_target:
+        if operation["kind"] not in {"analyze", "acp_read"}:
+            raise Problem(
+                422,
+                "INVALID_REQUEST",
+                "A section target is only supported for analysis tasks.",
+            )
+        section_target_meta = freeze_section_target(db, workspace, checkpoint, data.section_target)
     watched_sources = set(source_task_ids)
     ledger_ancestors: list[Task] = []
     if previous_task:
@@ -738,6 +758,7 @@ def make_task(
         },
         "standing_request": standing_meta,
         **({"source_comment": source_comment_meta} if source_comment_meta else {}),
+        **({"section_target": section_target_meta} if section_target_meta else {}),
         "goal": data.body,
         "acceptance_criteria": [
             {"id": f"ac-{index}", "description": description}
@@ -1077,13 +1098,18 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
         from markov.comments import verify_frozen_source_comment
 
         verify_frozen_source_comment(db, user_id, task)
+    if (task.manifest or {}).get("section_target"):
+        verify_frozen_section_target(db, task)
     acp_task = task.operation in ACP_OPERATIONS
     remaining = task.manifest["limits"]["context_max_chars"]
     sources = []
+    input_line_counts: dict[str, int] = {}
     omitted = list(task.manifest.get("fleet_pool_omitted", []))
     pool_refs = {ref["artifact_id"]: ref for ref in task.manifest.get("fleet_pool_refs", [])}
     for ref in task.manifest["inputs"]:
         artifact = verified_manifest_artifact(db, task, ref, pool_refs)
+        if not ref.get("source_task_id"):
+            input_line_counts[artifact.id] = len(split_artifact_lines(artifact.content))
         if acp_task and not is_result_summary_input(ref):
             # ACP materializes file inputs via /inputs/{artifact_id}; keep prompt budget
             # dedicated to prompt-only material (prior summaries and research publications).
@@ -1125,6 +1151,7 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
         "sources": sources,
         "omitted": omitted,
         "skills": skill_package(db, task),
+        "input_line_counts": input_line_counts,
     }
 
 
@@ -1441,6 +1468,8 @@ def submit_result(
     )
     if ledger_state is not None:
         payload["ledger_state"] = ledger_state
+    if result.proposed_edit is not None:
+        payload["proposed_edit"] = validate_and_redact_proposed_edit(db, task, result.proposed_edit)
     submitted_files = payload.pop("files", None)
     if submitted_files and task.operation != "acp_execute":
         raise Problem(

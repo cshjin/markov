@@ -98,3 +98,80 @@ export function splitArtifactLines(content: string | undefined): string[] {
   if (!content) return []
   return content.replace(/(?:\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/)
 }
+
+interface LineSpan {
+  textStart: number
+  textEnd: number
+  eol: string
+  fullEnd: number
+}
+
+function scanLineSpans(content: string): LineSpan[] {
+  if (!content) return []
+  const spans: LineSpan[] = []
+  const regex = /\r\n|\r|\n/g
+  let cursor = 0
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(content)) !== null) {
+    spans.push({
+      textStart: cursor,
+      textEnd: match.index,
+      eol: match[0],
+      fullEnd: match.index + match[0].length,
+    })
+    cursor = match.index + match[0].length
+  }
+  if (cursor < content.length) {
+    spans.push({
+      textStart: cursor,
+      textEnd: content.length,
+      eol: '',
+      fullEnd: content.length,
+    })
+  }
+  return spans
+}
+
+export function applySectionReplacement(
+  content: string,
+  lineStart: number,
+  lineEnd: number,
+  replacement: string,
+): string {
+  const spans = scanLineSpans(content)
+  if (!spans.length || lineStart < 1 || lineEnd < lineStart || lineEnd > spans.length) {
+    return content
+  }
+  const first = spans[lineStart - 1]
+  const last = spans[lineEnd - 1]
+  const prefix = content.slice(0, first.textStart)
+  const suffix = content.slice(last.fullEnd)
+  const replacementLines = splitArtifactLines(replacement)
+  if (!replacementLines.length) {
+    return prefix + suffix
+  }
+  let localEol = ''
+  for (let index = lineStart - 1; index < lineEnd; index++) {
+    if (spans[index].eol) {
+      localEol = spans[index].eol
+      break
+    }
+  }
+  if (!localEol) {
+    localEol = lineStart > 1 && spans[lineStart - 2].eol ? spans[lineStart - 2].eol : '\n'
+  }
+  const middle = replacementLines.join(localEol) + last.eol
+  return prefix + middle + suffix
+}
+
+export function downloadTextFile(filename: string, content: string): void {
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}

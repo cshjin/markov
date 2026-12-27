@@ -728,6 +728,32 @@ def promotion_workspace_access(
     return workspace
 
 
+def require_section_edit_client(client_header: str | None) -> None:
+    """MCP clients cannot create checkpoint drafts from proposed section edits."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients cannot create checkpoint drafts from proposed section edits.",
+        )
+
+
+def section_edit_preview_access(
+    db: Session, user_id: str, task_id: str, client_header: str | None
+) -> tuple[Any, Workspace]:
+    """Authorize previewing a task's proposed section edit as a checkpoint draft."""
+    from markov.models import Task
+
+    task = db.get(Task, task_id)
+    if not task:
+        raise not_found()
+    workspace = workspace_access(db, user_id, task.workspace_id)
+    if (task.project_id, task.tenant_id) != (workspace.project_id, workspace.tenant_id):
+        raise not_found()
+    require_section_edit_client(client_header)
+    return task, workspace
+
+
 def promotion_agent_access(db: Session, user_id: str, project: Project, agent_id: str) -> Agent:
     """A mapped hub agent must live in the target project and belong to the promoting user."""
     agent = agent_access(db, user_id, agent_id, owner=True)

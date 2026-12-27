@@ -68,6 +68,7 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `GET /v1/tasks/{id}/attempts/{attempt}/inputs/{artifact_id}?epoch=…` | Runner fetches one frozen manifest input artifact in full (unaffected by `context_max_chars`) |
 | `POST /v1/approvals/{id}/resolve` | Named owner's exact approval/decline |
 | `POST /v1/tasks/{id}/review` | Human acceptance or changes requested |
+| `POST /v1/tasks/{id}/proposed-edit/preview-draft` | Create an author-only checkpoint draft from a task's proposed section edit (browser/CLI/API only) |
 | `POST /v1/tasks/{id}/objections/{objection_id}/disputes` | Append-only disagreement with an objection disposition (optional `Idempotency-Key`) |
 | `POST /v1/tasks/{id}/cancel` | Immediate cancellation or request a stop |
 | `POST /v1/tasks/{id}/reconcile` | Owner records an uncertain outcome |
@@ -122,6 +123,79 @@ Mutations require a human credential (runners get `403`), reject archived explor
   in agent context. Returns `{request, task, comment}` with `promoted_request_ids` on the
   comment view. Exploration exports include `artifact_comments`, and exploration briefs
   report `totals.open_comments`.
+
+## Section-level proposed edits
+
+Agent analysis requests (`POST /v1/workspaces/{id}/requests` and
+`POST /v1/artifact-comments/{id}/promote`) accept an optional `section_target`:
+`{"artifact_id": "…", "line_start": 10, "line_end": 18, "heading": "…"}` (`StrictInt`
+1-based line bounds, optional `heading` ≤ 200 characters). Malformed schemas (for example
+boolean `line_start`/`line_end`, `line_end < line_start`, or non-canonical/unsafe paths)
+return `422 VALIDATION_ERROR`. Human requests and experiment requests reject
+`section_target` (`422 INVALID_REQUEST`). The server verifies that `artifact_id` belongs to
+the exploration (`404` otherwise) and to the request's frozen `checkpoint_id` (`422
+INVALID_SECTION_TARGET` otherwise), validates `line_start..line_end` against
+`split_artifact_lines(artifact.content)` (`422 INVALID_LINE_RANGE`), and freezes
+`task.manifest.section_target` as `{artifact_id, path, sha256, line_start, line_end,
+heading, base_excerpt}` (with `base_excerpt` secret-redacted across full artifact lines and
+bounded to 2,000 characters). Requests without `section_target` omit the key so existing
+manifest and retry hashes stay unchanged.
+
+Analysis results (`ResultPayload`) accept an optional `proposed_edit` (omitted when `null`
+so existing result hashes stay unchanged):
+
+```json
+{
+  "path": "design.md",
+  "base_sha256": "<64-hex sha256>",
+  "line_start": 10,
+  "line_end": 18,
+  "replacement": "Revised lines…",
+  "rationale": "Clarify lease expiry invariants."
+}
+```
+
+Model normalization (hosted, OpenAI connector, and `acp_read` ACP sessions) validates and
+secret-redacts `replacement` and `rationale` before storing into runner outboxes or passing
+drafts into multi-seat critique/synthesis contexts; malformed, out-of-bounds, or mismatched
+model edits are dropped visibly at the front of `unknowns` so truncation never hides the
+warning. At publication (`submit_result`), the server authoritatively re-validates and
+redacts `proposed_edit`: `path` and `base_sha256` must match an exact frozen checkpoint
+artifact in `task.manifest.inputs`, when `task.manifest.section_target` is frozen
+`path`, `base_sha256`, and `line_start..line_end` must stay strictly within
+`section_target.line_start..section_target.line_end`, and `line_start..line_end` must fall
+within the artifact's exact line count. Direct runner submissions violating schema rules
+return `422 VALIDATION_ERROR`; submissions violating manifest, target-bounds, or line-count
+rules return `422 INVALID_PROPOSED_EDIT`. A `proposed_edit` is strictly a suggestion
+carried on the immutable task result: it never auto-publishes a checkpoint or raises
+evidence trust. Explicit follow-ups (`source_task_id`) carry a bounded, redacted summary of
+a source task's `proposed_edit` in `prior_results`.
+
+MCP clients (`X-Markov-Client: mcp`) may submit ordinary shared-context analysis requests
+through `POST /v1/workspaces/{id}/requests` (including with `section_target`, except when
+paired with `source_comment_id`, which remains human-only).
+`POST /v1/tasks/{id}/proposed-edit/preview-draft` refuses MCP clients (`403`) after
+verifying current exploration read access, while
+`POST /v1/checkpoint-drafts/{draft_id}/publish` follows the standard checkpoint draft
+publication rules (author-only draft ownership, exact manifest hash, and current base
+sequence).
+
+`POST /v1/tasks/{id}/proposed-edit/preview-draft` (optional body `{title?, summary?}`,
+response schema `ProposedEditPreviewResponse`) requires a human credential and current
+exploration read access (`404` for outsiders — checked before client-type refusal — `409`
+for archived explorations, `403` for runner credentials and MCP clients). It requires a
+succeeded task carrying a `proposed_edit` (`409` / `422 NO_PROPOSED_EDIT` otherwise),
+verifies the exploration's **current** checkpoint manifest hash, complete file set,
+deletions, and every stored artifact (`409 INPUT_INTEGRITY_ERROR` on any mismatch), checks
+the target file's current SHA-256 against `base_sha256` (returning `409
+STALE_BASE_ARTIFACT` if modified or deleted in a newer checkpoint so newer human work is
+never overwritten), applies exact span-preserving line replacement without rewriting
+untouched line endings while respecting configured size limits (`413`), and creates an
+author-only `CheckpointDraft` preserving all current checkpoint files, modes, kinds,
+`deleted_paths`, `coverage`, `repository`, `base_commit`, and `source_task_id`. It returns
+`{draft, manifest, warnings, diff: {path, base_sha256, before, after, line_start, line_end,
+rationale}}` for explicit diff inspection and two-phase publication through
+`POST /v1/checkpoint-drafts/{draft_id}/publish`.
 
 ## Drafting a handoff from a discussion
 

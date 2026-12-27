@@ -421,6 +421,12 @@ class HostedWorker:
                         "model_profile": answer.metadata.get("model_profile"),
                     },
                 )
+            section_note = (
+                " Because this task targets a specific section, explicitly retain, revise, or omit "
+                "any proposed_edit in your final JSON response."
+                if manifest.get("section_target")
+                else ""
+            )
             final = await analyze(
                 self.settings,
                 package,
@@ -430,7 +436,7 @@ class HostedWorker:
                         "Synthesize the lead draft and the independent roundtable answers. "
                         "Preserve disagreements explicitly; do not average them away. Note "
                         "where answers converge, where they diverge, and what remains unknown. "
-                        "Peer agreement is not independent verification."
+                        "Peer agreement is not independent verification." + section_note
                     ),
                     "draft": primary.result.model_dump(exclude={"evidence"}),
                     "roundtable": [
@@ -511,12 +517,22 @@ class HostedWorker:
                     "model_profile": review.metadata.get("model_profile"),
                 },
             )
+            section_note = (
+                " Because this task targets a specific section, explicitly retain, revise, or omit "
+                "any proposed_edit in your final JSON response."
+                if manifest.get("section_target")
+                else ""
+            )
             final = await analyze(
                 self.settings,
                 package,
                 collaboration={
                     "mode": "synthesize",
-                    "instruction": "Revise the draft in light of the peer review. Explicitly retain disagreements and uncertainties; peer agreement is not independent execution verification.",
+                    "instruction": (
+                        "Revise the draft in light of the peer review. Explicitly retain "
+                        "disagreements and uncertainties; peer agreement is not independent "
+                        "execution verification." + section_note
+                    ),
                     "draft": primary.result.model_dump(exclude={"evidence"}),
                     "peer_review": review.result.model_dump(exclude={"evidence"}),
                 },
@@ -638,6 +654,12 @@ class HostedWorker:
                     "review": review.result.model_dump(exclude={"evidence", "ledger"}),
                 }
             )
+        section_note = (
+            " Because this task targets a specific section, explicitly retain, revise, or omit "
+            "any proposed_edit in your final JSON response."
+            if manifest.get("section_target")
+            else ""
+        )
         final = await analyze(
             self.settings,
             package,
@@ -647,7 +669,7 @@ class HostedWorker:
                     "Revise the draft in light of the critiques. Answer every objection by "
                     "its id: address it in the revised text, reject it with a reason, or "
                     "leave it open. Keep disagreements and uncertainties explicit; peer "
-                    "agreement is not independent verification."
+                    "agreement is not independent verification." + section_note
                 ),
                 "draft": shown,
                 "critiques": critiques,
@@ -730,8 +752,25 @@ class HostedWorker:
                 reason="incomplete_ledger",
                 diagnostic=diagnostic,
             )
-        # What was dropped or recorded comes first, so the 40-item limit never hides it.
-        final.result.unknowns = [*dict.fromkeys(notes), *final.result.unknowns][:40]
+        # Structural validation warnings (e.g. dropped proposed_edit) always stay first so
+        # even many unrecognized-disposition ledger notes cannot evict them past 40 items.
+        structural = list(dict.fromkeys(final.extra.get("system_notes") or []))
+        ledger_notes = [item for item in dict.fromkeys(notes) if item not in structural]
+        model_unknowns = [
+            item
+            for item in final.result.unknowns
+            if item not in structural and item not in ledger_notes
+        ]
+        room_for_ledger = max(0, 40 - len(structural))
+        if len(ledger_notes) > room_for_ledger and room_for_ledger > 0:
+            omitted_ledger = len(ledger_notes) - (room_for_ledger - 1)
+            kept_ledger = [
+                *ledger_notes[: room_for_ledger - 1],
+                f"... and {omitted_ledger} more objection-ledger note(s).",
+            ]
+        else:
+            kept_ledger = ledger_notes[:room_for_ledger]
+        final.result.unknowns = [*structural, *kept_ledger, *model_unknowns][:40]
         final.result.ledger = ObjectionLedger.model_validate(
             {"seats": outcomes, "objections": objections, "dispositions": dispositions}
         )

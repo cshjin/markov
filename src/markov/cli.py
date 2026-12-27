@@ -1,6 +1,7 @@
 """Human and connector entry points for the same collaboration API."""
 
 import asyncio
+import difflib
 import json
 import math
 import os
@@ -1124,6 +1125,25 @@ def fleet_delegate(
         output({"idempotency_key": request_key, **result})
 
 
+def _parse_section_option(value: str, heading: str | None = None) -> dict[str, Any]:
+    match = re.fullmatch(r"([^:\s]+):([0-9]+)(?:-([0-9]+))?", value.strip())
+    if not match:
+        raise ClientError("Use --section ARTIFACT_ID:START-END (for example: abc123:10-18).")
+    artifact_id = match.group(1)
+    line_start = int(match.group(2))
+    line_end = int(match.group(3)) if match.group(3) is not None else line_start
+    if line_start < 1 or line_end < line_start:
+        raise ClientError("Section line range must satisfy 1 <= START <= END.")
+    target: dict[str, Any] = {
+        "artifact_id": artifact_id,
+        "line_start": line_start,
+        "line_end": line_end,
+    }
+    if heading is not None and heading.strip():
+        target["heading"] = heading.strip()[:200]
+    return target
+
+
 @app.command()
 def ask(
     agent: str,
@@ -1158,6 +1178,20 @@ def ask(
             help="A project skill (ID or handle) for this request only; repeat up to 10 times.",
         ),
     ] = None,
+    section: Annotated[
+        str | None,
+        typer.Option(
+            "--section",
+            help="Target a checkpoint artifact line range as ARTIFACT_ID:START-END.",
+        ),
+    ] = None,
+    section_heading: Annotated[
+        str | None,
+        typer.Option(
+            "--section-heading",
+            help="Optional heading label for --section (<= 200 chars).",
+        ),
+    ] = None,
     runner: Annotated[
         str | None,
         typer.Option(
@@ -1170,6 +1204,9 @@ def ask(
     ] = None,
 ) -> None:
     """Address an agent directly, using a fixed checkpoint and a bounded task."""
+    if section_heading and not section:
+        raise ClientError("--section-heading requires --section.")
+    section_target = _parse_section_option(section, section_heading) if section else None
     with MarkovClient() as client:
         result = client.ask(
             workspace,
@@ -1180,6 +1217,7 @@ def ask(
             gap_finder=gap_finder,
             roundtable=roundtable,
             acceptance_criteria=acceptance,
+            section_target=section_target,
             skill_ids=skill,
             runner_id=runner,
             acp_profile=acp_profile,
@@ -1205,6 +1243,20 @@ def request_work(
     runner: str | None = None,
     recipe: str | None = None,
     acp_profile: str | None = None,
+    section: Annotated[
+        str | None,
+        typer.Option(
+            "--section",
+            help="Target a checkpoint artifact line range as ARTIFACT_ID:START-END (analysis requests only).",
+        ),
+    ] = None,
+    section_heading: Annotated[
+        str | None,
+        typer.Option(
+            "--section-heading",
+            help="Optional heading label for --section (<= 200 chars).",
+        ),
+    ] = None,
     acceptance: Annotated[
         list[str] | None,
         typer.Option(
@@ -1213,6 +1265,9 @@ def request_work(
     ] = None,
 ) -> None:
     """Ask a person for judgment, or an agent for a named experiment."""
+    if section_heading and not section:
+        raise ClientError("--section-heading requires --section.")
+    section_target = _parse_section_option(section, section_heading) if section else None
     with MarkovClient() as client:
         state = client.get(f"/workspaces/{workspace}")
         target = next(
@@ -1230,6 +1285,8 @@ def request_work(
         }
         if acceptance:
             data["acceptance_criteria"] = acceptance
+        if section_target:
+            data["section_target"] = section_target
         if runner:
             data["runner_id"] = runner
         if recipe:
@@ -1366,6 +1423,85 @@ def task_reconcile(
         output(client.post(f"/tasks/{task_id}/reconcile", {"outcome": outcome, "note": note}))
 
 
+@task_app.command("preview-edit")
+def task_preview_edit(
+    task_id: str,
+    title: Annotated[str | None, typer.Option("--title", help="Optional checkpoint title.")] = None,
+    summary: Annotated[
+        str | None, typer.Option("--summary", help="Optional checkpoint summary.")
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print the full JSON preview.")] = False,
+) -> None:
+    """Create an author-only checkpoint draft from a task result's proposed section edit."""
+    body: dict[str, Any] = {}
+    if title is not None:
+        body["title"] = title
+    if summary is not None:
+        body["summary"] = summary
+    with MarkovClient() as client:
+        result = client.post(
+            f"/tasks/{quote(task_id, safe='')}/proposed-edit/preview-draft",
+            body,
+        )
+        ws_state = (
+            client.get(f"/workspaces/{quote(result['draft']['workspace_id'], safe='')}")
+            if not as_json
+            else None
+        )
+    if as_json:
+        output(result)
+        return
+    draft = result["draft"]
+    diff = result["diff"]
+    span = (
+        f"L{diff['line_start']}"
+        if diff["line_start"] == diff["line_end"]
+        else f"L{diff['line_start']}–L{diff['line_end']}"
+    )
+    console.print(f"[green]Draft checkpoint created:[/green] {draft['id']}")
+    if ws_state and isinstance(ws_state.get("workspace"), dict):
+        ws = ws_state["workspace"]
+        console.print(
+            f"  Exploration: {ws.get('title', draft['workspace_id'])} · audience: {ws.get('visibility', 'unknown')}",
+            markup=False,
+        )
+    console.print(f"  File: {diff['path']} ({span})", markup=False)
+    if diff.get("rationale"):
+        console.print(f"  Rationale: {diff['rationale']}", markup=False)
+    console.print(f"  Manifest SHA-256: {draft['manifest_sha256']}", markup=False)
+    diff_lines = list(
+        difflib.unified_diff(
+            diff["before"].splitlines(),
+            diff["after"].splitlines(),
+            fromfile=f"a/{diff['path']}",
+            tofile=f"b/{diff['path']}",
+            lineterm="",
+            n=3,
+        )
+    )
+    max_diff_lines = 120
+    if diff_lines:
+        console.print("\n--- Proposed diff (not yet published) ---", markup=False)
+        for line in diff_lines[:max_diff_lines]:
+            console.print(line, markup=False)
+        if len(diff_lines) > max_diff_lines:
+            console.print(
+                f"... and {len(diff_lines) - max_diff_lines} more diff line(s); rerun with --json for full before/after text.",
+                markup=False,
+            )
+    elif diff["before"] != diff["after"]:
+        console.print("  Diff: line-ending changes only (LF/CRLF).", markup=False)
+    else:
+        console.print("  Diff: no text changes.", markup=False)
+    for warning in result.get("warnings") or []:
+        console.print(f"  Warning: {warning}", style="yellow", markup=False)
+    console.print(
+        "\nPublish explicitly after reviewing the diff above:\n"
+        f"  markov checkpoint publish --draft {draft['id']} --sha256 {draft['manifest_sha256']}",
+        markup=False,
+    )
+
+
 @checkpoint_app.command("preview")
 def checkpoint_preview(
     title: Annotated[str, typer.Option()],
@@ -1399,14 +1535,68 @@ def checkpoint_preview(
 
 @checkpoint_app.command("publish")
 def checkpoint_publish(
-    workspace: Annotated[str, typer.Option("--workspace", "-w")],
+    workspace: Annotated[str | None, typer.Option("--workspace", "-w")] = None,
     preview: Path = Path(".markov/snapshot.json"),
+    draft: Annotated[
+        str | None,
+        typer.Option(
+            "--draft",
+            help="Publish an existing author-only draft ID (for example from `markov task preview-edit`).",
+        ),
+    ] = None,
+    manifest_sha256: Annotated[
+        str | None,
+        typer.Option(
+            "--sha256",
+            help="Expected manifest SHA-256 when publishing an existing --draft.",
+        ),
+    ] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y")] = False,
     acknowledge_warnings: bool = False,
 ) -> None:
     """Preview the audience, then explicitly publish an immutable checkpoint."""
-    snapshot = Snapshot.model_validate(read_private_json(preview))
+    if draft and workspace:
+        raise ClientError("Use either --draft DRAFT_ID or --workspace ID, not both.")
+    if draft and yes and not manifest_sha256:
+        raise ClientError("Supply --sha256 MANIFEST_SHA256 when using --yes with --draft.")
     with MarkovClient() as client:
+        if draft:
+            data = client.get(f"/checkpoint-drafts/{quote(draft, safe='')}")
+            ws_state = client.get(f"/workspaces/{quote(data['draft']['workspace_id'], safe='')}")
+            ws = ws_state["workspace"]
+            console.print(f"Exploration: {ws['title']}", markup=False)
+            console.print(
+                f"Audience: {ws['visibility']}; {len(data['manifest'].get('files', []))} selected file(s).",
+                markup=False,
+            )
+            expected_hash = manifest_sha256 or data["draft"]["manifest_sha256"]
+            output(
+                {
+                    "draft_id": data["draft"]["id"],
+                    "manifest": data["manifest"],
+                    "warnings": data["warnings"],
+                    "sha256": expected_hash,
+                }
+            )
+            if data["warnings"] and not acknowledge_warnings:
+                raise ClientError(
+                    "Publication paused. Review the flagged content and rerun with --acknowledge-warnings if sharing is intended."
+                )
+            if not yes and not typer.confirm("Publish this exact checkpoint draft?"):
+                raise typer.Exit()
+            output(
+                client.post(
+                    f"/checkpoint-drafts/{quote(draft, safe='')}/publish",
+                    {
+                        "manifest_sha256": expected_hash,
+                        "acknowledge_warnings": acknowledge_warnings,
+                    },
+                )
+            )
+            return
+        if not workspace:
+            raise ClientError("Supply --workspace ID (or --draft DRAFT_ID).")
+        snapshot = Snapshot.model_validate(read_private_json(preview))
         state = client.get(f"/workspaces/{workspace}")
         if snapshot.base_checkpoint_id is None:
             snapshot.base_checkpoint_id = state["workspace"]["current_checkpoint_id"]

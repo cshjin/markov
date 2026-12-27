@@ -88,6 +88,7 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | List exploration Slack channel bindings | Authorized exploration participant (`workspace_access`) |
 | Bind or unbind a Slack channel on an exploration | Exploration owner or active project owner (`404` outsider, `403` non-owner, `409` archived on bind; refuses runners and MCP) |
 | Execute `/markov` commands, record Slack discussion, or click approval buttons | Constant-time HMAC-SHA256 webhook signature (or Socket Mode app token) + linked active Markov account + current `workspace_access` (and exact named agent owner + `manifest_sha256` for approvals) |
+| Preview a task's proposed section edit as a checkpoint draft | Authorized exploration participant (`workspace_access`); refuses archived explorations, runners, and MCP |
 
 Mention resolution is restricted to the exploration audience. It cannot add people
 to that audience. Removed members cannot replay consumed invitation links to regain
@@ -374,6 +375,28 @@ approval boundaries while freezing `source_comment`
 (`{id, artifact_id, path, sha256, line_start, line_end, quote, author_id}`) into
 `task.manifest` and agent context. Comment mutations refuse runner credentials and MCP
 clients; MCP exposes only read-only `list_artifact_comments`.
+
+## Section-level proposed edits
+
+An analysis request (including an explicitly promoted artifact comment) may optionally
+freeze a `section_target` (`{artifact_id, path, sha256, line_start, line_end, heading,
+base_excerpt}`) pointing to a validated line span in one artifact of the request's frozen
+checkpoint. Hosted models, OpenAI connectors, and `acp_read` ACP sessions may optionally
+attach a validated, secret-redacted `proposed_edit` (`{path, base_sha256, line_start,
+line_end, replacement, rationale}`) staying strictly within the frozen `section_target`
+line range. Secret redaction runs both during model normalization (before connector
+outboxes or peer-review contexts ever see the draft) and authoritatively at result
+publication. A `proposed_edit` is strictly a suggestion: it never auto-publishes a
+checkpoint or raises evidence trust, and malformed real-model edits are dropped visibly at
+the front of `unknowns`. Publishing a proposed edit always goes through an explicit human
+diff-first draft preview (`POST /v1/tasks/{id}/proposed-edit/preview-draft`), which
+verifies complete current-checkpoint integrity (`409 INPUT_INTEGRITY_ERROR` on corruption)
+and `base_sha256` (`409 STALE_BASE_ARTIFACT` on newer edits or deletions), applies exact
+span-preserving line replacement without rewriting untouched line endings, builds an
+author-only `CheckpointDraft` preserving all current checkpoint files and metadata
+(`deleted_paths`, `coverage`, `repository`, `base_commit`, file modes/kinds) via
+`create_draft`, and requires explicit manifest confirmation on
+`POST /v1/checkpoint-drafts/{draft_id}/publish`.
 
 ## Drafting work from a discussion
 
