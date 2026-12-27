@@ -11596,6 +11596,7 @@ body {
   align-items: center;
   gap: 5px;
   padding: 5px 10px;
+  border: 1px solid transparent;
   border-radius: 5px;
   font-size: 13px;
   line-height: 1.3;
@@ -11611,8 +11612,46 @@ body {
   > button.active {
   background: var(--surface);
   color: var(--ink);
-  font-weight: 620;
-  box-shadow: 0 1px 2px rgba(24, 33, 29, 0.1);
+  font-weight: 640;
+  border-color: #2b4c3d;
+  box-shadow:
+    0 1px 2px rgba(24, 33, 29, 0.12),
+    inset 0 -2px 0 #2b4c3d;
+}
+.discussion-live-banner {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+}
+#root .app-layout .discussion-live-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--forest);
+  border-radius: 999px;
+  background: var(--forest);
+  color: #ffffff;
+  font-size: 13px;
+  line-height: 1.3;
+  font-weight: 580;
+  cursor: pointer;
+}
+#root .app-layout .discussion-live-jump:hover {
+  background: var(--forest-hover);
+  border-color: var(--forest-hover);
+}
+.thread-branch[tabindex='-1']:focus,
+.chronological-item[tabindex='-1']:focus {
+  outline: none;
+}
+.thread-branch[tabindex='-1']:focus-visible,
+.chronological-item[tabindex='-1']:focus-visible {
+  outline: 2px solid var(--forest);
+  outline-offset: 2px;
+  border-radius: 6px;
 }
 .discussion-fold-controls {
   display: inline-flex;
@@ -11751,7 +11790,7 @@ body {
 .thread-folded-author {
   font-weight: 620;
   color: var(--ink);
-  flex-shrink: 0;
+  flex: 0 1 auto;
   max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -11768,8 +11807,8 @@ body {
   white-space: nowrap;
 }
 .thread-folded-snippet {
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 1 1 36px;
+  min-width: 24px;
   color: var(--ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -11779,8 +11818,34 @@ body {
   font-size: 12px;
   font-weight: 620;
   color: var(--forest);
-  flex-shrink: 0;
+  flex: 0 0 auto;
   white-space: nowrap;
+}
+
+/* Attachment overflow protection inside deep mobile threads */
+.attachment-list {
+  min-width: 0;
+  max-width: 100%;
+}
+.attachment-list > li {
+  min-width: 0;
+  max-width: 100%;
+}
+.attachment-image {
+  display: block;
+  max-width: 100%;
+}
+.attachment-image img {
+  max-width: min(280px, 100%);
+  height: auto;
+}
+.attachment-file {
+  max-width: 100%;
+  min-width: 0;
+}
+.attachment-file > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Compact long message body clamping (Show more / Show less) */
@@ -11913,11 +11978,22 @@ body {
 }
 @media (max-width: 480px) {
   .thread-folded-author {
-    max-width: 104px;
+    max-width: 110px;
+  }
+  .thread-nested .thread-folded-author {
+    max-width: 72px;
+  }
+  .thread-folded-time,
+  .thread-folded-sep-time,
+  .thread-nested .thread-folded-sep-replies {
+    display: none;
   }
   #root .app-layout .thread-folded-strip {
     padding: 7px 9px;
     font-size: 12px;
     gap: 5px;
+  }
+  .thread-folded-summary {
+    gap: 4px;
   }
 }

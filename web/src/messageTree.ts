@@ -82,7 +82,8 @@ export function sortMessageTree(
 
 /**
  * Group messages into chronological trees by parent_message_id (with fallback to legacy reply_to).
- * Handles orphaned / earlier-page parents gracefully at root level and guards against cycles.
+ * Handles orphaned / earlier-page parents gracefully at root level, guards against cycles, and
+ * uses strictly iterative traversal so deep chains (2,500+ messages) never overflow the call stack.
  */
 export function buildMessageTree(messages: Message[]): MessageTreeNode[] {
   if (!messages.length) return []
@@ -91,16 +92,23 @@ export function buildMessageTree(messages: Message[]): MessageTreeNode[] {
   for (const msg of ordered) byId.set(msg.id, msg)
 
   const resolvedParent = new Map<string, string | null>()
+  // Maps a node id to its confirmed root id when every edge from it to the root is already resolved.
+  const resolvedRoot = new Map<string, string>()
+
   for (const msg of ordered) {
     const raw = rawParentId(msg)
     if (!raw || !byId.has(raw)) {
       resolvedParent.set(msg.id, null)
+      resolvedRoot.set(msg.id, msg.id)
       continue
     }
     const visited = new Set<string>([msg.id])
     let cursor: string | null = raw
     let hasCycle = false
     while (cursor && byId.has(cursor)) {
+      if (resolvedRoot.has(cursor)) {
+        break
+      }
       if (visited.has(cursor)) {
         hasCycle = true
         break
@@ -113,35 +121,56 @@ export function buildMessageTree(messages: Message[]): MessageTreeNode[] {
         cursor = parentMsg ? rawParentId(parentMsg) : null
       }
     }
-    resolvedParent.set(msg.id, hasCycle ? null : raw)
-  }
-
-  const childrenByParent = new Map<string, Message[]>()
-  const roots: Message[] = []
-  for (const msg of ordered) {
-    const parentId = resolvedParent.get(msg.id) ?? null
-    if (!parentId) {
-      roots.push(msg)
-    } else {
-      const existing = childrenByParent.get(parentId)
-      if (existing) existing.push(msg)
-      else childrenByParent.set(parentId, [msg])
+    const parentId = hasCycle ? null : raw
+    resolvedParent.set(msg.id, parentId)
+    if (parentId === null) {
+      resolvedRoot.set(msg.id, msg.id)
+    } else if (resolvedRoot.has(parentId)) {
+      resolvedRoot.set(msg.id, resolvedRoot.get(parentId)!)
     }
   }
 
-  const buildNode = (message: Message, ancestors: Set<string>): MessageTreeNode => {
-    const nextAncestors = new Set(ancestors)
-    nextAncestors.add(message.id)
-    const raw = rawParentId(message)
-    const parentMissing = Boolean(raw && !byId.has(raw))
-    const childMessages = (childrenByParent.get(message.id) ?? []).filter(
-      (child) => !nextAncestors.has(child.id),
-    )
-    const children = childMessages.map((child) => buildNode(child, nextAncestors))
-    const descendantCount = children.reduce((sum, child) => sum + 1 + child.descendantCount, 0)
-    let latestActivityAt = message.created_at
-    let latestActivityId = message.id
-    for (const child of children) {
+  const nodeById = new Map<string, MessageTreeNode>()
+  for (const msg of ordered) {
+    const raw = rawParentId(msg)
+    nodeById.set(msg.id, {
+      message: msg,
+      children: [],
+      descendantCount: 0,
+      parentMissing: Boolean(raw && !byId.has(raw)),
+      latestActivityAt: msg.created_at,
+      latestActivityId: msg.id,
+    })
+  }
+
+  const rootNodes: MessageTreeNode[] = []
+  for (const msg of ordered) {
+    const node = nodeById.get(msg.id)!
+    const parentId = resolvedParent.get(msg.id) ?? null
+    if (!parentId) {
+      rootNodes.push(node)
+    } else {
+      nodeById.get(parentId)!.children.push(node)
+    }
+  }
+
+  // Iterative postorder aggregation of descendantCount, latestActivityAt, and latestActivityId.
+  const traversalOrder: MessageTreeNode[] = []
+  const stack: MessageTreeNode[] = [...rootNodes]
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    traversalOrder.push(current)
+    for (const child of current.children) {
+      stack.push(child)
+    }
+  }
+  for (let i = traversalOrder.length - 1; i >= 0; i -= 1) {
+    const node = traversalOrder[i]
+    let descendantCount = 0
+    let latestActivityAt = node.message.created_at
+    let latestActivityId = node.message.id
+    for (const child of node.children) {
+      descendantCount += 1 + child.descendantCount
       if (
         child.latestActivityAt > latestActivityAt ||
         (child.latestActivityAt === latestActivityAt &&
@@ -151,15 +180,10 @@ export function buildMessageTree(messages: Message[]): MessageTreeNode[] {
         latestActivityId = child.latestActivityId
       }
     }
-    return {
-      message,
-      children,
-      descendantCount,
-      parentMissing,
-      latestActivityAt,
-      latestActivityId,
-    }
+    node.descendantCount = descendantCount
+    node.latestActivityAt = latestActivityAt
+    node.latestActivityId = latestActivityId
   }
 
-  return roots.map((root) => buildNode(root, new Set()))
+  return rootNodes
 }

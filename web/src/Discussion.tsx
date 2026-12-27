@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
@@ -43,7 +43,6 @@ import { useAction } from './hooks'
 import {
   buildMessageTree,
   countMessageLines,
-  isLongMessageBody,
   LONG_MESSAGE_LINE_THRESHOLD,
   MAX_VISUAL_INDENT_DEPTH,
   messageSnippet,
@@ -53,16 +52,84 @@ import {
   type DiscussionSortOrder,
   type MessageTreeNode,
 } from './messageTree'
-import type { Agent, Checkpoint, Message, Principal, ProjectState, WorkspaceState } from './types'
+import type {
+  Agent,
+  Checkpoint,
+  Message,
+  Principal,
+  ProjectState,
+  Task,
+  WorkRequest,
+  WorkspaceState,
+} from './types'
+
+export interface PendingMessageReveal {
+  seq: number
+  messageId?: string
+  requestId?: string
+  parentMessageId?: string | null
+}
 
 type PageSizeOption = 10 | 25 | 50 | 'all'
 const SERVER_INITIAL_MESSAGE_WINDOW = 300
 const SERVER_OLDER_BATCH_LIMIT = 100
+const CLAMP_HEIGHT_PX = 220
+const CLAMP_OVERFLOW_THRESHOLD_PX = CLAMP_HEIGHT_PX + 8
+
+interface MessageCursor {
+  created_at: number
+  id: string
+}
+
+interface WorkspaceMessageCache {
+  workspaceId: string
+  byId: Map<string, Message>
+  oldestCursor: MessageCursor | null
+  serverWindowFull: boolean
+  olderExhausted: boolean
+}
+
+function olderCursor(a: MessageCursor | null, b: MessageCursor | null): MessageCursor | null {
+  if (!a) return b
+  if (!b) return a
+  return b.created_at < a.created_at ||
+    (b.created_at === a.created_at && b.id.localeCompare(a.id) < 0)
+    ? b
+    : a
+}
+
+function findOldestCursor(messages: Message[]): MessageCursor | null {
+  let oldest: MessageCursor | null = null
+  for (const msg of messages) {
+    oldest = olderCursor(oldest, { created_at: msg.created_at, id: msg.id })
+  }
+  return oldest
+}
+
+function collectAncestorChain(
+  startId: string,
+  messagesById: Map<string, Message>,
+): { chain: string[]; rootId: string } {
+  const chain: string[] = []
+  const seen = new Set<string>()
+  let cursor: string | null = startId
+  let rootId = startId
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor)
+    chain.push(cursor)
+    rootId = cursor
+    const msg = messagesById.get(cursor)
+    const parentId = msg ? rawParentId(msg) : null
+    cursor = parentId && messagesById.has(parentId) ? parentId : null
+  }
+  return { chain, rootId }
+}
 
 export function Discussion({
   state,
   checkpoint,
   clearSeq = 0,
+  revealRequest = null,
   replyTo,
   onReplyChange,
   onTask,
@@ -74,6 +141,7 @@ export function Discussion({
   state: WorkspaceState
   checkpoint?: Checkpoint
   clearSeq?: number
+  revealRequest?: PendingMessageReveal | null
   replyTo: Message | null
   onReplyChange: (message: Message | null) => void
   onTask: (id: string) => void
@@ -96,10 +164,23 @@ export function Discussion({
   const [folded, setFolded] = useState<Set<string>>(() => new Set())
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [expandedBodies, setExpandedBodies] = useState<Set<string>>(() => new Set())
-  const [olderMessages, setOlderMessages] = useState<Message[]>([])
+  const [messageCache, setMessageCache] = useState<WorkspaceMessageCache>(() => {
+    const byId = new Map<string, Message>()
+    for (const msg of state.messages) byId.set(msg.id, msg)
+    return {
+      workspaceId: state.workspace.id,
+      byId,
+      oldestCursor: findOldestCursor(state.messages),
+      serverWindowFull: state.messages.length >= SERVER_INITIAL_MESSAGE_WINDOW,
+      olderExhausted: false,
+    }
+  })
   const [loadingOlder, setLoadingOlder] = useState(false)
-  const [olderExhausted, setOlderExhausted] = useState(false)
   const [olderError, setOlderError] = useState<string | null>(null)
+  const [pendingReveal, setPendingReveal] = useState<PendingMessageReveal | null>(null)
+  const [pendingScrollTargetId, setPendingScrollTargetId] = useState<string | null>(null)
+  const [pendingFocusMessageId, setPendingFocusMessageId] = useState<string | null>(null)
+  const [liveActivity, setLiveActivity] = useState<{ latestMessageId: string } | null>(null)
   const [mode, setMode] = useState<'message' | 'agent' | 'human'>('message')
   const [body, setBody] = useState('')
   const [selectedTarget, setSelectedTarget] = useState<{ id: string; handle: string } | null>(null)
@@ -132,26 +213,93 @@ export function Discussion({
   const hasCheckpoint = Boolean(checkpoint)
 
   const topRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const firstToolbarControlRef = useRef<HTMLButtonElement>(null)
+  const foldAllBtnRef = useRef<HTMLButtonElement>(null)
+  const expandAllBtnRef = useRef<HTMLButtonElement>(null)
+  const pendingBulkFocusRef = useRef<'foldAll' | 'expandAll' | null>(null)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const composerRef = useRef<HTMLFormElement>(null)
   const idempotencyKey = useRef(idempotency())
   const bottom = useRef<HTMLDivElement>(null)
   const lastClearSeq = useRef(clearSeq)
-  const totalItemsRef = useRef(0)
+  const lastExternalRevealSeq = useRef(0)
+  const localRevealSeq = useRef(0)
+  const ownSubmittedMessageIdsRef = useRef<Set<string>>(new Set())
+  const ownSubmittedRequestIdsRef = useRef<Set<string>>(new Set())
+  const seenIdsRef = useRef<{ workspaceId: string; ids: Set<string> } | null>(null)
 
+  const nextLocalRevealSeq = () => {
+    localRevealSeq.current += 1
+    return localRevealSeq.current
+  }
+
+  // Merge every server snapshot cumulatively into the workspace-scoped cache so messages
+  // displaced off the tail of the server's 300-message sliding window are never dropped.
+  useEffect(() => {
+    const workspaceId = state.workspace.id
+    setMessageCache((prev) => {
+      const snapshotOldest = findOldestCursor(state.messages)
+      const snapshotFull = state.messages.length >= SERVER_INITIAL_MESSAGE_WINDOW
+      if (prev.workspaceId !== workspaceId) {
+        const byId = new Map<string, Message>()
+        for (const msg of state.messages) byId.set(msg.id, msg)
+        return {
+          workspaceId,
+          byId,
+          oldestCursor: snapshotOldest,
+          serverWindowFull: snapshotFull,
+          olderExhausted: false,
+        }
+      }
+      let changed = snapshotFull && !prev.serverWindowFull
+      const nextOldest = olderCursor(prev.oldestCursor, snapshotOldest)
+      if (
+        nextOldest?.id !== prev.oldestCursor?.id ||
+        nextOldest?.created_at !== prev.oldestCursor?.created_at
+      ) {
+        changed = true
+      }
+      for (const msg of state.messages) {
+        if (prev.byId.get(msg.id) !== msg) {
+          changed = true
+          break
+        }
+      }
+      if (!changed) return prev
+      const nextById = new Map(prev.byId)
+      for (const msg of state.messages) nextById.set(msg.id, msg)
+      return {
+        ...prev,
+        byId: nextById,
+        oldestCursor: nextOldest,
+        serverWindowFull: prev.serverWindowFull || snapshotFull,
+      }
+    })
+  }, [state.workspace.id, state.messages])
+
+  // Derive merged messages synchronously on render so there is never a stale frame.
   const allMessages = useMemo(() => {
-    if (!olderMessages.length) return state.messages
     const byId = new Map<string, Message>()
-    for (const msg of olderMessages) byId.set(msg.id, msg)
+    if (messageCache.workspaceId === state.workspace.id) {
+      for (const [id, msg] of messageCache.byId) byId.set(id, msg)
+    }
     for (const msg of state.messages) byId.set(msg.id, msg)
     return Array.from(byId.values())
-  }, [olderMessages, state.messages])
+  }, [messageCache, state.workspace.id, state.messages])
 
-  const baseTree = useMemo(() => buildMessageTree(allMessages), [allMessages])
-  const sortedTree = useMemo(() => sortMessageTree(baseTree, sortOrder), [baseTree, sortOrder])
+  // Build tree only in Threaded mode; sort flat list only in Chronological mode.
+  const baseTree = useMemo(
+    () => (viewMode === 'threaded' ? buildMessageTree(allMessages) : []),
+    [viewMode, allMessages],
+  )
+  const sortedTree = useMemo(
+    () => (viewMode === 'threaded' ? sortMessageTree(baseTree, sortOrder) : []),
+    [viewMode, baseTree, sortOrder],
+  )
   const orderedMessages = useMemo(
-    () => sortMessagesChronological(allMessages, sortOrder),
-    [allMessages, sortOrder],
+    () => (viewMode === 'chronological' ? sortMessagesChronological(allMessages, sortOrder) : []),
+    [viewMode, allMessages, sortOrder],
   )
   const messagesById = useMemo(
     () => new Map(allMessages.map((message) => [message.id, message])),
@@ -159,8 +307,6 @@ export function Discussion({
   )
 
   const totalItems = viewMode === 'threaded' ? sortedTree.length : orderedMessages.length
-  totalItemsRef.current = totalItems
-
   const effectiveLimit = pageSize === 'all' ? totalItems : Math.min(visibleCount, totalItems)
   const visibleTree = useMemo(
     () => (viewMode === 'threaded' ? sortedTree.slice(0, effectiveLimit) : []),
@@ -182,8 +328,12 @@ export function Discussion({
       : totalItems === 1
         ? 'message'
         : 'messages'
-  const canLoadOlderServerMessages =
-    state.messages.length >= SERVER_INITIAL_MESSAGE_WINDOW && !olderExhausted
+  const effectiveServerWindowFull =
+    (messageCache.workspaceId === state.workspace.id && messageCache.serverWindowFull) ||
+    state.messages.length >= SERVER_INITIAL_MESSAGE_WINDOW
+  const effectiveOlderExhausted =
+    messageCache.workspaceId === state.workspace.id && messageCache.olderExhausted
+  const canLoadOlderServerMessages = effectiveServerWindowFull && !effectiveOlderExhausted
 
   const foldableIds = useMemo(
     () =>
@@ -194,7 +344,30 @@ export function Discussion({
   )
   const allFolded =
     foldableIds.length > 0 && foldableIds.every((messageId) => folded.has(messageId))
-  const hasAnyFoldedOrCollapsed = folded.size > 0 || collapsed.size > 0
+  const hasAnyFoldedInView = useMemo(
+    () =>
+      viewMode === 'threaded'
+        ? allMessages.some((message) => folded.has(message.id) || collapsed.has(message.id))
+        : orderedMessages.some((message) => folded.has(message.id)),
+    [viewMode, allMessages, orderedMessages, folded, collapsed],
+  )
+
+  const isMessageVisibleOnScreen = useCallback(
+    (msg: Message) => {
+      if (viewMode === 'chronological') {
+        return visibleChronological.some((item) => item.id === msg.id) && !folded.has(msg.id)
+      }
+      const { chain, rootId } = collectAncestorChain(msg.id, messagesById)
+      if (!visibleTree.some((node) => node.message.id === rootId)) return false
+      if (chain.some((id) => folded.has(id))) return false
+      // Strict ancestors (excluding msg itself) must not have collapsed children.
+      for (let i = 1; i < chain.length; i += 1) {
+        if (collapsed.has(chain[i])) return false
+      }
+      return true
+    },
+    [viewMode, visibleChronological, visibleTree, messagesById, folded, collapsed],
+  )
 
   // Clear originating composer draft only after a confirmed NewRequestModal submission.
   useEffect(() => {
@@ -205,11 +378,180 @@ export function Discussion({
       setMentionQuery(null)
       setDraft(null)
       idempotencyKey.current = idempotency()
-      if (sortOrder === 'oldest' && pageSize !== 'all') {
-        setVisibleCount((current) => Math.max(current, totalItemsRef.current + 1))
-      }
     }
-  }, [clearSeq, sortOrder, pageSize])
+  }, [clearSeq])
+
+  // Accept modal submission reveal requests from WorkspacePage.
+  useEffect(() => {
+    if (!revealRequest || revealRequest.seq === lastExternalRevealSeq.current) return
+    lastExternalRevealSeq.current = revealRequest.seq
+    if (revealRequest.messageId) ownSubmittedMessageIdsRef.current.add(revealRequest.messageId)
+    if (revealRequest.requestId) ownSubmittedRequestIdsRef.current.add(revealRequest.requestId)
+    setPendingReveal({
+      seq: nextLocalRevealSeq(),
+      messageId: revealRequest.messageId,
+      requestId: revealRequest.requestId,
+      parentMessageId: revealRequest.parentMessageId ?? null,
+    })
+  }, [revealRequest])
+
+  // Unified post-submission / jump-to-latest reveal: unfold & uncollapse ancestors,
+  // expand visibleCount to a clean page multiple if off-page, and scroll to the exact message.
+  useEffect(() => {
+    if (!pendingReveal) return
+
+    const removeIds = (ids: string[]) => {
+      if (!ids.length) return
+      setFolded((current) => {
+        let changed = false
+        const next = new Set(current)
+        for (const id of ids) {
+          if (next.delete(id)) changed = true
+        }
+        return changed ? next : current
+      })
+      setCollapsed((current) => {
+        let changed = false
+        const next = new Set(current)
+        for (const id of ids) {
+          if (next.delete(id)) changed = true
+        }
+        return changed ? next : current
+      })
+    }
+
+    const target = pendingReveal.messageId
+      ? messagesById.get(pendingReveal.messageId)
+      : pendingReveal.requestId
+        ? (allMessages.find(
+            (m) => m.request_id === pendingReveal.requestId && m.intent !== 'result',
+          ) ?? allMessages.find((m) => m.request_id === pendingReveal.requestId))
+        : undefined
+
+    if (!target) {
+      if (pendingReveal.parentMessageId && messagesById.has(pendingReveal.parentMessageId)) {
+        const { chain } = collectAncestorChain(pendingReveal.parentMessageId, messagesById)
+        removeIds(chain)
+      }
+      return
+    }
+
+    const { chain, rootId } = collectAncestorChain(target.id, messagesById)
+    removeIds(chain)
+
+    const targetIndex =
+      viewMode === 'threaded'
+        ? sortedTree.findIndex((node) => node.message.id === rootId)
+        : orderedMessages.findIndex((message) => message.id === target.id)
+
+    if (targetIndex >= 0 && pageSize !== 'all' && targetIndex >= visibleCount) {
+      const nextLimit = Math.ceil((targetIndex + 1) / pageStep) * pageStep
+      setVisibleCount((current) => Math.max(current, nextLimit))
+    }
+
+    setPendingScrollTargetId(target.id)
+    setPendingReveal(null)
+  }, [
+    pendingReveal,
+    allMessages,
+    messagesById,
+    viewMode,
+    sortedTree,
+    orderedMessages,
+    pageSize,
+    pageStep,
+    visibleCount,
+  ])
+
+  // Scroll smoothly to revealed message once rendered in the DOM.
+  useEffect(() => {
+    if (!pendingScrollTargetId) return
+    const container = listRef.current
+    if (!container) return
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(pendingScrollTargetId)
+        : pendingScrollTargetId.replace(/["\\]/g, '\\$&')
+    const el = container.querySelector<HTMLElement>(`[data-message-id="${escaped}"]`)
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    setPendingScrollTargetId(null)
+  }, [pendingScrollTargetId, visibleTree, visibleChronological, folded, collapsed])
+
+  // Move focus cleanly to the first newly revealed conversation after clicking Show next N.
+  useEffect(() => {
+    if (!pendingFocusMessageId) return
+    const container = listRef.current
+    if (!container) return
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(pendingFocusMessageId)
+        : pendingFocusMessageId.replace(/["\\]/g, '\\$&')
+    const el = container.querySelector<HTMLElement>(
+      `.thread-branch[data-message-id="${escaped}"], .chronological-item[data-message-id="${escaped}"]`,
+    )
+    if (!el) return
+    el.focus()
+    setPendingFocusMessageId(null)
+  }, [pendingFocusMessageId, visibleTree, visibleChronological])
+
+  // Shift keyboard focus between Fold all / Expand all when clicking one disables it.
+  useEffect(() => {
+    if (pendingBulkFocusRef.current === 'expandAll' && allFolded) {
+      pendingBulkFocusRef.current = null
+      expandAllBtnRef.current?.focus()
+    } else if (pendingBulkFocusRef.current === 'foldAll' && !hasAnyFoldedInView) {
+      pendingBulkFocusRef.current = null
+      foldAllBtnRef.current?.focus()
+    }
+  }, [allFolded, hasAnyFoldedInView])
+
+  // Detect live background activity that arrives off-page or inside a folded/collapsed thread.
+  useEffect(() => {
+    const workspaceId = state.workspace.id
+    if (!seenIdsRef.current || seenIdsRef.current.workspaceId !== workspaceId) {
+      seenIdsRef.current = { workspaceId, ids: new Set(allMessages.map((m) => m.id)) }
+      setLiveActivity(null)
+      return
+    }
+    const seen = seenIdsRef.current.ids
+    const brandNew = state.messages.filter((msg) => !seen.has(msg.id))
+    for (const msg of allMessages) seen.add(msg.id)
+    if (!brandNew.length) return
+
+    const externalNew = brandNew.filter((msg) => {
+      if (ownSubmittedMessageIdsRef.current.has(msg.id)) return false
+      if (
+        msg.request_id &&
+        msg.intent !== 'result' &&
+        ownSubmittedRequestIdsRef.current.has(msg.request_id)
+      ) {
+        return false
+      }
+      return true
+    })
+    if (!externalNew.length) return
+
+    const hiddenNew = externalNew.filter((msg) => !isMessageVisibleOnScreen(msg))
+    if (!hiddenNew.length) return
+
+    const latest = hiddenNew.reduce((best, msg) =>
+      msg.created_at > best.created_at ||
+      (msg.created_at === best.created_at && msg.id.localeCompare(best.id) > 0)
+        ? msg
+        : best,
+    )
+    setLiveActivity({ latestMessageId: latest.id })
+  }, [state.workspace.id, state.messages, allMessages, isMessageVisibleOnScreen])
+
+  // Automatically clear the live activity banner once its target becomes visible on screen.
+  useEffect(() => {
+    if (!liveActivity) return
+    const msg = messagesById.get(liveActivity.latestMessageId)
+    if (!msg || isMessageVisibleOnScreen(msg)) {
+      setLiveActivity(null)
+    }
+  }, [liveActivity, messagesById, isMessageVisibleOnScreen])
 
   const toggleFold = (messageId: string) => {
     setFolded((current) => {
@@ -221,12 +563,16 @@ export function Discussion({
   }
 
   const foldAll = () => {
+    pendingBulkFocusRef.current = 'expandAll'
     setFolded(new Set(foldableIds))
   }
 
   const expandAll = () => {
+    pendingBulkFocusRef.current = 'foldAll'
     setFolded(new Set())
-    setCollapsed(new Set())
+    if (viewMode === 'threaded') {
+      setCollapsed(new Set())
+    }
   }
 
   const toggleCollapse = (messageId: string) => {
@@ -238,40 +584,58 @@ export function Discussion({
     })
   }
 
-  const toggleBodyExpand = (messageId: string) => {
+  const setBodyExpanded = (messageId: string, expanded: boolean) => {
     setExpandedBodies((current) => {
+      const has = current.has(messageId)
+      if (has === expanded) return current
       const next = new Set(current)
-      if (next.has(messageId)) next.delete(messageId)
-      else next.add(messageId)
+      if (expanded) next.add(messageId)
+      else next.delete(messageId)
       return next
     })
   }
 
   const loadOlderMessages = async () => {
     if (loadingOlder || !allMessages.length) return
-    const oldest = allMessages.reduce((acc, msg) =>
-      msg.created_at < acc.created_at ||
-      (msg.created_at === acc.created_at && msg.id.localeCompare(acc.id) < 0)
-        ? msg
-        : acc,
-    )
+    const cursor =
+      (messageCache.workspaceId === state.workspace.id ? messageCache.oldestCursor : null) ??
+      findOldestCursor(allMessages)
+    if (!cursor) return
     setLoadingOlder(true)
     setOlderError(null)
     try {
       const batch = await api<Message[]>(
-        `/workspaces/${state.workspace.id}/messages?before=${encodeURIComponent(String(oldest.created_at))}&before_id=${encodeURIComponent(oldest.id)}&limit=${SERVER_OLDER_BATCH_LIMIT}`,
+        `/workspaces/${state.workspace.id}/messages?before=${encodeURIComponent(String(cursor.created_at))}&before_id=${encodeURIComponent(cursor.id)}&limit=${SERVER_OLDER_BATCH_LIMIT}`,
       )
-      if (!batch.length) {
-        setOlderExhausted(true)
-      } else {
-        setOlderMessages((current) => {
-          const seen = new Set(current.map((item) => item.id))
-          const fresh = batch.filter((item) => !seen.has(item.id))
-          return [...fresh, ...current]
-        })
-        if (batch.length < SERVER_OLDER_BATCH_LIMIT) {
-          setOlderExhausted(true)
+      if (seenIdsRef.current?.workspaceId === state.workspace.id) {
+        for (const item of batch) seenIdsRef.current.ids.add(item.id)
+      }
+      const newlyAdded = batch.filter((item) => !messagesById.has(item.id))
+      setMessageCache((prev) => {
+        const nextById = new Map(prev.workspaceId === state.workspace.id ? prev.byId : [])
+        for (const item of batch) nextById.set(item.id, item)
+        const batchOldest = findOldestCursor(batch)
+        return {
+          workspaceId: state.workspace.id,
+          byId: nextById,
+          oldestCursor: olderCursor(
+            prev.workspaceId === state.workspace.id ? prev.oldestCursor : null,
+            batchOldest,
+          ),
+          serverWindowFull: true,
+          olderExhausted: batch.length < SERVER_OLDER_BATCH_LIMIT,
         }
+      })
+      if (newlyAdded.length > 0 && pageSize !== 'all') {
+        const revealBoost = Math.min(newlyAdded.length, pageStep)
+        setVisibleCount((current) =>
+          sortOrder === 'newest'
+            ? Math.max(current, totalItems + revealBoost)
+            : current + revealBoost,
+        )
+        const focusTarget =
+          sortOrder === 'newest' ? newlyAdded[newlyAdded.length - 1] : newlyAdded[0]
+        if (focusTarget) setPendingFocusMessageId(focusTarget.id)
       }
     } catch (error) {
       setOlderError(error instanceof Error ? error.message : 'Could not load older messages.')
@@ -396,12 +760,20 @@ export function Discussion({
         !targetInvalidated &&
         (mode !== 'agent' || !agentsLoading)))
 
-  const send = useAction(
+  const send = useAction<
+    | { kind: 'message'; message: Message; parentMessageId: string | null }
+    | {
+        kind: 'request'
+        request?: WorkRequest
+        task?: Task | null
+        parentMessageId: string | null
+      }
+  >(
     async () => {
       if (isArchived) throw new Error('This exploration is archived.')
-      const parentId = replyTo?.id
-      if (mode === 'message')
-        return post(
+      const parentId = replyTo?.id ?? null
+      if (mode === 'message') {
+        const message = await post<Message>(
           `/workspaces/${state.workspace.id}/messages`,
           {
             body,
@@ -411,10 +783,12 @@ export function Discussion({
           },
           idempotencyKey.current,
         )
+        return { kind: 'message', message, parentMessageId: parentId }
+      }
       if (!effectiveTarget || targetInvalidated) {
         throw new Error('Choose an available recipient before sending this request.')
       }
-      return post(
+      const created = await post<{ request?: WorkRequest; task?: Task | null }>(
         `/workspaces/${state.workspace.id}/requests`,
         {
           title: deriveRequestTitle(body),
@@ -427,35 +801,28 @@ export function Discussion({
         },
         idempotencyKey.current,
       )
+      return {
+        kind: 'request',
+        request: created.request,
+        task: created.task,
+        parentMessageId: parentId,
+      }
     },
-    () => {
-      const repliedId = replyTo?.id
-      if (repliedId) {
-        const ancestors = new Set<string>()
-        let cursor: string | null = repliedId
-        while (cursor && !ancestors.has(cursor)) {
-          ancestors.add(cursor)
-          const msg = messagesById.get(cursor)
-          cursor = msg ? rawParentId(msg) : null
-        }
-        setCollapsed((current) => {
-          let changed = false
-          const next = new Set(current)
-          for (const id of ancestors) {
-            if (next.delete(id)) changed = true
-          }
-          return changed ? next : current
+    (created) => {
+      if (created.kind === 'message') {
+        ownSubmittedMessageIdsRef.current.add(created.message.id)
+        setPendingReveal({
+          seq: nextLocalRevealSeq(),
+          messageId: created.message.id,
+          parentMessageId: created.parentMessageId,
         })
-        setFolded((current) => {
-          let changed = false
-          const next = new Set(current)
-          for (const id of ancestors) {
-            if (next.delete(id)) changed = true
-          }
-          return changed ? next : current
+      } else {
+        if (created.request?.id) ownSubmittedRequestIdsRef.current.add(created.request.id)
+        setPendingReveal({
+          seq: nextLocalRevealSeq(),
+          requestId: created.request?.id,
+          parentMessageId: created.parentMessageId,
         })
-      } else if (sortOrder === 'oldest' && pageSize !== 'all') {
-        setVisibleCount((current) => Math.max(current, totalItems + 1))
       }
       setBody('')
       if (mode === 'message') setStaged([])
@@ -467,12 +834,6 @@ export function Discussion({
       setMentionQuery(null)
       idempotencyKey.current = idempotency()
       textarea.current?.focus()
-      if (sortOrder === 'oldest') {
-        window.setTimeout(
-          () => bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
-          150,
-        )
-      }
     },
     mode === 'message' ? 'Message shared.' : 'Request delivered, with its context attached.',
   )
@@ -522,6 +883,7 @@ export function Discussion({
             aria-label="Discussion layout"
           >
             <button
+              ref={firstToolbarControlRef}
               type="button"
               className={viewMode === 'threaded' ? 'active' : ''}
               aria-pressed={viewMode === 'threaded'}
@@ -579,6 +941,7 @@ export function Discussion({
           {allMessages.length > 0 && (
             <div className="discussion-fold-controls" role="group" aria-label="Fold conversations">
               <button
+                ref={foldAllBtnRef}
                 type="button"
                 className="discussion-fold-btn"
                 disabled={allFolded}
@@ -588,9 +951,10 @@ export function Discussion({
                 Fold all
               </button>
               <button
+                ref={expandAllBtnRef}
                 type="button"
                 className="discussion-fold-btn"
-                disabled={!hasAnyFoldedOrCollapsed}
+                disabled={!hasAnyFoldedInView}
                 onClick={expandAll}
               >
                 <ChevronsUpDown size={13} aria-hidden="true" />
@@ -622,8 +986,24 @@ export function Discussion({
             </select>
           </label>
         </div>
+        {liveActivity && (
+          <div className="discussion-live-banner" role="status" aria-live="polite">
+            <button
+              type="button"
+              className="discussion-live-jump"
+              onClick={() => {
+                const targetId = liveActivity.latestMessageId
+                setLiveActivity(null)
+                setPendingReveal({ seq: nextLocalRevealSeq(), messageId: targetId })
+              }}
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              New activity · Jump to latest
+            </button>
+          </div>
+        )}
       </div>
-      <div className={`message-list message-list-${viewMode}`}>
+      <div ref={listRef} className={`message-list message-list-${viewMode}`}>
         {allMessages.length ? (
           viewMode === 'threaded' ? (
             visibleTree.map((node) => (
@@ -639,7 +1019,7 @@ export function Discussion({
                 collapsed={collapsed}
                 onToggleCollapse={toggleCollapse}
                 expandedBodies={expandedBodies}
-                onToggleBodyExpand={toggleBodyExpand}
+                onSetBodyExpanded={setBodyExpanded}
                 replyTargetId={replyTo?.id}
                 onReply={handleReply}
                 onTask={onTask}
@@ -664,7 +1044,7 @@ export function Discussion({
                   isFolded={folded.has(message.id)}
                   onToggleFold={toggleFold}
                   bodyExpanded={expandedBodies.has(message.id)}
-                  onToggleBodyExpand={toggleBodyExpand}
+                  onSetBodyExpanded={setBodyExpanded}
                   isReplyTarget={replyTo?.id === message.id}
                   onReply={handleReply}
                   onTask={onTask}
@@ -684,7 +1064,7 @@ export function Discussion({
           canLoadOlderServerMessages ||
           (totalItems > pageStep && visibleItemCount > pageStep)) && (
           <nav className="discussion-pagination" aria-label="Discussion pagination">
-            <span className="discussion-pagination-status">
+            <span className="discussion-pagination-status" aria-live="polite" aria-atomic="true">
               {hasMoreLocal
                 ? `Showing 1–${visibleItemCount} of ${totalItems} ${itemNoun}`
                 : `Showing all ${totalItems} ${itemNoun}`}
@@ -695,14 +1075,28 @@ export function Discussion({
                   <button
                     type="button"
                     className="discussion-page-btn discussion-page-btn-primary"
-                    onClick={() => setVisibleCount((current) => current + pageStep)}
+                    onClick={() => {
+                      const nextFirstId =
+                        viewMode === 'threaded'
+                          ? sortedTree[visibleItemCount]?.message.id
+                          : orderedMessages[visibleItemCount]?.id
+                      setVisibleCount((current) => current + pageStep)
+                      if (nextFirstId) setPendingFocusMessageId(nextFirstId)
+                    }}
                   >
                     Show next {pageStep}
                   </button>
                   <button
                     type="button"
                     className="discussion-page-btn"
-                    onClick={() => setVisibleCount(Number.POSITIVE_INFINITY)}
+                    onClick={() => {
+                      const nextFirstId =
+                        viewMode === 'threaded'
+                          ? sortedTree[visibleItemCount]?.message.id
+                          : orderedMessages[visibleItemCount]?.id
+                      setVisibleCount(Number.POSITIVE_INFINITY)
+                      if (nextFirstId) setPendingFocusMessageId(nextFirstId)
+                    }}
                   >
                     Show all ({totalItems})
                   </button>
@@ -724,6 +1118,7 @@ export function Discussion({
                   className="discussion-page-btn"
                   onClick={() => {
                     topRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    firstToolbarControlRef.current?.focus({ preventScroll: true })
                   }}
                 >
                   <ArrowUp size={13} aria-hidden="true" />
@@ -1151,7 +1546,7 @@ function FoldedStrip({
       </button>
       <span id={summaryId} className="thread-folded-summary">
         <span className="thread-folded-author">@{actorHandle}</span>
-        <span className="thread-folded-sep" aria-hidden="true">
+        <span className="thread-folded-sep thread-folded-sep-time" aria-hidden="true">
           ·
         </span>
         <span className="thread-folded-time">{timeAgo(createdAt)}</span>
@@ -1161,7 +1556,7 @@ function FoldedStrip({
         <span className="thread-folded-snippet">&ldquo;{messageSnippet(body, 88)}&rdquo;</span>
         {replyCount > 0 && (
           <>
-            <span className="thread-folded-sep" aria-hidden="true">
+            <span className="thread-folded-sep thread-folded-sep-replies" aria-hidden="true">
               ·
             </span>
             <span className="thread-folded-replies">({replyLabel})</span>
@@ -1182,7 +1577,7 @@ function ChronologicalItem({
   isFolded,
   onToggleFold,
   bodyExpanded,
-  onToggleBodyExpand,
+  onSetBodyExpanded,
   isReplyTarget,
   onReply,
   onTask,
@@ -1199,7 +1594,7 @@ function ChronologicalItem({
   isFolded: boolean
   onToggleFold: (id: string) => void
   bodyExpanded: boolean
-  onToggleBodyExpand: (id: string) => void
+  onSetBodyExpanded: (id: string, expanded: boolean) => void
   isReplyTarget: boolean
   onReply: (message: Message) => void
   onTask: (id: string) => void
@@ -1231,6 +1626,7 @@ function ChronologicalItem({
       className={`chronological-item ${isFolded ? 'thread-folded' : ''}`}
       data-message-id={message.id}
       data-folded={isFolded ? 'true' : undefined}
+      tabIndex={-1}
     >
       {isFolded ? (
         <FoldedStrip
@@ -1275,7 +1671,7 @@ function ChronologicalItem({
             isReplyTarget={isReplyTarget}
             clampLongBody
             bodyExpanded={bodyExpanded}
-            onToggleBodyExpand={() => onToggleBodyExpand(message.id)}
+            onSetBodyExpanded={(expanded) => onSetBodyExpanded(message.id, expanded)}
             foldButtonRef={foldBtnRef}
             onToggleFold={handleToggleFold}
           />
@@ -1296,7 +1692,7 @@ function ThreadBranch({
   collapsed,
   onToggleCollapse,
   expandedBodies,
-  onToggleBodyExpand,
+  onSetBodyExpanded,
   replyTargetId,
   onReply,
   onTask,
@@ -1314,7 +1710,7 @@ function ThreadBranch({
   collapsed: Set<string>
   onToggleCollapse: (id: string) => void
   expandedBodies: Set<string>
-  onToggleBodyExpand: (id: string) => void
+  onSetBodyExpanded: (id: string, expanded: boolean) => void
   replyTargetId?: string
   onReply: (message: Message) => void
   onTask: (id: string) => void
@@ -1357,6 +1753,7 @@ function ThreadBranch({
         data-message-id={node.message.id}
         data-depth={depth}
         data-folded="true"
+        tabIndex={-1}
       >
         <FoldedStrip
           buttonRef={foldBtnRef}
@@ -1375,6 +1772,7 @@ function ThreadBranch({
       className={`thread-branch ${depth === 0 ? 'thread-root' : 'thread-nested'} ${indentCapped ? 'thread-depth-capped' : ''}`}
       data-message-id={node.message.id}
       data-depth={depth}
+      tabIndex={-1}
     >
       {node.parentMissing && (
         <div className="message-parent-note">
@@ -1405,7 +1803,7 @@ function ThreadBranch({
         depth={depth}
         clampLongBody
         bodyExpanded={expandedBodies.has(node.message.id)}
-        onToggleBodyExpand={() => onToggleBodyExpand(node.message.id)}
+        onSetBodyExpanded={(expanded) => onSetBodyExpanded(node.message.id, expanded)}
         foldButtonRef={foldBtnRef}
         onToggleFold={handleToggleFold}
       />
@@ -1440,7 +1838,7 @@ function ThreadBranch({
                 collapsed={collapsed}
                 onToggleCollapse={onToggleCollapse}
                 expandedBodies={expandedBodies}
-                onToggleBodyExpand={onToggleBodyExpand}
+                onSetBodyExpanded={onSetBodyExpanded}
                 replyTargetId={replyTargetId}
                 onReply={onReply}
                 onTask={onTask}
@@ -1473,7 +1871,7 @@ function ThreadBranch({
                   collapsed={collapsed}
                   onToggleCollapse={onToggleCollapse}
                   expandedBodies={expandedBodies}
-                  onToggleBodyExpand={onToggleBodyExpand}
+                  onSetBodyExpanded={onSetBodyExpanded}
                   replyTargetId={replyTargetId}
                   onReply={onReply}
                   onTask={onTask}
@@ -1502,7 +1900,7 @@ export function MessageCard({
   depth,
   clampLongBody = false,
   bodyExpanded,
-  onToggleBodyExpand,
+  onSetBodyExpanded,
   foldButtonRef,
   onToggleFold,
 }: {
@@ -1518,13 +1916,16 @@ export function MessageCard({
   depth?: number
   clampLongBody?: boolean
   bodyExpanded?: boolean
-  onToggleBodyExpand?: () => void
+  onSetBodyExpanded?: (expanded: boolean) => void
   foldButtonRef?: RefObject<HTMLButtonElement | null>
   onToggleFold?: () => void
 }) {
   const navigate = useNavigate()
   const bodyWrapId = useId()
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const [localBodyExpanded, setLocalBodyExpanded] = useState(false)
+  const [overflowsClamp, setOverflowsClamp] = useState(false)
   const actor = state.principals.find((p) => p.id === message.actor_id)
   const cp = state.checkpoints.find((c) => c.id === message.checkpoint_id)
   const task = state.tasks.find((t) => t.id === message.task_id)
@@ -1535,7 +1936,9 @@ export function MessageCard({
     .filter(Boolean)
   const isResult = message.intent === 'result'
   const source = (path: string) => cp?.artifacts.find((a) => a.path === path)
-  const taskStatus = task && !isResult && ['question', 'experiment'].includes(message.intent)
+  const isTaskRequestIntent = !isResult && ['question', 'experiment'].includes(message.intent)
+  const taskStatus = Boolean(task && isTaskRequestIntent)
+  const fallbackTaskId = !task && isTaskRequestIntent ? message.task_id : null
   const isArchived = state.workspace.status === 'archived'
   const isPlainHumanDiscussion =
     message.actor_kind === 'human' && !message.request_id && !message.task_id && !isResult
@@ -1544,13 +1947,47 @@ export function MessageCard({
       ? findPostedMessageAgents(message, state.principals)
       : []
   const hasCheckpoint = state.checkpoints.length > 0
-  const isLongBody = clampLongBody && isLongMessageBody(message.body)
+
+  // Measure actual rendered Markdown height via ResizeObserver (re-measuring on lazy Markdown load
+  // and viewport resize) so short rendered messages are never falsely clamped or faded.
+  useEffect(() => {
+    if (!clampLongBody) {
+      setOverflowsClamp(false)
+      return
+    }
+    const node = contentRef.current
+    if (!node) return
+    const measure = () => {
+      const naturalHeight = Math.max(node.scrollHeight, node.getBoundingClientRect().height)
+      setOverflowsClamp(naturalHeight > CLAMP_OVERFLOW_THRESHOLD_PX)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [clampLongBody, message.body])
+
   const isBodyExpanded = bodyExpanded ?? localBodyExpanded
-  const isBodyClamped = isLongBody && !isBodyExpanded
-  const lineCount = isLongBody ? countMessageLines(message.body) : 0
+  const isBodyClamped = clampLongBody && overflowsClamp && !isBodyExpanded
+  const lineCount = overflowsClamp ? countMessageLines(message.body) : 0
+
+  const setExpandedState = (nextExpanded: boolean) => {
+    if (!nextExpanded && wrapRef.current) {
+      wrapRef.current.scrollTop = 0
+    }
+    if (onSetBodyExpanded) onSetBodyExpanded(nextExpanded)
+    else setLocalBodyExpanded(nextExpanded)
+  }
+
+  useEffect(() => {
+    if (wrapRef.current && wrapRef.current.scrollTop !== 0) {
+      wrapRef.current.scrollTop = 0
+    }
+  }, [isBodyClamped])
+
   const handleToggleBody = () => {
-    if (onToggleBodyExpand) onToggleBodyExpand()
-    else setLocalBodyExpanded((current) => !current)
+    setExpandedState(!isBodyExpanded)
   }
   return (
     <article
@@ -1644,37 +2081,48 @@ export function MessageCard({
             {recipients.map((p) => `@${p!.handle}`).join(', ')}
           </div>
         )}
-        {isLongBody ? (
+        {clampLongBody ? (
           <>
             <div
+              ref={wrapRef}
               id={bodyWrapId}
               className={`message-markdown-wrap ${isBodyClamped ? 'message-markdown-clamped' : ''}`}
+              onFocusCapture={() => {
+                if (isBodyClamped) {
+                  if (wrapRef.current) wrapRef.current.scrollTop = 0
+                  setExpandedState(true)
+                }
+              }}
             >
-              <Markdown compact={!isResult}>{message.body}</Markdown>
+              <div ref={contentRef} className="message-markdown-content">
+                <Markdown compact={!isResult}>{message.body}</Markdown>
+              </div>
             </div>
-            <div className="message-expand-row">
-              <button
-                type="button"
-                className="message-expand-btn"
-                aria-expanded={isBodyExpanded}
-                aria-controls={bodyWrapId}
-                onClick={handleToggleBody}
-              >
-                {isBodyExpanded ? (
-                  <>
-                    <ChevronUp size={13} aria-hidden="true" />
-                    Show less
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown size={13} aria-hidden="true" />
-                    {lineCount > LONG_MESSAGE_LINE_THRESHOLD
-                      ? `Show more · ${lineCount} lines`
-                      : 'Show more'}
-                  </>
-                )}
-              </button>
-            </div>
+            {overflowsClamp && (
+              <div className="message-expand-row">
+                <button
+                  type="button"
+                  className="message-expand-btn"
+                  aria-expanded={isBodyExpanded}
+                  aria-controls={bodyWrapId}
+                  onClick={handleToggleBody}
+                >
+                  {isBodyExpanded ? (
+                    <>
+                      <ChevronUp size={13} aria-hidden="true" />
+                      Show less
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown size={13} aria-hidden="true" />
+                      {lineCount > LONG_MESSAGE_LINE_THRESHOLD
+                        ? `Show more · ${lineCount} lines`
+                        : 'Show more'}
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
           </>
         ) : (
           <Markdown compact={!isResult}>{message.body}</Markdown>
@@ -1796,6 +2244,7 @@ export function MessageCard({
           </div>
         )}
         {taskStatus &&
+          task &&
           (() => {
             const approvalExpired = Boolean(
               task.status === 'approval_required' &&
@@ -1830,6 +2279,16 @@ export function MessageCard({
               </button>
             )
           })()}
+        {fallbackTaskId && (
+          <button type="button" className="inline-task" onClick={() => onTask(fallbackTaskId)}>
+            <Bot size={17} />
+            <div>
+              <strong>Open work item</strong>
+              <small>Earlier request — open for its outcome, status, and evidence</small>
+            </div>
+            <ArrowRight size={15} />
+          </button>
+        )}
         {onReply && !isArchived && (
           <div className="message-actions">
             <button

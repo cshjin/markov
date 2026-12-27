@@ -353,14 +353,20 @@ without changing the frozen-input, human-acceptance model.
     into a compact 1-line summary strip (`[+] @author · <time> · "<snippet>" · (N replies)`) with
     keyboard focus preserved across toggles, alongside toolbar **Fold all** / **Expand all**
     controls and the existing vertical thread rail collapse.
-  - **Compact long messages (`Show more` / `Show less`)**: deterministic threshold clamping
-    (`> 520` chars or `> 9` lines) clamps only the Markdown body (`max-height: 220px` with
-    surface-matched bottom fade) while keeping provenance, source chips, inline task cards,
-    promotion actions, and **Reply** always visible.
-  - **Per-page pagination**: toolbar **Per page** selector (`10` [default], `25`, `50`, `All`)
-    with compact **Showing 1–N of M**, **Show next N**, **Show all (M)**, **Back to top**, and
-    server-side **Load older messages** controls, verified for zero horizontal overflow on
-    `390×844` / `320px` mobile viewports and WCAG 2.1 AA contrast.
+  - **Compact long messages (`Show more` / `Show less`)**: real rendered DOM height measurement
+    via `ResizeObserver` (`> 228px`, re-measuring on lazy Markdown load and viewport resize)
+    clamps only overflowing Markdown bodies (`max-height: 220px` with surface-matched bottom fade),
+    auto-expands on keyboard focus inside clamped content (`onFocusCapture`, resetting `scrollTop`
+    on collapse), and keeps provenance, source chips, inline task cards (including a fallback
+    **Open work item** link for historical tasks outside the recent 200-task window), promotion
+    actions, and **Reply** always visible.
+  - **Per-page pagination, cumulative message cache, and unified reveal**: toolbar **Per page**
+    selector (`10` [default], `25`, `50`, `All`) with `aria-live="polite"` status, **Show next N**,
+    **Show all (M)**, **Back to top**, keyboard focus management, live **New activity · Jump to
+    latest** indicator, workspace-scoped cumulative caching across server sliding-window refreshes
+    and **Load older messages**, unified post-submission reveal for both inline and modal requests,
+    and iterative stack-safe tree building, verified for zero horizontal overflow on `390×844` /
+    `320px` mobile viewports and WCAG 2.1 AA contrast.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
