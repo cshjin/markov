@@ -480,8 +480,19 @@ export function MessageCard({
         <div className="message-meta">
           <strong>{actor?.name ?? 'Participant'}</strong>
           {isAgent && <Badge tone="sage">agent</Badge>}
-          {!isAgent && message.provenance.client && message.provenance.client !== 'web' && (
-            <Badge tone="blue">via {message.provenance.client.toUpperCase()}</Badge>
+          {!isAgent &&
+            message.provenance.client &&
+            message.provenance.client !== 'web' &&
+            message.provenance.client !== 'standing' && (
+              <Badge tone="blue">via {message.provenance.client.toUpperCase()}</Badge>
+            )}
+          {message.provenance.standing_request && (
+            <Badge tone="blue">
+              standing request
+              {message.provenance.standing_request.sequence
+                ? ` · v${message.provenance.standing_request.sequence}`
+                : ''}
+            </Badge>
           )}
           <span>{timeAgo(message.created_at)}</span>
           {cp && (

@@ -37,6 +37,7 @@ from markov.tasks import (
     leases_due,
     renew_lease,
     scope_fields,
+    standing_event_refs,
     submit_result,
 )
 
@@ -290,7 +291,12 @@ class HostedWorker:
                 actor["id"],
                 actor_kind="agent",
                 on_behalf_of=owner_id,
-                refs={"message_id": message.id, "task_id": task.id, "attempt_id": attempt_id},
+                refs={
+                    "message_id": message.id,
+                    "task_id": task.id,
+                    "attempt_id": attempt_id,
+                    **standing_event_refs(task),
+                },
             )
 
     async def _perform(
@@ -663,7 +669,11 @@ class HostedWorker:
                     task.agent_id,
                     actor_kind="agent",
                     on_behalf_of=runner.owner_id,
-                    refs={"request_id": question.id, "task_id": task.id},
+                    refs={
+                        "request_id": question.id,
+                        "task_id": task.id,
+                        **standing_event_refs(task),
+                    },
                     notify=[("human", runner.owner_id)],
                     inbox_kind="human_request",
                 )

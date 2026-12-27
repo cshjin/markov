@@ -47,6 +47,7 @@ from markov.tasks import (
     reconcile_task,
     renew_lease,
     scope_fields,
+    standing_event_refs,
     submit_result,
 )
 from markov.views import message_view, record, runner_task_view, task_view
@@ -139,6 +140,7 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
             "result_sha256": canonical_hash(task.result),
             # The drift in front of the reviewer when this judgment was recorded.
             "drift_at_review": drift_summary(drift),
+            **standing_event_refs(task),
         },
         notify=[
             ("human", recipient)
@@ -213,6 +215,7 @@ def dispute_disposition(
         "severity": objection["severity"],
         "note": data.note,
         "result_sha256": canonical_hash(task.result),
+        **standing_event_refs(task),
     }
     if key is not None:
         refs["idempotency_key"] = key
@@ -406,6 +409,7 @@ def agent_message(
             "message_id": message.id,
             "task_id": task.id,
             "request_id": request.id if request else None,
+            **standing_event_refs(task),
         },
         notify=[(data.to.kind, data.to.id)],
         inbox_kind="human_request" if request else "mention",

@@ -73,6 +73,9 @@ runners. A task is addressed to the identity; one eligible runner claims it.
 | Accept a checkpoint for the team | Exploration owner |
 | Submit a runner result | Bound runner credential and current unexpired attempt/epoch |
 | Reconcile an uncertain task | Agent or exploration owner |
+| Create/read standing requests | Member who can read the exploration (mutations refuse runners and MCP) |
+| Edit or resume a standing request | Rule creator |
+| Pause or cancel a standing request | Rule creator, exploration owner, or owner of any named agent |
 
 Mention resolution is restricted to the exploration audience. It cannot add people
 to that audience. Removed members cannot replay consumed invitation links to regain
@@ -342,13 +345,35 @@ handoff stay three distinct acts.
 The brief is a read model: `GET /v1/workspaces/{id}/brief` recomputes it from the
 exploration's records in one read snapshot each time, for one reader, and stores nothing.
 It reuses the existing rules: `workspace_access` for the audience, task readiness phrased
-for the reader, and input drift reported as counts. The only new state is each
+for the reader, active unexpired standing requests under `waiting_for`, and input drift reported as counts. The only new state is each
 person's last-viewed marker (`exploration_views`), an event position that moves forward
 only, so "since you last looked" is a range of commit-ordered events rather than a
 timestamp guess. The optional model summary follows the discussion-draft rules: one
 click, built only from what the reader can see, no database session held while the
 model answers, citations checked against the exploration after it answers, and nothing
 stored. See [ADR 0009](adr/0009-exploration-brief.md).
+
+## Standing requests
+
+A **standing request** is a person's bounded rule scoped to one exploration that files
+ordinary work requests in that person's name when a named Markov event occurs
+(`checkpoint.published`, a named task ending, a named fleet task and all its children
+ending, or a named human request being answered). Every agent the rule names must belong
+to the creator, checked at creation, edit, resume, and firing. Template edits create new
+immutable `standing_request_versions` rows (guarded against updates like skill versions)
+without changing earlier firings or resetting firing limits or expiry.
+
+Evaluation runs off the ASGI event loop in a background loop in every server process
+(including when the hosted worker is disabled and in the MarkovStudio sidecar), never
+inside the triggering transaction. Each rule tracks a commit-ordered event `cursor_seq`
+and deduplicates firings through a unique `(standing_request_id, trigger_key)` constraint
+and a reserved `standing:<rule_id>:<trigger_key>` idempotency key that HTTP clients
+cannot supply. Lock order is fixed across processes: creator quota row → rule
+(`SKIP LOCKED` on PostgreSQL) → fleet (for in-fleet barriers) → agent → exploration →
+event counter at commit; create and resume take the project's rule-count row first and
+never share locks with the evaluator. Refusals roll back only the request via a savepoint
+and never consume a firing; access loss skips with a generic reason and pauses the rule
+on the exploration only, with no inbox leak. See [ADR 0011](adr/0011-standing-requests.md).
 
 ## MarkovStudio research extension
 

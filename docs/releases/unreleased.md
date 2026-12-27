@@ -58,6 +58,14 @@ without changing the frozen-input, human-acceptance model.
   task drawer (with omission counts when truncated), disputes recorded after freezing
   surface as `objection_disputed` material input drift, and the exploration brief lists
   open or disputed objections.
+- **Standing requests** ([#61](https://github.com/cshjin/markov/issues/61)): a person's
+  bounded, versioned rule in one exploration that files ordinary requests in their name
+  for their own agents on four Markov events (`checkpoint_published`, `task_ended`,
+  `fleet_barrier`, `request_answered`). Evaluated off the ASGI loop with per-rule and
+  per-creator hourly limits, savepoint refusals, immutable versions, `standing:`
+  idempotency fencing, Brief "Waiting for" integration, exploration banner and management
+  dialog, `markov standing` CLI, read-only MCP tools, and complete export coverage.
+  ([ADR 0011](../adr/0011-standing-requests.md))
 - The discussion drafter no longer holds a write session while the model answers; on
   SQLite that blocked every other write for the length of the model call. It also
   accepts a compliant draft from a real model: answers without a `summary` key were
@@ -91,6 +99,11 @@ without changing the frozen-input, human-acceptance model.
   gain `skills` (empty for agents without skills); runners on an older release ignore
   the skill texts in the context package.
 - Migration `0015` adds `exploration_views`, each person's last-viewed marker.
+- Migration `0016` adds `tasks.parent_task_id` (backfilled from existing fleet manifests),
+  `work_requests.standing_request_id` and `standing_request_version_id`, and the
+  `standing_requests`, `standing_request_versions`, `standing_request_firings`,
+  `standing_request_quotas`, and `project_standing_counters` tables. Terminal task events
+  now carry `parent_task_id`, and `task.reconciled` carries `outcome`.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

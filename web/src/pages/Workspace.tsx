@@ -11,6 +11,7 @@ import {
   Check,
   CheckCircle2,
   CircleDot,
+  Clock,
   Compass,
   Download,
   FileCode2,
@@ -53,6 +54,7 @@ import { DecisionModal, NewCheckpointModal, NewRequestModal } from '../forms'
 import { Discussion, MessageCard } from '../Discussion'
 import { SessionLink, UseInSession } from '../DesktopActions'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
+import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
 import { EventList } from './Dashboard'
 import { DiffViewer } from '../DiffViewer'
 import type { Artifact, Checkpoint, Message, Task, WorkspaceState } from '../types'
@@ -84,6 +86,8 @@ export function WorkspacePage() {
   const [newRequest, setNewRequest] = useState(false)
   const [newDecision, setNewDecision] = useState(false)
   const [settings, setSettings] = useState(false)
+  const [standingOpen, setStandingOpen] = useState(false)
+  const [standingRuleId, setStandingRuleId] = useState<string | undefined>()
   const [sourceTask, setSourceTask] = useState<Task | undefined>()
   const [requestBody, setRequestBody] = useState('')
   const [requestTarget, setRequestTarget] = useState<string | undefined>()
@@ -100,7 +104,13 @@ export function WorkspacePage() {
   })
   useWait(
     workspaceId ? `/workspaces/${workspaceId}/wait` : '',
-    [['workspace', workspaceId], ['projects'], ['project']],
+    [
+      ['workspace', workspaceId],
+      ['standing-requests', workspaceId],
+      ['standing-request'],
+      ['projects'],
+      ['project'],
+    ],
     !!workspaceId,
   )
   const state = query.data
@@ -149,6 +159,14 @@ export function WorkspacePage() {
   const activeTasks = state.tasks.filter(
     (task) => !['succeeded', 'failed', 'cancelled'].includes(task.status),
   )
+  const standingParam = params.get('standing') ?? undefined
+  const activeStanding = (state.standing_requests ?? []).filter(
+    (rule) => rule.status === 'active' && !rule.expired,
+  )
+  const openStanding = (ruleId?: string) => {
+    setStandingRuleId(ruleId)
+    setStandingOpen(true)
+  }
   const people = state.principals.filter((p) => p.kind === 'human')
   const tabCount = (id: string) =>
     id === 'discussion'
@@ -184,6 +202,9 @@ export function WorkspacePage() {
           <SessionLink workspace={workspace.id} />
           <Button variant="secondary" icon={Bot} onClick={() => askAgent()} disabled={!checkpoint}>
             Ask an agent
+          </Button>
+          <Button variant="secondary" icon={Clock} onClick={() => openStanding()}>
+            Standing requests{activeStanding.length ? ` (${activeStanding.length})` : ''}
           </Button>
           {checkpoint && (
             <Link
@@ -288,6 +309,7 @@ export function WorkspacePage() {
           )}
         </div>
       </div>
+      <WaitingForBanner rules={activeStanding} onManage={openStanding} />
       {checkpoint && checkpoint.id !== workspace.current_checkpoint_id && (
         <div className="stale-banner">
           <GitCommitHorizontal size={17} />
@@ -367,6 +389,7 @@ export function WorkspacePage() {
                 },
                 task: openTask,
                 message: (id) => selectParams({ message: id }),
+                standing: openStanding,
               }}
             />
           </Suspense>
@@ -921,6 +944,18 @@ export function WorkspacePage() {
         />
       )}
       {settings && <WorkspaceSettings state={state} onClose={() => setSettings(false)} />}
+      {(standingOpen || !!standingParam) && (
+        <StandingRequestsDialog
+          state={state}
+          initialRuleId={standingRuleId ?? standingParam}
+          onClose={() => {
+            setStandingOpen(false)
+            setStandingRuleId(undefined)
+            if (standingParam) selectParam('standing')
+          }}
+          onOpenTask={openTask}
+        />
+      )}
       {params.get('task') && (
         <TaskDrawer
           key={params.get('task')!}
@@ -1080,6 +1115,7 @@ function TaskCard({
     <button className={`task-card ${compact ? 'task-card-compact' : ''}`} onClick={onClick}>
       <div className="task-card-status">
         <Status value={task.status} />
+        {task.standing_request && <Badge tone="blue">Standing request</Badge>}
         <span className="mono">{task.id.slice(0, 5)}</span>
       </div>
       <h3>{task.title}</h3>

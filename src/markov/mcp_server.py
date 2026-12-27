@@ -47,6 +47,20 @@ def read_exploration_brief(workspace_id: str) -> dict[str, Any]:
 
 
 @server.tool(annotations=READ)
+def list_standing_requests(workspace_id: str) -> list[dict[str, Any]]:
+    """List standing requests for an exploration (read-only; MCP clients cannot create or change rules)."""
+    with MarkovClient(source="mcp") as client:
+        return client.get(f"/workspaces/{workspace_id}/standing-requests")
+
+
+@server.tool(annotations=READ)
+def read_standing_request(rule_id: str) -> dict[str, Any]:
+    """Read a standing request, its immutable version history, and recent firings (read-only)."""
+    with MarkovClient(source="mcp") as client:
+        return client.get(f"/standing-requests/{rule_id}")
+
+
+@server.tool(annotations=READ)
 def read_artifact(artifact_id: str) -> dict[str, Any]:
     """Read a specific authorized immutable artifact and its SHA-256."""
     with MarkovClient(source="mcp") as client:

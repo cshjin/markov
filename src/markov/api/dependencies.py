@@ -73,6 +73,12 @@ def idempotency_key(value: Annotated[str | None, Header(alias="Idempotency-Key")
             "IDEMPOTENCY_KEY_REQUIRED",
             "Supply an Idempotency-Key of 8–100 characters for this operation.",
         )
+    if value.casefold().startswith("standing:"):
+        raise Problem(
+            422,
+            "RESERVED_IDEMPOTENCY_KEY",
+            "Idempotency keys starting with 'standing:' are reserved for standing requests.",
+        )
     return value
 
 
