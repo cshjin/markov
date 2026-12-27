@@ -8,6 +8,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from markov.attachments import staged_attachments
+from markov.boundaries import (
+    boundaries_dict,
+    boundary_operation_for_request,
+    check_operation_allowed,
+    check_secondary_seat_eligibility,
+    check_section_edit_allowed,
+    check_standing_requests_allowed,
+)
 from markov.comments import resolve_source_comment, source_comment_snapshot
 from markov.config import Settings
 from markov.db import persist
@@ -70,6 +78,7 @@ def principals(db: Session, workspace: Workspace) -> list[dict[str, Any]]:
                     "capabilities": agent.capabilities,
                     "policy": agent.policy,
                     "model_profile": agent.model_profile,
+                    "boundaries": boundaries_dict(agent),
                 }
             )
     return result
@@ -399,6 +408,27 @@ def submit_request(
     for seat_id in agent_ids:
         if seat_id != data.target_id:
             recipient_access(db, workspace, "agent", seat_id)
+    if data.target_kind == "agent":
+        target_agent = db.get(Agent, data.target_id)
+        if target_agent is not None:
+            check_operation_allowed(
+                target_agent, boundary_operation_for_request(target_agent.execution_mode, data.kind)
+            )
+            if data.section_target:
+                check_section_edit_allowed(target_agent)
+            if standing_request_id:
+                check_standing_requests_allowed(target_agent)
+        for role, sec_id in (
+            ("challenger", data.peer_agent_id),
+            ("gap_finder", data.gap_finder_agent_id),
+            *(("roundtable", member_id) for member_id in data.roundtable_agent_ids),
+        ):
+            if sec_id:
+                seat_agent = db.get(Agent, sec_id)
+                if seat_agent is not None:
+                    check_secondary_seat_eligibility(db, seat_agent, role)
+                    if standing_request_id:
+                        check_standing_requests_allowed(seat_agent)
     if data.source_comment_id:
         source_comment, source_artifact, _, resolved_source_task_id = resolve_source_comment(
             db,

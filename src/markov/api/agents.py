@@ -6,7 +6,12 @@ from fastapi import APIRouter, Query, Request
 from sqlalchemy import select
 
 from markov.acp_contract import acp_profile_canonical, acp_profile_hash
-from markov.api.dependencies import DB, Config, Human
+from markov.api.dependencies import DB, Config, Human, SessionBridgeAuth
+from markov.boundaries import (
+    boundaries_dict,
+    check_acp_network_allowed,
+    serialize_boundaries_for_storage,
+)
 from markov.db import persist
 from markov.errors import Problem, not_found
 from markov.events import emit
@@ -20,8 +25,15 @@ from markov.schemas import (
     AgentSuspendRequest,
     AgentUpdate,
     RunnerEnroll,
+    SessionBridgeCreate,
 )
 from markov.security import canonical_hash, issue_credential, sha256
+from markov.session_bridge import (
+    create_session_bridge,
+    disconnect_agent_bridges,
+    disconnect_session_bridge,
+    list_agent_session_bridges,
+)
 from markov.views import agent_view, runner_view
 
 router = APIRouter(prefix="/v1", tags=["agents and runners"])
@@ -51,7 +63,8 @@ def create_agent(data: AgentCreate, user: Human, db: DB, config: Config) -> dict
     # lock_project_no_key_update (Level 1 in the global lock hierarchy).
     project_handle_available(db, project, data.handle)
     _validate_model_profile(data.execution_mode, data.model_profile, config)
-    payload = data.model_dump()
+    payload = data.model_dump(exclude={"boundaries"})
+    payload["boundaries"] = serialize_boundaries_for_storage(data.boundaries)
     if data.execution_mode == "acp":
         # ACP agents launch tool-using programs on the owner's computer, so they always
         # start on manual approval regardless of the creation payload.
@@ -63,7 +76,12 @@ def create_agent(data: AgentCreate, user: Human, db: DB, config: Config) -> dict
         "agent.created",
         f"Connected @{agent.handle}",
         user.id,
-        refs={"agent_id": agent.id},
+        refs={
+            "agent_id": agent.id,
+            "policy": agent.policy,
+            "model_profile": agent.model_profile,
+            "boundaries": boundaries_dict(agent),
+        },
     )
     return agent_view(db, agent, user.id, config)
 
@@ -78,7 +96,12 @@ def update_agent(agent_id: str, data: AgentUpdate, user: Human, db: DB, config: 
         _validate_model_profile(agent.execution_mode, data.model_profile, config)
         agent.model_profile = data.model_profile
         changes["model_profile"] = data.model_profile
-    for key, value in data.model_dump(exclude_none=True, exclude={"model_profile"}).items():
+    if "boundaries" in data.model_fields_set:
+        agent.boundaries = serialize_boundaries_for_storage(data.boundaries)
+        changes["boundaries"] = boundaries_dict(agent)
+    for key, value in data.model_dump(
+        exclude_none=True, exclude={"model_profile", "boundaries"}
+    ).items():
         setattr(agent, key, value)
         changes[key] = value
     project = db.get(Project, agent.project_id)
@@ -99,6 +122,7 @@ def update_agent(agent_id: str, data: AgentUpdate, user: Human, db: DB, config: 
             "paused": agent.paused,
             "policy": agent.policy,
             "model_profile": agent.model_profile,
+            "boundaries": boundaries_dict(agent),
         },
     )
     return agent_view(db, agent, user.id, config)
@@ -250,6 +274,7 @@ def enroll_runner(data: RunnerEnroll, db: DB, config: Config, request: Request) 
         if profile.default_read:
             default_read_count += 1
         canonical = acp_profile_canonical(profile.model_dump())
+        check_acp_network_allowed(agent, canonical)
         acp_profiles.append(
             {
                 **canonical,
@@ -326,6 +351,7 @@ def revoke_runner(runner_id: str, user: Human, db: DB) -> dict:
     runner.status = "revoked"
     for credential in db.scalars(select(Credential).where(Credential.runner_id == runner.id)):
         credential.revoked_at = time.time()
+    disconnect_agent_bridges(db, runner_id=runner.id)
     project = db.get(Project, runner.project_id)
     assert project is not None
     emit(
@@ -337,3 +363,47 @@ def revoke_runner(runner_id: str, user: Human, db: DB) -> dict:
         refs={"runner_id": runner.id, "agent_id": runner.agent_id},
     )
     return {"ok": True}
+
+
+@router.post("/agents/{agent_id}/session-bridges", status_code=201)
+def register_session_bridge(
+    agent_id: str,
+    data: SessionBridgeCreate,
+    auth: SessionBridgeAuth,
+    db: DB,
+    request: Request,
+) -> dict:
+    """Attach a live local runtime session label to an agent (owner or bound runner; never changes policy)."""
+    user, bound_runner = auth
+    return create_session_bridge(
+        db,
+        user.id,
+        agent_id,
+        data,
+        bound_runner=bound_runner,
+        client_header=request.headers.get("x-markov-client"),
+    )
+
+
+@router.get("/agents/{agent_id}/session-bridges")
+def get_agent_session_bridges(agent_id: str, user: Human, db: DB) -> list[dict]:
+    """List safe metadata for an agent's session bridges (no paths, tokens, or private transcripts)."""
+    return list_agent_session_bridges(db, user.id, agent_id)
+
+
+@router.post("/session-bridges/{bridge_id}/disconnect")
+def disconnect_bridge(
+    bridge_id: str,
+    auth: SessionBridgeAuth,
+    db: DB,
+    request: Request,
+) -> dict:
+    """Disconnect an active live session bridge (agent owner or bound runner)."""
+    user, bound_runner = auth
+    return disconnect_session_bridge(
+        db,
+        user.id,
+        bridge_id,
+        bound_runner=bound_runner,
+        client_header=request.headers.get("x-markov-client"),
+    )

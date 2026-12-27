@@ -81,8 +81,11 @@ _SAFE_AUDIT_DETAIL_KEYS = frozenset(
         "approval_id",
         "artifact_id",
         "attempt_id",
+        "boundaries",
+        "bridge_id",
         "changed",
         "checkpoint_id",
+        "context_sharing",
         "drift_at_publication",
         "drift_at_review",
         "drift_at_stop",
@@ -110,6 +113,7 @@ _SAFE_AUDIT_DETAIL_KEYS = frozenset(
         "review_status",
         "revoked_runners",
         "runner_id",
+        "runtime_kind",
         "severity",
         "skill_ids",
         "source_task_id",
@@ -134,6 +138,9 @@ _SENSITIVE_KEY_FRAGMENTS = (
     "instructions",
     "env",
 )
+
+
+_SAFE_NESTED_METRIC_KEYS = frozenset({"max_output_tokens", "input_tokens", "output_tokens"})
 
 
 @dataclass(frozen=True)
@@ -233,14 +240,16 @@ def _sanitize_value(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, str):
         return redact_secrets(value)[:500]
     if isinstance(value, list):
-        return [_sanitize_value(item, depth=depth + 1) for item in value[:20]]
+        return [_sanitize_value(item, depth=depth + 1) for item in value[:30]]
     if isinstance(value, dict):
         cleaned: dict[str, Any] = {}
         for k, v in value.items():
             if not isinstance(k, str):
                 continue
             low = k.casefold()
-            if any(fragment in low for fragment in _SENSITIVE_KEY_FRAGMENTS):
+            if low not in _SAFE_NESTED_METRIC_KEYS and any(
+                fragment in low for fragment in _SENSITIVE_KEY_FRAGMENTS
+            ):
                 continue
             cleaned[k] = _sanitize_value(v, depth=depth + 1)
         return cleaned

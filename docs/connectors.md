@@ -400,6 +400,32 @@ markov runner start
   one, sign in on the runner machine and run `markov runner ready <profile>` (or restart the
   runner). A changed version probe marks the profile `changed` until re-enrolled.
 
+## Bridge an existing live OpenCode session
+
+To let teammates ask an existing running local OpenCode session without uploading private chat
+history or local credentials into Markov:
+
+```bash
+# 1. Read-only probe of local OpenCode sessions (IDs and titles only)
+markov session list-opencode --opencode-url http://127.0.0.1:4096
+
+# 2. Attach the session to your opencode- or connector-mode agent and poll for approved tasks
+markov session connect \
+  --agent @my-agent \
+  --session <SESSION_ID> \
+  --opencode-url http://127.0.0.1:4096
+```
+
+- **Private transcripts stay local.** `markov session list-opencode` and `markov session connect`
+  never fetch or upload OpenCode conversation history, local paths, or runtime credentials.
+- **Explicit owner context-sharing approval.** While a `SessionBridge` is active, teammate
+  questions always pause in `approval_required` (even if the agent's policy is `auto`), and the
+  owner chooses either *Shared checkpoint only* or an explicit bounded excerpt (≤ 8,000 chars,
+  secret-redacted) for that single attempt.
+- **Bounded stateless generation.** Only the frozen shared checkpoint plus any approved excerpt
+  is sent to OpenCode's stateless generation endpoint; results submit with `self_reported` trust.
+  Press `Ctrl+C` (or pass `--once`) to disconnect cleanly.
+
 ## Desktop / MCP
 
 After installing `markov` into a client-accessible PATH, add a stdio MCP server:

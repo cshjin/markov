@@ -16,7 +16,7 @@ from markov.db import persist
 from markov.drift import changed_since, drift_summary, event_cursor, task_drift
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
-from markov.models import Agent, Event, InboxItem, Message, Task, WorkRequest
+from markov.models import Agent, Event, InboxItem, Message, SessionBridge, Task, WorkRequest
 from markov.objections import dispute_view
 from markov.policy import (
     can_see_workspace,
@@ -38,6 +38,7 @@ from markov.schemas import (
     ProposedEditPreviewDraft,
     ProposedEditPreviewResponse,
     Reconcile,
+    RunnerClaim,
     RunnerHeartbeat,
     TaskReview,
 )
@@ -79,7 +80,16 @@ def task_detail(task_id: str, user: Human, db: DB, config: Config) -> dict:
 def resolve_approval(approval_id: str, data: ApprovalResolve, user: Human, db: DB) -> dict:
     return task_view(
         db,
-        approve_task(db, user.id, approval_id, data.manifest_sha256, data.approved, data.note),
+        approve_task(
+            db,
+            user.id,
+            approval_id,
+            data.manifest_sha256,
+            data.approved,
+            data.note,
+            context_sharing=data.context_sharing,
+            approved_context_excerpt=data.approved_context_excerpt,
+        ),
         detail=True,
     )
 
@@ -296,7 +306,29 @@ def heartbeat(
 ) -> dict:
     same_runner(endpoint, runner_id)
     db.refresh(endpoint, with_for_update=True)
-    endpoint.last_seen = time.time()
+    now = time.time()
+    endpoint.last_seen = now
+    bridge_status: str | None = None
+    if data and data.bridge_id:
+        bridge = db.get(SessionBridge, data.bridge_id, populate_existing=True)
+        if (
+            not bridge
+            or bridge.agent_id != endpoint.agent_id
+            or (bridge.runner_id is not None and bridge.runner_id != endpoint.id)
+            or bridge.status != "active"
+        ):
+            bridge_status = (
+                bridge.status if bridge and bridge.agent_id == endpoint.agent_id else "disconnected"
+            )
+        else:
+            bridge.last_seen = now
+            bridge_status = "active"
+    else:
+        db.execute(
+            update(SessionBridge)
+            .where(SessionBridge.runner_id == endpoint.id, SessionBridge.status == "active")
+            .values(last_seen=now)
+        )
     if data and data.acp_profile_statuses is not None:
         if endpoint.adapter != "acp":
             raise Problem(
@@ -322,12 +354,35 @@ def heartbeat(
             }
             for profile in (endpoint.acp_profiles or [])
         ]
-    return {"ok": True, "server_time": time.time()}
+    return {
+        "ok": True,
+        "server_time": time.time(),
+        **({"bridge_status": bridge_status} if bridge_status is not None else {}),
+    }
 
 
 @router.post("/runners/{runner_id}/claim")
-def claim(runner_id: str, endpoint: Endpoint, db: DB, config: Config) -> dict:
+def claim(
+    runner_id: str,
+    endpoint: Endpoint,
+    db: DB,
+    config: Config,
+    data: RunnerClaim | None = Body(default=None),
+) -> dict:
     same_runner(endpoint, runner_id)
+    if data and data.bridge_id:
+        bridge = db.get(SessionBridge, data.bridge_id, populate_existing=True)
+        if (
+            not bridge
+            or bridge.agent_id != endpoint.agent_id
+            or (bridge.runner_id is not None and bridge.runner_id != endpoint.id)
+            or bridge.status != "active"
+        ):
+            raise Problem(
+                410,
+                "BRIDGE_DISCONNECTED",
+                "This live session bridge has been disconnected.",
+            )
     claimed = claim_task(db, endpoint, config)
     if not claimed:
         return {"task": None}
@@ -343,11 +398,16 @@ def claim(runner_id: str, endpoint: Endpoint, db: DB, config: Config) -> dict:
             # than returning an error that would leave the task first in the queue.
             fail_attempt(db, endpoint, task.id, attempt.id, attempt.epoch, str(error))
             return {"task": None}
+    max_runtime_cap = int(
+        (task.manifest or {}).get("limits", {}).get("max_runtime_seconds") or config.lease_seconds
+    )
+    effective_lease = max(1, min(config.lease_seconds, max_runtime_cap))
     return {
         "task": runner_task_view(db, task),
         "attempt": record(attempt),
         "context": package,
-        "lease_seconds": config.lease_seconds,
+        "lease_seconds": effective_lease,
+        "deadline_at": attempt.created_at + max_runtime_cap,
         **native,
     }
 

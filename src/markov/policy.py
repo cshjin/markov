@@ -24,6 +24,7 @@ from markov.models import (
     ResearchPublication,
     ResearchRun,
     Runner,
+    SessionBridge,
     Skill,
     SkillVersion,
     SlackChannelBinding,
@@ -1012,3 +1013,58 @@ def project_kill_switch_access(
             "Only a project owner or the team owner can activate the emergency kill switch.",
         )
     return project
+
+
+def require_session_bridge_client(client_header: str | None) -> None:
+    """MCP clients cannot register or disconnect live session bridges."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients cannot attach or disconnect live session bridges.",
+        )
+
+
+def has_active_session_bridge(db: Session, agent_id: str) -> bool:
+    """Whether `agent_id` currently has an active linked local runtime session."""
+    return (
+        db.scalar(
+            select(SessionBridge.id)
+            .where(SessionBridge.agent_id == agent_id, SessionBridge.status == "active")
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def session_bridge_access(
+    db: Session,
+    user_id: str,
+    bridge_id: str,
+    *,
+    owner: bool = False,
+    bound_runner: Runner | None = None,
+    client_header: str | None = None,
+) -> tuple[SessionBridge, Agent]:
+    """Authorize reading or disconnecting a SessionBridge (404 outsider, 403 non-owner/MCP)."""
+    bridge = db.get(SessionBridge, bridge_id)
+    if not bridge:
+        raise not_found()
+    agent = agent_access(db, user_id, bridge.agent_id)
+    if (bridge.project_id, bridge.tenant_id) != (agent.project_id, agent.tenant_id):
+        raise not_found()
+    if bound_runner is not None:
+        if bound_runner.agent_id != bridge.agent_id or (
+            bridge.runner_id is not None and bridge.runner_id != bound_runner.id
+        ):
+            raise not_found()
+        return bridge, agent
+    if owner:
+        require_session_bridge_client(client_header)
+        if bridge.owner_id != user_id or agent.owner_id != user_id:
+            raise Problem(
+                403,
+                "FORBIDDEN",
+                "Only this agent's owner can manage its live session bridges.",
+            )
+    return bridge, agent

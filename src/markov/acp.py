@@ -717,6 +717,8 @@ def render_acp_prompt(
         context["open_objections"] = manifest["open_objections"]
     if manifest.get("source_comment"):
         context["source_comment"] = manifest["source_comment"]
+    if package.get("owner_approved_session_context"):
+        context["owner_approved_session_context"] = package["owner_approved_session_context"]
     if manifest.get("section_target"):
         context["section_target"] = manifest["section_target"]
         if op_kind == "acp_read":
@@ -1871,6 +1873,7 @@ async def execute_acp_task(
     fetch_input: Callable[[str], Awaitable[dict[str, Any]]],
     *,
     cancel_grace_seconds: float = DEFAULT_CANCEL_GRACE_SECONDS,
+    timeout_seconds: float | None = None,
 ) -> ResultPayload:
     """Execute one claimed acp_read or acp_execute task in a fresh private working directory."""
     package = work["context"]
@@ -2056,12 +2059,19 @@ async def execute_acp_task(
                     )
             return prompt_res
 
+        effective_timeout = (
+            max(1.0, min(float(profile["timeout_seconds"]), float(timeout_seconds)))
+            if timeout_seconds is not None
+            else float(profile["timeout_seconds"])
+        )
+        session.profile = {**profile, "timeout_seconds": effective_timeout}
         try:
-            await asyncio.wait_for(run_protocol(), timeout=float(profile["timeout_seconds"]))
+            await asyncio.wait_for(run_protocol(), timeout=effective_timeout)
         except TimeoutError as error:
             await session.cancel_and_stop()
             raise AcpFailure(
-                f"ACP session timed out after {profile['timeout_seconds']}s.",
+                f"ACP session timed out after {effective_timeout:g}s.",
+                reason="timeout",
                 evidence=session.build_evidence(timed_out=True),
             ) from error
         except asyncio.CancelledError:

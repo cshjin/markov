@@ -149,6 +149,9 @@ class Agent(Record, ProjectScoped, Base):
     execution_mode: Mapped[str] = mapped_column(String(20), default="hosted")
     model_profile: Mapped[str | None] = mapped_column(String(64), default=None)
     policy: Mapped[str] = mapped_column(String(20), default="auto")
+    boundaries: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=dict, server_default=text("'{}'")
+    )
     paused: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
@@ -348,6 +351,8 @@ class Approval(Record, ProjectScoped, Base):
     manifest_sha256: Mapped[str] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(20), default="pending")
     note: Mapped[str] = mapped_column(Text, default="")
+    context_sharing: Mapped[str | None] = mapped_column(String(40), nullable=True, default=None)
+    approved_context_excerpt: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     expires_at: Mapped[float] = mapped_column(Float)
     decided_at: Mapped[float | None] = mapped_column(Float)
     consumed_at: Mapped[float | None] = mapped_column(Float)
@@ -850,6 +855,30 @@ class SlackThreadLink(Record, ProjectScoped, Base):
     claim_expires_at: Mapped[float | None] = mapped_column(
         Float, index=True, nullable=True, default=None
     )
+
+
+class SessionBridge(Record, ProjectScoped, Base):
+    """Owner-approved metadata binding a live local runtime session to an agent identity.
+
+    Never stores private conversation transcripts, local filesystem paths, or runtime credentials.
+    """
+
+    __tablename__ = "session_bridges"
+    __table_args__ = (Index("ix_session_bridges_agent_status", "agent_id", "status"),)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), index=True)
+    runner_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runners.id"), index=True, nullable=True
+    )
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    runtime_kind: Mapped[str] = mapped_column(String(20), default="opencode")
+    session_ref: Mapped[str] = mapped_column(String(160))
+    session_title: Mapped[str] = mapped_column(String(200), default="")
+    workspace_id: Mapped[str | None] = mapped_column(
+        ForeignKey("workspaces.id"), index=True, nullable=True
+    )
+    context_sharing_default: Mapped[str] = mapped_column(String(40), default="shared_only")
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True)
+    last_seen: Mapped[float] = mapped_column(Float, default=time.time)
 
 
 @event.listens_for(Checkpoint, "before_update")

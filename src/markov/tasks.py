@@ -20,6 +20,19 @@ from markov.acp_contract import (
     redact_recursive,
     validate_json_depth,
 )
+from markov.boundaries import (
+    boundary_operation_for_request,
+    check_acp_network_allowed,
+    check_operation_allowed,
+    check_path_allowed,
+    check_secondary_seat_eligibility,
+    check_section_edit_allowed,
+    check_standing_requests_allowed,
+    parse_boundaries,
+    resolve_effective_boundaries,
+    secondary_seat_boundary_violation,
+    task_boundary_violation,
+)
 from markov.config import Settings, UnknownModelProfileError
 from markov.db import persist
 from markov.drift import drift_snapshot, drift_summary, task_drift
@@ -40,6 +53,7 @@ from markov.models import (
     Message,
     ResearchPublication,
     Runner,
+    SessionBridge,
     StandingRequestVersion,
     Task,
     WorkRequest,
@@ -64,6 +78,7 @@ from markov.policy import (
     can_see_workspace,
     fleet_member_access,
     fleet_workspace_access,
+    has_active_session_bridge,
     lock_claim_identity,
     lock_runner_identity,
     workspace_access,
@@ -77,7 +92,12 @@ from markov.section_edits import (
     verify_frozen_section_target,
 )
 from markov.security import canonical_hash, sha256
-from markov.snapshots import redact_secrets, safe_path, split_artifact_lines
+from markov.snapshots import (
+    redact_secrets,
+    redact_secrets_preserving_lines,
+    safe_path,
+    split_artifact_lines,
+)
 
 TERMINAL = {"succeeded", "failed", "cancelled"}
 ACTIVE = {"queued", "running", "approval_required", "cancellation_requested", "reconciling"}
@@ -146,6 +166,7 @@ def resolve_acp_operation(
                 "CAPABILITY_UNAVAILABLE",
                 "This acp_execute profile is not enrolled on the selected runner.",
             )
+        check_acp_network_allowed(agent, profile)
         if profile.get("status") != "ready":
             raise _acp_profile_unready_error(profile)
         op_kind = "acp_execute"
@@ -353,11 +374,23 @@ def _freeze_seat(
             "is not available on this server. Ask the agent owner to select an available "
             "profile or reset to the instance default.",
         ) from error
+    seat_bounds = parse_boundaries(seat_agent)
+    seat_max_tokens = (
+        min(effective.model_max_tokens, seat_bounds.max_output_tokens)
+        if seat_bounds.max_output_tokens is not None
+        else effective.model_max_tokens
+    )
     frozen.update(
         {
             "model_profile": seat_agent.model_profile,
             "model_name": effective.model_name,
-            "max_output_tokens": effective.model_max_tokens,
+            "max_output_tokens": seat_max_tokens,
+            **(
+                {"max_runtime_seconds": seat_bounds.max_runtime_seconds}
+                if seat_bounds.max_runtime_seconds is not None
+                else {}
+            ),
+            **({"scope_note": seat_bounds.scope_note} if seat_bounds.scope_note else {}),
         }
     )
     return frozen, effective
@@ -388,6 +421,9 @@ def make_task(
     db.refresh(agent, with_for_update=True)
     if agent.paused:
         raise Problem(409, "AGENT_PAUSED", "This agent is paused. Its owner can resume it.")
+    check_operation_allowed(agent, boundary_operation_for_request(agent.execution_mode, data.kind))
+    if request.standing_request_id:
+        check_standing_requests_allowed(agent)
     pending = list(
         db.scalars(select(Task.id).where(Task.agent_id == agent.id, Task.status.in_(ACTIVE)))
     )
@@ -457,6 +493,9 @@ def make_task(
         workspace_access(db, peer.owner_id, workspace.id)
         if peer.id == agent.id or peer.project_id != workspace.project_id:
             raise Problem(422, "INVALID_PEER", "Choose a different agent in this project.")
+        check_secondary_seat_eligibility(db, peer, "challenger")
+        if request.standing_request_id:
+            check_standing_requests_allowed(peer)
         if (
             operation["kind"] != "analyze"
             or agent.execution_mode != "hosted"
@@ -481,6 +520,9 @@ def make_task(
             raise Problem(
                 422, "INVALID_PEER", "The gap-finder must be a different agent in this project."
             )
+        check_secondary_seat_eligibility(db, gap_finder, "gap_finder")
+        if request.standing_request_id:
+            check_standing_requests_allowed(gap_finder)
         if (
             operation["kind"] != "analyze"
             or agent.execution_mode != "hosted"
@@ -499,6 +541,9 @@ def make_task(
         workspace_access(db, member.owner_id, workspace.id)
         if member.id == agent.id or member.project_id != workspace.project_id:
             raise Problem(422, "INVALID_PEER", "Choose different agents in this project.")
+        check_secondary_seat_eligibility(db, member, "roundtable")
+        if request.standing_request_id:
+            check_standing_requests_allowed(member)
         if (
             operation["kind"] != "analyze"
             or agent.execution_mode != "hosted"
@@ -748,7 +793,9 @@ def make_task(
                 "INVALID_REQUEST",
                 "A section target is only supported for analysis tasks.",
             )
+        check_section_edit_allowed(agent)
         section_target_meta = freeze_section_target(db, workspace, checkpoint, data.section_target)
+        check_section_edit_allowed(agent, section_target_meta["path"])
     watched_sources = set(source_task_ids)
     ledger_ancestors: list[Task] = []
     if previous_task:
@@ -783,6 +830,49 @@ def make_task(
         )
     else:
         open_objections, open_objections_omitted = [], 0
+    lead_token_ceiling = (
+        lead_effective.model_max_tokens if lead_effective is not None else settings.model_max_tokens
+    )
+    effective_boundaries = resolve_effective_boundaries(
+        agent, settings, token_ceiling=lead_token_ceiling
+    )
+    resolved_max_runtime = min(max_runtime, 1800)
+    if effective_boundaries["max_runtime_seconds"] is not None:
+        resolved_max_runtime = min(
+            resolved_max_runtime, int(effective_boundaries["max_runtime_seconds"])
+        )
+    has_active_opencode_bridge = (
+        db.scalar(
+            select(SessionBridge.id)
+            .where(
+                SessionBridge.agent_id == agent.id,
+                SessionBridge.status == "active",
+                SessionBridge.runtime_kind == "opencode",
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    provider_managed_tokens = (
+        operation.get("runtime") == "opencode"
+        or operation["kind"] in ACP_OPERATIONS
+        or (operation["kind"] == "analyze" and has_active_opencode_bridge)
+    )
+    if provider_managed_tokens:
+        resolved_max_output_tokens: int | None = None
+    else:
+        resolved_max_output_tokens = (
+            min(lead_token_ceiling, int(effective_boundaries["max_output_tokens"]))
+            if effective_boundaries["max_output_tokens"] is not None
+            else lead_token_ceiling
+        )
+    constraints = [
+        "authorized_shared_inputs_only",
+        "no_implicit_delegation",
+        "publish_result_to_same_audience",
+    ]
+    if effective_boundaries.get("scope_note"):
+        constraints.append(f"scope_note: {effective_boundaries['scope_note']}")
     manifest = {
         "schema_version": "1.0",
         "task_id": task_id,
@@ -878,26 +968,17 @@ def make_task(
             for r in human_responses
         ],
         "operation": operation,
-        "constraints": [
-            "authorized_shared_inputs_only",
-            "no_implicit_delegation",
-            "publish_result_to_same_audience",
-        ],
+        "boundaries": effective_boundaries,
+        "constraints": constraints,
         "fleet_pool_refs": fleet_pool_refs,
         "fleet_pool_omitted": fleet_pool_omitted,
         "output_contract": ["summary", "citations", "unknowns"],
         "limits": {
-            "max_runtime_seconds": min(max_runtime, 1800),
+            "max_runtime_seconds": resolved_max_runtime,
             "max_agent_rounds": rounds,
-            "max_output_tokens": None
-            if operation.get("runtime") == "opencode" or operation["kind"] in ACP_OPERATIONS
-            else (
-                lead_effective.model_max_tokens
-                if lead_effective is not None
-                else settings.model_max_tokens
-            ),
+            "max_output_tokens": resolved_max_output_tokens,
             "output_token_policy": "native_provider_configuration"
-            if operation.get("runtime") == "opencode" or operation["kind"] in ACP_OPERATIONS
+            if provider_managed_tokens
             else "request_enforced",
             "max_output_chars": 100000,
             "context_max_chars": settings.context_max_chars,
@@ -908,8 +989,13 @@ def make_task(
             ),
         },
     }
-    needs_approval = operation["kind"] in EXECUTION_LOCK_OPERATIONS or not agent_auto_accepts(
-        agent, request.requester_id
+    teammate_bridge_approval = (
+        has_active_session_bridge(db, agent.id) and request.requester_id != agent.owner_id
+    )
+    needs_approval = (
+        operation["kind"] in EXECUTION_LOCK_OPERATIONS
+        or not agent_auto_accepts(agent, request.requester_id)
+        or teammate_bridge_approval
     )
     if fleet_policy:
         needs_approval = needs_approval or requires_approval(fleet_policy, operation["kind"])
@@ -998,7 +1084,15 @@ def close_inbox(db: Session, task_id: str, workspace_id: str) -> None:
 
 
 def approve_task(
-    db: Session, user_id: str, approval_id: str, expected_hash: str, approved: bool, note: str
+    db: Session,
+    user_id: str,
+    approval_id: str,
+    expected_hash: str,
+    approved: bool,
+    note: str,
+    *,
+    context_sharing: str | None = None,
+    approved_context_excerpt: str | None = None,
 ) -> Task:
     approval = db.get(Approval, approval_id)
     if not approval:
@@ -1024,6 +1118,25 @@ def approve_task(
         )
     approval.status = "approved" if approved else "declined"
     approval.note = note
+    if approved:
+        if context_sharing == "owner_approved_excerpt":
+            cleaned_excerpt = (approved_context_excerpt or "").strip()
+            if not cleaned_excerpt:
+                raise Problem(
+                    422,
+                    "INVALID_APPROVAL",
+                    "Provide a non-empty approved_context_excerpt when context_sharing is 'owner_approved_excerpt'.",
+                )
+            approval.context_sharing = "owner_approved_excerpt"
+            approval.approved_context_excerpt = redact_secrets_preserving_lines(cleaned_excerpt)[
+                :8000
+            ]
+        else:
+            approval.context_sharing = "shared_only"
+            approval.approved_context_excerpt = None
+    else:
+        approval.context_sharing = None
+        approval.approved_context_excerpt = None
     approval.decided_at = time.time()
     task.status = "queued" if approved else "cancelled"
     task.version += 1
@@ -1048,6 +1161,7 @@ def approve_task(
             "task_id": task.id,
             "approval_id": approval.id,
             "manifest_sha256": expected_hash,
+            **({"context_sharing": approval.context_sharing} if approved else {}),
             **({"parent_task_id": task.parent_task_id} if not approved else {}),
             **standing_event_refs(task),
         },
@@ -1189,6 +1303,21 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
             )
     from markov.skills import skill_package
 
+    approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
+    owner_session_context: dict[str, Any] | None = None
+    if (
+        approval
+        and approval.status == "approved"
+        and approval.context_sharing == "owner_approved_excerpt"
+        and approval.approved_context_excerpt
+    ):
+        owner_session_context = {
+            "context_sharing": "owner_approved_excerpt",
+            "approval_id": approval.id,
+            "approved_by": approval.approver_id,
+            "excerpt": approval.approved_context_excerpt,
+        }
+
     return {
         "manifest": task.manifest,
         "manifest_sha256": task.manifest_sha256,
@@ -1196,6 +1325,11 @@ def context_package(db: Session, task: Task, user_id: str) -> dict[str, Any]:
         "omitted": omitted,
         "skills": skill_package(db, task),
         "input_line_counts": input_line_counts,
+        **(
+            {"owner_approved_session_context": owner_session_context}
+            if owner_session_context is not None
+            else {}
+        ),
     }
 
 
@@ -1243,10 +1377,16 @@ def runner_matches_task(runner: Runner, task: Task) -> bool:
 
 
 def needs_current_approval(
-    task: Task, agent: Agent, fleet: Fleet | None, settings: Settings
+    task: Task,
+    agent: Agent,
+    fleet: Fleet | None,
+    settings: Settings,
+    *,
+    has_bridge: bool = False,
 ) -> bool:
     return (
         not agent_auto_accepts(agent, task.requester_id)
+        or (has_bridge and task.requester_id != agent.owner_id)
         or task.operation in EXECUTION_LOCK_OPERATIONS
         or bool(
             task.fleet_id
@@ -1301,6 +1441,8 @@ def claim_task(
             continue
         if not runner_matches_task(runner, task):
             continue
+        if task_boundary_violation(task, agent) is not None:
+            continue
         if task.operation in EXECUTION_LOCK_OPERATIONS:
             db.refresh(workspace, with_for_update=True)
             busy = db.scalar(
@@ -1315,7 +1457,11 @@ def claim_task(
             if busy:
                 continue
         approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
-        if needs_current_approval(task, agent, fleet, settings) and not approval:
+        agent_has_bridge = has_active_session_bridge(db, agent.id)
+        if (
+            needs_current_approval(task, agent, fleet, settings, has_bridge=agent_has_bridge)
+            and not approval
+        ):
             create_approval(db, workspace, task, agent.owner_id)
             continue
         if approval and (
@@ -1324,7 +1470,7 @@ def claim_task(
             create_approval(db, workspace, task, agent.owner_id)
             continue
         secondaries = [db.get(Agent, seat_id) for seat_id in secondary_agent_ids(task)]
-        if any(
+        if secondary_seat_boundary_violation(db, task) is not None or any(
             not seat
             or seat.paused
             or not agent_auto_accepts(seat, task.requester_id)
@@ -1333,6 +1479,11 @@ def claim_task(
         ):
             continue
         package = context_package(db, task, runner.owner_id)
+        max_runtime_cap = int(
+            (task.manifest or {}).get("limits", {}).get("max_runtime_seconds")
+            or settings.lease_seconds
+        )
+        effective_lease = max(1, min(settings.lease_seconds, max_runtime_cap))
         task.epoch += 1
         task.status = "running"
         task.started_at = now
@@ -1345,7 +1496,7 @@ def claim_task(
                 task_id=task.id,
                 runner_id=runner.id,
                 epoch=task.epoch,
-                expires_at=now + settings.lease_seconds,
+                expires_at=now + effective_lease,
             ),
         )
         task.current_attempt_id = attempt.id
@@ -1436,10 +1587,12 @@ def renew_lease(
 ) -> dict[str, Any]:
     task, attempt, workspace = check_lease(db, runner, task_id, attempt_id, epoch)
     now = time.time()
-    deadline = attempt.created_at + task.manifest["limits"]["max_runtime_seconds"]
+    max_runtime_cap = int(task.manifest["limits"]["max_runtime_seconds"])
+    deadline = attempt.created_at + max_runtime_cap
     if deadline <= now:
         raise Problem(409, "BUDGET_EXCEEDED", "The task's maximum runtime was reached.")
-    attempt.expires_at = min(now + settings.lease_seconds, deadline)
+    effective_lease = max(1, min(settings.lease_seconds, max_runtime_cap))
+    attempt.expires_at = min(now + effective_lease, deadline)
     runner.last_seen = now
     if acknowledge and not attempt.acknowledged_at:
         attempt.acknowledged_at = now
@@ -1456,6 +1609,8 @@ def renew_lease(
         )
     return {
         "expires_at": attempt.expires_at,
+        "deadline_at": deadline,
+        "lease_seconds": effective_lease,
         "cancellation_requested": task.status == "cancellation_requested",
     }
 
@@ -1604,6 +1759,10 @@ def submit_result(
                     "INVALID_RESULT",
                     f"Changed file '{cleaned_path}' is outside the frozen write_patterns policy.",
                 )
+            check_path_allowed((task.manifest or {}).get("boundaries"), cleaned_path)
+            live_agent = db.get(Agent, task.agent_id)
+            if live_agent is not None:
+                check_path_allowed(live_agent, cleaned_path)
             raw_content = file_entry["content"]
             if "\x00" in raw_content or raw_content.startswith(
                 "version https://git-lfs.github.com/spec/"
@@ -1852,6 +2011,10 @@ def fail_attempt(
         summary = f"Inputs exceeded ACP limit: {task.title}"
     elif reason == "acp_auth_required" and not cancelled:
         summary = f"ACP agent requires sign-in: {task.title}"
+    elif reason == "provider_error" and not cancelled:
+        summary = f"Local provider error: {task.title}"
+    elif reason == "timeout" and not cancelled:
+        summary = f"Execution timed out: {task.title}"
     if evidence is not None and not cancelled:
         try:
             validate_json_depth(evidence)

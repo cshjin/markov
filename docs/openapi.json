@@ -3530,6 +3530,152 @@
         }
       }
     },
+    "/v1/agents/{agent_id}/session-bridges": {
+      "post": {
+        "tags": [
+          "agents and runners"
+        ],
+        "summary": "Register Session Bridge",
+        "description": "Attach a live local runtime session label to an agent (owner or bound runner; never changes policy).",
+        "operationId": "register_session_bridge_v1_agents__agent_id__session_bridges_post",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionBridgeCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Register Session Bridge V1 Agents  Agent Id  Session Bridges Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "agents and runners"
+        ],
+        "summary": "Get Agent Session Bridges",
+        "description": "List safe metadata for an agent's session bridges (no paths, tokens, or private transcripts).",
+        "operationId": "get_agent_session_bridges_v1_agents__agent_id__session_bridges_get",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Get Agent Session Bridges V1 Agents  Agent Id  Session Bridges Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/session-bridges/{bridge_id}/disconnect": {
+      "post": {
+        "tags": [
+          "agents and runners"
+        ],
+        "summary": "Disconnect Bridge",
+        "description": "Disconnect an active live session bridge (agent owner or bound runner).",
+        "operationId": "disconnect_bridge_v1_session_bridges__bridge_id__disconnect_post",
+        "parameters": [
+          {
+            "name": "bridge_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Bridge Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Disconnect Bridge V1 Session Bridges  Bridge Id  Disconnect Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/fleets": {
       "post": {
         "tags": [
@@ -4675,6 +4821,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunnerClaim"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Data"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -9778,6 +9941,108 @@
         ],
         "title": "AcpProfile"
       },
+      "AgentBoundaries": {
+        "properties": {
+          "allowed_operations": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "analyze",
+                    "experiment",
+                    "acp_read",
+                    "acp_execute"
+                  ]
+                },
+                "type": "array",
+                "maxItems": 4
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Operations"
+          },
+          "max_output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 32768.0,
+                "minimum": 256.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Output Tokens"
+          },
+          "max_runtime_seconds": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1800.0,
+                "minimum": 15.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Runtime Seconds"
+          },
+          "allow_secondary_seats": {
+            "type": "boolean",
+            "title": "Allow Secondary Seats",
+            "default": true
+          },
+          "allow_section_edits": {
+            "type": "boolean",
+            "title": "Allow Section Edits",
+            "default": true
+          },
+          "allow_standing_requests": {
+            "type": "boolean",
+            "title": "Allow Standing Requests",
+            "default": true
+          },
+          "allow_external_network": {
+            "type": "boolean",
+            "title": "Allow External Network",
+            "default": false
+          },
+          "allowed_paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Paths"
+          },
+          "scope_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AgentBoundaries",
+        "description": "First-class server-enforced execution and collaboration boundaries for an agent."
+      },
       "AgentCreate": {
         "properties": {
           "project_id": {
@@ -9839,6 +10104,16 @@
             ],
             "title": "Policy",
             "default": "auto"
+          },
+          "boundaries": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentBoundaries"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "tagline": {
             "type": "string",
@@ -10111,6 +10386,16 @@
             ],
             "title": "Policy"
           },
+          "boundaries": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentBoundaries"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "paused": {
             "anyOf": [
               {
@@ -10209,6 +10494,33 @@
             "maxLength": 4000,
             "title": "Note",
             "default": ""
+          },
+          "context_sharing": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "shared_only",
+                  "owner_approved_excerpt"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Sharing"
+          },
+          "approved_context_excerpt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 8000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved Context Excerpt"
           }
         },
         "additionalProperties": false,
@@ -10279,7 +10591,9 @@
                   "acp_policy_violation",
                   "acp_unsafe_inputs",
                   "acp_inputs_too_large",
-                  "acp_auth_required"
+                  "acp_auth_required",
+                  "provider_error",
+                  "timeout"
                 ]
               },
               {
@@ -14914,6 +15228,26 @@
         ],
         "title": "RunReconcile"
       },
+      "RunnerClaim": {
+        "properties": {
+          "bridge_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bridge Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RunnerClaim"
+      },
       "RunnerEnroll": {
         "properties": {
           "enrollment_token": {
@@ -15003,6 +15337,19 @@
               }
             ],
             "title": "Acp Profile Statuses"
+          },
+          "bridge_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bridge Id"
           }
         },
         "additionalProperties": false,
@@ -15093,6 +15440,74 @@
           "line_end"
         ],
         "title": "SectionTarget"
+      },
+      "SessionBridgeCreate": {
+        "properties": {
+          "runtime_kind": {
+            "type": "string",
+            "enum": [
+              "opencode",
+              "acp",
+              "cli"
+            ],
+            "title": "Runtime Kind",
+            "default": "opencode"
+          },
+          "session_ref": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Session Ref"
+          },
+          "session_title": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Session Title",
+            "default": ""
+          },
+          "runner_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
+          },
+          "context_sharing_default": {
+            "type": "string",
+            "enum": [
+              "shared_only",
+              "owner_approved_excerpt"
+            ],
+            "title": "Context Sharing Default",
+            "default": "shared_only"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_ref"
+        ],
+        "title": "SessionBridgeCreate",
+        "description": "Owner or bound runner registration of a live local runtime session label.\n\nNever accepts filesystem paths, URLs, credentials, or private conversation logs."
       },
       "SkillBinding": {
         "properties": {

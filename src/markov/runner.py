@@ -31,6 +31,29 @@ from markov.security import canonical_hash, sha256
 from markov.snapshots import redact_secrets
 
 
+class ProviderFailure(Exception):
+    """Definite local provider/execution error reported via /failure (never reconciling)."""
+
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        self.reason = reason
+        super().__init__(message)
+
+
+def effective_task_lease_seconds(work: dict[str, Any]) -> float:
+    """Compute effective lease duration bounded by the frozen task runtime ceiling."""
+    manifest_limits = ((work.get("context") or {}).get("manifest") or {}).get("limits") or {}
+    max_runtime = manifest_limits.get("max_runtime_seconds")
+    raw_lease = float(work.get("lease_seconds") or 60)
+    if isinstance(max_runtime, (int, float)) and max_runtime > 0:
+        return max(1.0, min(raw_lease, float(max_runtime)))
+    return max(1.0, raw_lease)
+
+
+def task_heartbeat_interval(work: dict[str, Any]) -> float:
+    """Schedule runner heartbeats inside the actual task lease (e.g. 5s for a 15s runtime)."""
+    return max(0.5, effective_task_lease_seconds(work) / 3.0)
+
+
 def load_recipes(path: Path) -> list[dict[str, Any]]:
     path = path.resolve(strict=True)
     data = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -83,7 +106,12 @@ async def bounded_output(stream: asyncio.StreamReader | None) -> tuple[str, bool
     return redact_secrets(parts.decode("utf-8", errors="replace")), truncated
 
 
-async def execute_recipe(package: dict[str, Any], recipes: list[dict[str, Any]]) -> ResultPayload:
+async def execute_recipe(
+    package: dict[str, Any],
+    recipes: list[dict[str, Any]],
+    *,
+    timeout_seconds: float | None = None,
+) -> ResultPayload:
     approved = package["manifest"]["operation"]["recipe"]
     local = next((recipe for recipe in recipes if recipe["id"] == approved["id"]), None)
     if not local or canonical_hash(local) != approved["sha256"]:
@@ -121,10 +149,15 @@ async def execute_recipe(package: dict[str, Any], recipes: list[dict[str, Any]])
     )
     stdout_task = asyncio.create_task(bounded_output(process.stdout))
     stderr_task = asyncio.create_task(bounded_output(process.stderr))
+    effective_timeout = (
+        max(1.0, min(float(local["timeout_seconds"]), float(timeout_seconds)))
+        if timeout_seconds is not None
+        else float(local["timeout_seconds"])
+    )
     try:
         await asyncio.wait_for(
             asyncio.gather(process.wait(), stdout_task, stderr_task),
-            timeout=local["timeout_seconds"],
+            timeout=effective_timeout,
         )
         stdout, stdout_truncated = stdout_task.result()
         stderr, stderr_truncated = stderr_task.result()
@@ -199,6 +232,7 @@ class OutboundRunner:
         )
         self.drift_notice = ""
         self.drift_cursor: int | None = None
+        self._current_deadline: float | None = None
         self.http = httpx.AsyncClient(
             base_url=profile["url"].rstrip("/") + "/v1",
             headers={"Authorization": f"Bearer {profile['token']}", "X-Markov-Client": "runner"},
@@ -365,9 +399,15 @@ class OutboundRunner:
     async def perform(self, work: dict[str, Any]) -> ResultPayload:
         if canonical_hash(work["context"]["manifest"]) != work["context"]["manifest_sha256"]:
             raise ClientError("Task context failed its manifest integrity check.")
+        deadline = self._current_deadline
+        remaining = max(1.0, deadline - time.monotonic() - 2.0) if deadline is not None else None
         operation = work["task"]["operation"]
         if operation == "recipe":
-            return await execute_recipe(work["context"], self.profile.get("recipes", []))
+            return await execute_recipe(
+                work["context"],
+                self.profile.get("recipes", []),
+                timeout_seconds=remaining,
+            )
         if operation in ACP_OPERATIONS:
             task_id = work["task"]["id"]
             attempt_id = work["attempt"]["id"]
@@ -384,8 +424,9 @@ class OutboundRunner:
                 self.profile.get("acp_profiles", []),
                 fetch_input,
                 cancel_grace_seconds=self.cancel_grace_seconds,
+                timeout_seconds=remaining,
             )
-        reply = await analyze(self.settings, work["context"])
+        reply = await analyze(self.settings, work["context"], timeout_seconds=remaining)
         reply.result.evidence = reply.metadata
         return reply.result
 
@@ -454,7 +495,12 @@ class OutboundRunner:
         attempt_id = work["attempt"]["id"]
         epoch = work["attempt"]["epoch"]
         route = f"/tasks/{task_id}/attempts/{attempt_id}"
-        heartbeat_interval = max(0.5, work["lease_seconds"] / 3)
+        manifest_limits = ((work.get("context") or {}).get("manifest") or {}).get("limits") or {}
+        max_runtime = float(
+            manifest_limits.get("max_runtime_seconds") or work.get("lease_seconds") or 60
+        )
+        heartbeat_interval = task_heartbeat_interval(work)
+        deadline = time.monotonic() + max_runtime
         self.drift_notice, self.drift_cursor = "", None
         try:
             lease = await self.call(route + "/ack", {"epoch": epoch})
@@ -472,6 +518,7 @@ class OutboundRunner:
         cancelled_ack = False
         paused_stop = False
         reraise: BaseException | None = None
+        self._current_deadline = deadline
         job = asyncio.create_task(self.perform(work))
         try:
             while not job.done():
@@ -519,6 +566,14 @@ class OutboundRunner:
                         "result": result.published(),
                     },
                 )
+        except ProviderFailure as error:
+            provider_payload: dict[str, Any] = {
+                "epoch": epoch,
+                "error": redact_secrets(str(error))[:2000] or "Local provider execution failed.",
+            }
+            if error.reason is not None:
+                provider_payload["reason"] = error.reason
+            submission = (route + "/failure", provider_payload)
         except AcpFailure as error:
             if error.reason == "acp_auth_required" and self.acp_tracker is not None:
                 profile_name = work["context"]["manifest"]["operation"]["profile_name"]
@@ -567,6 +622,7 @@ class OutboundRunner:
             )
             reraise = error
         finally:
+            self._current_deadline = None
             if not job.done():
                 job.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

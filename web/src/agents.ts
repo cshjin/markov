@@ -1,14 +1,116 @@
-import type { Agent, AgentPolicy, Message, Principal, Task } from './types'
+import type { Agent, AgentBoundaries, AgentPolicy, Message, Principal, Task } from './types'
+
+export const DEFAULT_AGENT_BOUNDARIES: AgentBoundaries = {
+  allowed_operations: null,
+  max_output_tokens: null,
+  max_runtime_seconds: null,
+  allow_secondary_seats: true,
+  allow_section_edits: true,
+  allow_standing_requests: true,
+  allow_external_network: false,
+  allowed_paths: null,
+  scope_note: null,
+}
+
+export interface BoundaryPillOptions {
+  outputTokenPolicy?: 'request_enforced' | 'native_provider_configuration'
+  executionMode?: Agent['execution_mode']
+  hasOpenCodeBridge?: boolean
+}
+
+export function isProviderManagedTokenPolicy(opts?: BoundaryPillOptions): boolean {
+  if (!opts) return false
+  if (opts.outputTokenPolicy === 'native_provider_configuration') return true
+  if (opts.outputTokenPolicy === 'request_enforced') return false
+  return (
+    opts.executionMode === 'opencode' ||
+    opts.executionMode === 'acp' ||
+    Boolean(opts.hasOpenCodeBridge)
+  )
+}
+
+export function hasActiveSessionBridge(agent?: Pick<Agent, 'session_bridges'> | null): boolean {
+  return Boolean((agent?.session_bridges ?? []).some((bridge) => bridge.status === 'active'))
+}
+
+/** Concise, honest boundary pills shown on agent cards, WorkspaceOrg popovers, and approval panels. */
+export function boundaryPills(
+  boundaries?: AgentBoundaries | null,
+  opts?: BoundaryPillOptions,
+): string[] {
+  if (!boundaries) return []
+  const pills: string[] = []
+  if (boundaries.allowed_operations && boundaries.allowed_operations.length > 0) {
+    if (
+      boundaries.allowed_operations.length === 1 &&
+      boundaries.allowed_operations[0] === 'analyze'
+    ) {
+      pills.push('Analysis only')
+    } else {
+      pills.push(`Ops: ${boundaries.allowed_operations.join(', ')}`)
+    }
+  }
+  if (boundaries.max_output_tokens != null) {
+    if (isProviderManagedTokenPolicy(opts)) {
+      pills.push(
+        `Provider-managed (configured ceiling: ${boundaries.max_output_tokens} tok; not request-enforced)`,
+      )
+    } else {
+      pills.push(`Max ${boundaries.max_output_tokens} tok`)
+    }
+  }
+  if (boundaries.max_runtime_seconds != null) {
+    pills.push(`Max ${boundaries.max_runtime_seconds}s`)
+  }
+  if (boundaries.allow_secondary_seats === false) {
+    pills.push('No secondary seats')
+  }
+  if (boundaries.allow_section_edits === false) {
+    pills.push('No section edits')
+  }
+  if (boundaries.allow_standing_requests === false) {
+    pills.push('No standing rules')
+  }
+  if (boundaries.allow_external_network === true) {
+    pills.push('External network allowed')
+  }
+  if (boundaries.allowed_paths && boundaries.allowed_paths.length > 0) {
+    const shown = boundaries.allowed_paths.slice(0, 2).join(', ')
+    const extra =
+      boundaries.allowed_paths.length > 2 ? ` +${boundaries.allowed_paths.length - 2}` : ''
+    pills.push(`Paths: ${shown}${extra}`)
+  }
+  return pills
+}
+
+export const formatBoundaryPills = boundaryPills
+
+export function hasCustomBoundaries(boundaries?: AgentBoundaries | null): boolean {
+  return boundaryPills(boundaries).length > 0 || Boolean(boundaries?.scope_note)
+}
 
 /** Whether `agent`'s current policy auto-accepts shared analysis from `userId`. */
-export function autoAcceptsFor(agent: Pick<Agent, 'policy' | 'owner_id'>, userId: string): boolean {
+export function autoAcceptsFor(
+  agent: Pick<Agent, 'policy' | 'owner_id' | 'session_bridges'>,
+  userId: string,
+): boolean {
+  if (hasActiveSessionBridge(agent) && agent.owner_id !== userId) return false
   if (agent.policy === 'auto') return true
   if (agent.policy === 'owner_only') return agent.owner_id === userId
   return false
 }
 
-/** Honest, plain-language label for an agent's acceptance policy. */
-export function policyLabel(agent: Pick<Agent, 'policy' | 'execution_mode'>): string {
+/** Honest, plain-language label for an agent's effective acceptance policy. */
+export function policyLabel(
+  agent: Pick<Agent, 'policy' | 'execution_mode' | 'session_bridges'>,
+): string {
+  const hasBridge = hasActiveSessionBridge(agent)
+  if (hasBridge && agent.policy === 'auto') {
+    return 'Owner approval required for teammates (live session connected)'
+  }
+  if (hasBridge && agent.policy === 'owner_only') {
+    return 'Automatic for owner; approval for teammates (live session connected)'
+  }
   if (agent.policy === 'auto') {
     return agent.execution_mode === 'acp'
       ? 'Auto-accept acp_read (acp_execute asks)'
@@ -22,8 +124,13 @@ export function policyLabel(agent: Pick<Agent, 'policy' | 'execution_mode'>): st
   return 'Manual approval for every request'
 }
 
+export const effectiveAcceptanceLabel = policyLabel
+
 /** Concise policy label for compact agent cards and popovers. */
-export function shortPolicyLabel(policy?: AgentPolicy): string {
+export function shortPolicyLabel(policy?: AgentPolicy, hasBridge = false): string {
+  if (hasBridge && policy !== 'manual') {
+    return 'Live session · owner approval for teammates'
+  }
   if (policy === 'auto') return 'Automatic'
   if (policy === 'owner_only') return 'Owner only'
   return 'Manual'
@@ -77,7 +184,7 @@ export interface AgentReadinessInfo {
  * Dot colours follow one clear mapping:
  * - grey: paused, offline, or loading metadata
  * - blue: actively running a task in this exploration
- * - amber: manual / owner approval required for the viewer, or runner auth/profile action needed
+ * - amber: manual / owner approval required for the viewer, boundary restrictions, or runner auth/profile action needed
  * - green: ready for work
  */
 export function agentReadiness(
@@ -102,6 +209,22 @@ export function agentReadiness(
     return { tone: 'grey', shortLabel: 'Loading…', label: 'Loading agent capabilities…' }
   }
   if (agent) {
+    const allowedOps = agent.boundaries?.allowed_operations
+    if (allowedOps && allowedOps.length > 0) {
+      const validForMode =
+        agent.execution_mode === 'acp'
+          ? allowedOps.some((op) => op === 'acp_read' || op === 'acp_execute')
+          : agent.execution_mode === 'hosted'
+            ? allowedOps.includes('analyze')
+            : allowedOps.some((op) => op === 'analyze' || op === 'experiment')
+      if (!validForMode) {
+        return {
+          tone: 'amber',
+          shortLabel: 'Restricted',
+          label: 'Operations restricted by agent boundaries',
+        }
+      }
+    }
     if (agent.execution_mode === 'hosted' && !hasAvailableModelProfile(agent)) {
       return {
         tone: 'amber',
@@ -140,8 +263,22 @@ export function agentReadiness(
   }
   const policy = agent?.policy ?? principal.policy
   const ownerId = agent?.owner_id ?? principal.owner_id ?? ''
+  const hasBridge = hasActiveSessionBridge(agent)
   if (policy === 'manual') {
-    return { tone: 'amber', shortLabel: 'Manual approval', label: 'Ready · manual approval' }
+    return {
+      tone: 'amber',
+      shortLabel: 'Manual approval',
+      label: hasBridge
+        ? 'Live session connected · manual approval required'
+        : 'Ready · manual approval',
+    }
+  }
+  if (hasBridge && ownerId && ownerId !== currentUserId) {
+    return {
+      tone: 'amber',
+      shortLabel: 'Approval needed',
+      label: 'Live session connected · owner approval required',
+    }
   }
   if (policy === 'owner_only' && ownerId && ownerId !== currentUserId) {
     return {
@@ -150,7 +287,11 @@ export function agentReadiness(
       label: 'Ready · owner approval for teammates',
     }
   }
-  return { tone: 'green', shortLabel: 'Ready', label: 'Ready for work' }
+  return {
+    tone: 'green',
+    shortLabel: hasBridge ? 'Live session' : 'Ready',
+    label: hasBridge ? 'Live session connected · ready for owner' : 'Ready for work',
+  }
 }
 
 export type AgentRequestRoute =
@@ -206,7 +347,15 @@ export function resolveAgentRequestRoute(
       reason: 'Agent configuration is currently unavailable.',
     }
   }
+  const allowedOps = agent.boundaries?.allowed_operations
   if (agent.execution_mode === 'hosted') {
+    if (allowedOps && allowedOps.length > 0 && !allowedOps.includes('analyze')) {
+      return {
+        eligible: false,
+        route: 'unavailable',
+        reason: 'This agent’s boundaries disallow analysis operations.',
+      }
+    }
     if (!hasAvailableModelProfile(agent)) {
       return {
         eligible: false,
@@ -217,6 +366,9 @@ export function resolveAgentRequestRoute(
     return { eligible: true, route: 'inline_analysis', kind: 'analysis' }
   }
   if (agent.execution_mode === 'acp') {
+    const acpReadAllowed = !allowedOps || allowedOps.length === 0 || allowedOps.includes('acp_read')
+    const acpExecAllowed =
+      !allowedOps || allowedOps.length === 0 || allowedOps.includes('acp_execute')
     const activeAcp = agent.runners.filter(
       (runner) => runner.status === 'active' && runner.adapter === 'acp',
     )
@@ -226,21 +378,30 @@ export function resolveAgentRequestRoute(
           profile.operation === 'acp_read' && profile.default_read && profile.status === 'ready',
       ),
     )
-    if (readyDefaultReadRunners.length === 1) {
+    if (acpReadAllowed && readyDefaultReadRunners.length === 1) {
       return { eligible: true, route: 'inline_analysis', kind: 'analysis' }
     }
     const allProfiles = activeAcp.flatMap((runner) => runner.acp_profiles ?? [])
     if (
+      acpReadAllowed &&
       allProfiles.some((profile) => profile.operation === 'acp_read' && profile.status === 'ready')
     ) {
       return { eligible: true, route: 'modal_analysis', kind: 'analysis' }
     }
     if (
+      acpExecAllowed &&
       allProfiles.some(
         (profile) => profile.operation === 'acp_execute' && profile.status === 'ready',
       )
     ) {
       return { eligible: true, route: 'modal_experiment', kind: 'experiment' }
+    }
+    if (!acpReadAllowed && !acpExecAllowed) {
+      return {
+        eligible: false,
+        route: 'unavailable',
+        reason: 'This agent’s boundaries disallow ACP read and execute operations.',
+      }
     }
     if (allProfiles.some((profile) => profile.status === 'auth_required')) {
       return {
@@ -259,7 +420,7 @@ export function resolveAgentRequestRoute(
     return {
       eligible: false,
       route: 'unavailable',
-      reason: 'This ACP agent has no ready profile enrolled yet.',
+      reason: 'This ACP agent has no ready profile allowed by its boundaries yet.',
     }
   }
   if (canAnalyze(agent)) {
@@ -267,6 +428,14 @@ export function resolveAgentRequestRoute(
   }
   if (canRunExperiment(agent)) {
     return { eligible: true, route: 'modal_experiment', kind: 'experiment' }
+  }
+  if (allowedOps && allowedOps.length > 0 && !allowedOps.includes('analyze')) {
+    return {
+      eligible: false,
+      route: 'unavailable',
+      reason:
+        'This agent’s boundaries disallow analysis operations (and no allowed recipes are enrolled).',
+    }
   }
   return {
     eligible: false,
@@ -380,14 +549,14 @@ export function hasAvailableModelProfile(
 
 /**
  * Whether an agent can take an analysis request (see runner_matches_task).
- * Hosted agents can when their bound model profile is available. Requests to an opencode agent run natively, so only its
- * opencode runners can claim them; ACP agents use acp runners with an acp_read profile;
- * other agents need an openai runner. An agent without an active runner can be asked
- * too (or shown with its ACP profile state). An agent whose active runners only compute
- * (science, Slurm) or run recipes cannot answer.
  */
 export function canAnalyze(agent: Agent): boolean {
   if (agent.paused) return false
+  const allowedOps = agent.boundaries?.allowed_operations
+  if (allowedOps && allowedOps.length > 0) {
+    const needed = agent.execution_mode === 'acp' ? 'acp_read' : 'analyze'
+    if (!allowedOps.includes(needed)) return false
+  }
   if (agent.execution_mode === 'hosted') return hasAvailableModelProfile(agent)
   const active = agent.runners.filter((runner) => runner.status === 'active')
   if (agent.execution_mode === 'acp') {
@@ -410,9 +579,14 @@ export function canAnalyze(agent: Agent): boolean {
   )
 }
 
-/** Whether an agent has at least one active experiment-capable runner (recipe or acp_execute). */
+/** Whether an agent has at least one active experiment-capable runner allowed by its boundaries. */
 export function canRunExperiment(agent: Agent): boolean {
   if (agent.paused) return false
+  const allowedOps = agent.boundaries?.allowed_operations
+  if (allowedOps && allowedOps.length > 0) {
+    const needed = agent.execution_mode === 'acp' ? 'acp_execute' : 'experiment'
+    if (!allowedOps.includes(needed)) return false
+  }
   const active = agent.runners.filter((runner) => runner.status === 'active')
   if (agent.execution_mode === 'acp') {
     return active.some(

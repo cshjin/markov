@@ -366,6 +366,7 @@ function Shell({ me }: { me: Me }) {
       ['project'],
       ['project-outcomes'],
       ['agent-audit'],
+      ['agent-session-bridges'],
       ['workspace'],
       ['fleet-tasks'],
     ],

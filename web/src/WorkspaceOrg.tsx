@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { ArrowRight, BookOpen, Bot, Users, X } from 'lucide-react'
+import { ArrowRight, BookOpen, Bot, Link2, ShieldCheck, Users, X } from 'lucide-react'
 import {
   agentModelLabel,
   agentReadiness,
   executionModeLabel,
+  formatBoundaryPills,
+  hasActiveSessionBridge,
   resolveAgentRequestRoute,
   shortPolicyLabel,
 } from './agents'
-import { Avatar, Button } from './components'
+import { Avatar, Badge, Button } from './components'
 import type { Agent, Checkpoint, ProjectState, WorkspaceState } from './types'
 
 interface OpenCardState {
@@ -247,6 +249,18 @@ export function WorkspaceOrg({
                     const description = (agent?.description ?? '').trim()
                     const capabilities = agent?.capabilities ?? principal.capabilities ?? []
                     const skills = agent?.skills ?? []
+                    const activeBridges = (agent?.session_bridges ?? []).filter(
+                      (bridge) => bridge.status === 'active',
+                    )
+                    const hasBridge = hasActiveSessionBridge(agent)
+                    const effectiveBoundaries = agent?.boundaries ?? principal.boundaries
+                    const boundaryItems = formatBoundaryPills(effectiveBoundaries, {
+                      executionMode: agent?.execution_mode,
+                      hasOpenCodeBridge: activeBridges.some(
+                        (bridge) => bridge.runtime_kind === 'opencode',
+                      ),
+                    })
+                    const scopeNote = effectiveBoundaries?.scope_note ?? null
 
                     return (
                       <div
@@ -369,13 +383,53 @@ export function WorkspaceOrg({
                                     : (principal.model_profile ?? 'Unavailable')}
                               </dd>
                               <dt>Acceptance policy</dt>
-                              <dd>{shortPolicyLabel(agent?.policy ?? principal.policy)}</dd>
+                              <dd>
+                                {shortPolicyLabel(agent?.policy ?? principal.policy, hasBridge)}
+                              </dd>
                               <dt>Exploration tasks</dt>
                               <dd>
                                 {succeededCount} succeeded · {acceptedCount} accepted in this
                                 exploration
                               </dd>
                             </dl>
+                            {hasBridge && (
+                              <div className="org-popover-bridge" aria-label="Live session bridge">
+                                <Link2 size={14} aria-hidden="true" />
+                                <div>
+                                  <strong>Live session connected · owner approval required</strong>
+                                  <span>
+                                    {activeBridges
+                                      .map(
+                                        (bridge) =>
+                                          `${bridge.session_title} (${bridge.runtime_kind})`,
+                                      )
+                                      .join(', ')}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+                            {(boundaryItems.length > 0 || scopeNote) && (
+                              <div className="org-popover-boundaries" aria-label="Agent boundaries">
+                                <span className="org-popover-skills-label">
+                                  <ShieldCheck size={13} aria-hidden="true" />
+                                  Boundaries
+                                </span>
+                                {boundaryItems.length > 0 && (
+                                  <div className="agent-boundary-pills">
+                                    {boundaryItems.map((pill) => (
+                                      <Badge key={pill} tone="blue">
+                                        {pill}
+                                      </Badge>
+                                    ))}
+                                  </div>
+                                )}
+                                {scopeNote && (
+                                  <p className="agent-scope-note">
+                                    <strong>Scope:</strong> {scopeNote}
+                                  </p>
+                                )}
+                              </div>
+                            )}
                             {skills.length > 0 && (
                               <div className="org-popover-skills">
                                 <span className="org-popover-skills-label">

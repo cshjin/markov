@@ -315,6 +315,31 @@ without changing the frozen-input, human-acceptance model.
   numbers in the artifact viewer synchronized with comment ranges and line-level
   GitHub/GitLab links, line links on anchored comments, and exact Git refs + links in
   `TaskDrawer` (`source_comment`, `section_target`, and `proposed_edit`).
+- **Configurable agent boundaries and owner-approved live OpenCode session bridge**
+  ([#103](https://github.com/cshjin/markov/issues/103)):
+  - **Server-enforced `AgentBoundaries`**: `agents.boundaries` (migration `0025`, default `{}`)
+    accepts `allowed_operations`, `max_output_tokens`, `max_runtime_seconds`,
+    `allow_secondary_seats`, `allow_section_edits`, `allow_standing_requests`,
+    `allow_external_network`, `allowed_paths`, and redacted `scope_note` on `POST /v1/agents`
+    and `PATCH /v1/agents/{id}` (audited in `agent.created` and `agent.updated`). Enforced across
+    request creation, task freezing (`task.manifest.boundaries` + capped `limits` and aligned
+    short-runtime leases/heartbeats/timeouts), task claiming, standing requests, section targets /
+    `proposed_edit`, and ACP profile enrollment/execution (`422 AGENT_BOUNDARY_VIOLATION`).
+    Exposed as boundary pills on agent cards, in `WorkspaceOrg` popovers, and in `TaskDrawer`
+    approval panels with honest provider-managed vs request-enforced token labels.
+  - **Owner-approved live OpenCode session bridge**: `session_bridges` table and routes
+    (`POST /v1/agents/{id}/session-bridges`, `GET /v1/agents/{id}/session-bridges`,
+    `POST /v1/session-bridges/{id}/disconnect`) store only opaque local session labels (never
+    paths, tokens, or private transcripts), enforce a lead-only contract on secondary seats
+    (`422 SESSION_BRIDGE_LEAD_ONLY`), and never mutate `agent.policy`. Active bridges force
+    teammate questions into `approval_required`, where `POST /v1/approvals/{id}/resolve` records
+    explicit `context_sharing` (`shared_only` or bounded, redacted `owner_approved_excerpt`)
+    delivered solely to that single approved attempt's `context_package()`. Adds
+    `markov session list-opencode`, `markov session connect` (with pre-connect session
+    verification, remote disconnect detection, and definite `provider_error`/`timeout` failure
+    reporting), a 3-step **Connect existing session / runner** guided dialog (OpenCode / ACP /
+    Runner) with Disconnect buttons on **People & agents**, live session indicators in
+    `WorkspaceOrg`, and context-sharing radio controls in `TaskDrawer`.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -363,6 +388,14 @@ without changing the frozen-input, human-acceptance model.
   legacy `reply_to` links.
 - Migration `0024` adds nullable `workspaces.git_binding` (`JSON`) for credential-free
   exploration Git/GitHub/GitLab repository bindings (branch, commit, optional subdir).
+- Migration `0025` adds non-null `agents.boundaries` (JSON, server default `'{}'`), nullable
+  `approvals.context_sharing` / `approvals.approved_context_excerpt`, and the `session_bridges`
+  table for configurable server-enforced agent boundaries and owner-approved live session bridges.
+  **Breaking boundary default for legacy ACP network profiles:** existing agents default to
+  `boundaries.allow_external_network = false`; owners using enrolled `acp_execute` profiles with
+  `policy.network = true` must explicitly enable `boundaries.allow_external_network = true` on
+  those agents (via `PATCH /v1/agents/{id}` or People & agents) before freezing or claiming
+  network-enabled ACP execute tasks.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the
