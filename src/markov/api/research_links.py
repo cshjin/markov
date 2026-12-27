@@ -1,10 +1,10 @@
 from fastapi import APIRouter, Request
 
-from markov.api.dependencies import DB, Config, Human, IdempotencyKey
+from markov.api.dependencies import DB, Config, Human, IdempotencyKey, client_source
 from markov.collaboration import submit_request
 from markov.errors import Problem
 from markov.models import Task
-from markov.policy import annotation_access
+from markov.policy import annotation_access, require_comment_mutation_client
 from markov.research import publication_view
 from markov.research_links import (
     prepare_research_checkpoint,
@@ -33,6 +33,9 @@ def annotation_request(
     request: Request,
 ) -> dict:
     annotation = annotation_access(db, user.id, annotation_id)
+    source = client_source(request)
+    if data.source_comment_id:
+        require_comment_mutation_client(request.headers.get("x-markov-client"))
     if data.kind != "analysis" or data.target_kind != "agent":
         raise Problem(
             422,
@@ -47,7 +50,7 @@ def annotation_request(
         data,
         key,
         config,
-        request.headers.get("x-markov-client", "api"),
+        source,
     )
     task = db.get(Task, work.task_id)
     assert task

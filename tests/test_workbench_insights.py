@@ -221,13 +221,13 @@ def test_onboarding_visibility_persists_across_sessions_and_enforces_access(clie
     )
 
 
-def test_migration_0018_upgrade_and_downgrade(tmp_path):
-    database = Database(f"sqlite:///{tmp_path / 'mig18.sqlite3'}")
+def test_migration_0019_upgrade_and_downgrade(tmp_path):
+    database = Database(f"sqlite:///{tmp_path / 'mig19.sqlite3'}")
     try:
         config = migration_config()
         with database.engine.begin() as connection:
             config.attributes["connection"] = connection
-            command.upgrade(config, "0017")
+            command.upgrade(config, "0018")
         cols_before = {c["name"] for c in inspect(database.engine).get_columns("users")}
         assert "preferences" not in cols_before
 
@@ -250,7 +250,7 @@ def test_migration_0018_upgrade_and_downgrade(tmp_path):
                 ],
             )
 
-        # Upgrade 0017 -> 0018 (head)
+        # Upgrade 0018 -> 0019 (head)
         upgrade_database(database.engine)
         cols_after = {c["name"]: c for c in inspect(database.engine).get_columns("users")}
         assert "preferences" in cols_after
@@ -260,10 +260,10 @@ def test_migration_0018_upgrade_and_downgrade(tmp_path):
             parsed = json.loads(row[0]) if isinstance(row[0], str) else row[0]
             assert parsed == {}
 
-        # Downgrade 0018 -> 0017 cleanly drops column
+        # Downgrade 0019 -> 0018 cleanly drops column
         with database.engine.begin() as connection:
             config.attributes["connection"] = connection
-            command.downgrade(config, "0017")
+            command.downgrade(config, "0018")
         cols_downgraded = {c["name"] for c in inspect(database.engine).get_columns("users")}
         assert "preferences" not in cols_downgraded
 

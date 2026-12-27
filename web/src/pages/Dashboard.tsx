@@ -543,7 +543,9 @@ function inboxDestination(item: InboxItem) {
         ? `task=${item.refs.task_id}`
         : item.refs.standing_request_id
           ? `standing=${item.refs.standing_request_id}`
-          : 'tab=discussion'
+          : item.refs.artifact_id
+            ? `artifact=${item.refs.artifact_id}`
+            : 'tab=discussion'
   return `/explorations/${item.workspace_id}?${query}`
 }
 

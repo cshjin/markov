@@ -173,6 +173,7 @@ def task_view(
         # List views carry no manifest, so the collaboration pattern travels separately.
         "collaboration": collaboration_view(task.manifest or {}),
         "standing_request": (task.manifest or {}).get("standing_request"),
+        "source_comment": (task.manifest or {}).get("source_comment"),
     }
     if detail:
         actor = (
