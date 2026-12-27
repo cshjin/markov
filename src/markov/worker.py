@@ -12,9 +12,21 @@ from markov.db import Database, persist
 from markov.errors import Problem
 from markov.events import emit
 from markov.models import Agent, Message, Runner, Task, WorkRequest
+from markov.objections import (
+    DISPOSITION_CONTRACT,
+    OBJECTION_CONTRACT,
+    REPAIR_CONTRACT,
+    ROLE_INSTRUCTIONS,
+    SEAT_LABELS,
+    normalize_dispositions,
+    normalize_objections,
+    seats,
+)
 from markov.policy import agent_access, lock_claim_identity, recipient_access, workspace_access
 from markov.providers import ModelError, ModelReply, analyze
+from markov.schemas import ObjectionLedger
 from markov.security import canonical_hash
+from markov.snapshots import redact_secrets
 from markov.tasks import (
     check_lease,
     claim_task,
@@ -32,7 +44,27 @@ logger = logging.getLogger("markov.worker")
 def package_peer_ids(task: Task) -> list[str]:
     manifest = task.manifest or {}
     peers = [m.get("id") for m in manifest.get("roundtable") or [] if isinstance(m, dict)]
+    peers.append((manifest.get("gap_finder") or {}).get("id"))
     return [p for p in peers if isinstance(p, str)]
+
+
+def objection_lines(objections: list[dict[str, Any]]) -> str:
+    """The objections as plain text under a seat's review message."""
+    if not objections:
+        return "\n\nNo objections raised."
+    lines = []
+    for item in objections:
+        target = item["target"]
+        about = (
+            f'"{target["quote"][:120]}"'
+            if target["kind"] == "claim"
+            else target.get("path") or target.get("criterion_id")
+        )
+        lines.append(
+            f"- {item['id']} ({item['severity']}, {item['kind'].replace('_', ' ')}) on {about}: "
+            f"{item['rationale']}"
+        )
+    return "\n\nObjections:\n" + "\n".join(lines)
 
 
 class HostedWorker:
@@ -138,6 +170,7 @@ class HostedWorker:
         recipient: dict[str, Any],
         body: str,
         intent: str,
+        provenance: dict[str, Any] | None = None,
     ) -> None:
         with self.database.session(write=True) as db:
             runner = db.get(Runner, runner_id)
@@ -165,7 +198,7 @@ class HostedWorker:
                     actor_kind="agent",
                     actor_id=actor["id"],
                     on_behalf_of=owner_id,
-                    body=body,
+                    body=redact_secrets(body),
                     intent=intent,
                     recipients=[{"kind": "agent", "id": recipient["id"]}],
                     checkpoint_id=task.checkpoint_id,
@@ -175,6 +208,7 @@ class HostedWorker:
                         "mode": "shared_context",
                         "attempt_id": attempt_id,
                         "collaboration_mode": (task.manifest or {}).get("collaboration_mode"),
+                        **(provenance or {}),
                     },
                 ),
             )
@@ -251,8 +285,14 @@ class HostedWorker:
             )
             calls.append(final.metadata)
             primary = final
+        critics = seats(package["manifest"])
         peer = package["manifest"].get("peer")
-        if peer:
+        if critics:
+            primary = await self._critique(
+                runner_id, task_id, attempt_id, epoch, package, primary, critics, calls
+            )
+        elif peer:
+            # Manifests frozen before the objection ledger keep the prose review.
             actor = package["manifest"]["agent"]
             await asyncio.to_thread(
                 self._collaboration_message,
@@ -325,6 +365,161 @@ class HostedWorker:
         )
         primary.result.evidence = metadata
         return primary
+
+    async def _critique(
+        self,
+        runner_id: str,
+        task_id: str,
+        attempt_id: str,
+        epoch: int,
+        package: dict[str, Any],
+        draft: ModelReply,
+        critics: list[dict[str, Any]],
+        calls: list[dict[str, Any]],
+    ) -> ModelReply:
+        """One critique-and-revise round: seats object, then the synthesis disposes of each."""
+        manifest = package["manifest"]
+        lead = manifest["agent"]
+        shown = draft.result.model_dump(exclude={"evidence", "ledger"})
+        for seat in critics:
+            await asyncio.to_thread(
+                self._collaboration_message,
+                runner_id,
+                task_id,
+                attempt_id,
+                epoch,
+                lead,
+                seat["agent"],
+                f"Please review this draft as the {SEAT_LABELS[seat['role']]}, against the "
+                "shared checkpoint only.\n\n" + draft.result.summary,
+                "peer_review_requested",
+                {"role": seat["role"]},
+            )
+        reviews = await asyncio.gather(
+            *(
+                analyze(
+                    self.settings,
+                    package,
+                    persona=seat["agent"],
+                    collaboration={
+                        "mode": "review",
+                        "role": seat["role"],
+                        "instruction": ROLE_INSTRUCTIONS[seat["role"]]
+                        + " Use only the shared sources. You cannot see the other seat's review."
+                        + " If the context carries open objections from earlier results, raise"
+                        + " again each one this draft still does not answer; they are not"
+                        + " carried further otherwise.",
+                        "draft": shown,
+                        "objection_contract": OBJECTION_CONTRACT,
+                    },
+                )
+                for seat in critics
+            )
+        )
+        objections: list[dict[str, Any]] = []
+        notes: list[str] = []
+        outcomes: list[dict[str, Any]] = []
+        critiques = []
+        for seat, review in zip(critics, reviews, strict=True):
+            calls.append(review.metadata)
+            raised, dropped, outcome = normalize_objections(
+                review.extra.get("objections"), seat, manifest, len(objections) + 1
+            )
+            objections.extend(raised)
+            notes.extend(dropped)
+            outcomes.append(outcome)
+            await asyncio.to_thread(
+                self._collaboration_message,
+                runner_id,
+                task_id,
+                attempt_id,
+                epoch,
+                seat["agent"],
+                lead,
+                review.result.summary
+                + (
+                    objection_lines(raised)
+                    if outcome["structured"]
+                    else "\n\nNo structured objections were returned."
+                ),
+                "peer_review_submitted",
+                {
+                    "role": seat["role"],
+                    "objection_ids": [item["id"] for item in raised],
+                    "structured": outcome["structured"],
+                },
+            )
+            critiques.append(
+                {
+                    "role": seat["role"],
+                    "agent": seat["agent"]["handle"],
+                    "review": review.result.model_dump(exclude={"evidence", "ledger"}),
+                }
+            )
+        final = await analyze(
+            self.settings,
+            package,
+            collaboration={
+                "mode": "synthesize",
+                "instruction": (
+                    "Revise the draft in light of the critiques. Answer every objection by "
+                    "its id: address it in the revised text, reject it with a reason, or "
+                    "leave it open. Keep disagreements and uncertainties explicit; peer "
+                    "agreement is not independent verification."
+                ),
+                "draft": shown,
+                "critiques": critiques,
+                "objections": objections,
+                "disposition_contract": DISPOSITION_CONTRACT,
+            },
+        )
+        calls.append(final.metadata)
+        identifiers = [item["id"] for item in objections]
+        dispositions, problems, answered = normalize_dispositions(
+            final.extra.get("dispositions"), identifiers
+        )
+        notes.extend(answered)
+        missing = [i for i in identifiers if i not in {d["objection_id"] for d in dispositions}]
+        if missing:
+            # One bounded repair within the same round: answers only, the text stays final.
+            repair = await analyze(
+                self.settings,
+                package,
+                collaboration={
+                    "mode": "dispositions",
+                    "instruction": (
+                        "Your revised summary is final. Answer only these objections, by id, "
+                        "against it. Do not rewrite the summary."
+                    ),
+                    "summary": final.result.summary,
+                    "objections": [item for item in objections if item["id"] in missing],
+                    "problems": problems,
+                    "disposition_contract": REPAIR_CONTRACT,
+                },
+            )
+            calls.append(repair.metadata)
+            repaired, problems, answered = normalize_dispositions(
+                repair.extra.get("dispositions"), identifiers
+            )
+            notes.extend(answered)
+            # A repair often repeats every answer; only the missing ones are taken from it.
+            dispositions.extend(item for item in repaired if item["objection_id"] in missing)
+            missing = [i for i in missing if i not in {d["objection_id"] for d in repaired}]
+        if missing:
+            raise Problem(
+                422,
+                "INCOMPLETE_LEDGER",
+                "The synthesis gave no usable disposition for "
+                + ", ".join(missing)
+                + (f" ({'; '.join(problems)})" if problems else "")
+                + "; an objection is never dropped silently. The result was not published.",
+            )
+        # What was dropped or recorded comes first, so the 40-item limit never hides it.
+        final.result.unknowns = [*dict.fromkeys(notes), *final.result.unknowns][:40]
+        final.result.ledger = ObjectionLedger.model_validate(
+            {"seats": outcomes, "objections": objections, "dispositions": dispositions}
+        )
+        return final
 
     def _renew(self, runner_id: str, task_id: str, attempt_id: str, epoch: int) -> bool:
         with self.database.session(write=True) as db:

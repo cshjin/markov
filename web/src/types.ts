@@ -284,6 +284,9 @@ export interface Principal {
 export interface Provenance {
   trust?: string
   rerun?: boolean
+  /** The critique seat that wrote a review message, and the objections it raised. */
+  role?: string
+  objection_ids?: string[]
   citations?: string[]
   unknowns?: string[]
   evidence_id?: string
@@ -338,6 +341,46 @@ export interface Approval extends RecordBase {
   expires_at: number
   note: string
 }
+export interface ObjectionTarget {
+  kind: 'claim' | 'input' | 'criterion'
+  quote: string | null
+  path: string | null
+  criterion_id: string | null
+}
+export type CritiqueSeat = 'challenger' | 'gap_finder'
+export interface Objection {
+  id: string
+  seat: CritiqueSeat
+  agent_id: string
+  kind: string
+  severity: 'blocker' | 'major' | 'minor'
+  target: ObjectionTarget
+  rationale: string
+  citations: string[]
+}
+export interface Disposition {
+  objection_id: string
+  status: 'addressed' | 'rejected' | 'open'
+  passage: string | null
+  rationale: string | null
+}
+/** Whether a critique seat answered in the structured form, and what it raised. */
+export interface SeatOutcome {
+  role: CritiqueSeat
+  agent_id: string
+  structured: boolean
+  raised: number
+  dropped: number
+}
+/** A person's recorded disagreement with a disposition; it never changes the result. */
+export interface ObjectionDispute {
+  id: string
+  objection_id: string
+  status: Disposition['status']
+  note: string
+  author_id: string
+  created_at: number
+}
 export interface TaskResult {
   summary: string
   citations: string[]
@@ -348,6 +391,20 @@ export interface TaskResult {
   attempt_id: string
   input_manifest_sha256: string
   drift_at_publication?: InputDrift
+  ledger?: {
+    schema_version: string
+    seats?: SeatOutcome[]
+    objections: Objection[]
+    dispositions: Disposition[]
+  }
+  ledger_state?: {
+    objections: number
+    dispositions: Record<Disposition['status'], number>
+    open_blockers: string[]
+    rejected_blockers: string[]
+    unlocated_passages: string[]
+    seats?: SeatOutcome[]
+  }
 }
 export type InputDriftCode =
   | 'checkpoint_advanced'
@@ -442,6 +499,9 @@ export interface Task extends RecordBase {
   /** Coarse legacy flag: the frozen checkpoint is not the current one. */
   stale: boolean
   input_drift: InputDrift
+  objection_disputes?: ObjectionDispute[]
+  /** The collaboration pattern, present in list views that omit the manifest. */
+  collaboration?: { mode: 'solo' | 'peer_review' | 'roundtable'; roles: string[] }
   /** A runner's structured reason for a failure, such as `inputs_drifted`. */
   failure_reason?: string | null
   readiness?: TaskReadiness
@@ -476,6 +536,18 @@ export interface Task extends RecordBase {
     agent: { id: string; name: string }
     roundtable?: { id: string; name?: string; handle?: string }[]
     collaboration_mode?: 'solo' | 'peer_review' | 'roundtable'
+    seats?: {
+      role: 'lead' | 'independent' | CritiqueSeat
+      agent_id: string
+      handle: string
+    }[]
+    gap_finder?: { id: string; name?: string; handle?: string } | null
+    objection_protocol?: string | null
+    open_objections?: (Objection & {
+      source_task_id: string
+      disposition: Partial<Disposition>
+      disputes: string[]
+    })[]
     skills?: FrozenSkill[]
   }
   attempts?: Attempt[]
@@ -625,6 +697,17 @@ export interface ExplorationBrief {
     basis_sequence: number
     current_sequence: number
   }[]
+  open_objections: {
+    task_id: string
+    task_title: string
+    objection_id: string
+    seat: CritiqueSeat
+    kind: string
+    severity: Objection['severity']
+    target: string | null
+    status: Disposition['status'] | undefined
+    disputed: boolean
+  }[]
   recent_activity: Event[]
   totals: { open_requests: number; awaiting_review: number }
   truncated: { open_requests: boolean; awaiting_review: boolean }
@@ -702,6 +785,7 @@ export interface RequestInput {
   target_id: string
   kind: string
   peer_agent_id?: string
+  gap_finder_agent_id?: string
   roundtable_agent_ids?: string[]
   runner_id?: string
   recipe_id?: string

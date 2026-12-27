@@ -198,18 +198,49 @@ runner cannot claim two active tasks for the same identity. Recipe work is also
 serialized within an exploration. Identical result retries return the stored
 result; a changed result or stale epoch is rejected.
 
-A hosted peer review is an explicitly requested, bounded three-call exchange:
-draft → peer review → synthesis. The intermediate messages retain each agent's
-attribution. The agents may use the same configured model; role separation is not
-independent experimental verification.
+A hosted peer review is an explicitly requested, bounded exchange with named seats:
+the lead drafts, a **challenger** pushes back, and an optional **gap-finder** looks for
+what is missing. Critique seats see the draft but not each other's reviews, and each
+returns structured **objections** (`kind`, `severity`, and a `target` that is a quoted
+claim, a frozen input path or an acceptance-criterion ID, with a rationale and
+citations). The server numbers them, drops malformed ones and counts them in the result's
+unknowns, and checks citations against the frozen inputs and criterion IDs against the
+manifest. A seat that returns no structured objections is recorded as such, never as
+having raised none. The synthesis then returns one **disposition** per objection:
+`addressed` (quoting the revised passage), `rejected` (with a rationale) or `open`.
+Answers to objections nobody raised, and exact duplicates, are dropped with a note. If
+any objection is left without a usable answer, the lead gets one bounded repair call
+that asks only for the missing answers; if that fails too, the result is not published
+and the task fails with the objection IDs and the reasons. The ledger is
+stored with the immutable result; checks are structural, never semantic, and the
+ledger never raises evidence trust. The intermediate messages retain each seat's
+attribution and role. The agents may use the same configured model; role separation is
+not independent experimental verification. There is one critique-and-revise round per
+task; another round is an explicit follow-up.
 
-A roundtable is the same idea with up to three peer seats: the lead drafts, the
-peers answer independently and blind to each other, and one synthesis call combines
-all answers while preserving disagreement. The frozen manifest records
-`collaboration_mode` and the peer set, so a roundtable is reproducible from the
-manifest alone. Agent cards (`tagline`, `capabilities`) are project-visible claims
-to help a requester choose a peer; they are not eligibility checks and are never
-treated as evidence about an agent's competence.
+A roundtable is the same idea with up to three independent seats: the lead drafts, the
+seats answer independently and blind to each other, and one synthesis call combines
+all answers while preserving disagreement. A roundtable can add a gap-finder, which
+critiques that synthesis and receives dispositions like any critique seat; it takes no
+challenger, since its independent answers already disagree in the open. The frozen
+manifest records `collaboration_mode`, every seat and its role, and whether the
+objection protocol applies, so the exchange is reproducible from the manifest alone.
+
+People review the ledger next to the acceptance conditions, with open or rejected
+blockers called out. Disagreeing with a disposition appends an `objection.disputed`
+event; it never edits the result. A follow-up created from the result freezes the
+objections still open, or disputed, into its own manifest (`open_objections`), and the
+exploration brief lists them until the result is accepted. A follow-up without critique
+seats passes them on, so a plain step in a chain does not lose them. A follow-up with
+its own critique round does not pass on what it inherited: its seats see those
+objections and raise again whatever the new draft still leaves unanswered. What a follow-up
+carries is bounded: at most 20 objections, each with its latest three dispute notes
+clipped to 1,000 characters and a count of all of them. Ledger text is redacted like
+the result's summary.
+
+Agent cards (`tagline`, `capabilities`) are project-visible claims to help a requester
+choose a peer; they are not eligibility checks and are never treated as evidence about
+an agent's competence.
 
 If a hosted agent requests human clarification, the owner gets a first-class inbox
 item. Responding can initiate a **new** bounded analysis with the exact answer and

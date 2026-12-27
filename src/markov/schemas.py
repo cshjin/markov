@@ -1,7 +1,15 @@
 import json
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
@@ -294,6 +302,8 @@ class RequestCreate(AcceptanceCriteriaInput):
     runner_id: str | None = None
     recipe_id: str | None = None
     peer_agent_id: str | None = None
+    # A second critique seat that looks for what the draft misses.
+    gap_finder_agent_id: str | None = None
     roundtable_agent_ids: list[str] = Field(default_factory=list, max_length=3)
     source_task_id: str | None = None
     research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
@@ -385,6 +395,77 @@ class LeaseRenewal(LeaseInput):
     drift_cursor: int | None = Field(default=None, ge=0)
 
 
+class ObjectionTarget(Input):
+    """A quoted claim from the draft, a frozen input path, or an acceptance criterion."""
+
+    kind: Literal["claim", "input", "criterion"]
+    quote: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] | None = None
+    path: Annotated[str, StringConstraints(max_length=500)] | None = None
+    criterion_id: Annotated[str, StringConstraints(max_length=40)] | None = None
+
+    @model_validator(mode="after")
+    def one_target(self) -> "ObjectionTarget":
+        given = {
+            "claim": self.quote,
+            "input": self.path,
+            "criterion": self.criterion_id,
+        }
+        if not given[self.kind] or any(value for key, value in given.items() if key != self.kind):
+            raise ValueError("Name exactly the field that matches the target kind.")
+        return self
+
+
+class Objection(Input):
+    id: str = Field(pattern=r"^obj-[0-9]{1,3}$")
+    seat: Literal["challenger", "gap_finder"]
+    agent_id: str = Field(min_length=1, max_length=32)
+    kind: Literal[
+        "unsupported_claim", "missing_coverage", "overreach", "contradiction", "method", "citation"
+    ]
+    severity: Literal["blocker", "major", "minor"]
+    target: ObjectionTarget
+    rationale: str = Field(min_length=1, max_length=2000)
+    citations: list[str] = Field(default_factory=list, max_length=20)
+
+
+class Disposition(Input):
+    objection_id: str = Field(pattern=r"^obj-[0-9]{1,3}$")
+    status: Literal["addressed", "rejected", "open"]
+    passage: str | None = Field(default=None, max_length=2000)
+    rationale: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def explained(self) -> "Disposition":
+        if self.status == "addressed" and not (self.passage or "").strip():
+            raise ValueError("An addressed objection must point to the revised passage.")
+        if self.status == "rejected" and not (self.rationale or "").strip():
+            raise ValueError("A rejected objection needs a rationale.")
+        return self
+
+
+class SeatOutcome(Input):
+    """Whether a critique seat answered in the structured form, and what it raised."""
+
+    role: Literal["challenger", "gap_finder"]
+    agent_id: str = Field(min_length=1, max_length=32)
+    structured: bool
+    raised: int = Field(ge=0, le=30)
+    dropped: int = Field(ge=0, le=1000)
+
+
+class ObjectionLedger(Input):
+    """Critique seats' objections and the synthesis's disposition of each."""
+
+    schema_version: Literal["1.0"] = "1.0"
+    seats: list[SeatOutcome] = Field(default_factory=list, max_length=2)
+    objections: list[Objection] = Field(default_factory=list, max_length=30)
+    dispositions: list[Disposition] = Field(default_factory=list, max_length=30)
+
+
+class ObjectionDispute(Input):
+    note: Body
+
+
 class ResultPayload(Input):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
@@ -392,6 +473,15 @@ class ResultPayload(Input):
     citations: list[str] = Field(default_factory=list, max_length=100)
     unknowns: list[str] = Field(default_factory=list, max_length=40)
     evidence: dict[str, Any] = Field(default_factory=dict)
+    # Required when the task has critique seats; absent otherwise.
+    ledger: ObjectionLedger | None = None
+
+    def published(self) -> dict[str, Any]:
+        """The submitted result as hashed and stored; results without a ledger keep their shape."""
+        payload = self.model_dump()
+        if payload["ledger"] is None:
+            payload.pop("ledger")
+        return payload
 
     @field_validator("evidence")
     @classmethod

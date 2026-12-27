@@ -38,7 +38,8 @@ from markov.models import (
     WorkRequest,
     Workspace,
 )
-from markov.policy import can_see_workspace
+from markov.objections import disputes_for, unresolved
+from markov.policy import can_see_workspace, result_reviewers
 from markov.readiness import task_readiness
 from markov.tasks import ACTIVE
 from markov.views import record
@@ -56,6 +57,8 @@ MAX_REVIEWS = 50
 MAX_DECISIONS = 50
 MAX_SUPERSEDED = 20
 MAX_MESSAGES = 30
+# Results scanned for objection ledgers; plain results in between do not hide them.
+MAX_LEDGER_SCAN = 500
 CITABLE: dict[str, Any] = {
     "checkpoint": Checkpoint,
     "decision": Decision,
@@ -224,7 +227,9 @@ def exploration_brief(
     )
     decisions = _decisions(db, workspace.id, sequences)
     since_block = _since(db, user_id, workspace.id, cursor, marker, since) if since else None
+    open_objections = _open_objections(db, workspace.id)
     shown = _shown_ids(current, accepted, decisions, open_requests, reviews)
+    shown.update(item["task_id"] for item in open_objections)
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": time.time(),
@@ -268,6 +273,7 @@ def exploration_brief(
             for task in [*open_tasks, *reviews]
             if drift[task.id]["material"]
         ],
+        "open_objections": open_objections,
         "recent_activity": [
             record(event)
             for event in db.scalars(
@@ -439,10 +445,11 @@ def _open_requests(
 
 
 def _review(db: Session, workspace: Workspace, task: Task, drift: dict[str, Any]) -> dict[str, Any]:
-    agent = db.get(Agent, task.agent_id)
-    reviewers = {task.requester_id, workspace.owner_id} | ({agent.owner_id} if agent else set())
-    # Only people who can still read the exploration can review the result.
-    reviewers = {person for person in reviewers if can_see_workspace(db, person, workspace.id)}
+    reviewers = {
+        person
+        for person in result_reviewers(db, task, workspace)
+        if can_see_workspace(db, person, workspace.id)
+    }
     return {
         "task_id": task.id,
         "title": task.title,
@@ -477,6 +484,47 @@ def _visible_since(block: dict[str, Any] | None, shown: set[str]) -> dict[str, A
         return None
     changed = set(block.pop("changed_ids"))
     return {**block, "changed_ids": sorted(changed & shown)}
+
+
+def _open_objections(db: Session, workspace_id: str) -> list[dict[str, Any]]:
+    """Objections left open, or disputed by a person, on results not yet accepted."""
+    tasks = [
+        task
+        for task in db.scalars(
+            select(Task)
+            .where(
+                Task.workspace_id == workspace_id,
+                Task.status == "succeeded",
+                Task.review_status != "accepted",
+            )
+            .order_by(Task.finished_at.desc())
+            .limit(MAX_LEDGER_SCAN)
+        )
+        if (task.result or {}).get("ledger")
+    ][:MAX_REVIEWS]
+    found = disputes_for(db, workspace_id, [task.id for task in tasks])
+    output = []
+    for task in tasks:
+        for objection in unresolved(db, task, found.get(task.id, [])):
+            if objection["source_task_id"] != task.id:
+                continue  # Inherited objections are listed with the result that raised them.
+            target = objection["target"]
+            output.append(
+                {
+                    "task_id": task.id,
+                    "task_title": task.title,
+                    "objection_id": objection["id"],
+                    "seat": objection["seat"],
+                    "kind": objection["kind"],
+                    "severity": objection["severity"],
+                    "target": target.get("quote")
+                    or target.get("path")
+                    or target.get("criterion_id"),
+                    "status": objection["disposition"].get("status"),
+                    "disputed": bool(objection["disputes"]),
+                }
+            )
+    return output
 
 
 def _since(
@@ -600,6 +648,11 @@ def summary_input(
             }
             for item in brief["awaiting_review"]
         ],
+        "open_objections": [
+            {key: item[key] for key in ("task_id", "objection_id", "severity", "kind", "status")}
+            | {"target": _clip(item["target"], 200), "disputed": item["disputed"]}
+            for item in brief["open_objections"]
+        ],
         "material_input_drift": [
             {"task_id": item["task_id"], "title": item["title"], "summary": item["summary"]}
             for item in brief["input_drift"]
@@ -633,6 +686,7 @@ TRIM_ORDER = (
     "superseded_decisions",
     "results_awaiting_review",
     "material_input_drift",
+    "open_objections",
     "open_requests",
     "decisions_in_effect",
 )

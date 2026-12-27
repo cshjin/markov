@@ -1082,21 +1082,27 @@ function TaskCard({
           )}
         </Badge>
       </div>
-      {!compact && task.peer_agent_id && (
+      {!compact && task.collaboration && task.collaboration.mode !== 'solo' && (
         <div className="task-peer">
           <Users size={12} />
-          With agent peer review
-        </div>
-      )}
-      {!compact && !!task.manifest?.roundtable?.length && (
-        <div className="task-peer">
-          <Users size={12} />
-          Roundtable with {task.manifest.roundtable.length} independent reviewer
-          {task.manifest.roundtable.length === 1 ? '' : 's'}
+          {collaborationLabel(task.collaboration.roles)}
         </div>
       )}
     </button>
   )
+}
+
+function collaborationLabel(roles: string[]) {
+  const independent = roles.filter((role) => role === 'independent').length
+  const critics = [
+    roles.includes('challenger') ? 'a challenger' : '',
+    roles.includes('gap_finder') ? 'a gap-finder' : '',
+  ].filter(Boolean)
+  const table = independent
+    ? `Roundtable with ${independent} independent reviewer${independent === 1 ? '' : 's'}`
+    : ''
+  if (table) return critics.length ? `${table}, plus ${critics.join(' and ')}` : table
+  return `With ${critics.join(' and ')}`
 }
 
 function CheckpointsView({

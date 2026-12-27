@@ -749,7 +749,13 @@ def ask(
     question: str,
     workspace: Annotated[str, typer.Option("--workspace", "-w")],
     checkpoint: str | None = None,
-    peer: str | None = None,
+    peer: Annotated[
+        str | None, typer.Option(help="A hosted agent that challenges the draft.")
+    ] = None,
+    gap_finder: Annotated[
+        str | None,
+        typer.Option(help="A hosted agent that looks for what the draft misses."),
+    ] = None,
     roundtable: Annotated[
         list[str] | None,
         typer.Option(
@@ -780,6 +786,7 @@ def ask(
             question,
             checkpoint_id=checkpoint,
             peer=peer,
+            gap_finder=gap_finder,
             roundtable=roundtable,
             acceptance_criteria=acceptance,
             skill_ids=skill,

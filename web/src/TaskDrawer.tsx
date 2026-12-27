@@ -31,6 +31,7 @@ import { useAction } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
 import { DriftPanel } from './InputDrift'
+import { ObjectionLedger } from './Objections'
 import { SaveReviewAsSkill, SkillReceipt } from './pages/Skills'
 import type { CriterionAssessment, Task, WorkRequest, WorkspaceState } from './types'
 
@@ -383,6 +384,7 @@ export function TaskDrawer({
                     </ul>
                   </div>
                 )}
+                <ObjectionLedger task={task} canDispute={canManage} />
                 <div className="result-review-strip">
                   <Status value={task.review_status} />
                   <span>Human review is separate from execution evidence.</span>

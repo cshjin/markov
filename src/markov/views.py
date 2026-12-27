@@ -27,6 +27,7 @@ from markov.models import (
     WorkRequest,
     Workspace,
 )
+from markov.objections import disputes
 from markov.reviews import latest_review
 
 
@@ -169,6 +170,8 @@ def task_view(
         "stale": bool(workspace and workspace.current_checkpoint_id != task.checkpoint_id),
         "input_drift": drift if drift is not None else task_drift(db, task),
         "approval": record(approval) if approval else None,
+        # List views carry no manifest, so the collaboration pattern travels separately.
+        "collaboration": collaboration_view(task.manifest or {}),
     }
     if detail:
         actor = (
@@ -208,9 +211,28 @@ def task_view(
                     )
                 ],
                 "failure_reason": failure_reason(db, task),
+                "objection_disputes": disputes(db, task)
+                if (task.result or {}).get("ledger")
+                else [],
             }
         )
     return result
+
+
+def collaboration_view(manifest: dict[str, Any]) -> dict[str, Any]:
+    roles = [seat["role"] for seat in manifest.get("seats", [])] or [
+        "lead",
+        *["independent"] * len(manifest.get("roundtable") or []),
+        *(["challenger"] if manifest.get("peer") else []),
+    ]
+    mode = manifest.get("collaboration_mode") or (
+        "roundtable"
+        if manifest.get("roundtable")
+        else "peer_review"
+        if manifest.get("peer") or manifest.get("gap_finder")
+        else "solo"
+    )
+    return {"mode": mode, "roles": roles}
 
 
 def failure_reason(db: Session, task: Task) -> str | None:

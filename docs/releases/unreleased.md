@@ -45,6 +45,14 @@ without changing the frozen-input, human-acceptance model.
   citations are checked against the exploration and which is never stored. A **Brief**
   tab on each exploration, `markov brief`, and MCP `read_exploration_brief`.
   ([ADR 0009](../adr/0009-exploration-brief.md))
+- **Objection ledger** ([#59](https://github.com/cshjin/markov/issues/59)): peer reviews
+  have a challenger and an optional gap-finder seat (also available on roundtables).
+  Critique seats return structured objections against a quoted claim, a frozen input or
+  an acceptance condition, and the synthesis must answer each one (addressed, rejected
+  or open); a missing answer fails the task instead of being dropped. The ledger is
+  stored with the result and shown beside the acceptance conditions with open or
+  rejected blockers called out. People can record disagreement as an append-only event,
+  follow-ups freeze the unresolved objections, and the exploration brief lists them.
 - The discussion drafter no longer holds a write session while the model answers; on
   SQLite that blocked every other write for the length of the model call. It also
   accepts a compliant draft from a real model: answers without a `summary` key were
