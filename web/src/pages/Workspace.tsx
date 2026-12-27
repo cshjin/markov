@@ -111,6 +111,8 @@ export function WorkspacePage() {
   const [requestSource, setRequestSource] = useState<Task | undefined>()
   const [rerunTask, setRerunTask] = useState<Task | undefined>()
   const [requestComment, setRequestComment] = useState<ArtifactComment | undefined>()
+  const [requestParentMessageId, setRequestParentMessageId] = useState<string | undefined>()
+  const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [supersedes, setSupersedes] = useState<string | undefined>()
   const toast = useToast()
   const query = useQuery({
@@ -142,6 +144,11 @@ export function WorkspacePage() {
   useEffect(() => {
     if (state && state.workspace.project_id !== projectId) setProjectId(state.workspace.project_id)
   }, [state, projectId, setProjectId])
+  useEffect(() => {
+    setReplyTo(null)
+    setRequestParentMessageId(undefined)
+    setNewRequest(false)
+  }, [workspaceId])
   const tab = tabs.some((t) => t.id === params.get('tab')) ? params.get('tab')! : 'overview'
   const selectParams = (values: Record<string, string | undefined>) =>
     setParams(
@@ -158,13 +165,14 @@ export function WorkspacePage() {
   const selectParam = (key: string, value?: string) => selectParams({ [key]: value })
   const openTask = (id: string) => selectParam('task', id)
   const openArtifact = (id: string) => selectParam('artifact', id)
-  const askAgent = (agentId?: string, kind = 'analysis') => {
+  const askAgent = (agentId?: string, kind = 'analysis', parentMessageId?: string) => {
     setRequestTarget(agentId)
     setRequestKind(kind)
     setRequestBody('')
     setRequestSource(undefined)
     setRerunTask(undefined)
     setRequestComment(undefined)
+    setRequestParentMessageId(parentMessageId)
     setNewRequest(true)
   }
   const updateStatus = useAction(
@@ -722,11 +730,15 @@ export function WorkspacePage() {
         )}
         {tab === 'discussion' && (
           <Discussion
+            key={workspace.id}
             state={state}
             checkpoint={checkpoint}
+            replyTo={replyTo}
+            onReplyChange={setReplyTo}
             onTask={openTask}
             onArtifact={openArtifact}
-            onAdvanced={() => askAgent()}
+            onOpenMessage={(id) => selectParam('message', id)}
+            onAdvanced={(parentMessageId) => askAgent(undefined, 'analysis', parentMessageId)}
           />
         )}
         {tab === 'checkpoints' && (
@@ -1046,11 +1058,17 @@ export function WorkspacePage() {
           sourceTask={requestSource}
           rerunOf={rerunTask}
           sourceComment={requestComment}
+          parentMessageId={requestParentMessageId}
+          onSubmitted={() => {
+            setReplyTo(null)
+            setRequestParentMessageId(undefined)
+          }}
           onClose={() => {
             setNewRequest(false)
             setRequestSource(undefined)
             setRerunTask(undefined)
             setRequestComment(undefined)
+            setRequestParentMessageId(undefined)
           }}
         />
       )}

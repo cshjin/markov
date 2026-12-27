@@ -5,7 +5,7 @@ from typing import Any, Literal
 import anyio
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, literal, or_, select
+from sqlalchemy import and_, func, literal, or_, select
 from starlette.background import BackgroundTask
 
 from markov.api.dependencies import (
@@ -86,6 +86,7 @@ from markov.views import (
     artifact_view,
     checkpoint_view,
     message_view,
+    message_views,
     record,
     task_view,
     task_views,
@@ -108,7 +109,7 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
         db.scalars(
             select(Message)
             .where(Message.workspace_id == workspace.id)
-            .order_by(Message.created_at.desc())
+            .order_by(Message.created_at.desc(), Message.id.desc())
             .limit(300)
         )
     )
@@ -127,7 +128,7 @@ def workspace_detail(workspace_id: str, user: Human, db: DB) -> dict:
         "workspace": record(workspace),
         "promotion": workspace_promotion_summary(db, workspace),
         "checkpoints": [checkpoint_view(db, cp) for cp in checkpoints],
-        "messages": [message_view(db, m) for m in reversed(messages)],
+        "messages": message_views(db, reversed(messages)),
         "tasks": task_views(db, tasks),
         "requests": [
             record(r)
@@ -203,18 +204,27 @@ def get_messages(
     user: Human,
     db: DB,
     before: float | None = None,
+    before_id: str | None = Query(default=None, min_length=1, max_length=64),
     limit: int = Query(default=100, ge=1, le=300),
 ) -> list[dict]:
     workspace_access(db, user.id, workspace_id)
+    if before_id is not None and before is None:
+        raise Problem(422, "INVALID_REQUEST", "before_id requires before.")
     query = select(Message).where(Message.workspace_id == workspace_id)
     if before is not None:
-        query = query.where(Message.created_at < before)
-    return [
-        message_view(db, message)
-        for message in reversed(
-            list(db.scalars(query.order_by(Message.created_at.desc()).limit(limit)))
-        )
-    ]
+        if before_id is not None:
+            query = query.where(
+                or_(
+                    Message.created_at < before,
+                    and_(Message.created_at == before, Message.id < before_id),
+                )
+            )
+        else:
+            query = query.where(Message.created_at < before)
+    rows = list(
+        db.scalars(query.order_by(Message.created_at.desc(), Message.id.desc()).limit(limit))
+    )
+    return message_views(db, reversed(rows))
 
 
 @router.get("/messages/{message_id}")
@@ -719,12 +729,14 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
     data = workspace_detail(workspace_id, user, db)
     # UI payloads are deliberately bounded. An explicit export includes the
     # complete observable history, not just the most recent screenful.
-    data["messages"] = [
-        message_view(db, message)
-        for message in db.scalars(
-            select(Message).where(Message.workspace_id == workspace_id).order_by(Message.created_at)
-        )
-    ]
+    data["messages"] = message_views(
+        db,
+        db.scalars(
+            select(Message)
+            .where(Message.workspace_id == workspace_id)
+            .order_by(Message.created_at.asc(), Message.id.asc())
+        ),
+    )
     data["tasks"] = task_views(
         db,
         db.scalars(select(Task).where(Task.workspace_id == workspace_id).order_by(Task.created_at)),

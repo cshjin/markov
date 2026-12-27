@@ -45,6 +45,7 @@ from markov.tasks import (
     scope_fields,
     standing_event_refs,
     submit_result,
+    task_origin_message_id,
 )
 
 logger = logging.getLogger("markov.worker")
@@ -298,6 +299,7 @@ class HostedWorker:
                 safe_provenance["model_profile"] = _safe_provenance_str(
                     safe_provenance["model_profile"], 64
                 )
+            parent_message_id = task_origin_message_id(db, task)
             message = persist(
                 db,
                 Message(
@@ -310,6 +312,7 @@ class HostedWorker:
                     recipients=[{"kind": "agent", "id": recipient["id"]}],
                     checkpoint_id=task.checkpoint_id,
                     task_id=task.id,
+                    parent_message_id=parent_message_id,
                     provenance={
                         "rerun": False,
                         "mode": "shared_context",
@@ -829,6 +832,24 @@ class HostedWorker:
                         payload_sha256=canonical_hash(reply.human_question),
                     ),
                 )
+                origin_message_id = task_origin_message_id(db, task)
+                clarification_msg = persist(
+                    db,
+                    Message(
+                        **scope_fields(workspace),
+                        actor_kind="agent",
+                        actor_id=task.agent_id,
+                        on_behalf_of=runner.owner_id,
+                        body=redact_secrets(reply.human_question),
+                        intent="clarification",
+                        recipients=[{"kind": "human", "id": runner.owner_id}],
+                        checkpoint_id=task.checkpoint_id,
+                        task_id=task.id,
+                        request_id=question.id,
+                        parent_message_id=origin_message_id,
+                        provenance={"mode": "shared_context", "attempt_id": attempt_id},
+                    ),
+                )
                 emit(
                     db,
                     workspace,
@@ -840,6 +861,7 @@ class HostedWorker:
                     refs={
                         "request_id": question.id,
                         "task_id": task.id,
+                        "message_id": clarification_msg.id,
                         **standing_event_refs(task),
                     },
                     notify=[("human", runner.owner_id)],

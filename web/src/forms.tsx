@@ -273,6 +273,8 @@ export function NewRequestModal({
   sourceTask,
   rerunOf,
   sourceComment,
+  parentMessageId,
+  onSubmitted,
 }: {
   state: WorkspaceState
   checkpoint?: Checkpoint
@@ -285,6 +287,10 @@ export function NewRequestModal({
   rerunOf?: Task
   /** Explicitly promote an anchored artifact comment into a bounded work request. */
   sourceComment?: ArtifactComment
+  /** Optional parent discussion message ID so this request nests inside a thread. */
+  parentMessageId?: string
+  /** Called immediately after the work request is accepted by the server. */
+  onSubmitted?: () => void
 }) {
   const { project: projectCtx, me } = useApp()
   const navigate = useNavigate()
@@ -587,6 +593,7 @@ export function NewRequestModal({
         target_kind: human ? 'human' : 'agent',
         target_id: effectiveTarget,
         kind,
+        ...(parentMessageId ? { parent_message_id: parentMessageId } : {}),
       }
       if (kind === 'analysis' && agent?.execution_mode === 'hosted') {
         if (mode === 'peer' && peer) data.peer_agent_id = peer
@@ -647,6 +654,7 @@ export function NewRequestModal({
       )
     },
     (result) => {
+      onSubmitted?.()
       onClose()
       navigate(
         `/explorations/${state.workspace.id}?tab=discussion${result.task ? `&task=${result.task.id}` : ''}`,
