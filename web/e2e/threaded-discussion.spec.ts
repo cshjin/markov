@@ -60,6 +60,19 @@ test('buildMessageTree groups chronologically, preserves orphans, and breaks cyc
   ])
   expect(cyclic.map((n) => n.message.id)).toEqual(['a', 'self'])
   expect(cyclic[0].children.map((n) => n.message.id)).toEqual(['b'])
+
+  // Explicit parent_message_id: null must NOT fall back to a stale reply_to;
+  // only undefined parent_message_id falls back to legacy reply_to.
+  const explicitNull: Message = {
+    ...makeMessage('stale-reply', 50, null),
+    reply_to: 'other-ws-msg',
+  }
+  const legacyOmitted: Message = { ...makeMessage('legacy-reply', 60, null), reply_to: 'root-a' }
+  delete legacyOmitted.parent_message_id
+  const mixed = buildMessageTree([makeMessage('root-a', 10, null), explicitNull, legacyOmitted])
+  expect(mixed.map((n) => n.message.id)).toEqual(['root-a', 'stale-reply'])
+  expect(mixed[1].parentMissing).toBe(false)
+  expect(mixed[0].children.map((n) => n.message.id)).toEqual(['legacy-reply'])
 })
 
 test('reddit-style threaded discussion supports nested replies, collapse/expand, view toggle, threaded agent work, and WCAG 2.1 AA', async ({
@@ -169,11 +182,24 @@ test('reddit-style threaded discussion supports nested replies, collapse/expand,
   await expect(childBranch).toBeVisible()
   await expect(grandchildBranch).toBeVisible()
 
-  // Collapse via clicking the vertical Reddit-style thread rail, then expand back.
+  // Collapse via clicking the vertical Reddit-style thread rail, verify focus restores to toggle button, then expand back.
   await rootBranch.locator('> .thread-children > button.thread-rail').click()
   await expect(rootToggle).toHaveText('+ 2 replies')
+  await expect(rootToggle).toBeFocused()
   await rootToggle.click()
   await expect(childBranch).toBeVisible()
+
+  // Keyboard focus restoration for Cancel reply and Jump to composer.
+  await rootBranch
+    .locator('> article.message')
+    .getByRole('button', { name: 'Reply', exact: true })
+    .click()
+  await expect(page.locator('.composer-reply-banner')).toBeVisible()
+  await page.getByRole('button', { name: 'Cancel reply', exact: true }).click()
+  await expect(page.locator('.composer-reply-banner')).toHaveCount(0)
+  await expect(textbox).toBeFocused()
+  await page.getByRole('button', { name: 'Jump to composer', exact: true }).click()
+  await expect(textbox).toBeFocused()
 
   // 5. Switch between Threaded and Chronological views.
   await page.getByRole('button', { name: 'Chronological', exact: true }).click()
@@ -211,12 +237,35 @@ test('reddit-style threaded discussion supports nested replies, collapse/expand,
     hasText: 'Assess whether epoch fencing handles network partitions.',
   })
   await expect(requestBranch).toBeVisible()
+  // Inline agent request resets composer mode back to Message and clears reply banner cleanly.
+  await expect(page.locator('.composer-reply-banner')).toHaveCount(0)
+  await expect(
+    page.locator('.composer-modes').getByRole('button', { name: 'Message', exact: true }),
+  ).toHaveClass(/active/)
 
   // Agent result must automatically nest directly inside the request branch (depth 2).
   const nestedAgentResult = requestBranch.locator(
     '> .thread-children > .thread-children-list > .thread-branch[data-depth="2"] > article.message.message-result',
   )
   await expect(nestedAgentResult).toBeVisible({ timeout: 25000 })
+
+  // More options -> submit clears the shared reply banner immediately.
+  await rootBranch
+    .locator('> article.message')
+    .getByRole('button', { name: 'Reply', exact: true })
+    .click()
+  await expect(page.locator('.composer-reply-banner')).toBeVisible()
+  await page.getByRole('button', { name: 'More options', exact: true }).click()
+  const modal = page.getByRole('dialog', { name: 'Make the next handoff clear.' })
+  await modal.getByLabel('Request title').fill('Modal threaded request')
+  await modal
+    .getByLabel('Goal & expected outcome')
+    .fill('Verify modal submission clears reply state.')
+  await modal.getByRole('button', { name: 'Hand off work', exact: true }).click()
+  await expect(modal).toHaveCount(0)
+  // Close the TaskDrawer opened for the new task so we can inspect Discussion directly.
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.composer-reply-banner')).toHaveCount(0)
 
   // 7. Axe WCAG 2.1 AA check in Threaded view (with nested agent result + active reply banner).
   await requestBranch
@@ -231,4 +280,68 @@ test('reddit-style threaded discussion supports nested replies, collapse/expand,
     (v) => v.impact === 'serious' || v.impact === 'critical',
   )
   expect(threadedSerious).toEqual([])
+})
+
+test('deep threads cap visual indentation strictly at depth 4 on desktop and mobile', async ({
+  page,
+}) => {
+  await enterDemo(page)
+  const projects = await (await page.request.get('/v1/projects')).json()
+  const tenant = projects[0].tenant_id
+  const project = await (
+    await page.request.post('/v1/projects', {
+      headers,
+      data: { tenant_id: tenant, name: 'Deep thread indent E2E' },
+    })
+  ).json()
+  const workspace = await (
+    await page.request.post(`/v1/projects/${project.id}/workspaces`, {
+      headers,
+      data: { title: 'Deep thread test', goal: 'Verify zero-growth indentation cap.' },
+    })
+  ).json()
+
+  // Seed an 11-level deep reply chain (depths 0..10).
+  let parentId: string | null = null
+  for (let depth = 0; depth <= 10; depth += 1) {
+    const resp = await page.request.post(`/v1/workspaces/${workspace.id}/messages`, {
+      headers: { ...headers, 'Idempotency-Key': `deep-indent-${depth}-${Date.now()}` },
+      data: {
+        body: `Nested level ${depth} message body for layout check`,
+        ...(parentId ? { parent_message_id: parentId } : {}),
+      },
+    })
+    expect(resp.status()).toBe(201)
+    parentId = (await resp.json()).id
+  }
+
+  await page.goto(`/explorations/${workspace.id}?tab=discussion`)
+  await expect(page.locator('.thread-branch[data-depth="10"]')).toBeVisible()
+
+  const measure = async () => {
+    const getBox = async (depth: number) => {
+      const box = await page
+        .locator(`.thread-branch[data-depth="${depth}"] > article.message > .message-body`)
+        .boundingBox()
+      expect(box, `depth ${depth} boundingBox`).not.toBeNull()
+      return box!
+    }
+    const d0 = await getBox(0)
+    const d4 = await getBox(4)
+    const d5 = await getBox(5)
+    const d10 = await getBox(10)
+    expect(d4.x).toBeGreaterThan(d0.x)
+    expect(Math.abs(d5.x - d4.x)).toBeLessThan(0.5)
+    expect(Math.abs(d10.x - d4.x)).toBeLessThan(0.5)
+    return { d0, d4, d5, d10 }
+  }
+
+  // Desktop (1440x1000)
+  const desktop = await measure()
+  expect(desktop.d10.width).toBeGreaterThan(500)
+
+  // Mobile (390x844)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const mobile = await measure()
+  expect(mobile.d10.width).toBeGreaterThan(180)
 })

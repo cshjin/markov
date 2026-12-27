@@ -9506,9 +9506,13 @@ body {
   gap: 8px;
   margin-left: 14px;
 }
-.thread-children.thread-children-flat {
+.thread-children-flat {
+  display: block;
   margin-left: 0;
-  gap: 6px;
+  padding-left: 0;
+}
+.thread-children-flat > .thread-nested {
+  border-top: 1px solid #f2efe7;
 }
 .thread-rail {
   flex: 0 0 14px;
@@ -9527,7 +9531,7 @@ body {
   left: 6px;
   width: 2px;
   border-radius: 1px;
-  background: #d6d3c8;
+  background: #767267;
   transition:
     background-color 140ms ease,
     width 140ms ease,

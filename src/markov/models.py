@@ -364,7 +364,7 @@ class Message(Record, ProjectScoped, Base):
     recipients: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list)
     checkpoint_id: Mapped[str | None] = mapped_column(ForeignKey("checkpoints.id"))
     task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"))
-    request_id: Mapped[str | None] = mapped_column(ForeignKey("work_requests.id"))
+    request_id: Mapped[str | None] = mapped_column(ForeignKey("work_requests.id"), index=True)
     reply_to: Mapped[str | None] = mapped_column(ForeignKey("messages.id"))
     parent_message_id: Mapped[str | None] = mapped_column(
         String(32),

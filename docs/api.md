@@ -395,9 +395,13 @@ answer.
 
 Every message view (`GET /v1/workspaces/{id}`, `GET /v1/workspaces/{id}/messages`,
 `GET /v1/messages/{id}`, and `GET /v1/workspaces/{id}/export`) includes
-`parent_message_id` and `reply_count` (direct reply count in that exploration). Paginated
-message windows preserve `parent_message_id` verbatim; the browser renders replies whose
-parent precedes the loaded window at top level with a link to inspect the earlier message.
+`parent_message_id` and `reply_count` (direct reply count in that exploration).
+`GET /v1/workspaces/{id}/messages` supports tie-safe keyset pagination via optional
+`before` (`created_at`) and `before_id` (message `id`, which requires `before`): pass the
+oldest returned item's `created_at` and `id` as `before` and `before_id` to page cleanly
+across equal timestamps without skipping or duplicating messages. Paginated message windows
+preserve `parent_message_id` verbatim; the browser renders replies whose parent precedes the
+loaded window at top level with a link to inspect the earlier message.
 
 ## Message attachments
 

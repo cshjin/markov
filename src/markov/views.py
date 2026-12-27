@@ -49,6 +49,34 @@ def attachment_view(attachment: MessageAttachment) -> dict[str, Any]:
     }
 
 
+def _fetch_attachment_metadata(db: Session, attachment_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Fetch attachment metadata columns only, never loading MessageAttachment.data blobs."""
+    unique_ids = list(dict.fromkeys(attachment_ids))
+    if not unique_ids:
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for offset in range(0, len(unique_ids), 400):
+        chunk = unique_ids[offset : offset + 400]
+        rows = db.execute(
+            select(
+                MessageAttachment.id,
+                MessageAttachment.filename,
+                MessageAttachment.content_type,
+                MessageAttachment.size,
+                MessageAttachment.sha256,
+            ).where(MessageAttachment.id.in_(chunk))
+        ).mappings()
+        for row in rows:
+            result[str(row["id"])] = {
+                "id": row["id"],
+                "filename": row["filename"],
+                "content_type": row["content_type"],
+                "size": row["size"],
+                "sha256": row["sha256"],
+            }
+    return result
+
+
 def message_view(
     db: Session,
     message: Message,
@@ -58,20 +86,12 @@ def message_view(
 ) -> dict[str, Any]:
     attachments = []
     if message.attachment_ids:
-        if attachments_map is not None:
-            attachments = [
-                attachments_map[aid] for aid in message.attachment_ids if aid in attachments_map
-            ]
-        else:
-            attachments = [
-                attachment_view(attachment)
-                for attachment in db.scalars(
-                    select(MessageAttachment).where(
-                        MessageAttachment.id.in_(message.attachment_ids)
-                    )
-                )
-            ]
-            attachments.sort(key=lambda item: message.attachment_ids.index(item["id"]))
+        metadata = (
+            attachments_map
+            if attachments_map is not None
+            else _fetch_attachment_metadata(db, message.attachment_ids)
+        )
+        attachments = [metadata[aid] for aid in message.attachment_ids if aid in metadata]
     if reply_count is None:
         reply_count = int(
             db.scalar(
@@ -88,7 +108,7 @@ def message_view(
 
 
 def message_views(db: Session, messages: Iterable[Message]) -> list[dict[str, Any]]:
-    """Batch message serialization: fetches reply counts and attachments without N+1 queries."""
+    """Batch message serialization: fetches reply counts and attachment metadata without N+1 or blob loads."""
     items = list(messages)
     if not items:
         return []
@@ -111,14 +131,8 @@ def message_views(db: Session, messages: Iterable[Message]) -> list[dict[str, An
         ):
             if parent_id is not None:
                 counts[parent_id] = int(cnt)
-    all_attachment_ids = list(dict.fromkeys(aid for m in items for aid in (m.attachment_ids or [])))
-    attachments_map: dict[str, dict[str, Any]] = {}
-    for offset in range(0, len(all_attachment_ids), 400):
-        chunk = all_attachment_ids[offset : offset + 400]
-        for attachment in db.scalars(
-            select(MessageAttachment).where(MessageAttachment.id.in_(chunk))
-        ):
-            attachments_map[attachment.id] = attachment_view(attachment)
+    all_attachment_ids = [aid for m in items for aid in (m.attachment_ids or [])]
+    attachments_map = _fetch_attachment_metadata(db, all_attachment_ids)
     return [
         message_view(
             db,

@@ -5,8 +5,8 @@ import time
 import uuid
 
 from alembic import command
+from sqlalchemy import event, select, text
 from sqlalchemy import inspect as sa_inspect
-from sqlalchemy import select, text
 from test_collaboration import create_request, request_body
 from test_execution import claim, enroll, result_payload
 from typer.testing import CliRunner
@@ -98,6 +98,30 @@ def test_threaded_message_tree_and_reply_counts(client, team):
     )
     assert conflict_resp.status_code == 422
 
+    # Blank / whitespace-only legacy reply_to normalizes to None without FK conflicts.
+    blank_reply = _post_message(
+        client,
+        ws_id,
+        alice_h,
+        "Reply with empty legacy reply_to",
+        parent_message_id=sibling_topic["id"],
+        reply_to="",
+    )
+    assert blank_reply.status_code == 201, blank_reply.text
+    assert blank_reply.json()["reply_to"] is None
+    assert blank_reply.json()["parent_message_id"] == sibling_topic["id"]
+
+    ws_blank_reply = _post_message(
+        client,
+        ws_id,
+        alice_h,
+        "Root with whitespace reply_to",
+        reply_to="   ",
+    )
+    assert ws_blank_reply.status_code == 201, ws_blank_reply.text
+    assert ws_blank_reply.json()["reply_to"] is None
+    assert ws_blank_reply.json()["parent_message_id"] is None
+
     # Check single-message detail, workspace detail, and paginated messages list.
     root_detail = client.get(f"/v1/messages/{root['id']}", headers=alice_h).json()
     assert root_detail["parent_message_id"] is None
@@ -111,14 +135,15 @@ def test_threaded_message_tree_and_reply_counts(client, team):
     assert by_id[child["id"]]["reply_count"] == 1
     assert by_id[grandchild["id"]]["parent_message_id"] == child["id"]
     assert by_id[grandchild["id"]]["reply_count"] == 0
-    assert by_id[sibling_topic["id"]]["reply_count"] == 1
+    assert by_id[sibling_topic["id"]]["reply_count"] == 2
 
     # Paginated window returning only the latest 2 messages keeps parent_message_id intact
     # even when the parent sits outside the window.
     page = client.get(f"/v1/workspaces/{ws_id}/messages?limit=2", headers=alice_h).json()
     assert len(page) == 2
-    assert page[-1]["id"] == legacy_reply["id"]
-    assert page[-1]["parent_message_id"] == sibling_topic["id"]
+    assert page[0]["id"] == blank_reply.json()["id"]
+    assert page[0]["parent_message_id"] == sibling_topic["id"]
+    assert page[1]["id"] == ws_blank_reply.json()["id"]
 
     # Paginated window of size 1 containing only grandchild preserves its parent_message_id.
     older_page = client.get(
@@ -600,6 +625,154 @@ def test_cli_reply_to_options(http_server, client, team, monkeypatch, tmp_path):
     } <= bodies
 
 
+def test_attachment_metadata_queries_never_select_binary_data(client, team, database):
+    ws_id = team["workspace"]["id"]
+    alice_h = team["alice"]["headers"]
+
+    upload = client.post(
+        f"/v1/workspaces/{ws_id}/attachments",
+        headers=alice_h,
+        files={"file": ("notes.txt", b"binary-blob-payload-check", "text/plain")},
+    )
+    assert upload.status_code == 201, upload.text
+    att = upload.json()
+
+    msg = _post_message(
+        client,
+        ws_id,
+        alice_h,
+        "Message with attachment",
+        attachment_ids=[att["id"]],
+    )
+    assert msg.status_code == 201, msg.text
+    msg_id = msg.json()["id"]
+
+    executed_sql: list[str] = []
+
+    def _capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        executed_sql.append(statement)
+
+    event.listen(database.engine, "before_cursor_execute", _capture)
+    try:
+        for url in (
+            f"/v1/workspaces/{ws_id}",
+            f"/v1/workspaces/{ws_id}/messages",
+            f"/v1/messages/{msg_id}",
+        ):
+            executed_sql.clear()
+            resp = client.get(url, headers=alice_h)
+            assert resp.status_code == 200, resp.text
+            payload = resp.json()
+            if isinstance(payload, dict) and "messages" in payload:
+                target = next(m for m in payload["messages"] if m["id"] == msg_id)
+            elif isinstance(payload, list):
+                target = next(m for m in payload if m["id"] == msg_id)
+            else:
+                target = payload
+            assert len(target["attachments"]) == 1
+            assert target["attachments"][0]["filename"] == "notes.txt"
+            att_queries = [sql for sql in executed_sql if "message_attachments" in sql.lower()]
+            assert att_queries, f"Expected an attachment metadata query for {url}"
+            for sql in att_queries:
+                assert "message_attachments.data" not in sql.lower(), (
+                    f"Binary data column must not be selected in metadata query: {sql}"
+                )
+    finally:
+        event.remove(database.engine, "before_cursor_execute", _capture)
+
+
+def test_tie_safe_cursor_pagination_equal_timestamps(client, team, database):
+    ws_id = team["workspace"]["id"]
+    alice_h = team["alice"]["headers"]
+
+    created_ids = [
+        _post_message(client, ws_id, alice_h, f"Tie msg {idx}").json()["id"] for idx in range(5)
+    ]
+    fixed_ts = 1_700_000_000.0
+    with database.session(write=True) as db:
+        for mid in created_ids:
+            row = db.get(Message, mid)
+            assert row is not None
+            row.created_at = fixed_ts
+
+    # Supplying before_id without before returns 422.
+    bad = client.get(
+        f"/v1/workspaces/{ws_id}/messages?before_id={created_ids[0]}",
+        headers=alice_h,
+    )
+    assert bad.status_code == 422
+
+    # Page backwards across all 5 equal-timestamp messages with limit=2 using (before, before_id).
+    seen_pages: list[list[str]] = []
+    before: float | None = None
+    before_id: str | None = None
+    for _ in range(10):
+        params = "limit=2"
+        if before is not None and before_id is not None:
+            params += f"&before={before}&before_id={before_id}"
+        page = client.get(
+            f"/v1/workspaces/{ws_id}/messages?{params}",
+            headers=alice_h,
+        ).json()
+        if not page:
+            break
+        seen_pages.append([m["id"] for m in page])
+        oldest = page[0]
+        before = oldest["created_at"]
+        before_id = oldest["id"]
+
+    # Reassembling pages oldest-first yields the exact sorted ID set with zero duplicates or gaps.
+    collected = [mid for page in reversed(seen_pages) for mid in page]
+    assert len(collected) == 5
+    assert collected == sorted(created_ids)
+
+
+def test_deep_ancestor_validation_uses_bounded_constant_queries(client, team, database):
+    ws_id = team["workspace"]["id"]
+    alice_h = team["alice"]["headers"]
+
+    parent_id: str | None = None
+    for depth in range(50):
+        payload = {"parent_message_id": parent_id} if parent_id else {}
+        resp = _post_message(client, ws_id, alice_h, f"Depth {depth}", **payload)
+        assert resp.status_code == 201, resp.text
+        parent_id = resp.json()["id"]
+
+    executed_sql: list[str] = []
+
+    def _capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+        executed_sql.append(statement)
+
+    event.listen(database.engine, "before_cursor_execute", _capture)
+    try:
+        # 1. Replying at depth 50 runs ONE recursive CTE rather than 50 per-hop SELECTs.
+        executed_sql.clear()
+        deep_reply = _post_message(
+            client, ws_id, alice_h, "Depth 50 reply", parent_message_id=parent_id
+        )
+        assert deep_reply.status_code == 201, deep_reply.text
+        cte_queries = [sql for sql in executed_sql if "with recursive" in sql.lower()]
+        msg_selects = [
+            sql
+            for sql in executed_sql
+            if sql.lstrip().lower().startswith(("select", "with recursive"))
+            and "from messages" in sql.lower()
+        ]
+        assert len(cte_queries) == 1
+        assert len(msg_selects) <= 4
+
+        # 2. Submitting a request at depth 51 runs the ancestor CTE ONCE (never twice!).
+        executed_sql.clear()
+        deep_req = create_request(
+            client, team, parent_message_id=deep_reply.json()["id"], title="Deep request"
+        )
+        assert deep_req.status_code == 201, deep_req.text
+        req_cte_queries = [sql for sql in executed_sql if "with recursive" in sql.lower()]
+        assert len(req_cte_queries) == 1
+    finally:
+        event.remove(database.engine, "before_cursor_execute", _capture)
+
+
 def test_migration_0023_upgrade_and_downgrade(tmp_path):
     db = Database(f"sqlite:///{tmp_path / 'mig23.db'}")
     try:
@@ -609,6 +782,9 @@ def test_migration_0023_upgrade_and_downgrade(tmp_path):
             command.upgrade(cfg, "0022")
             insp = sa_inspect(conn)
             assert "parent_message_id" not in {col["name"] for col in insp.get_columns("messages")}
+            assert "ix_messages_request_id" not in {
+                idx["name"] for idx in insp.get_indexes("messages")
+            }
 
             now = time.time()
             conn.execute(
@@ -665,12 +841,31 @@ def test_migration_0023_upgrade_and_downgrade(tmp_path):
                 ),
                 {"now": now + 2},
             )
+            # Legacy 2-node reply_to cycle (c1 <-> c2) must be broken deterministically on upgrade.
+            conn.execute(
+                text(
+                    "insert into messages (id, created_at, tenant_id, project_id, workspace_id, actor_kind, "
+                    "actor_id, on_behalf_of, body, intent, recipients, reply_to, provenance, attachment_ids) "
+                    "values ('c1', :now, 't1', 'p1', 'w1', 'human', 'u1', 'u1', 'Cycle 1', 'message', '[]', NULL, '{}', '[]')"
+                ),
+                {"now": now + 3},
+            )
+            conn.execute(
+                text(
+                    "insert into messages (id, created_at, tenant_id, project_id, workspace_id, actor_kind, "
+                    "actor_id, on_behalf_of, body, intent, recipients, reply_to, provenance, attachment_ids) "
+                    "values ('c2', :now, 't1', 'p1', 'w1', 'human', 'u1', 'u1', 'Cycle 2', 'message', '[]', 'c1', '{}', '[]')"
+                ),
+                {"now": now + 4},
+            )
+            conn.execute(text("update messages set reply_to = 'c2' where id = 'c1'"))
 
             command.upgrade(cfg, "0023")
             insp = sa_inspect(conn)
             assert "parent_message_id" in {col["name"] for col in insp.get_columns("messages")}
             indexes = {idx["name"] for idx in insp.get_indexes("messages")}
             assert "ix_messages_parent_message_id" in indexes
+            assert "ix_messages_request_id" in indexes
             assert (
                 conn.execute(
                     text("select parent_message_id from messages where id = 'm2'")
@@ -683,37 +878,62 @@ def test_migration_0023_upgrade_and_downgrade(tmp_path):
                 ).scalar_one()
                 is None
             )
-            # Insert a 3rd message using parent_message_id directly before testing downgrade!
+            # 2-node cycle broken deterministically: lexicographically earliest node ('c1') becomes root.
+            assert (
+                conn.execute(
+                    text("select parent_message_id from messages where id = 'c1'")
+                ).scalar_one()
+                is None
+            )
+            assert (
+                conn.execute(
+                    text("select parent_message_id from messages where id = 'c2'")
+                ).scalar_one()
+                == "c1"
+            )
+            # Insert a 3rd message using parent_message_id directly (reply_to NULL) before downgrade.
             conn.execute(
                 text(
                     "insert into messages (id, created_at, tenant_id, project_id, workspace_id, actor_kind, "
                     "actor_id, on_behalf_of, body, intent, recipients, reply_to, parent_message_id, provenance, attachment_ids) "
                     "values ('m3', :now, 't1', 'p1', 'w1', 'human', 'u1', 'u1', 'Grandchild', 'message', '[]', NULL, 'm2', '{}', '[]')"
                 ),
-                {"now": now + 3},
+                {"now": now + 5},
             )
             assert conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
 
             command.downgrade(cfg, "0022")
             insp = sa_inspect(conn)
             assert "parent_message_id" not in {col["name"] for col in insp.get_columns("messages")}
-            assert "ix_messages_parent_message_id" not in {
-                idx["name"] for idx in insp.get_indexes("messages")
-            }
-            assert conn.execute(text("select count(*) from messages")).scalar_one() == 4
+            indexes_down = {idx["name"] for idx in insp.get_indexes("messages")}
+            assert "ix_messages_parent_message_id" not in indexes_down
+            assert "ix_messages_request_id" not in indexes_down
+            assert conn.execute(text("select count(*) from messages")).scalar_one() == 6
+            # Downgrade preserved m3's parent link into empty reply_to!
+            assert (
+                conn.execute(text("select reply_to from messages where id = 'm3'")).scalar_one()
+                == "m2"
+            )
             assert conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
 
             command.upgrade(cfg, "0023")
             insp = sa_inspect(conn)
             assert "parent_message_id" in {col["name"] for col in insp.get_columns("messages")}
-            assert "ix_messages_parent_message_id" in {
-                idx["name"] for idx in insp.get_indexes("messages")
-            }
+            indexes_reup = {idx["name"] for idx in insp.get_indexes("messages")}
+            assert "ix_messages_parent_message_id" in indexes_reup
+            assert "ix_messages_request_id" in indexes_reup
             assert (
                 conn.execute(
                     text("select parent_message_id from messages where id = 'm2'")
                 ).scalar_one()
                 == "m1"
+            )
+            # Round-trip 0023 -> 0022 -> 0023 preserved m3's parent_message_id!
+            assert (
+                conn.execute(
+                    text("select parent_message_id from messages where id = 'm3'")
+                ).scalar_one()
+                == "m2"
             )
             assert conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
     finally:

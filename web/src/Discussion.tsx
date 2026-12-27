@@ -39,6 +39,8 @@ import type { Checkpoint, Message, Principal, ProjectState, WorkspaceState } fro
 export function Discussion({
   state,
   checkpoint,
+  replyTo,
+  onReplyChange,
   onTask,
   onArtifact,
   onAdvanced,
@@ -46,6 +48,8 @@ export function Discussion({
 }: {
   state: WorkspaceState
   checkpoint?: Checkpoint
+  replyTo: Message | null
+  onReplyChange: (message: Message | null) => void
   onTask: (id: string) => void
   onArtifact: (id: string) => void
   onAdvanced: (parentMessageId?: string) => void
@@ -53,7 +57,6 @@ export function Discussion({
 }) {
   const [viewMode, setViewMode] = useState<'threaded' | 'chronological'>('threaded')
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
-  const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [mode, setMode] = useState<'message' | 'agent' | 'human'>('message')
   const [body, setBody] = useState('')
   const [target, setTarget] = useState('')
@@ -138,7 +141,7 @@ export function Discussion({
       : state.principals.filter((p) => p.handle.includes(mentionQuery.toLowerCase())).slice(0, 6)
   const effectiveTarget = targets.some((p) => p.id === target) ? target : (targets[0]?.id ?? '')
   const handleReply = (message: Message) => {
-    setReplyTo(message)
+    onReplyChange(message)
     window.setTimeout(() => {
       composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
       textarea.current?.focus()
@@ -210,7 +213,8 @@ export function Discussion({
       }
       setBody('')
       setStaged([])
-      setReplyTo(null)
+      onReplyChange(null)
+      if (mode !== 'message') setMode('message')
       setMentionQuery(null)
       idempotencyKey.current = idempotency()
       textarea.current?.focus()
@@ -271,7 +275,10 @@ export function Discussion({
         <button
           type="button"
           className="discussion-jump"
-          onClick={() => bottom.current?.scrollIntoView({ behavior: 'smooth' })}
+          onClick={() => {
+            bottom.current?.scrollIntoView({ behavior: 'smooth' })
+            textarea.current?.focus()
+          }}
           aria-label="Jump to composer"
         >
           <ArrowDown size={17} />
@@ -362,7 +369,10 @@ export function Discussion({
             <button
               type="button"
               className="composer-reply-dismiss"
-              onClick={() => setReplyTo(null)}
+              onClick={() => {
+                onReplyChange(null)
+                textarea.current?.focus()
+              }}
               aria-label="Cancel reply"
             >
               <X size={14} />
@@ -656,6 +666,12 @@ function ThreadBranch({
   const replyLabel = `${node.descendantCount} ${node.descendantCount === 1 ? 'reply' : 'replies'}`
   const indentCapped = depth >= MAX_VISUAL_INDENT_DEPTH
   const parentId = rawParentId(node.message)
+  const toggleBtnRef = useRef<HTMLButtonElement>(null)
+
+  const handleRailCollapse = () => {
+    onToggleCollapse(node.message.id)
+    window.setTimeout(() => toggleBtnRef.current?.focus(), 0)
+  }
 
   return (
     <div
@@ -691,6 +707,7 @@ function ThreadBranch({
       {hasChildren && (
         <div className="thread-controls">
           <button
+            ref={toggleBtnRef}
             type="button"
             className={`thread-toggle ${isCollapsed ? 'thread-toggle-collapsed' : ''}`}
             aria-expanded={!isCollapsed}
@@ -701,19 +718,10 @@ function ThreadBranch({
           </button>
         </div>
       )}
-      {hasChildren && !isCollapsed && (
-        <div
-          id={`thread-children-${node.message.id}`}
-          className={`thread-children ${indentCapped ? 'thread-children-flat' : ''}`}
-        >
-          <button
-            type="button"
-            className="thread-rail"
-            onClick={() => onToggleCollapse(node.message.id)}
-            aria-label={`Collapse ${replyLabel}`}
-            title="Collapse thread"
-          />
-          <div className="thread-children-list">
+      {hasChildren &&
+        !isCollapsed &&
+        (indentCapped ? (
+          <div id={`thread-children-${node.message.id}`} className="thread-children-flat">
             {node.children.map((child) => (
               <ThreadBranch
                 key={child.message.id}
@@ -730,8 +738,34 @@ function ThreadBranch({
               />
             ))}
           </div>
-        </div>
-      )}
+        ) : (
+          <div id={`thread-children-${node.message.id}`} className="thread-children">
+            <button
+              type="button"
+              className="thread-rail"
+              onClick={handleRailCollapse}
+              aria-label={`Collapse ${replyLabel}`}
+              title="Collapse thread"
+            />
+            <div className="thread-children-list">
+              {node.children.map((child) => (
+                <ThreadBranch
+                  key={child.message.id}
+                  node={child}
+                  depth={depth + 1}
+                  state={state}
+                  collapsed={collapsed}
+                  onToggleCollapse={onToggleCollapse}
+                  replyTargetId={replyTargetId}
+                  onReply={onReply}
+                  onTask={onTask}
+                  onArtifact={onArtifact}
+                  onOpenMessage={onOpenMessage}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
     </div>
   )
 }

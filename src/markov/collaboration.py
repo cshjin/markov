@@ -84,38 +84,48 @@ def check_checkpoint(db: Session, workspace: Workspace, checkpoint_id: str | Non
 
 def resolve_parent_message(
     db: Session, workspace: Workspace, parent_message_id: str | None
-) -> Message | None:
-    """Verify parent_message_id belongs to the exact same (tenant, project, workspace) and has no cycle."""
+) -> str | None:
+    """Verify parent_message_id exists in the exact same (tenant, project, workspace)
+    and has an acyclic ancestor chain in one SQL recursive CTE (SQLite + PostgreSQL).
+    """
     if not parent_message_id:
         return None
-    parent = db.scalar(
-        select(Message).where(
+    base = (
+        select(Message.id, Message.parent_message_id)
+        .where(
             Message.id == parent_message_id,
             Message.workspace_id == workspace.id,
             Message.project_id == workspace.project_id,
             Message.tenant_id == workspace.tenant_id,
         )
+        .cte(name="message_ancestors", recursive=True)
     )
-    if not parent:
+    parent_msg = Message.__table__.alias("parent_msg")
+    recursive = (
+        select(parent_msg.c.id, parent_msg.c.parent_message_id)
+        .join(base, parent_msg.c.id == base.c.parent_message_id)
+        .where(
+            parent_msg.c.workspace_id == workspace.id,
+            parent_msg.c.project_id == workspace.project_id,
+            parent_msg.c.tenant_id == workspace.tenant_id,
+        )
+    )
+    ancestors = base.union(recursive)
+    rows = db.execute(select(ancestors.c.id, ancestors.c.parent_message_id)).all()
+    if not rows:
         raise not_found()
-    seen: set[str] = {parent.id}
-    cursor = parent.parent_message_id
-    while cursor:
+    parent_by_id: dict[str, str | None] = {
+        str(row_id): (str(row_parent) if row_parent is not None else None)
+        for row_id, row_parent in rows
+    }
+    seen: set[str] = set()
+    cursor: str | None = parent_message_id
+    while cursor is not None and cursor in parent_by_id:
         if cursor in seen:
             raise conflict("This discussion branch contains a cycle and cannot accept replies.")
         seen.add(cursor)
-        ancestor = db.scalar(
-            select(Message).where(
-                Message.id == cursor,
-                Message.workspace_id == workspace.id,
-                Message.project_id == workspace.project_id,
-                Message.tenant_id == workspace.tenant_id,
-            )
-        )
-        if not ancestor:
-            break
-        cursor = ancestor.parent_message_id
-    return parent
+        cursor = parent_by_id[cursor]
+    return parent_message_id
 
 
 def send_message(
@@ -149,7 +159,7 @@ def send_message(
             "INVALID_REQUEST",
             "reply_to and parent_message_id must match when both are provided.",
         )
-    parent = resolve_parent_message(db, workspace, data.parent_message_id or data.reply_to)
+    parent_id = resolve_parent_message(db, workspace, data.parent_message_id or data.reply_to)
     if data.attachment_ids and settings is None:
         raise Problem(500, "CONFIGURATION_ERROR", "Attachment settings are unavailable.")
     attachments: list[MessageAttachment] = []
@@ -188,7 +198,7 @@ def send_message(
             ],
             checkpoint_id=data.checkpoint_id,
             reply_to=data.reply_to,
-            parent_message_id=parent.id if parent else None,
+            parent_message_id=parent_id,
             idempotency_key=idempotency_key,
             payload_sha256=digest,
             provenance={"client": client_source},
@@ -275,7 +285,6 @@ def submit_request(
             raise conflict("An idempotency key cannot be reused for different work.")
         return previous
     check_checkpoint(db, workspace, data.checkpoint_id)
-    resolve_parent_message(db, workspace, data.parent_message_id)
     recipient_access(db, workspace, data.target_kind, data.target_id)
     source_comment = None
     source_artifact = None
@@ -385,7 +394,7 @@ def submit_request(
     if workspace.status == "archived":
         raise conflict("Reopen this exploration before requesting new work.")
     check_checkpoint(db, workspace, data.checkpoint_id)
-    parent_message = resolve_parent_message(db, workspace, data.parent_message_id)
+    parent_message_id = resolve_parent_message(db, workspace, data.parent_message_id)
     recipient_access(db, workspace, data.target_kind, data.target_id)
     for seat_id in agent_ids:
         if seat_id != data.target_id:
@@ -478,7 +487,7 @@ def submit_request(
             checkpoint_id=data.checkpoint_id,
             request_id=request.id,
             task_id=request.task_id,
-            parent_message_id=parent_message.id if parent_message else None,
+            parent_message_id=parent_message_id,
             provenance=provenance,
         ),
     )

@@ -12,7 +12,8 @@ export interface MessageTreeNode {
 }
 
 export function rawParentId(message: Message): string | null {
-  const candidate = message.parent_message_id ?? message.reply_to ?? null
+  const candidate =
+    message.parent_message_id === undefined ? (message.reply_to ?? null) : message.parent_message_id
   return candidate && candidate !== message.id ? candidate : null
 }
 

@@ -5,7 +5,7 @@ from typing import Any, Literal
 import anyio
 from fastapi import APIRouter, File, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, literal, or_, select
+from sqlalchemy import and_, func, literal, or_, select
 from starlette.background import BackgroundTask
 
 from markov.api.dependencies import (
@@ -204,12 +204,23 @@ def get_messages(
     user: Human,
     db: DB,
     before: float | None = None,
+    before_id: str | None = Query(default=None, min_length=1, max_length=64),
     limit: int = Query(default=100, ge=1, le=300),
 ) -> list[dict]:
     workspace_access(db, user.id, workspace_id)
+    if before_id is not None and before is None:
+        raise Problem(422, "INVALID_REQUEST", "before_id requires before.")
     query = select(Message).where(Message.workspace_id == workspace_id)
     if before is not None:
-        query = query.where(Message.created_at < before)
+        if before_id is not None:
+            query = query.where(
+                or_(
+                    Message.created_at < before,
+                    and_(Message.created_at == before, Message.id < before_id),
+                )
+            )
+        else:
+            query = query.where(Message.created_at < before)
     rows = list(
         db.scalars(query.order_by(Message.created_at.desc(), Message.id.desc()).limit(limit))
     )

@@ -112,6 +112,7 @@ export function WorkspacePage() {
   const [rerunTask, setRerunTask] = useState<Task | undefined>()
   const [requestComment, setRequestComment] = useState<ArtifactComment | undefined>()
   const [requestParentMessageId, setRequestParentMessageId] = useState<string | undefined>()
+  const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [supersedes, setSupersedes] = useState<string | undefined>()
   const toast = useToast()
   const query = useQuery({
@@ -143,6 +144,11 @@ export function WorkspacePage() {
   useEffect(() => {
     if (state && state.workspace.project_id !== projectId) setProjectId(state.workspace.project_id)
   }, [state, projectId, setProjectId])
+  useEffect(() => {
+    setReplyTo(null)
+    setRequestParentMessageId(undefined)
+    setNewRequest(false)
+  }, [workspaceId])
   const tab = tabs.some((t) => t.id === params.get('tab')) ? params.get('tab')! : 'overview'
   const selectParams = (values: Record<string, string | undefined>) =>
     setParams(
@@ -724,8 +730,11 @@ export function WorkspacePage() {
         )}
         {tab === 'discussion' && (
           <Discussion
+            key={workspace.id}
             state={state}
             checkpoint={checkpoint}
+            replyTo={replyTo}
+            onReplyChange={setReplyTo}
             onTask={openTask}
             onArtifact={openArtifact}
             onOpenMessage={(id) => selectParam('message', id)}
@@ -1050,6 +1059,10 @@ export function WorkspacePage() {
           rerunOf={rerunTask}
           sourceComment={requestComment}
           parentMessageId={requestParentMessageId}
+          onSubmitted={() => {
+            setReplyTo(null)
+            setRequestParentMessageId(undefined)
+          }}
           onClose={() => {
             setNewRequest(false)
             setRequestSource(undefined)

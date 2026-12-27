@@ -372,6 +372,14 @@ class MessageCreate(Input):
     parent_message_id: ParentMessageId | None = None
     attachment_ids: list[str] = Field(default_factory=list, max_length=8)
 
+    @field_validator("reply_to", mode="before")
+    @classmethod
+    def normalize_blank_reply_to(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
+
 
 class ArtifactCommentCreate(Input):
     body: Body
