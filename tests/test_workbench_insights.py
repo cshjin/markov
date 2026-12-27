@@ -1721,3 +1721,51 @@ def test_outcomes_can_audit_matches_agent_access_for_inactive_owner(client, team
     assert client.get(f"/v1/agents/{bob_agent['id']}/audit", headers=alice).status_code == 404
     assert by_agent[team["agent"]["id"]] is True
     assert client.get(f"/v1/agents/{team['agent']['id']}/audit", headers=alice).status_code == 200
+
+
+def test_inbox_digest_excludes_expired_approvals_from_actionable_needs_approval(
+    client, team, database
+):
+    """Expired approvals must not count as actionable in Needs approval while keeping history intact."""
+    alice = team["alice"]["headers"]
+    agent_id = team["agent"]["id"]
+
+    client.patch(
+        f"/v1/agents/{agent_id}", headers=alice, json={"policy": "manual"}
+    ).raise_for_status()
+    expired_task = create_request(client, team, title="Approval that expires").json()["task"]
+    fresh_task = create_request(client, team, title="Approval still valid").json()["task"]
+    assert expired_task["status"] == "approval_required"
+    assert fresh_task["status"] == "approval_required"
+
+    before = client.get("/v1/inbox/digest", headers=alice).json()
+    assert before["needs_approval"]["count"] == 2
+    assert before["totals"]["actionable"] == 2
+
+    # Expire only the first approval while leaving its historical inbox item intact.
+    with database.session(write=True) as db:
+        approval = db.get(Approval, expired_task["approval"]["id"])
+        assert approval is not None
+        approval.expires_at = time.time() - 60
+
+    after = client.get("/v1/inbox/digest", headers=alice).json()
+    assert after["needs_approval"]["count"] == 1
+    assert [item["refs"]["task_id"] for item in after["needs_approval"]["items"]] == [
+        fresh_task["id"]
+    ]
+    assert after["totals"]["actionable"] == 1
+    assert after["totals"]["open"] == before["totals"]["open"]
+    assert any(
+        item["kind"] == "approval" and item["refs"].get("task_id") == expired_task["id"]
+        for item in after["fyi"]["items"]
+    )
+
+    # Historical InboxItem record remains untouched (unresolved) in /v1/inbox.
+    flat = client.get("/v1/inbox", headers=alice).json()
+    expired_flat = [
+        item
+        for item in flat
+        if item["kind"] == "approval" and item["refs"].get("task_id") == expired_task["id"]
+    ]
+    assert len(expired_flat) == 1
+    assert expired_flat[0]["resolved_at"] is None

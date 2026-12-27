@@ -73,7 +73,7 @@ import { SessionLink, UseInSession } from '../DesktopActions'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
 import { EventList } from './Dashboard'
-import { deriveRequestTitle } from '../agents'
+import { deriveRequestTitle, isTaskApprovalExpired } from '../agents'
 import { ArtifactComments } from '../ArtifactComments'
 import { DiffViewer } from '../DiffViewer'
 import { WorkspaceOrg } from '../WorkspaceOrg'
@@ -153,6 +153,12 @@ export function WorkspacePage() {
   const [draftPreview, setDraftPreview] = useState<ProposedEditDraftPreview | undefined>()
   const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [supersedes, setSupersedes] = useState<string | undefined>()
+  const rerunSeqRef = useRef(0)
+  const activeTaskId = params.get('task')
+  const activeTaskIdRef = useRef<string | null>(activeTaskId)
+  activeTaskIdRef.current = activeTaskId
+  const activeWorkspaceIdRef = useRef<string | undefined>(workspaceId)
+  activeWorkspaceIdRef.current = workspaceId
   const toast = useToast()
   const queryClient = useQueryClient()
   const query = useQuery({
@@ -206,6 +212,12 @@ export function WorkspacePage() {
     setReplyTo(null)
     setRequestDraft(null)
   }, [workspaceId])
+  useEffect(() => {
+    rerunSeqRef.current += 1
+    return () => {
+      rerunSeqRef.current += 1
+    }
+  }, [workspaceId, activeTaskId])
   const tab = tabs.some((t) => t.id === params.get('tab')) ? params.get('tab')! : 'overview'
   const selectParams = (values: Record<string, string | undefined>) =>
     setParams(
@@ -1308,10 +1320,12 @@ export function WorkspacePage() {
             })
           }}
           onRerun={(task) => {
+            const originWorkspaceId = state.workspace.id
+            const seq = ++rerunSeqRef.current
             const open = (source?: Task) => {
               selectParam('task')
               setRequestDraft({
-                originWorkspaceId: state.workspace.id,
+                originWorkspaceId,
                 body: task.goal,
                 // Keep the same upstream result, if any; the re-run task's own result is
                 // not an input.
@@ -1324,15 +1338,25 @@ export function WorkspacePage() {
                 rerunOf: task,
               })
             }
+            const isStillCurrent = () =>
+              rerunSeqRef.current === seq &&
+              activeWorkspaceIdRef.current === originWorkspaceId &&
+              activeTaskIdRef.current === task.id
             const sourceId = task.manifest?.source_task_id
             const known = state.tasks.find((item) => item.id === sourceId)
             // The exploration view lists recent tasks only; fetch an older source.
-            if (!sourceId || known) open(known)
-            else
-              void api<Task>(`/tasks/${sourceId}`).then(
-                (source) => open(source),
-                () => open(),
-              )
+            if (!sourceId || known) {
+              open(known)
+              return
+            }
+            void api<Task>(`/tasks/${sourceId}`).then(
+              (source) => {
+                if (isStillCurrent()) open(source)
+              },
+              () => {
+                if (isStillCurrent()) open()
+              },
+            )
           }}
         />
       )}
@@ -1502,7 +1526,11 @@ function TaskCard({
   return (
     <button className={`task-card ${compact ? 'task-card-compact' : ''}`} onClick={onClick}>
       <div className="task-card-status">
-        <Status value={task.status} />
+        {isTaskApprovalExpired(task) ? (
+          <Badge tone="amber">Approval expired</Badge>
+        ) : (
+          <Status value={task.status} />
+        )}
         {task.standing_request && <Badge tone="blue">Standing request</Badge>}
         {task.source_comment && <Badge tone="blue">From comment</Badge>}
         {(task.section_target || task.result?.proposed_edit) && (
