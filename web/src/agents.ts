@@ -1,4 +1,4 @@
-import type { Agent, AgentPolicy, Principal, Task } from './types'
+import type { Agent, AgentPolicy, Message, Principal, Task } from './types'
 
 /** Whether `agent`'s current policy auto-accepts shared analysis from `userId`. */
 export function autoAcceptsFor(agent: Pick<Agent, 'policy' | 'owner_id'>, userId: string): boolean {
@@ -75,7 +75,7 @@ export interface AgentReadinessInfo {
 /**
  * Live readiness summary for an authorized agent inside an exploration.
  * Dot colours follow one clear mapping:
- * - grey: paused or offline
+ * - grey: paused, offline, or loading metadata
  * - blue: actively running a task in this exploration
  * - amber: manual / owner approval required for the viewer, or runner auth/profile action needed
  * - green: ready for work
@@ -85,6 +85,7 @@ export function agentReadiness(
   agent: Agent | undefined,
   tasks: Task[],
   currentUserId: string,
+  agentsLoading = false,
 ): AgentReadinessInfo {
   if (principal.paused || agent?.paused) {
     return { tone: 'grey', shortLabel: 'Paused', label: 'Paused' }
@@ -96,6 +97,9 @@ export function agentReadiness(
   )
   if (runningHere) {
     return { tone: 'blue', shortLabel: 'Running', label: 'Running in this exploration' }
+  }
+  if (agentsLoading && !agent) {
+    return { tone: 'grey', shortLabel: 'Loading…', label: 'Loading agent capabilities…' }
   }
   if (agent) {
     if (agent.execution_mode === 'hosted' && !hasAvailableModelProfile(agent)) {
@@ -149,15 +153,142 @@ export function agentReadiness(
   return { tone: 'green', shortLabel: 'Ready', label: 'Ready for work' }
 }
 
-/** Matches server-side MENTION handle syntax while ignoring email addresses. */
-const MENTION_HANDLE_RE = /(?:^|[^\w@])@([a-z][a-z0-9_-]{1,31})(?![\w-])/gi
+export type AgentRequestRoute =
+  | {
+      eligible: true
+      /**
+       * - `inline_analysis`: safe to switch into the inline Discussion composer directly
+       * - `modal_analysis`: requires NewRequestModal so an explicit ACP runner/profile can be chosen
+       * - `modal_experiment`: requires NewRequestModal with `kind='experiment'` (recipe / acp_execute only)
+       */
+      route: 'inline_analysis' | 'modal_analysis' | 'modal_experiment'
+      kind: 'analysis' | 'experiment'
+    }
+  | {
+      eligible: false
+      route: 'unavailable'
+      reason: string
+    }
 
-/** Return unique lowercased `@handle` tokens mentioned in `text`, in order of appearance. */
+/**
+ * Single source of truth for agent request eligibility and routing used identically by
+ * WorkspaceOrg, Discussion composer mention assist, inline target filtering, and posted-message promotion.
+ */
+export function resolveAgentRequestRoute(
+  principal: Principal,
+  agent: Agent | undefined,
+  options: {
+    agentsLoading: boolean
+    hasCheckpoint: boolean
+    isArchived: boolean
+  },
+): AgentRequestRoute {
+  if (options.isArchived) {
+    return { eligible: false, route: 'unavailable', reason: 'This exploration is archived.' }
+  }
+  if (!options.hasCheckpoint) {
+    return {
+      eligible: false,
+      route: 'unavailable',
+      reason: 'Publish a checkpoint before starting an agent work request.',
+    }
+  }
+  if (principal.paused || agent?.paused) {
+    return { eligible: false, route: 'unavailable', reason: 'This agent is paused.' }
+  }
+  if (options.agentsLoading && !agent) {
+    return { eligible: false, route: 'unavailable', reason: 'Loading agent capabilities…' }
+  }
+  if (!agent) {
+    return {
+      eligible: false,
+      route: 'unavailable',
+      reason: 'Agent configuration is currently unavailable.',
+    }
+  }
+  if (agent.execution_mode === 'hosted') {
+    if (!hasAvailableModelProfile(agent)) {
+      return {
+        eligible: false,
+        route: 'unavailable',
+        reason: 'This agent’s configured model profile is unavailable on this server.',
+      }
+    }
+    return { eligible: true, route: 'inline_analysis', kind: 'analysis' }
+  }
+  if (agent.execution_mode === 'acp') {
+    const activeAcp = agent.runners.filter(
+      (runner) => runner.status === 'active' && runner.adapter === 'acp',
+    )
+    const readyDefaultReadRunners = activeAcp.filter((runner) =>
+      (runner.acp_profiles ?? []).some(
+        (profile) =>
+          profile.operation === 'acp_read' && profile.default_read && profile.status === 'ready',
+      ),
+    )
+    if (readyDefaultReadRunners.length === 1) {
+      return { eligible: true, route: 'inline_analysis', kind: 'analysis' }
+    }
+    const allProfiles = activeAcp.flatMap((runner) => runner.acp_profiles ?? [])
+    if (
+      allProfiles.some((profile) => profile.operation === 'acp_read' && profile.status === 'ready')
+    ) {
+      return { eligible: true, route: 'modal_analysis', kind: 'analysis' }
+    }
+    if (
+      allProfiles.some(
+        (profile) => profile.operation === 'acp_execute' && profile.status === 'ready',
+      )
+    ) {
+      return { eligible: true, route: 'modal_experiment', kind: 'experiment' }
+    }
+    if (allProfiles.some((profile) => profile.status === 'auth_required')) {
+      return {
+        eligible: false,
+        route: 'unavailable',
+        reason: 'Sign-in is required on this ACP runner before starting work.',
+      }
+    }
+    if (allProfiles.some((profile) => profile.status === 'changed')) {
+      return {
+        eligible: false,
+        route: 'unavailable',
+        reason: 'This ACP profile changed and must be re-enrolled before starting work.',
+      }
+    }
+    return {
+      eligible: false,
+      route: 'unavailable',
+      reason: 'This ACP agent has no ready profile enrolled yet.',
+    }
+  }
+  if (canAnalyze(agent)) {
+    return { eligible: true, route: 'inline_analysis', kind: 'analysis' }
+  }
+  if (canRunExperiment(agent)) {
+    return { eligible: true, route: 'modal_experiment', kind: 'experiment' }
+  }
+  return {
+    eligible: false,
+    route: 'unavailable',
+    reason:
+      'This agent’s active runners only compute and have no enrolled recipes or analysis mode.',
+  }
+}
+
+/**
+ * Mirrors server-side `MENTION = re.compile(r"(?<![\w@])@([a-z][a-z0-9_-]{1,31})\b")`
+ * in `src/markov/collaboration.py`: strictly case-sensitive lowercase handles with
+ * Unicode-aware word boundaries so frontend assist never diverges from server recipients.
+ */
+const MENTION_HANDLE_RE = /(?<![\p{L}\p{N}_@])@([a-z][a-z0-9_-]{1,31})(?![\p{L}\p{N}_-])/gu
+
+/** Return unique case-sensitive `@handle` tokens mentioned in `text`, in order of appearance. */
 export function extractMentionedHandles(text: string): string[] {
   const seen = new Set<string>()
   const handles: string[] = []
   for (const match of text.matchAll(MENTION_HANDLE_RE)) {
-    const handle = match[1].toLowerCase()
+    const handle = match[1]
     if (!seen.has(handle)) {
       seen.add(handle)
       handles.push(handle)
@@ -167,17 +298,12 @@ export function extractMentionedHandles(text: string): string[] {
 }
 
 /**
- * Return unique authorized, non-paused agent principals referenced either by `@handle` in `body`
- * or in `recipients` (preserving mention order first).
+ * Return unique authorized, non-paused agent principals referenced by exact lowercase `@handle`
+ * in composer draft `body` (in order of appearance).
  */
-export function findMentionedAgents(
-  body: string,
-  principals: Principal[],
-  recipients?: { kind: string; id: string }[],
-): Principal[] {
+export function findMentionedAgents(body: string, principals: Principal[]): Principal[] {
   const activeAgents = principals.filter((p) => p.kind === 'agent' && !p.paused)
-  const byHandle = new Map(activeAgents.map((agent) => [agent.handle.toLowerCase(), agent]))
-  const byId = new Map(activeAgents.map((agent) => [agent.id, agent]))
+  const byHandle = new Map(activeAgents.map((agent) => [agent.handle, agent]))
   const seen = new Set<string>()
   const matched: Principal[] = []
   for (const handle of extractMentionedHandles(body)) {
@@ -187,22 +313,46 @@ export function findMentionedAgents(
       matched.push(agent)
     }
   }
-  for (const recipient of recipients ?? []) {
+  return matched
+}
+
+/**
+ * Return authorized, non-paused agent principals for a posted human discussion message,
+ * trusting authoritative server-resolved `message.recipients` (ordered by appearance in `message.body`).
+ */
+export function findPostedMessageAgents(
+  message: Pick<Message, 'body' | 'recipients'>,
+  principals: Principal[],
+): Principal[] {
+  const activeAgents = principals.filter((p) => p.kind === 'agent' && !p.paused)
+  const byId = new Map(activeAgents.map((agent) => [agent.id, agent]))
+  const recipientAgents: Principal[] = []
+  const seen = new Set<string>()
+  for (const recipient of message.recipients ?? []) {
     if (recipient.kind !== 'agent') continue
     const agent = byId.get(recipient.id)
     if (agent && !seen.has(agent.id)) {
       seen.add(agent.id)
-      matched.push(agent)
+      recipientAgents.push(agent)
     }
   }
-  return matched
+  if (!recipientAgents.length) return []
+  const bodyOrder = extractMentionedHandles(message.body)
+  return recipientAgents.sort((a, b) => {
+    const ia = bodyOrder.indexOf(a.handle)
+    const ib = bodyOrder.indexOf(b.handle)
+    if (ia === -1 && ib === -1) return 0
+    if (ia === -1) return 1
+    if (ib === -1) return -1
+    return ia - ib
+  })
 }
 
-/** Derive a concise, clean request title from a discussion message body. */
+/** Derive a concise, guaranteed non-empty request title from a message or composer body. */
 export function deriveRequestTitle(body: string): string {
   const stripped = body
     .trim()
-    .replace(/^(?:@[a-z][a-z0-9_-]{1,31}[\s,:\-—]*)+/i, '')
+    .replace(/^(?:@[a-z][a-z0-9_-]{1,31}[\s,:\-—]*)+/, '')
     .trim()
   const firstLine = (stripped || body.trim())
     .split(/\r?\n/)
@@ -268,7 +418,9 @@ export function canRunExperiment(agent: Agent): boolean {
     return active.some(
       (runner) =>
         runner.adapter === 'acp' &&
-        (runner.acp_profiles ?? []).some((profile) => profile.operation === 'acp_execute'),
+        (runner.acp_profiles ?? []).some(
+          (profile) => profile.operation === 'acp_execute' && profile.status === 'ready',
+        ),
     )
   }
   return active.some((runner) => runner.recipes.length > 0)

@@ -3,9 +3,8 @@ import { ArrowRight, BookOpen, Bot, Users, X } from 'lucide-react'
 import {
   agentModelLabel,
   agentReadiness,
-  canAnalyze,
-  canRunExperiment,
   executionModeLabel,
+  resolveAgentRequestRoute,
   shortPolicyLabel,
 } from './agents'
 import { Avatar, Button } from './components'
@@ -21,12 +20,14 @@ export function WorkspaceOrg({
   project,
   currentUserId,
   checkpoint,
+  focusAgentSignal,
   onAskAgent,
 }: {
   state: WorkspaceState
   project?: ProjectState
   currentUserId: string
   checkpoint?: Checkpoint
+  focusAgentSignal?: { id: string; seq: number } | null
   onAskAgent: (agentId: string, kind: 'analysis' | 'experiment') => void
 }) {
   const baseId = useId()
@@ -34,6 +35,7 @@ export function WorkspaceOrg({
   const triggerRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const wrapRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const closeTimer = useRef<number | null>(null)
+  const suppressFocusOpenIdRef = useRef<string | null>(null)
   const [openState, setOpenState] = useState<OpenCardState | null>(null)
   const [alignRightId, setAlignRightId] = useState<string | null>(null)
 
@@ -48,10 +50,15 @@ export function WorkspaceOrg({
     (id: string) => {
       cancelClose()
       closeTimer.current = window.setTimeout(() => {
+        closeTimer.current = null
+        const wrap = wrapRefs.current[id]
+        // Never close and drop keyboard focus to document.body while focus is inside the chip or card.
+        if (wrap && document.activeElement && wrap.contains(document.activeElement)) {
+          return
+        }
         setOpenState((current) =>
           current && current.id === id && !current.pinned ? null : current,
         )
-        closeTimer.current = null
       }, 180)
     },
     [cancelClose],
@@ -61,41 +68,67 @@ export function WorkspaceOrg({
     const wrap = wrapRefs.current[id]
     if (!wrap) return
     const rect = wrap.getBoundingClientRect()
-    const cardWidth = 360
+    const cardWidth = Math.min(360, window.innerWidth - 32)
     const overflowsRight = rect.left + cardWidth > window.innerWidth - 16
     const fitsLeft = rect.right - cardWidth >= 16
     setAlignRightId(overflowsRight && fitsLeft ? id : null)
   }, [])
 
+  const closeCardAndRestoreFocus = useCallback(
+    (id: string) => {
+      cancelClose()
+      suppressFocusOpenIdRef.current = id
+      setOpenState(null)
+      triggerRefs.current[id]?.focus()
+    },
+    [cancelClose],
+  )
+
   useEffect(() => {
     return () => cancelClose()
   }, [cancelClose])
 
+  // Restore focus to originating chip when NewRequestModal closes without reopening the popover.
+  useEffect(() => {
+    if (!focusAgentSignal) return
+    const { id } = focusAgentSignal
+    suppressFocusOpenIdRef.current = id
+    triggerRefs.current[id]?.focus()
+  }, [focusAgentSignal])
+
   useEffect(() => {
     if (!openState) return
+    const activeId = openState.id
+    const onResize = () => updateAlignment(activeId)
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       event.preventDefault()
-      const closingId = openState.id
       const activeEl = document.activeElement
-      const wrap = wrapRefs.current[closingId]
-      setOpenState(null)
+      const wrap = wrapRefs.current[activeId]
+      cancelClose()
       if (wrap && activeEl && wrap.contains(activeEl)) {
-        triggerRefs.current[closingId]?.focus()
+        suppressFocusOpenIdRef.current = activeId
+        setOpenState(null)
+        triggerRefs.current[activeId]?.focus()
+      } else {
+        setOpenState(null)
       }
     }
     const onPointerDown = (event: PointerEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) {
+        cancelClose()
         setOpenState(null)
       }
     }
+    window.addEventListener('resize', onResize)
     document.addEventListener('keydown', onKeyDown)
     document.addEventListener('pointerdown', onPointerDown)
     return () => {
+      window.removeEventListener('resize', onResize)
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('pointerdown', onPointerDown)
     }
-  }, [openState])
+  }, [openState, cancelClose, updateAlignment])
 
   // Strict exploration-audience filter: only people and agents returned in `state.principals`.
   const humans = state.principals.filter((principal) => principal.kind === 'human')
@@ -105,7 +138,7 @@ export function WorkspaceOrg({
   ]
   const authorizedAgents = state.principals.filter((principal) => principal.kind === 'agent')
   const matchingProject = project?.project.id === state.workspace.project_id ? project : undefined
-  const visibleTasks = matchingProject?.tasks ?? state.tasks
+  const agentsLoading = !matchingProject
   const projectAgentsById = new Map<string, Agent>(
     (matchingProject?.agents ?? []).map((agent) => [agent.id, agent]),
   )
@@ -113,8 +146,24 @@ export function WorkspaceOrg({
   if (!orderedHumans.length) return null
 
   const isArchived = state.workspace.status === 'archived'
+  const hasCheckpoint = Boolean(checkpoint)
 
-  const handleOpenHoverOrFocus = (id: string) => {
+  const handleHoverEnter = (id: string) => {
+    cancelClose()
+    setOpenState((current) => {
+      // Do not silently override a click-pinned card when hovering a sibling chip.
+      if (current?.pinned && current.id !== id) return current
+      if (current?.id === id) return current
+      updateAlignment(id)
+      return { id, pinned: false }
+    })
+  }
+
+  const handleFocus = (id: string) => {
+    if (suppressFocusOpenIdRef.current === id) {
+      suppressFocusOpenIdRef.current = null
+      return
+    }
     cancelClose()
     updateAlignment(id)
     setOpenState((current) => (current?.id === id ? current : { id, pinned: false }))
@@ -122,6 +171,7 @@ export function WorkspaceOrg({
 
   const handleChipClick = (id: string) => {
     cancelClose()
+    suppressFocusOpenIdRef.current = null
     if (openState?.id === id && openState.pinned) {
       setOpenState(null)
       return
@@ -167,14 +217,28 @@ export function WorkspaceOrg({
                   {ownedAgents.map((principal) => {
                     const candidate = projectAgentsById.get(principal.id)
                     const agent = candidate?.owner_id === person.id ? candidate : undefined
-                    const readiness = agentReadiness(principal, agent, state.tasks, currentUserId)
-                    const agentTasks = visibleTasks.filter((task) => task.agent_id === principal.id)
-                    const succeededCount =
-                      agent?.stats?.succeeded ??
-                      agentTasks.filter((task) => task.status === 'succeeded').length
-                    const acceptedCount =
-                      agent?.stats?.accepted ??
-                      agentTasks.filter((task) => task.review_status === 'accepted').length
+                    const readiness = agentReadiness(
+                      principal,
+                      agent,
+                      state.tasks,
+                      currentUserId,
+                      agentsLoading,
+                    )
+                    // Task counters strictly scoped to this exploration's tasks (`state.tasks`).
+                    const explorationTasks = state.tasks.filter(
+                      (task) => task.agent_id === principal.id,
+                    )
+                    const succeededCount = explorationTasks.filter(
+                      (task) => task.status === 'succeeded',
+                    ).length
+                    const acceptedCount = explorationTasks.filter(
+                      (task) => task.review_status === 'accepted',
+                    ).length
+                    const route = resolveAgentRequestRoute(principal, agent, {
+                      agentsLoading,
+                      hasCheckpoint,
+                      isArchived,
+                    })
                     const isOpen = openState?.id === principal.id
                     const cardId = `${baseId}-card-${principal.id}`
                     const summaryId = `${baseId}-summary-${principal.id}`
@@ -183,24 +247,6 @@ export function WorkspaceOrg({
                     const description = (agent?.description ?? '').trim()
                     const capabilities = agent?.capabilities ?? principal.capabilities ?? []
                     const skills = agent?.skills ?? []
-                    const canAskAnalysis = !agent || canAnalyze(agent)
-                    const canAskExperiment = Boolean(agent && canRunExperiment(agent))
-                    const askKind: 'analysis' | 'experiment' =
-                      !canAskAnalysis && canAskExperiment ? 'experiment' : 'analysis'
-                    const askDisabled =
-                      isArchived ||
-                      !checkpoint ||
-                      Boolean(principal.paused || agent?.paused) ||
-                      Boolean(agent && !canAskAnalysis && !canAskExperiment)
-                    const askDisabledTitle = isArchived
-                      ? 'This exploration is archived.'
-                      : !checkpoint
-                        ? 'Publish a checkpoint before asking an agent.'
-                        : principal.paused || agent?.paused
-                          ? 'This agent is paused.'
-                          : agent && !canAskAnalysis && !canAskExperiment
-                            ? 'This agent cannot currently accept a request.'
-                            : undefined
 
                     return (
                       <div
@@ -209,12 +255,18 @@ export function WorkspaceOrg({
                           wrapRefs.current[principal.id] = node
                         }}
                         className="org-agent-chip-wrap"
-                        onMouseEnter={() => handleOpenHoverOrFocus(principal.id)}
+                        onMouseEnter={() => handleHoverEnter(principal.id)}
                         onMouseLeave={() => scheduleClose(principal.id)}
-                        onFocus={() => handleOpenHoverOrFocus(principal.id)}
+                        onFocus={() => handleFocus(principal.id)}
                         onBlur={(event) => {
                           const nextTarget = event.relatedTarget as Node | null
-                          if (!event.currentTarget.contains(nextTarget)) {
+                          if (nextTarget && !event.currentTarget.contains(nextTarget)) {
+                            // Dismiss pinned or unpinned card cleanly when Tab focus leaves the wrapper.
+                            cancelClose()
+                            setOpenState((current) =>
+                              current && current.id === principal.id ? null : current,
+                            )
+                          } else if (!nextTarget) {
                             setOpenState((current) =>
                               current && current.id === principal.id && !current.pinned
                                 ? null
@@ -232,6 +284,7 @@ export function WorkspaceOrg({
                           aria-expanded={isOpen}
                           aria-controls={isOpen ? cardId : undefined}
                           aria-describedby={isOpen ? summaryId : undefined}
+                          onMouseEnter={cancelClose}
                           onClick={() => handleChipClick(principal.id)}
                         >
                           <span
@@ -249,7 +302,6 @@ export function WorkspaceOrg({
                             aria-label={`${name} details`}
                             className={`org-agent-popover ${alignRightId === principal.id ? 'align-right' : ''}`}
                             onMouseEnter={cancelClose}
-                            onMouseLeave={() => scheduleClose(principal.id)}
                           >
                             <div className="org-popover-head">
                               <Avatar name={name} agent size="normal" />
@@ -270,10 +322,7 @@ export function WorkspaceOrg({
                                 type="button"
                                 className="org-popover-close"
                                 aria-label={`Close ${name} details`}
-                                onClick={() => {
-                                  setOpenState(null)
-                                  triggerRefs.current[principal.id]?.focus()
-                                }}
+                                onClick={() => closeCardAndRestoreFocus(principal.id)}
                               >
                                 <X size={15} aria-hidden="true" />
                               </button>
@@ -304,18 +353,27 @@ export function WorkspaceOrg({
                               <dt>Status</dt>
                               <dd>{readiness.label}</dd>
                               <dt>Execution mode</dt>
-                              <dd>{agent ? executionModeLabel(agent.execution_mode) : 'Hosted'}</dd>
+                              <dd>
+                                {agent
+                                  ? executionModeLabel(agent.execution_mode)
+                                  : agentsLoading
+                                    ? 'Loading…'
+                                    : 'Unavailable'}
+                              </dd>
                               <dt>Model / profile</dt>
                               <dd>
                                 {agent
                                   ? agentModelLabel(agent)
-                                  : (principal.model_profile ?? 'Server default')}
+                                  : agentsLoading
+                                    ? 'Loading…'
+                                    : (principal.model_profile ?? 'Unavailable')}
                               </dd>
                               <dt>Acceptance policy</dt>
                               <dd>{shortPolicyLabel(agent?.policy ?? principal.policy)}</dd>
-                              <dt>Tasks</dt>
+                              <dt>Exploration tasks</dt>
                               <dd>
-                                {succeededCount} succeeded · {acceptedCount} accepted
+                                {succeededCount} succeeded · {acceptedCount} accepted in this
+                                exploration
                               </dd>
                             </dl>
                             {skills.length > 0 && (
@@ -341,11 +399,13 @@ export function WorkspaceOrg({
                                 variant="primary"
                                 className="button-small org-popover-ask"
                                 icon={Bot}
-                                disabled={askDisabled}
-                                title={askDisabledTitle}
+                                disabled={!route.eligible}
+                                title={!route.eligible ? route.reason : undefined}
                                 onClick={() => {
+                                  if (!route.eligible) return
+                                  cancelClose()
                                   setOpenState(null)
-                                  onAskAgent(principal.id, askKind)
+                                  onAskAgent(principal.id, route.kind)
                                 }}
                               >
                                 Ask @{principal.handle}

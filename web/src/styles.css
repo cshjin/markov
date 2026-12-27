@@ -7241,12 +7241,14 @@ body {
   text-decoration: none;
 }
 .attachment-file small {
-  opacity: 0.6;
+  color: var(--muted);
+  opacity: 1;
 }
 .mention-capabilities {
   display: block;
-  font-size: 10px;
-  opacity: 0.65;
+  font-size: 12px;
+  color: #4e5951;
+  opacity: 1;
 }
 .agent-tagline {
   margin: 10px 0 0;
@@ -9650,8 +9652,29 @@ body {
   font-size: 15px;
   line-height: 1.55;
 }
+#root :is(.app-layout, .dialog, .auth-main) :is(input, textarea)::placeholder {
+  color: #5f6a64;
+  opacity: 1;
+}
 #root :is(.app-layout, .dialog, .auth-main) .field :is(input, textarea)::placeholder {
   font-size: 14px;
+}
+#root .app-layout .add-agent-card h3 {
+  font-size: 18px;
+}
+#root .app-layout .add-agent-card > b {
+  font-size: 14px;
+}
+#root .app-layout .version-node {
+  font-size: 12px;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+}
+#root :is(.app-layout, .dialog) .attachment-file small,
+#root :is(.app-layout, .dialog) .mention-capabilities {
+  color: #4e5951;
+  opacity: 1;
 }
 #root
   :is(.app-layout, .dialog, .auth-main)
@@ -10151,6 +10174,8 @@ body {
 .org-person-handle {
   font-size: 13px;
   color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .org-person-agents {
   display: inline-flex;
@@ -10186,6 +10211,7 @@ body {
   font-weight: 560;
   line-height: 1.4;
   max-width: 100%;
+  min-width: 0;
   transition:
     border-color 0.14s ease,
     background-color 0.14s ease,
@@ -10202,6 +10228,7 @@ body {
   outline-offset: 2px;
 }
 .org-agent-chip-handle {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -10239,6 +10266,9 @@ body {
   z-index: 45;
   width: 356px;
   max-width: calc(100vw - 32px);
+  max-height: min(72dvh, 540px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   padding: 16px;
   background: var(--surface);
   border: 1px solid var(--rule-strong);
@@ -10339,11 +10369,13 @@ body {
   font-weight: 600;
   color: var(--ink);
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 #root .app-layout .org-popover-description {
   font-size: 13.5px;
   color: var(--ink-2);
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .org-popover-chips {
   display: flex;
@@ -10406,9 +10438,39 @@ body {
 }
 .org-popover-ask {
   width: 100%;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* --- 3. Mention-to-Request Assist & Posted Message Promotion --- */
+.composer-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 16px;
+  border-top: 1px solid #ead8b3;
+  background: var(--amber-soft);
+  color: #6b4100;
+  font-size: 13.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.composer-warning-alert {
+  background: var(--red-soft);
+  border-top-color: #ebc2b8;
+  color: #7a1f12;
+  justify-content: flex-start;
+}
+.composer-warning-action {
+  font-size: 13px;
+  font-weight: 600;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .composer-mention-assist {
   display: flex;
   flex-wrap: wrap;
@@ -10421,6 +10483,8 @@ body {
   color: var(--ink);
   font-size: 13.5px;
   line-height: 1.45;
+  min-width: 0;
+  max-width: 100%;
 }
 .composer-mention-assist-copy {
   display: inline-flex;
@@ -10428,13 +10492,17 @@ body {
   gap: 8px;
   color: var(--forest);
   font-weight: 540;
+  flex: 1 1 200px;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .composer-mention-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
+  min-width: 0;
 }
 .composer-mention-switch {
   display: inline-flex;
@@ -10447,6 +10515,10 @@ body {
   font-size: 13px;
   font-weight: 580;
   line-height: 1.3;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
   transition: background-color 0.14s ease;
 }
 .composer-mention-switch:hover:not(:disabled) {
@@ -10461,6 +10533,8 @@ body {
   align-items: center;
   gap: 8px;
   margin-top: 10px;
+  max-width: 100%;
+  min-width: 0;
 }
 .message-promote-button {
   display: inline-flex;
@@ -10474,6 +10548,10 @@ body {
   font-size: 13px;
   font-weight: 560;
   line-height: 1.35;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
   transition:
     background-color 0.14s ease,
     border-color 0.14s ease;
@@ -10484,6 +10562,30 @@ body {
 }
 .message-promote-button:disabled {
   opacity: 0.5;
+}
+.message-meta,
+.message-to,
+.composer-routing {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.composer-routing select {
+  min-width: 0;
+  max-width: 100%;
+}
+.mention-menu {
+  max-width: calc(100% - 16px);
+}
+.mention-menu > button > span:nth-child(2) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.capability-card,
+.outcomes-section,
+.outcomes-table-wrap {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* --- Responsive overrides for Issue #100 scale (zero horizontal overflow on 390px) --- */
@@ -10523,6 +10625,33 @@ body {
   }
 }
 @media (max-width: 680px) {
+  .page-heading {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+  .page-heading > div {
+    min-width: 0;
+  }
+  .page-heading > .button,
+  .page-heading > a.button {
+    align-self: flex-start;
+    max-width: 100%;
+    white-space: normal;
+  }
+  .outcomes-controls {
+    width: 100%;
+  }
+  .outcomes-select {
+    flex: 1 1 140px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .outcomes-select select {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
   #root .app-layout .topbar-new {
     font-size: 0;
     width: 34px;

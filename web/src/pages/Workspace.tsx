@@ -33,7 +33,17 @@ import {
   Trash2,
   Users,
 } from 'lucide-react'
-import { api, bytes, fullDate, patch, personName, post, splitArtifactLines, timeAgo } from '../api'
+import {
+  ApiError,
+  api,
+  bytes,
+  fullDate,
+  patch,
+  personName,
+  post,
+  splitArtifactLines,
+  timeAgo,
+} from '../api'
 import {
   Avatar,
   Badge,
@@ -60,11 +70,12 @@ import { SessionLink, UseInSession } from '../DesktopActions'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
 import { EventList } from './Dashboard'
-import { canAnalyze, canRunExperiment, deriveRequestTitle } from '../agents'
+import { deriveRequestTitle } from '../agents'
 import { ArtifactComments } from '../ArtifactComments'
 import { DiffViewer } from '../DiffViewer'
 import { WorkspaceOrg } from '../WorkspaceOrg'
 import type {
+  Agent,
   Artifact,
   ArtifactComment,
   Checkpoint,
@@ -95,13 +106,30 @@ const tabs = [
   { id: 'history', label: 'History', icon: Activity },
 ]
 
+interface RequestDraftState {
+  originWorkspaceId: string
+  title?: string
+  body: string
+  targetId?: string
+  kind: string
+  checkpoint?: Checkpoint
+  sourceTask?: Task
+  rerunOf?: Task
+  sourceComment?: ArtifactComment
+  fromComposer?: boolean
+  returnFocusAgentId?: string
+}
+
 export function WorkspacePage() {
   const { workspaceId } = useParams()
   const { me, project, projectId, setProjectId } = useApp()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const [newCheckpoint, setNewCheckpoint] = useState(false)
-  const [newRequest, setNewRequest] = useState(false)
+  const [requestDraft, setRequestDraft] = useState<RequestDraftState | null>(null)
+  const [composerClearSeq, setComposerClearSeq] = useState(0)
+  const [focusAgentSignal, setFocusAgentSignal] = useState<{ id: string; seq: number } | null>(null)
+  const [accessDeniedError, setAccessDeniedError] = useState<ApiError | null>(null)
   const [newDecision, setNewDecision] = useState(false)
   const [settings, setSettings] = useState(false)
   const [slackOpen, setSlackOpen] = useState(false)
@@ -109,27 +137,21 @@ export function WorkspacePage() {
   const [standingRuleId, setStandingRuleId] = useState<string | undefined>()
   const [sourceTask, setSourceTask] = useState<Task | undefined>()
   const [draftPreview, setDraftPreview] = useState<ProposedEditDraftPreview | undefined>()
-  const [requestTitle, setRequestTitle] = useState<string | undefined>()
-  const [requestBody, setRequestBody] = useState('')
-  const [requestTarget, setRequestTarget] = useState<string | undefined>()
-  const [requestKind, setRequestKind] = useState('analysis')
-  const [requestCheckpoint, setRequestCheckpoint] = useState<Checkpoint | undefined>()
-  const [requestSource, setRequestSource] = useState<Task | undefined>()
-  const [rerunTask, setRerunTask] = useState<Task | undefined>()
-  const [requestComment, setRequestComment] = useState<ArtifactComment | undefined>()
   const [supersedes, setSupersedes] = useState<string | undefined>()
   const toast = useToast()
   const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: ['workspace', workspaceId],
     queryFn: () => api<WorkspaceState>(`/workspaces/${workspaceId}`),
-    enabled: !!workspaceId,
+    enabled: !!workspaceId && !accessDeniedError,
     refetchInterval: 30000,
+    retry: (count, error) =>
+      !(error instanceof ApiError && [401, 403, 404].includes(error.status)) && count < 1,
   })
   const slackBindings = useQuery({
     queryKey: ['slack-bindings', workspaceId],
     queryFn: () => api<SlackChannelBinding[]>(`/workspaces/${workspaceId}/slack-bindings`),
-    enabled: !!workspaceId,
+    enabled: !!workspaceId && !accessDeniedError,
     refetchInterval: 30000,
   })
   useWait(
@@ -143,8 +165,22 @@ export function WorkspacePage() {
       ['projects'],
       ['project'],
     ],
-    !!workspaceId,
+    !!workspaceId && !accessDeniedError,
   )
+  useEffect(() => {
+    if (query.error instanceof ApiError && [401, 403, 404].includes(query.error.status)) {
+      setAccessDeniedError(query.error)
+      setNewCheckpoint(false)
+      setRequestDraft(null)
+      setNewDecision(false)
+      setSettings(false)
+      setSlackOpen(false)
+      setStandingOpen(false)
+      setStandingRuleId(undefined)
+      queryClient.removeQueries({ queryKey: ['workspace', workspaceId], exact: true })
+      queryClient.removeQueries({ queryKey: ['slack-bindings', workspaceId], exact: true })
+    }
+  }, [query.error, queryClient, workspaceId])
   const state = query.data
   useEffect(() => {
     if (state && state.workspace.project_id !== projectId) setProjectId(state.workspace.project_id)
@@ -168,23 +204,53 @@ export function WorkspacePage() {
   const askAgent = (
     agentId?: string,
     kind = 'analysis',
-    draft?: { title?: string; body?: string; checkpoint?: Checkpoint },
+    draft?: {
+      title?: string
+      body?: string
+      checkpoint?: Checkpoint
+      fromComposer?: boolean
+      returnFocusAgentId?: string
+    },
   ) => {
-    setRequestTarget(agentId)
-    setRequestKind(kind)
-    setRequestTitle(draft?.title)
-    setRequestBody(draft?.body ?? '')
-    setRequestCheckpoint(draft?.checkpoint)
-    setRequestSource(undefined)
-    setRerunTask(undefined)
-    setRequestComment(undefined)
-    setNewRequest(true)
+    const activeWorkspaceId = state?.workspace.id ?? workspaceId
+    if (!activeWorkspaceId) return
+    setRequestDraft({
+      originWorkspaceId: activeWorkspaceId,
+      targetId: agentId,
+      kind,
+      title: draft?.title,
+      body: draft?.body ?? '',
+      checkpoint: draft?.checkpoint,
+      fromComposer: draft?.fromComposer,
+      returnFocusAgentId: draft?.returnFocusAgentId,
+    })
   }
   const updateStatus = useAction(
     (status: string) => patch(`/workspaces/${workspaceId}`, { status }, state!.workspace.version),
     undefined,
     'Exploration status updated.',
   )
+  const isAccessLossError =
+    accessDeniedError !== null ||
+    (query.error instanceof ApiError && [401, 403, 404].includes(query.error.status))
+  if (isAccessLossError) {
+    const err = accessDeniedError ?? (query.error as ApiError)
+    return (
+      <div className="page workspace-page">
+        <button className="back-link" onClick={() => navigate('/explorations')}>
+          <ArrowLeft size={14} />
+          All explorations
+        </button>
+        <ErrorState
+          error={err}
+          retry={() => {
+            setAccessDeniedError(null)
+            void query.refetch()
+          }}
+        />
+      </div>
+    )
+  }
   if (query.isPending) return <Loading text="Opening the shared state…" />
   if (!state) return <ErrorState error={query.error} retry={() => void query.refetch()} />
   const workspace = state.workspace
@@ -200,9 +266,11 @@ export function WorkspacePage() {
       .map(([, data]) => data)
       .find((data) => data?.project.id === workspace.project_id) ??
     (project?.project.id === workspace.project_id ? project : undefined)
-  const promoteMessageToRequest = (message: Message, agentPrincipal: Principal) => {
-    const full = resolvedProject?.agents.find((item) => item.id === agentPrincipal.id)
-    const kind = full && !canAnalyze(full) && canRunExperiment(full) ? 'experiment' : 'analysis'
+  const promoteMessageToRequest = (
+    message: Message,
+    agentPrincipal: Principal,
+    kind: 'analysis' | 'experiment',
+  ) => {
     askAgent(agentPrincipal.id, kind, {
       title: deriveRequestTitle(message.body),
       body: message.body,
@@ -391,7 +459,8 @@ export function WorkspacePage() {
         project={resolvedProject}
         currentUserId={me.user.id}
         checkpoint={checkpoint}
-        onAskAgent={(agentId, kind) => askAgent(agentId, kind)}
+        focusAgentSignal={focusAgentSignal}
+        onAskAgent={(agentId, kind) => askAgent(agentId, kind, { returnFocusAgentId: agentId })}
       />
       <WaitingForBanner rules={activeStanding} onManage={openStanding} />
       {checkpoint && checkpoint.id !== workspace.current_checkpoint_id && (
@@ -655,6 +724,8 @@ export function WorkspacePage() {
                     key={message.id}
                     message={message}
                     state={state}
+                    projectAgents={resolvedProject?.agents ?? []}
+                    agentsLoading={!resolvedProject}
                     onTask={openTask}
                     onArtifact={openArtifact}
                     onPromoteMessage={promoteMessageToRequest}
@@ -760,12 +831,14 @@ export function WorkspacePage() {
           <Discussion
             state={state}
             checkpoint={checkpoint}
+            clearSeq={composerClearSeq}
             onTask={openTask}
             onArtifact={openArtifact}
             onAdvanced={(draft) =>
               askAgent(draft?.targetId, draft?.kind ?? 'analysis', {
                 title: draft?.title,
                 body: draft?.body,
+                fromComposer: draft?.fromComposer,
               })
             }
             onPromoteMessage={promoteMessageToRequest}
@@ -1072,31 +1145,37 @@ export function WorkspacePage() {
           }}
         />
       )}
-      {newRequest && (
+      {requestDraft && requestDraft.originWorkspaceId === state.workspace.id && (
         <NewRequestModal
           state={state}
+          originWorkspaceId={requestDraft.originWorkspaceId}
           checkpoint={
-            requestComment?.checkpoint_id
-              ? (state.checkpoints.find((c) => c.id === requestComment.checkpoint_id) ?? checkpoint)
-              : rerunTask
+            requestDraft.sourceComment?.checkpoint_id
+              ? (state.checkpoints.find(
+                  (c) => c.id === requestDraft.sourceComment?.checkpoint_id,
+                ) ?? checkpoint)
+              : requestDraft.rerunOf
                 ? current
-                : (requestCheckpoint ?? checkpoint)
+                : (requestDraft.checkpoint ?? checkpoint)
           }
-          initialTitle={requestTitle}
-          initialBody={requestBody}
-          targetId={requestTarget}
-          initialKind={requestKind}
-          sourceTask={requestSource}
-          rerunOf={rerunTask}
-          sourceComment={requestComment}
+          initialTitle={requestDraft.title}
+          initialBody={requestDraft.body}
+          targetId={requestDraft.targetId}
+          initialKind={requestDraft.kind}
+          sourceTask={requestDraft.sourceTask}
+          rerunOf={requestDraft.rerunOf}
+          sourceComment={requestDraft.sourceComment}
+          onSubmitted={() => {
+            if (requestDraft.fromComposer) {
+              setComposerClearSeq((seq) => seq + 1)
+            }
+          }}
           onClose={() => {
-            setNewRequest(false)
-            setRequestTitle(undefined)
-            setRequestBody('')
-            setRequestCheckpoint(undefined)
-            setRequestSource(undefined)
-            setRerunTask(undefined)
-            setRequestComment(undefined)
+            const returnId = requestDraft.returnFocusAgentId
+            setRequestDraft(null)
+            if (returnId) {
+              setFocusAgentSignal((prev) => ({ id: returnId, seq: (prev?.seq ?? 0) + 1 }))
+            }
           }}
         />
       )}
@@ -1166,34 +1245,30 @@ export function WorkspacePage() {
           }}
           onFollowup={(task) => {
             selectParam('task')
-            setRequestTitle(undefined)
-            setRequestBody(task.goal)
-            setRequestCheckpoint(undefined)
-            setRequestSource(task)
-            setRequestTarget(task.agent_id)
-            setRequestKind('analysis')
-            setRerunTask(undefined)
-            setRequestComment(undefined)
-            setNewRequest(true)
+            setRequestDraft({
+              originWorkspaceId: state.workspace.id,
+              body: task.goal,
+              sourceTask: task,
+              targetId: task.agent_id,
+              kind: 'analysis',
+            })
           }}
           onRerun={(task) => {
             const open = (source?: Task) => {
               selectParam('task')
-              setRequestTitle(undefined)
-              setRequestBody(task.goal)
-              setRequestCheckpoint(undefined)
-              // Keep the same upstream result, if any; the re-run task's own result is
-              // not an input.
-              setRequestSource(source?.status === 'succeeded' ? source : undefined)
-              setRequestTarget(task.agent_id)
-              setRequestKind(
-                task.operation === 'recipe' || task.operation === 'acp_execute'
-                  ? 'experiment'
-                  : 'analysis',
-              )
-              setRerunTask(task)
-              setRequestComment(undefined)
-              setNewRequest(true)
+              setRequestDraft({
+                originWorkspaceId: state.workspace.id,
+                body: task.goal,
+                // Keep the same upstream result, if any; the re-run task's own result is
+                // not an input.
+                sourceTask: source?.status === 'succeeded' ? source : undefined,
+                targetId: task.agent_id,
+                kind:
+                  task.operation === 'recipe' || task.operation === 'acp_execute'
+                    ? 'experiment'
+                    : 'analysis',
+                rerunOf: task,
+              })
             }
             const sourceId = task.manifest?.source_task_id
             const known = state.tasks.find((item) => item.id === sourceId)
@@ -1221,15 +1296,12 @@ export function WorkspacePage() {
           onClose={() => selectParam('artifact')}
           onPromote={(comment) => {
             selectParam('artifact')
-            setRequestTarget(undefined)
-            setRequestKind('analysis')
-            setRequestTitle(undefined)
-            setRequestBody('')
-            setRequestCheckpoint(undefined)
-            setRequestSource(undefined)
-            setRerunTask(undefined)
-            setRequestComment(comment)
-            setNewRequest(true)
+            setRequestDraft({
+              originWorkspaceId: state.workspace.id,
+              kind: 'analysis',
+              body: '',
+              sourceComment: comment,
+            })
           }}
           onOpenTask={(taskId) => selectParams({ artifact: undefined, task: taskId })}
           onOpenRequest={(requestId) => selectParams({ artifact: undefined, request: requestId })}
@@ -1239,12 +1311,14 @@ export function WorkspacePage() {
         <SharedMessageDialog
           messageId={params.get('message')!}
           state={state}
+          projectAgents={resolvedProject?.agents ?? []}
+          agentsLoading={!resolvedProject}
           onClose={() => selectParam('message')}
           onTask={openTask}
           onArtifact={openArtifact}
-          onPromoteMessage={(message, agentPrincipal) => {
+          onPromoteMessage={(message, agentPrincipal, kind) => {
             selectParam('message')
-            promoteMessageToRequest(message, agentPrincipal)
+            promoteMessageToRequest(message, agentPrincipal, kind)
           }}
         />
       )}
@@ -1255,6 +1329,8 @@ export function WorkspacePage() {
 function SharedMessageDialog({
   messageId,
   state,
+  projectAgents,
+  agentsLoading,
   onClose,
   onTask,
   onArtifact,
@@ -1262,10 +1338,12 @@ function SharedMessageDialog({
 }: {
   messageId: string
   state: WorkspaceState
+  projectAgents: Agent[]
+  agentsLoading: boolean
   onClose: () => void
   onTask: (id: string) => void
   onArtifact: (id: string) => void
-  onPromoteMessage?: (message: Message, agent: Principal) => void
+  onPromoteMessage?: (message: Message, agent: Principal, kind: 'analysis' | 'experiment') => void
 }) {
   const message = useQuery({
     queryKey: ['message', messageId],
@@ -1290,6 +1368,8 @@ function SharedMessageDialog({
           <MessageCard
             message={message.data}
             state={state}
+            projectAgents={projectAgents}
+            agentsLoading={agentsLoading}
             onTask={onTask}
             onArtifact={onArtifact}
             onPromoteMessage={onPromoteMessage}

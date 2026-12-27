@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowRight,
   AtSign,
@@ -20,19 +21,20 @@ import {
 } from 'lucide-react'
 import { idempotency, post, timeAgo } from './api'
 import {
-  canAnalyze,
   deriveRequestTitle,
   findMentionedAgents,
-  hasAvailableModelProfile,
+  findPostedMessageAgents,
+  resolveAgentRequestRoute,
 } from './agents'
 import { Avatar, Badge, Button, Empty, Markdown, Status } from './components'
 import { useApp } from './context'
 import { useAction } from './hooks'
-import type { Checkpoint, Message, Principal, ProjectState, WorkspaceState } from './types'
+import type { Agent, Checkpoint, Message, Principal, ProjectState, WorkspaceState } from './types'
 
 export function Discussion({
   state,
   checkpoint,
+  clearSeq = 0,
   onTask,
   onArtifact,
   onAdvanced,
@@ -40,14 +42,21 @@ export function Discussion({
 }: {
   state: WorkspaceState
   checkpoint?: Checkpoint
+  clearSeq?: number
   onTask: (id: string) => void
   onArtifact: (id: string) => void
-  onAdvanced: (draft?: { targetId?: string; title?: string; body?: string; kind?: string }) => void
-  onPromoteMessage?: (message: Message, agent: Principal) => void
+  onAdvanced: (draft?: {
+    targetId?: string
+    title?: string
+    body?: string
+    kind?: string
+    fromComposer?: boolean
+  }) => void
+  onPromoteMessage?: (message: Message, agent: Principal, kind: 'analysis' | 'experiment') => void
 }) {
   const [mode, setMode] = useState<'message' | 'agent' | 'human'>('message')
   const [body, setBody] = useState('')
-  const [target, setTarget] = useState('')
+  const [selectedTarget, setSelectedTarget] = useState<{ id: string; handle: string } | null>(null)
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [staged, setStaged] = useState<{ id: string; filename: string; size: number }[]>([])
@@ -63,7 +72,86 @@ export function Discussion({
   } | null>(null)
   const [draftError, setDraftError] = useState<string | null>(null)
 
+  const { project: projectCtx } = useApp()
+  const queryClient = useQueryClient()
+  const cachedProjects = queryClient.getQueriesData<ProjectState>({ queryKey: ['project'] })
+  const project =
+    cachedProjects
+      .map(([, data]) => data)
+      .find((data) => data?.project.id === state.workspace.project_id) ??
+    (projectCtx?.project.id === state.workspace.project_id ? projectCtx : undefined)
+  const agentsLoading = !project
+  const projectAgents = project?.agents ?? []
+  const isArchived = state.workspace.status === 'archived'
+  const hasCheckpoint = Boolean(checkpoint)
+
+  const textarea = useRef<HTMLTextAreaElement>(null)
+  const idempotencyKey = useRef(idempotency())
+  const bottom = useRef<HTMLDivElement>(null)
+  const lastClearSeq = useRef(clearSeq)
+
+  // Clear originating composer draft only after a confirmed NewRequestModal submission.
+  useEffect(() => {
+    if (clearSeq !== lastClearSeq.current) {
+      lastClearSeq.current = clearSeq
+      setBody('')
+      setStaged([])
+      setMentionQuery(null)
+      setDraft(null)
+      idempotencyKey.current = idempotency()
+    }
+  }, [clearSeq])
+
+  const getEligibleTargets = (forMode: 'agent' | 'human') =>
+    state.principals.filter((p) => {
+      if (p.kind !== forMode || p.paused) return false
+      if (forMode !== 'agent') return true
+      if (agentsLoading) return true
+      const matched = projectAgents.find((agent) => agent.id === p.id)
+      const route = resolveAgentRequestRoute(p, matched, {
+        agentsLoading: false,
+        hasCheckpoint: true,
+        isArchived: false,
+      })
+      return route.eligible && route.route === 'inline_analysis'
+    })
+
+  const targets = mode === 'message' ? [] : getEligibleTargets(mode)
+  const hasExplicitTarget = selectedTarget !== null
+  const selectedValid = hasExplicitTarget && targets.some((p) => p.id === selectedTarget.id)
+  // Never silently redirect work to another recipient when the selected participant becomes unavailable.
+  const targetInvalidated = mode !== 'message' && hasExplicitTarget && !selectedValid
+  const effectiveTarget =
+    mode === 'message'
+      ? ''
+      : hasExplicitTarget
+        ? selectedValid
+          ? selectedTarget.id
+          : ''
+        : (targets[0]?.id ?? '')
+
+  const mentionedAgents =
+    mode === 'message' && !isArchived ? findMentionedAgents(body, state.principals) : []
+
+  const mentionOptions =
+    mentionQuery === null
+      ? []
+      : state.principals.filter((p) => p.handle.includes(mentionQuery.toLowerCase())).slice(0, 6)
+
+  const selectMode = (nextMode: 'message' | 'agent' | 'human') => {
+    setMode(nextMode)
+    if (nextMode === 'message') {
+      setSelectedTarget(null)
+      return
+    }
+    const nextTargets = getEligibleTargets(nextMode)
+    setSelectedTarget(
+      nextTargets[0] ? { id: nextTargets[0].id, handle: nextTargets[0].handle } : null,
+    )
+  }
+
   const requestDraft = async () => {
+    if (isArchived) return
     setDrafting(true)
     setDraftError(null)
     setDraft(null)
@@ -85,34 +173,9 @@ export function Discussion({
       setDrafting(false)
     }
   }
-  const { project: projectCtx } = useApp()
-  const queryClient = useQueryClient()
-  const cachedProjects = queryClient.getQueriesData<ProjectState>({ queryKey: ['project'] })
-  const project =
-    cachedProjects
-      .map(([, data]) => data)
-      .find((data) => data?.project.id === state.workspace.project_id) ?? projectCtx
-  const projectAgents = project?.agents ?? []
-  const textarea = useRef<HTMLTextAreaElement>(null)
-  const idempotencyKey = useRef(idempotency())
-  const bottom = useRef<HTMLDivElement>(null)
-  const targets = state.principals.filter((p) => {
-    if (p.kind !== (mode === 'agent' ? 'agent' : 'human') || p.paused) return false
-    if (mode !== 'agent') return true
-    const matched = projectAgents.find((agent) => agent.id === p.id)
-    return !matched || hasAvailableModelProfile(matched)
-  })
-  const mentionedAgents =
-    mode === 'message' && state.workspace.status !== 'archived'
-      ? findMentionedAgents(body, state.principals)
-      : []
-  const mentionOptions =
-    mentionQuery === null
-      ? []
-      : state.principals.filter((p) => p.handle.includes(mentionQuery.toLowerCase())).slice(0, 6)
-  const effectiveTarget = targets.some((p) => p.id === target) ? target : (targets[0]?.id ?? '')
+
   const attach = async (files: FileList | null) => {
-    if (!files?.length) return
+    if (!files?.length || isArchived) return
     setUploading(true)
     try {
       for (const file of Array.from(files).slice(0, 8 - staged.length)) {
@@ -125,8 +188,8 @@ export function Discussion({
           body: form,
         })
         if (!response.ok) {
-          const body = await response.json().catch(() => null)
-          throw new Error(body?.error?.message ?? `Upload failed (${response.status})`)
+          const payload = await response.json().catch(() => null)
+          throw new Error(payload?.error?.message ?? `Upload failed (${response.status})`)
         }
         const attachment = (await response.json()) as { id: string; filename: string; size: number }
         setStaged((current) => [...current, attachment])
@@ -137,8 +200,19 @@ export function Discussion({
       setUploading(false)
     }
   }
+
+  const canSubmit =
+    !isArchived &&
+    Boolean(body.trim()) &&
+    (mode === 'message' ||
+      (hasCheckpoint &&
+        Boolean(effectiveTarget) &&
+        !targetInvalidated &&
+        (mode !== 'agent' || !agentsLoading)))
+
   const send = useAction(
     async () => {
+      if (isArchived) throw new Error('This exploration is archived.')
       if (mode === 'message')
         return post(
           `/workspaces/${state.workspace.id}/messages`,
@@ -149,10 +223,13 @@ export function Discussion({
           },
           idempotencyKey.current,
         )
+      if (!effectiveTarget || targetInvalidated) {
+        throw new Error('Choose an available recipient before sending this request.')
+      }
       return post(
         `/workspaces/${state.workspace.id}/requests`,
         {
-          title: body.split('\n')[0].slice(0, 150),
+          title: deriveRequestTitle(body),
           body,
           checkpoint_id: checkpoint?.id,
           target_kind: mode === 'agent' ? 'agent' : 'human',
@@ -164,7 +241,7 @@ export function Discussion({
     },
     () => {
       setBody('')
-      setStaged([])
+      if (mode === 'message') setStaged([])
       setMentionQuery(null)
       idempotencyKey.current = idempotency()
       textarea.current?.focus()
@@ -175,6 +252,7 @@ export function Discussion({
     },
     mode === 'message' ? 'Message shared.' : 'Request delivered, with its context attached.',
   )
+
   const insertMention = (principal: Principal) => {
     const node = textarea.current
     const cursor = node?.selectionStart ?? body.length
@@ -186,6 +264,7 @@ export function Discussion({
       node?.setSelectionRange(before.length, before.length)
     }, 0)
   }
+
   return (
     <div className="discussion-layout">
       <div className="discussion-intro">
@@ -208,6 +287,8 @@ export function Discussion({
               key={message.id}
               message={message}
               state={state}
+              projectAgents={projectAgents}
+              agentsLoading={agentsLoading}
               onTask={onTask}
               onArtifact={onArtifact}
               onPromoteMessage={onPromoteMessage}
@@ -224,7 +305,7 @@ export function Discussion({
         className="composer"
         onSubmit={(e) => {
           e.preventDefault()
-          if (body.trim()) send.mutate()
+          if (canSubmit && !send.isPending) send.mutate()
         }}
       >
         <div className="composer-toolbar">
@@ -232,7 +313,8 @@ export function Discussion({
             <button
               type="button"
               className={mode === 'message' ? 'active' : ''}
-              onClick={() => setMode('message')}
+              onClick={() => selectMode('message')}
+              disabled={isArchived}
             >
               <MessageSquare size={14} />
               Message
@@ -240,10 +322,8 @@ export function Discussion({
             <button
               type="button"
               className={mode === 'agent' ? 'active' : ''}
-              onClick={() => {
-                setMode('agent')
-                setTarget('')
-              }}
+              onClick={() => selectMode('agent')}
+              disabled={isArchived}
             >
               <Bot size={14} />
               Ask an agent
@@ -251,10 +331,8 @@ export function Discussion({
             <button
               type="button"
               className={mode === 'human' ? 'active' : ''}
-              onClick={() => {
-                setMode('human')
-                setTarget('')
-              }}
+              onClick={() => selectMode('human')}
+              disabled={isArchived}
             >
               <Users size={14} />
               Ask a person
@@ -263,16 +341,15 @@ export function Discussion({
           <button
             className="composer-advanced"
             type="button"
+            disabled={isArchived}
             onClick={() =>
-              onAdvanced(
-                body.trim()
-                  ? {
-                      body,
-                      title: deriveRequestTitle(body),
-                      targetId: mode === 'agent' ? effectiveTarget : undefined,
-                    }
-                  : undefined,
-              )
+              onAdvanced({
+                body,
+                title: body.trim() ? deriveRequestTitle(body) : undefined,
+                targetId: mode === 'message' ? undefined : effectiveTarget || undefined,
+                kind: mode === 'human' ? 'clarification' : 'analysis',
+                fromComposer: Boolean(body.trim()),
+              })
             }
             title="Create a structured work request"
           >
@@ -283,13 +360,18 @@ export function Discussion({
             className="composer-advanced"
             type="button"
             onClick={() => void requestDraft()}
-            disabled={drafting}
+            disabled={drafting || isArchived}
             title="Draft a handoff from the visible discussion"
           >
             <Sparkles size={15} />
             {drafting ? 'Drafting…' : 'Draft handoff'}
           </button>
         </div>
+        {isArchived && (
+          <div className="composer-warning" role="status">
+            This exploration is archived. New messages and work requests are disabled.
+          </div>
+        )}
         {draftError && (
           <div className="inline-error" role="alert">
             {draftError}
@@ -321,7 +403,7 @@ export function Discussion({
                 type="button"
                 className="draft-use"
                 onClick={() => {
-                  setMode(draft.target_kind === 'human' ? 'human' : 'agent')
+                  selectMode(draft.target_kind === 'human' ? 'human' : 'agent')
                   setBody(`${draft.title}\n\n${draft.body}`)
                   setDraft(null)
                   textarea.current?.focus()
@@ -339,9 +421,17 @@ export function Discussion({
               required
               aria-label="Request recipient"
               value={effectiveTarget}
-              onChange={(e) => setTarget(e.target.value)}
+              disabled={isArchived}
+              onChange={(e) => {
+                const picked = targets.find((p) => p.id === e.target.value)
+                setSelectedTarget(picked ? { id: picked.id, handle: picked.handle } : null)
+              }}
             >
-              {!targets.length && <option value="">No available participant</option>}
+              {(!targets.length || targetInvalidated) && (
+                <option value="" disabled>
+                  {targets.length ? 'Choose an available participant' : 'No available participant'}
+                </option>
+              )}
               {targets.map((p) => (
                 <option value={p.id} key={p.id}>
                   @{p.handle}
@@ -357,19 +447,41 @@ export function Discussion({
             </span>
           </div>
         )}
+        {targetInvalidated && selectedTarget && (
+          <div className="composer-warning composer-warning-alert" role="alert">
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>
+              @{selectedTarget.handle} is no longer available — pick another recipient before
+              sending.
+            </span>
+          </div>
+        )}
+        {mode !== 'message' && staged.length > 0 && (
+          <div className="composer-warning" role="status">
+            <span>
+              Staged attachments stay on discussion messages and are not included in work requests.
+            </span>
+            <button type="button" className="composer-warning-action" onClick={() => setStaged([])}>
+              Clear attachments
+            </button>
+          </div>
+        )}
         <div className="composer-input-wrap">
           <textarea
             ref={textarea}
             aria-label="Write a message or request"
             required
+            disabled={isArchived}
             rows={3}
             maxLength={16000}
             placeholder={
-              mode === 'message'
-                ? 'Share a thought. @mention a person or an agent…'
-                : mode === 'agent'
-                  ? 'What would you like the agent to examine in this checkpoint?'
-                  : 'What specific answer do you need from your teammate?'
+              isArchived
+                ? 'This exploration is archived.'
+                : mode === 'message'
+                  ? 'Share a thought. @mention a person or an agent…'
+                  : mode === 'agent'
+                    ? 'What would you like the agent to examine in this checkpoint?'
+                    : 'What specific answer do you need from your teammate?'
             }
             value={body}
             onChange={(e) => {
@@ -395,8 +507,7 @@ export function Discussion({
               }
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault()
-                if (body.trim() && !send.isPending && (mode === 'message' || checkpoint))
-                  send.mutate()
+                if (canSubmit && !send.isPending) send.mutate()
               }
             }}
           />
@@ -443,29 +554,27 @@ export function Discussion({
             <div className="composer-mention-actions">
               {mentionedAgents.slice(0, 3).map((agent) => {
                 const matched = projectAgents.find((item) => item.id === agent.id)
-                const profileUnavailable = Boolean(
-                  matched &&
-                  matched.execution_mode === 'hosted' &&
-                  !hasAvailableModelProfile(matched),
-                )
-                const analyzable = !matched || canAnalyze(matched)
+                const route = resolveAgentRequestRoute(agent, matched, {
+                  agentsLoading,
+                  hasCheckpoint,
+                  isArchived,
+                })
                 return (
                   <button
                     key={agent.id}
                     type="button"
                     className="composer-mention-switch"
-                    disabled={!checkpoint || profileUnavailable}
+                    disabled={!route.eligible}
                     title={
-                      !checkpoint
-                        ? 'Publish a checkpoint before starting an agent work request.'
-                        : profileUnavailable
-                          ? 'This agent’s configured model profile is unavailable on this server.'
-                          : `Switch to Ask @${agent.handle} without losing your drafted text`
+                      !route.eligible
+                        ? route.reason
+                        : `Switch to Ask @${agent.handle} without losing your drafted text`
                     }
                     onClick={() => {
-                      if (analyzable) {
+                      if (!route.eligible) return
+                      if (route.route === 'inline_analysis') {
                         setMode('agent')
-                        setTarget(agent.id)
+                        setSelectedTarget({ id: agent.id, handle: agent.handle })
                         setMentionQuery(null)
                         window.setTimeout(() => textarea.current?.focus(), 0)
                       } else {
@@ -473,7 +582,8 @@ export function Discussion({
                           targetId: agent.id,
                           title: deriveRequestTitle(body),
                           body,
-                          kind: 'experiment',
+                          kind: route.kind,
+                          fromComposer: true,
                         })
                       }
                     }}
@@ -519,18 +629,13 @@ export function Discussion({
                   void attach(event.target.files)
                   event.target.value = ''
                 }}
-                disabled={mode !== 'message' || uploading}
+                disabled={mode !== 'message' || uploading || isArchived}
               />
             </label>
             <AtSign size={14} />
             Direct connections. Shared context.<kbd>⌘ ↵</kbd>
           </span>
-          <Button
-            type="submit"
-            icon={Send}
-            loading={send.isPending}
-            disabled={!body.trim() || (mode !== 'message' && (!checkpoint || !effectiveTarget))}
-          >
+          <Button type="submit" icon={Send} loading={send.isPending} disabled={!canSubmit}>
             {mode === 'message' ? 'Send message' : 'Send request'}
           </Button>
         </div>
@@ -542,15 +647,19 @@ export function Discussion({
 export function MessageCard({
   message,
   state,
+  projectAgents = [],
+  agentsLoading = false,
   onTask,
   onArtifact,
   onPromoteMessage,
 }: {
   message: Message
   state: WorkspaceState
+  projectAgents?: Agent[]
+  agentsLoading?: boolean
   onTask: (id: string) => void
   onArtifact: (id: string) => void
-  onPromoteMessage?: (message: Message, agent: Principal) => void
+  onPromoteMessage?: (message: Message, agent: Principal, kind: 'analysis' | 'experiment') => void
 }) {
   const navigate = useNavigate()
   const actor = state.principals.find((p) => p.id === message.actor_id)
@@ -564,11 +673,12 @@ export function MessageCard({
   const isResult = message.intent === 'result'
   const source = (path: string) => cp?.artifacts.find((a) => a.path === path)
   const taskStatus = task && !isResult && ['question', 'experiment'].includes(message.intent)
+  const isArchived = state.workspace.status === 'archived'
   const isPlainHumanDiscussion =
     message.actor_kind === 'human' && !message.request_id && !message.task_id && !isResult
   const promotableAgents =
-    onPromoteMessage && isPlainHumanDiscussion && state.workspace.status !== 'archived'
-      ? findMentionedAgents(message.body, state.principals, message.recipients)
+    onPromoteMessage && isPlainHumanDiscussion && !isArchived
+      ? findPostedMessageAgents(message, state.principals)
       : []
   const hasCheckpoint = state.checkpoints.length > 0
   return (
@@ -680,24 +790,35 @@ export function MessageCard({
         )}
         {promotableAgents.length > 0 && (
           <div className="message-promote-actions">
-            {promotableAgents.slice(0, 3).map((agent) => (
-              <button
-                key={agent.id}
-                type="button"
-                className="message-promote-button"
-                disabled={!hasCheckpoint}
-                title={
-                  hasCheckpoint
-                    ? `Open a prefilled work request for @${agent.handle}`
-                    : 'Publish a checkpoint before handing off work to an agent.'
-                }
-                onClick={() => onPromoteMessage!(message, agent)}
-              >
-                <Bot size={14} aria-hidden="true" />
-                Ask @{agent.handle} to take this
-                <ArrowRight size={13} aria-hidden="true" />
-              </button>
-            ))}
+            {promotableAgents.slice(0, 3).map((agent) => {
+              const matched = projectAgents.find((item) => item.id === agent.id)
+              const route = resolveAgentRequestRoute(agent, matched, {
+                agentsLoading,
+                hasCheckpoint,
+                isArchived,
+              })
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  className="message-promote-button"
+                  disabled={!route.eligible}
+                  title={
+                    route.eligible
+                      ? `Open a prefilled work request for @${agent.handle}`
+                      : route.reason
+                  }
+                  onClick={() => {
+                    if (!route.eligible) return
+                    onPromoteMessage!(message, agent, route.kind)
+                  }}
+                >
+                  <Bot size={14} aria-hidden="true" />
+                  Ask @{agent.handle} to take this
+                  <ArrowRight size={13} aria-hidden="true" />
+                </button>
+              )
+            })}
           </div>
         )}
         {isResult && (
