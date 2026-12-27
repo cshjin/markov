@@ -267,22 +267,54 @@ def prompt_context(
     return context
 
 
-def json_object(content: str) -> dict[str, Any] | None:
-    """The JSON object in a model's answer, with or without a fence or a preamble."""
-    cleaned = content.strip()
-    fence = re.search(r"```(?:json)?\s*\n(.*?)```", cleaned, re.DOTALL)
-    if fence:
-        cleaned = fence.group(1).strip()
-    elif not cleaned.startswith("{"):
-        start, end = cleaned.find("{"), cleaned.rfind("}")
-        if start < 0 or end < start:
-            return None
-        cleaned = cleaned[start : end + 1]
+def _decode_json_dict(candidate: str) -> dict[str, Any] | None:
     try:
-        parsed = json.loads(cleaned)
+        parsed = json.loads(candidate)
     except (ValueError, RecursionError):
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def json_object(content: str) -> dict[str, Any] | None:
+    """The JSON object in a model's answer, with or without fences, nested code blocks, or preamble."""
+    cleaned = content.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("{"):
+        parsed = _decode_json_dict(cleaned)
+        if parsed is not None:
+            return parsed
+
+    # Try greedy outer fence before non-greedy so JSON strings containing nested
+    # ```mermaid / ```markdown / ```python code fences are not truncated mid-string.
+    for pattern in (
+        r"```(?:json)?[ \t]*\r?\n(.*)```",
+        r"```(?:json)?[ \t]*\r?\n(.*?)```",
+    ):
+        fence = re.search(pattern, cleaned, re.DOTALL | re.IGNORECASE)
+        if fence:
+            parsed = _decode_json_dict(fence.group(1).strip())
+            if parsed is not None:
+                return parsed
+
+    # Fallback: bounded JSONDecoder.raw_decode scan across candidate `{` offsets.
+    decoder = json.JSONDecoder()
+    pos = 0
+    attempts = 0
+    while attempts < 16:
+        idx = cleaned.find("{", pos)
+        if idx < 0:
+            break
+        attempts += 1
+        try:
+            parsed, _ = decoder.raw_decode(cleaned, idx)
+        except (ValueError, RecursionError):
+            pos = idx + 1
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+        pos = idx + 1
+    return None
 
 
 def _parse_content(content: str) -> dict[str, Any]:

@@ -562,6 +562,41 @@ def test_model_answers_are_parsed_with_or_without_fences(monkeypatch):
     assert json_object('Here you go:\n```json\n{"title": "T"}\n```') == {"title": "T"}
     assert json_object('Sure. {"summary": "S"} Done.') == {"summary": "S"}
     assert json_object("No JSON at all.") is None
+
+    # Fenced JSON containing nested ```mermaid / ```markdown code blocks and LaTeX inside strings
+    nested_mermaid = (
+        "```json\n"
+        + json.dumps(
+            {
+                "summary": (
+                    "### Flow\n```mermaid\ngraph LR\n  A[Start] --> B[End]\n```\n\n"
+                    r"Budget: $$\sum_{i=1}^k t_i$$"
+                ),
+                "citations": ["context-contract.md"],
+                "unknowns": [],
+            },
+            indent=2,
+        )
+        + "\n```"
+    )
+    parsed_mermaid = json_object(nested_mermaid)
+    assert parsed_mermaid is not None
+    assert "```mermaid" in parsed_mermaid["summary"]
+    assert r"$$\sum_{i=1}^k t_i$$" in parsed_mermaid["summary"]
+    assert parsed_mermaid["citations"] == ["context-contract.md"]
+
+    # Preamble with stray braces + fenced JSON containing nested code + trailing unrelated code fence
+    complex_answer = (
+        "Note {draft}:\n```JSON\n"
+        + json.dumps({"summary": "Example:\n```python\nprint('hi')\n```", "citations": []})
+        + "\n```\nExtra:\n```bash\necho done\n```"
+    )
+    parsed_complex = json_object(complex_answer)
+    assert parsed_complex is not None
+    assert "```python" in parsed_complex["summary"]
+
+    # Pathological input stays bounded
+    assert json_object("{" * 20000) is None
     settings = Settings(_env_file=None, model_provider="openai")
 
     async def answer(*args, **kwargs):
