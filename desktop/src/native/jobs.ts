@@ -14,7 +14,7 @@ const Enrolled = Schema.Struct({ runner: Schema.Struct({ id: Id }), token: Schem
 const Lease = Schema.Struct({ cancellation_requested: Schema.Boolean, expires_at: Schema.Number })
 
 // The engine release this runner was verified against; desktop/upstream.json pins the same version.
-export const ENGINE_VERSION = "2.4.2"
+export const ENGINE_VERSION = "2.5.1"
 
 type Engine = ReturnType<typeof OpenCode.make>
 

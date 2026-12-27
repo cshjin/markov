@@ -37,6 +37,13 @@ await copyFile(
   join(temporary, "config", "opencode.json"),
   join(markovHome, "engine", "config", "opencode", "opencode.json"),
 )
+// Pre-acknowledge the v2.5.1 first-quit background-service notice so application.close() exits cleanly without
+// hanging on a native OS modal dialog in headless CI, while still running first-launch onboarding.
+await mkdir(join(markovHome, "desktop"), { recursive: true })
+await writeFile(
+  join(markovHome, "desktop", "opencode.settings"),
+  JSON.stringify({ firstLaunchOnboardingComplete: false, backgroundNoticeShown: true }),
+)
 const xvfb =
   process.platform === "linux" && !process.env.DISPLAY
     ? spawn("Xvfb", ["-displayfd", "1", "-screen", "0", "1440x1100x24", "-nolisten", "tcp"], {
