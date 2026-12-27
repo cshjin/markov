@@ -99,6 +99,7 @@ markov standing create --workspace WORKSPACE_ID \
   --body "Check assumptions and cite changed files." \
   --max-firings 3 --lifetime-days 7
 markov standing show RULE_ID
+markov standing edit RULE_ID --title "Updated review" --max-firings 4
 markov standing pause RULE_ID --reason "Waiting for refactor"
 markov standing resume RULE_ID
 markov standing cancel RULE_ID

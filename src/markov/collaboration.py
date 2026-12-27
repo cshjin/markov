@@ -250,6 +250,15 @@ def submit_request(
             "INVALID_REQUEST",
             "Address human judgments to a person; agent requests are analysis or experiments.",
         )
+    if data.target_kind == "agent":
+        # Lock target agent BEFORE inserting WorkRequest (whose FK takes KEY SHARE on workspace)
+        # so requests never invert agent -> workspace lock order against recipe claims.
+        db.scalar(
+            select(Agent)
+            .where(Agent.id == data.target_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
     request = persist(
         db,
         WorkRequest(

@@ -565,6 +565,7 @@ export interface Task extends RecordBase {
   agent_id: string
   peer_agent_id: string | null
   fleet_id: string | null
+  parent_task_id?: string | null
   requested_by?: { kind: 'human' | 'agent'; id: string; on_behalf_of: string } | null
   title: string
   goal: string
@@ -812,7 +813,7 @@ export interface ExplorationBrief {
   } | null
   principals: Principal[]
 }
-export type CitationKind = 'checkpoint' | 'decision' | 'request' | 'task' | 'message'
+export type CitationKind = 'checkpoint' | 'decision' | 'request' | 'task' | 'message' | 'standing'
 export interface BriefSummary {
   label: string
   text: string
@@ -838,6 +839,7 @@ export interface InboxItem extends RecordBase {
     message_id?: string
     approval_id?: string
     campaign_id?: string
+    standing_request_id?: string
   }
 }
 export interface Me {

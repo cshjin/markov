@@ -28,11 +28,14 @@ import { useApp } from './context'
 import { useToast } from './hooks'
 import type {
   ProjectState,
+  Skill,
   StandingRequest,
   StandingTemplate,
   StandingTriggerKind,
   WorkspaceState,
 } from './types'
+
+const TERMINAL_STATUSES = ['succeeded', 'failed', 'cancelled']
 
 const ONE_SHOT: StandingTriggerKind[] = ['task_ended', 'fleet_barrier', 'request_answered']
 
@@ -251,7 +254,7 @@ export function StandingRequestsDialog({
                     </span>
                     {rule.current_version && <span>v{rule.current_version.sequence}</span>}
                   </div>
-                  {rule.paused_reason && (
+                  {rule.status === 'paused' && rule.paused_reason && (
                     <p className="standing-reason">Paused reason: {rule.paused_reason}</p>
                   )}
                   <div className="standing-actions">
@@ -410,7 +413,7 @@ function StandingRuleDetail({
         <dt>Expires</dt>
         <dd>{fullDate(rule.expires_at)}</dd>
       </dl>
-      {rule.paused_reason && (
+      {rule.status === 'paused' && rule.paused_reason && (
         <div className="warning-callout">
           <strong>Paused:</strong> {rule.paused_reason}
         </div>
@@ -546,13 +549,37 @@ function StandingRequestForm({
   )
   const [peerId, setPeerId] = useState(initialTemplate?.peer_agent_id ?? '')
   const [gapFinderId, setGapFinderId] = useState(initialTemplate?.gap_finder_agent_id ?? '')
+  const [roundtableIds, setRoundtableIds] = useState<string[]>(
+    initialTemplate?.roundtable_agent_ids ?? [],
+  )
+  const [collabMode, setCollabMode] = useState<'solo' | 'peer' | 'roundtable'>(
+    initialTemplate?.roundtable_agent_ids?.length
+      ? 'roundtable'
+      : initialTemplate?.peer_agent_id || initialTemplate?.gap_finder_agent_id
+        ? 'peer'
+        : 'solo',
+  )
+  const [skillIds, setSkillIds] = useState<string[]>(initialTemplate?.skill_ids ?? [])
   const [maxFirings, setMaxFirings] = useState(editing?.max_firings ?? 1)
   const [lifetimeDays, setLifetimeDays] = useState(7)
 
-  const openTasks = state.tasks.filter(
-    (task) => !['succeeded', 'failed', 'cancelled'].includes(task.status),
+  const skillsQuery = useQuery({
+    queryKey: ['skills', state.workspace.project_id],
+    queryFn: () => api<Skill[]>(`/projects/${state.workspace.project_id}/skills`),
+  })
+  const projectSkills = skillsQuery.data ?? []
+
+  const openTasks = state.tasks.filter((task) => !TERMINAL_STATUSES.includes(task.status))
+  const openParentIds = new Set(
+    openTasks
+      .map((task) => task.parent_task_id ?? task.manifest?.parent_task_id)
+      .filter((id): id is string => !!id),
   )
-  const openFleetTasks = openTasks.filter((task) => !!task.fleet_id)
+  // A fleet barrier is valid while the fleet task OR any direct child is still open.
+  const openFleetTasks = state.tasks.filter(
+    (task) =>
+      !!task.fleet_id && (!TERMINAL_STATUSES.includes(task.status) || openParentIds.has(task.id)),
+  )
   const openHumanRequests = state.requests.filter(
     (request) => request.target_kind === 'human' && request.status === 'pending',
   )
@@ -576,6 +603,22 @@ function StandingRequestForm({
       agent.policy === 'auto' &&
       !agent.paused,
   )
+  const ownHostedPeerIds = new Set(ownHostedPeers.map((agent) => agent.id))
+  const isHostedAnalysis = kind === 'analysis' && selectedAgent?.execution_mode === 'hosted'
+  const effectivePeer =
+    isHostedAnalysis && collabMode === 'peer' && ownHostedPeerIds.has(peerId) ? peerId : ''
+  const effectiveRoundtable =
+    isHostedAnalysis && collabMode === 'roundtable'
+      ? roundtableIds.filter((id) => ownHostedPeerIds.has(id)).slice(0, 3)
+      : []
+  const effectiveGapFinder =
+    isHostedAnalysis &&
+    collabMode !== 'solo' &&
+    ownHostedPeerIds.has(gapFinderId) &&
+    gapFinderId !== effectivePeer &&
+    !effectiveRoundtable.includes(gapFinderId)
+      ? gapFinderId
+      : ''
   const isOneShot = ONE_SHOT.includes(triggerKind)
 
   const save = useMutation({
@@ -591,17 +634,10 @@ function StandingRequestForm({
           .split('\n')
           .map((line) => line.trim())
           .filter(Boolean),
-        skill_ids: initialTemplate?.skill_ids ?? [],
-        peer_agent_id:
-          kind === 'analysis' && selectedAgent?.execution_mode === 'hosted' && peerId
-            ? peerId
-            : null,
-        gap_finder_agent_id:
-          kind === 'analysis' && selectedAgent?.execution_mode === 'hosted' && gapFinderId
-            ? gapFinderId
-            : null,
-        roundtable_agent_ids:
-          kind === 'analysis' && !peerId ? (initialTemplate?.roundtable_agent_ids ?? []) : [],
+        skill_ids: kind === 'analysis' ? skillIds : [],
+        peer_agent_id: effectivePeer || null,
+        gap_finder_agent_id: effectiveGapFinder || null,
+        roundtable_agent_ids: effectiveRoundtable,
       }
       if (editing) {
         return patch<StandingRequest>(
@@ -757,9 +793,18 @@ function StandingRequestForm({
             required
             value={targetId}
             onChange={(event) => {
-              setTargetId(event.target.value)
-              setPeerId('')
-              setGapFinderId('')
+              const nextTarget = event.target.value
+              setTargetId(nextTarget)
+              setPeerId((cur) => (cur === nextTarget ? '' : cur))
+              setGapFinderId((cur) => (cur === nextTarget ? '' : cur))
+              setRoundtableIds((cur) => cur.filter((id) => id !== nextTarget))
+              const nextAgent = ownAgents.find((a) => a.id === nextTarget)
+              if (nextAgent?.execution_mode !== 'hosted') {
+                setCollabMode('solo')
+                setPeerId('')
+                setGapFinderId('')
+                setRoundtableIds([])
+              }
               setRecipeKey('')
             }}
           >
@@ -777,9 +822,15 @@ function StandingRequestForm({
           <select
             value={kind}
             onChange={(event) => {
-              setKind(event.target.value as 'analysis' | 'experiment')
-              setPeerId('')
-              setGapFinderId('')
+              const nextKind = event.target.value as 'analysis' | 'experiment'
+              setKind(nextKind)
+              if (nextKind === 'experiment') {
+                setCollabMode('solo')
+                setPeerId('')
+                setGapFinderId('')
+                setRoundtableIds([])
+                setSkillIds([])
+              }
               setRecipeKey('')
             }}
           >
@@ -840,40 +891,140 @@ function StandingRequestForm({
         />
       </Field>
 
-      {kind === 'analysis' &&
-        selectedAgent?.execution_mode === 'hosted' &&
-        ownHostedPeers.length > 0 && (
-          <div className="form-row">
-            <Field label="Challenger agent (optional, yours)">
-              <select
-                value={peerId}
-                onChange={(event) => {
-                  setPeerId(event.target.value)
-                  if (event.target.value === gapFinderId) setGapFinderId('')
+      {kind === 'analysis' && projectSkills.length > 0 && (
+        <Field
+          label="Project skills for this request (optional)"
+          hint="Resolved to their latest immutable version at each firing (up to 10)."
+        >
+          <div className="roundtable-choices">
+            {projectSkills.map((skill) => {
+              const checked = skillIds.includes(skill.id)
+              return (
+                <label key={skill.id} className={checked ? 'checked' : ''}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={!checked && skillIds.length >= 10}
+                    onChange={() =>
+                      setSkillIds((current) =>
+                        checked
+                          ? current.filter((id) => id !== skill.id)
+                          : [...current, skill.id].slice(0, 10),
+                      )
+                    }
+                  />
+                  <span>
+                    <b>{skill.handle}</b>
+                    <small>{skill.title}</small>
+                  </span>
+                </label>
+              )
+            })}
+          </div>
+        </Field>
+      )}
+
+      {isHostedAnalysis && ownHostedPeers.length > 0 && (
+        <Field
+          label="Collaboration pattern (optional, your agents only)"
+          hint="Choose solo, a challenger, or up to 3 independent roundtable peers; either can add a gap-finder."
+        >
+          <div
+            className="segmented pattern-picker"
+            role="radiogroup"
+            aria-label="Standing request collaboration pattern"
+          >
+            {(
+              [
+                ['solo', 'Solo'],
+                ['peer', 'Peer review'],
+                ['roundtable', 'Roundtable'],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={collabMode === value}
+                className={collabMode === value ? 'active' : ''}
+                onClick={() => {
+                  setCollabMode(value)
+                  if (value !== 'peer') setPeerId('')
+                  if (value !== 'roundtable') setRoundtableIds([])
+                  if (value === 'solo') setGapFinderId('')
                 }}
               >
-                <option value="">None</option>
-                {ownHostedPeers.map((agent) => (
+                {label}
+              </button>
+            ))}
+          </div>
+          {collabMode === 'peer' && (
+            <select
+              value={effectivePeer}
+              onChange={(event) => {
+                setPeerId(event.target.value)
+                if (event.target.value === gapFinderId) setGapFinderId('')
+              }}
+              aria-label="Challenger agent"
+            >
+              <option value="">Choose a challenger…</option>
+              {ownHostedPeers.map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  @{agent.handle}
+                </option>
+              ))}
+            </select>
+          )}
+          {collabMode === 'roundtable' && (
+            <div className="roundtable-choices">
+              {ownHostedPeers.map((agent) => {
+                const checked = effectiveRoundtable.includes(agent.id)
+                return (
+                  <label key={agent.id} className={checked ? 'checked' : ''}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!checked && effectiveRoundtable.length >= 3}
+                      onChange={() =>
+                        setRoundtableIds((current) => {
+                          const next = checked
+                            ? current.filter((id) => id !== agent.id)
+                            : [...current, agent.id].slice(0, 3)
+                          if (next.includes(gapFinderId)) setGapFinderId('')
+                          return next
+                        })
+                      }
+                    />
+                    <span>
+                      <b>@{agent.handle}</b>
+                      <small>{agent.name}</small>
+                    </span>
+                  </label>
+                )
+              })}
+              <small className="muted">{effectiveRoundtable.length}/3 roundtable peers</small>
+            </div>
+          )}
+          {collabMode !== 'solo' && (
+            <select
+              value={effectiveGapFinder}
+              onChange={(event) => setGapFinderId(event.target.value)}
+              aria-label="Gap-finder agent"
+            >
+              <option value="">No gap-finder</option>
+              {ownHostedPeers
+                .filter(
+                  (agent) => agent.id !== effectivePeer && !effectiveRoundtable.includes(agent.id),
+                )
+                .map((agent) => (
                   <option key={agent.id} value={agent.id}>
-                    @{agent.handle}
+                    Gap-finder: @{agent.handle}
                   </option>
                 ))}
-              </select>
-            </Field>
-            <Field label="Gap-finder agent (optional, yours)">
-              <select value={gapFinderId} onChange={(event) => setGapFinderId(event.target.value)}>
-                <option value="">None</option>
-                {ownHostedPeers
-                  .filter((agent) => agent.id !== peerId)
-                  .map((agent) => (
-                    <option key={agent.id} value={agent.id}>
-                      @{agent.handle}
-                    </option>
-                  ))}
-              </select>
-            </Field>
-          </div>
-        )}
+            </select>
+          )}
+        </Field>
+      )}
 
       <div className="form-row">
         <Field

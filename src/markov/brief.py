@@ -33,6 +33,7 @@ from markov.models import (
     Event,
     ExplorationView,
     Message,
+    StandingRequest,
     Task,
     User,
     WorkRequest,
@@ -65,6 +66,7 @@ CITABLE: dict[str, Any] = {
     "request": WorkRequest,
     "task": Task,
     "message": Message,
+    "standing": StandingRequest,
 }
 # Event references that name a record a reader may want to open.
 REFERENCES = (
@@ -736,7 +738,7 @@ def _fit(material: dict[str, Any], budget: int) -> dict[str, Any]:
     return material
 
 
-KINDS = "checkpoint|decision|request|task|message"
+KINDS = "checkpoint|decision|request|task|message|standing_request|standing"
 # A bracket holding at least one `kind:token` is a citation group, whatever else it says.
 # Outside brackets, only a `kind:` followed by an ID-shaped token counts, so prose such as
 # "task: draft the summary" is left alone.
@@ -750,6 +752,11 @@ RECORD_ID = re.compile(r"[a-f0-9]{32}", re.IGNORECASE)
 CONNECTORS = re.compile(r"(?:\s|[,;.]|\band\b|\bsee\b|\balso\b|\bcf\b)*", re.IGNORECASE)
 
 
+def _canonical_kind(kind: str) -> str:
+    lowered = kind.lower()
+    return "standing" if lowered == "standing_request" else lowered
+
+
 def _references(source: str) -> list[tuple[str, str]]:
     """The `kind:ID` references in a bracket group or a bare match.
 
@@ -760,7 +767,7 @@ def _references(source: str) -> list[tuple[str, str]]:
     matches = list(REFERENCE.finditer(source))
     if not CONNECTORS.fullmatch(REFERENCE.sub(" ", source)):
         matches = [match for match in matches if RECORD_ID.fullmatch(match.group(2))]
-    return [(match.group(1).lower(), match.group(2).lower()) for match in matches]
+    return [(_canonical_kind(match.group(1)), match.group(2).lower()) for match in matches]
 
 
 def check_citations(db: Session, workspace: Workspace, text: str) -> dict[str, Any]:
@@ -793,7 +800,7 @@ def check_citations(db: Session, workspace: Workspace, text: str) -> dict[str, A
             )
         )
         for row in rows:
-            labels[(kind, row.id)] = _citation_label(kind, row)
+            labels[(kind, row.id)] = _citation_label(db, kind, row)
     citations: dict[str, dict[str, Any]] = {}
     rejected: dict[str, dict[str, Any]] = {}
     pieces: list[str] = []
@@ -826,12 +833,16 @@ def check_citations(db: Session, workspace: Workspace, text: str) -> dict[str, A
     }
 
 
-def _citation_label(kind: str, row: Any) -> str:
+def _citation_label(db: Session, kind: str, row: Any) -> str:
     if kind == "checkpoint":
         return f"c{row.sequence} · {row.title}"
     if kind == "message":
         line = next((line.strip() for line in (row.body or "").splitlines() if line.strip()), "")
         return _clip(line, 80) or "Message"
+    if kind == "standing":
+        from markov.standing import describe_rule
+
+        return _clip(describe_rule(db, row), 80)
     return str(row.title)
 
 

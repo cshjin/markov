@@ -185,6 +185,7 @@ def dispute_disposition(
             "severity": objection["severity"],
             "note": data.note,
             "result_sha256": canonical_hash(task.result),
+            **standing_event_refs(task),
         },
         notify=[
             ("human", recipient)
@@ -368,6 +369,7 @@ def agent_message(
             "message_id": message.id,
             "task_id": task.id,
             "request_id": request.id if request else None,
+            **standing_event_refs(task),
         },
         notify=[(data.to.kind, data.to.id)],
         inbox_kind="human_request" if request else "mention",

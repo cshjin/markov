@@ -71,18 +71,23 @@ def create_app(
         )
         evaluator = StandingEvaluator(storage, config) if config.standing_evaluator else None
         evaluator_task = asyncio.create_task(evaluator.run()) if evaluator else None
-        yield
-        if evaluator and evaluator_task:
-            evaluator.stop()
-            evaluator_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await evaluator_task
-        if worker_task:
-            worker_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await worker_task
-        if database is None:
-            storage.close()
+        try:
+            yield
+        finally:
+            if evaluator and evaluator_task:
+                evaluator.stop()
+                try:
+                    await asyncio.wait_for(evaluator_task, timeout=5.0)
+                except (TimeoutError, asyncio.CancelledError):
+                    evaluator_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await evaluator_task
+            if worker_task:
+                worker_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await worker_task
+            if database is None:
+                await asyncio.to_thread(storage.close)
 
     app = FastAPI(
         title="MarkovStudio Collaboration and Research API",

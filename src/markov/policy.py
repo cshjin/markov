@@ -283,6 +283,15 @@ def can_see_workspace(db: Session, user_id: str, workspace_id: str) -> bool:
         return False
 
 
+def active_workspace_member(db: Session, user_id: str, workspace_id: str) -> bool:
+    """Whether an account is currently active AND currently authorized to read the exploration."""
+    user = db.get(User, user_id, populate_existing=True)
+    if not user or not user.active:
+        return False
+    db.get(Workspace, workspace_id, populate_existing=True)
+    return can_see_workspace(db, user_id, workspace_id)
+
+
 def visible_projects(db: Session, user_id: str) -> list[Project]:
     return list(
         db.scalars(

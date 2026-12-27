@@ -425,45 +425,54 @@ export function EventList({ events, compact = false }: { events: Event[]; compac
   const { project } = useApp()
   const navigate = useNavigate()
   const people = [...(project?.members ?? []), ...(project?.agents ?? [])]
+  const actorLabel = (event: Event) =>
+    event.actor_kind === 'system'
+      ? event.kind.startsWith('standing_request.')
+        ? 'Standing request'
+        : 'System'
+      : personName(event.actor_id, people)
   return (
     <div className={`event-list ${compact ? 'event-list-compact' : ''}`}>
-      {events.map((event) => (
-        <div className="event-row" key={event.id}>
-          <div className="event-rail">
-            <Avatar
-              name={personName(event.actor_id, people)}
-              agent={event.actor_kind === 'agent' || event.actor_kind === 'system'}
-              size="small"
-            />
-          </div>
-          <div className="event-content">
-            <button
-              className="event-title"
-              disabled={!event.workspace_id}
-              onClick={() => navigate(`/explorations/${event.workspace_id}?tab=history`)}
-            >
-              {event.summary}
-            </button>
-            <div className="event-meta">
-              <span>{personName(event.actor_id, people)}</span>
-              <span>·</span>
-              <time dateTime={new Date(event.created_at * 1000).toISOString()}>
-                {timeAgo(event.created_at)}
-              </time>
-              {!compact && <Badge>{event.kind}</Badge>}
+      {events.map((event) => {
+        const actor = actorLabel(event)
+        return (
+          <div className="event-row" key={event.id}>
+            <div className="event-rail">
+              <Avatar
+                name={actor}
+                agent={event.actor_kind === 'agent' || event.actor_kind === 'system'}
+                size="small"
+              />
             </div>
-            {!compact && (
-              <details className="event-refs">
-                <summary>
-                  Trace this event
-                  <ArrowRight size={12} />
-                </summary>
-                <pre>{JSON.stringify({ event_id: event.id, ...event.refs }, null, 2)}</pre>
-              </details>
-            )}
+            <div className="event-content">
+              <button
+                className="event-title"
+                disabled={!event.workspace_id}
+                onClick={() => navigate(`/explorations/${event.workspace_id}?tab=history`)}
+              >
+                {event.summary}
+              </button>
+              <div className="event-meta">
+                <span>{actor}</span>
+                <span>·</span>
+                <time dateTime={new Date(event.created_at * 1000).toISOString()}>
+                  {timeAgo(event.created_at)}
+                </time>
+                {!compact && <Badge>{event.kind}</Badge>}
+              </div>
+              {!compact && (
+                <details className="event-refs">
+                  <summary>
+                    Trace this event
+                    <ArrowRight size={12} />
+                  </summary>
+                  <pre>{JSON.stringify({ event_id: event.id, ...event.refs }, null, 2)}</pre>
+                </details>
+              )}
+            </div>
           </div>
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }
@@ -531,7 +540,9 @@ function inboxDestination(item: InboxItem) {
       ? `request=${item.refs.request_id}`
       : item.refs.task_id
         ? `task=${item.refs.task_id}`
-        : 'tab=discussion'
+        : item.refs.standing_request_id
+          ? `standing=${item.refs.standing_request_id}`
+          : 'tab=discussion'
   return `/explorations/${item.workspace_id}?${query}`
 }
 

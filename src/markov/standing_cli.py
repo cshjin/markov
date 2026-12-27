@@ -182,6 +182,154 @@ def create_rule(
         output(client.post(f"/workspaces/{quote(workspace, safe='')}/standing-requests", payload))
 
 
+@app.command("edit")
+def edit_rule(
+    rule_id: Annotated[str, typer.Argument(help="Standing request ID.")],
+    agent: Annotated[
+        str | None, typer.Option("--agent", help="New target agent ID or @handle (must be yours).")
+    ] = None,
+    title: Annotated[str | None, typer.Option("--title", help="New request title.")] = None,
+    body: Annotated[str | None, typer.Option("--body", help="New request body.")] = None,
+    kind: Annotated[
+        str | None, typer.Option("--kind", help="Request kind: analysis or experiment.")
+    ] = None,
+    runner: Annotated[
+        str | None, typer.Option("--runner", help="Runner ID for experiment.")
+    ] = None,
+    recipe: Annotated[
+        str | None, typer.Option("--recipe", help="Recipe ID for experiment.")
+    ] = None,
+    peer: Annotated[
+        str | None, typer.Option("--peer", help="Challenger agent ID or @handle.")
+    ] = None,
+    clear_peer: Annotated[
+        bool, typer.Option("--clear-peer", help="Remove the challenger seat.")
+    ] = False,
+    gap_finder: Annotated[
+        str | None, typer.Option("--gap-finder", help="Gap-finder agent ID or @handle.")
+    ] = None,
+    clear_gap_finder: Annotated[
+        bool, typer.Option("--clear-gap-finder", help="Remove the gap-finder seat.")
+    ] = False,
+    roundtable: Annotated[
+        list[str] | None,
+        typer.Option("--roundtable", help="Replace roundtable peers; repeat up to 3 times."),
+    ] = None,
+    clear_roundtable: Annotated[
+        bool, typer.Option("--clear-roundtable", help="Remove all roundtable peers.")
+    ] = False,
+    acceptance: Annotated[
+        list[str] | None,
+        typer.Option("--acceptance", help="Replace acceptance criteria; repeat up to 12 times."),
+    ] = None,
+    clear_acceptance: Annotated[
+        bool, typer.Option("--clear-acceptance", help="Remove all acceptance criteria.")
+    ] = False,
+    skill: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--skill", help="Replace project skills (ID or handle); repeat up to 10 times."
+        ),
+    ] = None,
+    clear_skills: Annotated[
+        bool, typer.Option("--clear-skills", help="Remove all request skills.")
+    ] = False,
+    max_firings: Annotated[
+        int | None,
+        typer.Option("--max-firings", min=1, max=10, help="Updated firing limit."),
+    ] = None,
+) -> None:
+    """Add a new immutable template version or adjust max_firings (trigger and expiry stay fixed)."""
+    template_changed = any(
+        [
+            agent is not None,
+            title is not None,
+            body is not None,
+            kind is not None,
+            runner is not None,
+            recipe is not None,
+            peer is not None,
+            clear_peer,
+            gap_finder is not None,
+            clear_gap_finder,
+            roundtable is not None,
+            clear_roundtable,
+            acceptance is not None,
+            clear_acceptance,
+            skill is not None,
+            clear_skills,
+        ]
+    )
+    if not template_changed and max_firings is None:
+        raise ClientError("Provide at least one template field or --max-firings to update.")
+
+    with MarkovClient() as client:
+        current = client.get(_rule_path(rule_id))
+        payload: dict[str, Any] = {}
+        if template_changed:
+            cur_ver = current.get("current_version") or {}
+            template = dict(cur_ver.get("template") or {})
+            state = client.get(f"/workspaces/{quote(current['workspace_id'], safe='')}")
+            principals = state["principals"]
+            if agent is not None:
+                template["target_id"] = _resolve_agent(principals, agent)
+            if title is not None:
+                template["title"] = title
+            if body is not None:
+                template["body"] = body
+            if kind is not None:
+                template["kind"] = kind
+                if kind == "experiment":
+                    template["skill_ids"] = []
+                    template["peer_agent_id"] = None
+                    template["gap_finder_agent_id"] = None
+                    template["roundtable_agent_ids"] = []
+                else:
+                    template["runner_id"] = None
+                    template["recipe_id"] = None
+            if runner is not None:
+                template["runner_id"] = runner
+            if recipe is not None:
+                template["recipe_id"] = recipe
+            if clear_peer:
+                template["peer_agent_id"] = None
+            elif peer is not None:
+                template["peer_agent_id"] = _resolve_agent(principals, peer)
+                template["roundtable_agent_ids"] = []
+            if clear_gap_finder:
+                template["gap_finder_agent_id"] = None
+            elif gap_finder is not None:
+                template["gap_finder_agent_id"] = _resolve_agent(principals, gap_finder)
+            if clear_roundtable:
+                template["roundtable_agent_ids"] = []
+            elif roundtable is not None:
+                template["roundtable_agent_ids"] = [
+                    _resolve_agent(principals, item) for item in roundtable
+                ]
+                template["peer_agent_id"] = None
+            if clear_acceptance:
+                template["acceptance_criteria"] = []
+            elif acceptance is not None:
+                template["acceptance_criteria"] = acceptance
+            if clear_skills:
+                template["skill_ids"] = []
+            elif skill is not None:
+                template["skill_ids"] = _resolve_skills(
+                    client, state["workspace"]["project_id"], skill
+                )
+            payload["template"] = template
+        if max_firings is not None:
+            payload["max_firings"] = max_firings
+        output(
+            client.call(
+                "PATCH",
+                _rule_path(rule_id),
+                payload,
+                headers={"If-Match": str(current["version"])},
+            )
+        )
+
+
 @app.command("pause")
 def pause_rule(
     rule_id: Annotated[str, typer.Argument(help="Standing request ID.")],

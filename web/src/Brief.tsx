@@ -17,7 +17,7 @@ import { EventList } from './pages/Dashboard'
 import type { BriefMarker, BriefSummary, CitationKind, ExplorationBrief } from './types'
 
 const CITATION =
-  /\[(checkpoint|decision|request|task|message):([^\]\s]{1,64})\]|\[citation removed\]/g
+  /\[(checkpoint|decision|request|task|message|standing):([^\]\s]{1,64})\]|\[citation removed\]/g
 
 export interface BriefTargets {
   checkpoint: (id: string) => void
@@ -500,7 +500,7 @@ function CitedText({
           key={`${match.index}`}
           className="citation-chip"
           title={`Open ${kind}: ${label}`}
-          onClick={() => open[kind as CitationKind](id)}
+          onClick={() => open[kind as CitationKind]?.(id)}
         >
           {label}
         </button>,

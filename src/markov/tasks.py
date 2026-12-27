@@ -1083,6 +1083,11 @@ def submit_result(
                 "unknowns": payload["unknowns"],
                 "evidence_id": evidence.id,
                 "artifact_id": artifact.id,
+                **(
+                    {"standing_request": task.manifest["standing_request"]}
+                    if (task.manifest or {}).get("standing_request")
+                    else {}
+                ),
             },
         ),
     )

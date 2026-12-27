@@ -45,7 +45,7 @@ from markov.models import (
     Workspace,
 )
 from markov.policy import (
-    can_see_workspace,
+    active_workspace_member,
     fleet_access,
     skill_access,
     standing_agents_access,
@@ -582,20 +582,37 @@ def standing_request_view(
 def workspace_standing_requests(
     db: Session, user_id: str, workspace_id: str, *, limit: int = 100
 ) -> list[dict[str, Any]]:
+    """Always include every active rule first, then bounded historical rules."""
     workspace = workspace_access(db, user_id, workspace_id)
-    rules = list(
+    scope = (
+        StandingRequest.workspace_id == workspace.id,
+        StandingRequest.project_id == workspace.project_id,
+        StandingRequest.tenant_id == workspace.tenant_id,
+    )
+    active_rules = list(
         db.scalars(
             select(StandingRequest)
-            .where(
-                StandingRequest.workspace_id == workspace.id,
-                StandingRequest.project_id == workspace.project_id,
-                StandingRequest.tenant_id == workspace.tenant_id,
-            )
+            .where(*scope, StandingRequest.status == "active")
             .order_by(StandingRequest.created_at.desc(), StandingRequest.id)
-            .limit(limit)
         )
     )
-    return [standing_request_view(db, rule, user_id, workspace) for rule in rules]
+    remaining = max(0, limit - len(active_rules))
+    historical_rules = (
+        list(
+            db.scalars(
+                select(StandingRequest)
+                .where(*scope, StandingRequest.status != "active")
+                .order_by(StandingRequest.created_at.desc(), StandingRequest.id)
+                .limit(remaining)
+            )
+        )
+        if remaining > 0
+        else []
+    )
+    return [
+        standing_request_view(db, rule, user_id, workspace)
+        for rule in [*active_rules, *historical_rules]
+    ]
 
 
 def brief_waiting_for(db: Session, workspace: Workspace) -> list[dict[str, Any]]:
@@ -753,6 +770,8 @@ def update_standing_request(
     rule, workspace = standing_request_access(db, user_id, rule_id, action="edit", lock=True)
     if expected_version is not None and rule.version != expected_version:
         raise conflict("This standing request changed. Refresh and try again.")
+    if workspace.status == "archived":
+        raise conflict("Reopen this exploration before editing a standing request.")
     now = time.time()
     if rule.status in FINAL_STATES or rule.expires_at <= now:
         raise conflict("Exhausted, expired, or cancelled standing requests cannot be edited.")
@@ -773,9 +792,22 @@ def update_standing_request(
                 "INVALID_LIMIT",
                 "Cannot lower max_firings below the number of firings already used.",
             )
+    current = (
+        db.get(StandingRequestVersion, rule.current_version_id) if rule.current_version_id else None
+    )
+    if not current:
+        raise Problem(409, "INPUT_INTEGRITY_ERROR", "The standing request has no template version.")
+    verified_version(current)
+    # Re-validate the effective template and every named agent on EVERY edit,
+    # including limit-only edits.
+    effective_template = (
+        data.template
+        if data.template is not None
+        else StandingTemplate.model_validate(current.template)
+    )
+    template_dict = _validate_template(db, user_id, workspace, effective_template)
     new_version: StandingRequestVersion | None = None
     if data.template is not None:
-        template_dict = _validate_template(db, user_id, workspace, data.template)
         latest = db.scalar(
             select(StandingRequestVersion)
             .where(StandingRequestVersion.standing_request_id == rule.id)
@@ -799,6 +831,7 @@ def update_standing_request(
         rule.max_firings = data.max_firings
         if rule.firings_used >= rule.max_firings:
             rule.status = "exhausted"
+            rule.paused_reason = None
     rule.version += 1
     rule.updated_at = now
     db.flush()
@@ -833,7 +866,7 @@ def pause_standing_request(
     rule.updated_at = now
     notify = (
         [("human", rule.creator_id)]
-        if rule.creator_id != user_id and can_see_workspace(db, rule.creator_id, workspace.id)
+        if rule.creator_id != user_id and active_workspace_member(db, rule.creator_id, workspace.id)
         else []
     )
     emit(
@@ -856,6 +889,7 @@ def resume_standing_request(
     preview, workspace = standing_request_access(db, user_id, rule_id, action="resume", lock=False)
     _lock_project_counter(db, workspace.project_id)
     rule, workspace = standing_request_access(db, user_id, preview.id, action="resume", lock=True)
+    db.refresh(workspace)
     now = time.time()
     # Read latest position FIRST, before checking preconditions, so events while paused never fire.
     latest = exploration_cursor(db, workspace.id)
@@ -909,11 +943,12 @@ def cancel_standing_request(
         raise conflict("This standing request has already ended.")
     now = time.time()
     rule.status = "cancelled"
+    rule.paused_reason = None
     rule.version += 1
     rule.updated_at = now
     notify = (
         [("human", rule.creator_id)]
-        if rule.creator_id != user_id and can_see_workspace(db, rule.creator_id, workspace.id)
+        if rule.creator_id != user_id and active_workspace_member(db, rule.creator_id, workspace.id)
         else []
     )
     emit(
@@ -983,20 +1018,68 @@ def _record_firing(
     )
 
 
+class _AccessLost(Exception):
+    """Raised inside a savepoint when creator access/activity disappeared under fresh locks."""
+
+
+class _WorkspaceArchived(Exception):
+    """Raised inside a savepoint when the exploration was archived concurrently."""
+
+
+class _RuleExpired(Exception):
+    """Raised inside a savepoint when the rule expired while waiting for locks."""
+
+
+class _NonFailureSkip(Exception):
+    """Raised inside a savepoint for a non-failure skip (such as missing checkpoint)."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
 def _append_body_note(body: str, note: str) -> str:
     clipped = note[: max(0, MAX_FIRED_BODY - len(body) - 6)]
     return f"{body}\n\n---\n{clipped}"
 
 
-def _format_barrier_children(children: list[Task]) -> str:
+def _format_barrier_outside_note(
+    rule: StandingRequest,
+    version: StandingRequestVersion,
+    parent: Task,
+    children: list[Task],
+    body_len: int,
+) -> str:
+    """Format outside-fleet barrier note reserving space for the remaining-count footer first."""
+    budget = max(0, MAX_FIRED_BODY - body_len - 6)
+    header = (
+        f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
+        f"after fleet task {parent.id[:8]} ({parent.status}) ended."
+    )
     if not children:
-        return "No child tasks were delegated."
+        return f"{header}\nNo child tasks were delegated."
     shown = children[:MAX_BARRIER_CHILDREN_IN_BODY]
-    lines = [f"- {child.id[:8]} ({child.status}): {child.title[:22]}" for child in shown]
     extra = len(children) - len(shown)
-    if extra > 0:
-        lines.append(f"...and {extra} more child task(s).")
-    return "Child tasks (results not frozen as inputs):\n" + "\n".join(lines)
+    intro = "Child tasks (results not frozen as inputs):"
+    footer = f"...and {extra} more child task(s)." if extra > 0 else ""
+    fixed = len(header) + 1 + len(intro) + (1 + len(footer) if footer else 0)
+    avail = max(0, budget - fixed)
+    # Allocate per-line budget evenly across shown children so neither the 20 entries
+    # nor the trailing "...and N more child task(s)." line is ever sliced off.
+    per_line = (avail // len(shown)) - 1 if shown else 0
+    lines: list[str] = []
+    for child in shown:
+        base = f"- {child.id[:8]} ({child.status})"
+        if per_line >= len(base) + 4:
+            title_budget = per_line - len(base) - 2
+            title_part = child.title[:title_budget]
+            lines.append(f"{base}: {title_part}")
+        else:
+            lines.append(base[: max(len(base), per_line)] if per_line > 0 else base)
+    parts = [header, intro, *lines]
+    if footer:
+        parts.append(footer)
+    return "\n".join(parts)
 
 
 def _match_event(
@@ -1070,15 +1153,150 @@ def _hourly_counts(db: Session, rule_id: str, creator_id: str, now: float) -> tu
     return int(rule_count), int(creator_count)
 
 
-def sweep_standing_requests(database: Database, *, now: float | None = None) -> int:
+def _mark_expired(db: Session, workspace: Workspace, rule: StandingRequest, ts: float) -> None:
+    can_see = active_workspace_member(db, rule.creator_id, workspace.id)
+    rule.status = "expired"
+    rule.paused_reason = None
+    rule.version += 1
+    rule.updated_at = ts
+    _emit_system_rule_event(
+        db,
+        workspace,
+        rule,
+        "standing_request.expired",
+        f"Standing request expired: {describe_rule(db, rule)}",
+        {"version_id": rule.current_version_id},
+        notify_creator=can_see,
+    )
+
+
+def _pause_for_archived(
+    db: Session, workspace: Workspace, rule: StandingRequest, ts: float
+) -> None:
+    can_see = active_workspace_member(db, rule.creator_id, workspace.id)
+    reason = "Exploration is archived."
+    rule.status = "paused"
+    rule.paused_reason = reason
+    rule.version += 1
+    rule.updated_at = ts
+    _emit_system_rule_event(
+        db,
+        workspace,
+        rule,
+        "standing_request.paused",
+        f"Standing request paused ({reason})",
+        {"version_id": rule.current_version_id, "reason": reason},
+        notify_creator=can_see,
+    )
+
+
+def _skip_and_pause_access_lost(
+    db: Session,
+    workspace: Workspace,
+    rule: StandingRequest,
+    version: StandingRequestVersion,
+    trigger_key: str,
+    ev: Event,
+    ts: float,
+) -> None:
+    generic = "Access unavailable."
+    firing = _record_firing(
+        db, workspace, rule, version.id, trigger_key, ev.id, "skipped", reason=generic
+    )
+    rule.cursor_seq = ev.seq
+    rule.status = "paused"
+    rule.paused_reason = generic
+    rule.version += 1
+    rule.updated_at = ts
+    _emit_system_rule_event(
+        db,
+        workspace,
+        rule,
+        "standing_request.skipped",
+        "Standing request skipped (access unavailable)",
+        {
+            "version_id": version.id,
+            "firing_id": firing.id,
+            "outcome": "skipped",
+            "reason": generic,
+            "trigger_event_id": ev.id,
+        },
+        notify_creator=False,
+    )
+    _emit_system_rule_event(
+        db,
+        workspace,
+        rule,
+        "standing_request.paused",
+        "Standing request paused (access unavailable)",
+        {"version_id": version.id, "reason": generic},
+        notify_creator=False,
+    )
+
+
+def _record_non_failure_skip(
+    db: Session,
+    workspace: Workspace,
+    rule: StandingRequest,
+    version: StandingRequestVersion,
+    trigger_key: str,
+    ev: Event,
+    skip_reason: str,
+    ts: float,
+) -> bool:
+    """Record a non-failure skip; returns True if the rule stays active."""
+    can_see = active_workspace_member(db, rule.creator_id, workspace.id)
+    firing = _record_firing(
+        db, workspace, rule, version.id, trigger_key, ev.id, "skipped", reason=skip_reason
+    )
+    rule.cursor_seq = ev.seq
+    rule.version += 1
+    rule.updated_at = ts
+    _emit_system_rule_event(
+        db,
+        workspace,
+        rule,
+        "standing_request.skipped",
+        f"Standing request skipped: {skip_reason}",
+        {
+            "version_id": version.id,
+            "firing_id": firing.id,
+            "outcome": "skipped",
+            "reason": skip_reason,
+            "trigger_event_id": ev.id,
+        },
+        notify_creator=can_see,
+    )
+    if rule.trigger_kind in ONE_SHOT_TRIGGERS:
+        rule.status = "paused"
+        rule.paused_reason = skip_reason
+        _emit_system_rule_event(
+            db,
+            workspace,
+            rule,
+            "standing_request.paused",
+            f"Standing request paused: {skip_reason}",
+            {"version_id": version.id, "reason": skip_reason},
+            notify_creator=can_see,
+        )
+        return False
+    return True
+
+
+def sweep_standing_requests(
+    database: Database,
+    *,
+    now: float | None = None,
+    stop: threading.Event | None = None,
+) -> int:
     """Expire overdue active/paused rules and pause active rules of archived explorations."""
-    ts = now if now is not None else time.time()
+    scan_ts = now if now is not None else time.time()
     with database.session() as db:
         expiring = list(
             db.scalars(
                 select(StandingRequest.id).where(
                     StandingRequest.status.in_(["active", "paused"]),
-                    StandingRequest.expires_at <= ts,
+                    StandingRequest.expires_at <= scan_ts,
                 )
             )
         )
@@ -1088,56 +1306,38 @@ def sweep_standing_requests(database: Database, *, now: float | None = None) -> 
                 .join(Workspace, Workspace.id == StandingRequest.workspace_id)
                 .where(
                     StandingRequest.status == "active",
-                    StandingRequest.expires_at > ts,
+                    StandingRequest.expires_at > scan_ts,
                     Workspace.status == "archived",
                 )
             )
         )
     changed = 0
     for rule_id in dict.fromkeys([*expiring, *archived]):
-        with database.session(write=True) as db:
-            rule = db.scalar(
-                select(StandingRequest)
-                .where(StandingRequest.id == rule_id)
-                .with_for_update(skip_locked=True)
-                .execution_options(populate_existing=True)
-            )
-            if not rule:
-                continue
-            workspace = db.get(Workspace, rule.workspace_id)
-            if not workspace:
-                continue
-            can_see = can_see_workspace(db, rule.creator_id, workspace.id)
-            if rule.status in {"active", "paused"} and rule.expires_at <= ts:
-                rule.status = "expired"
-                rule.version += 1
-                rule.updated_at = ts
-                _emit_system_rule_event(
-                    db,
-                    workspace,
-                    rule,
-                    "standing_request.expired",
-                    f"Standing request expired: {describe_rule(db, rule)}",
-                    {"version_id": rule.current_version_id},
-                    notify_creator=can_see,
+        if stop is not None and stop.is_set():
+            break
+        try:
+            with database.session(write=True) as db:
+                rule = db.scalar(
+                    select(StandingRequest)
+                    .where(StandingRequest.id == rule_id)
+                    .with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True)
                 )
-                changed += 1
-            elif rule.status == "active" and workspace.status == "archived":
-                reason = "Exploration is archived."
-                rule.status = "paused"
-                rule.paused_reason = reason
-                rule.version += 1
-                rule.updated_at = ts
-                _emit_system_rule_event(
-                    db,
-                    workspace,
-                    rule,
-                    "standing_request.paused",
-                    f"Standing request paused ({reason})",
-                    {"version_id": rule.current_version_id, "reason": reason},
-                    notify_creator=can_see,
-                )
-                changed += 1
+                if not rule:
+                    continue
+                # Refresh timestamp AFTER acquiring the rule lock.
+                ts = now if now is not None else time.time()
+                workspace = db.get(Workspace, rule.workspace_id, populate_existing=True)
+                if not workspace:
+                    continue
+                if rule.status in {"active", "paused"} and rule.expires_at <= ts:
+                    _mark_expired(db, workspace, rule, ts)
+                    changed += 1
+                elif rule.status == "active" and workspace.status == "archived":
+                    _pause_for_archived(db, workspace, rule, ts)
+                    changed += 1
+        except Exception:
+            logger.exception("Standing request sweep failed for rule_id=%s", rule_id)
     return changed
 
 
@@ -1148,11 +1348,12 @@ def _evaluate_rule_step(
     creator_id: str,
     *,
     now: float | None = None,
+    restore_ceiling: int | None = None,
+    observed_version: int | None = None,
 ) -> bool:
     """Process events for one rule in strict lock order. Returns True if more events may remain."""
-    ts = now if now is not None else time.time()
     with database.session(write=True) as db:
-        # Lock order: 1. creator quota row -> 2. rule (SKIP LOCKED) -> 3. fleet/agent/workspace -> 4. event_seq
+        # Lock order: 1. creator quota -> 2. rule (SKIP LOCKED) -> 3. fleet -> 4. agents -> 5. workspace -> 6. event_seq
         _lock_creator_quota(db, creator_id)
         rule = db.scalar(
             select(StandingRequest)
@@ -1162,31 +1363,29 @@ def _evaluate_rule_step(
         )
         if not rule or rule.status != "active":
             return False
-        workspace = db.get(Workspace, rule.workspace_id)
+        # Compute fresh timestamp AFTER acquiring locks.
+        ts = now if now is not None else time.time()
+        workspace = db.get(Workspace, rule.workspace_id, populate_existing=True)
         if not workspace:
             return False
 
         # Check expiry BEFORE firing, including when catching up after downtime.
         if rule.expires_at <= ts:
-            can_see = can_see_workspace(db, rule.creator_id, workspace.id)
-            rule.status = "expired"
-            rule.version += 1
-            rule.updated_at = ts
-            _emit_system_rule_event(
-                db,
-                workspace,
-                rule,
-                "standing_request.expired",
-                f"Standing request expired: {describe_rule(db, rule)}",
-                {"version_id": rule.current_version_id},
-                notify_creator=can_see,
-            )
+            _mark_expired(db, workspace, rule, ts)
             return False
 
         # Check database restore: cursor past latest event pauses without replaying.
+        # Also honor the pre-pass snapshot ceiling so pausing an earlier restored rule
+        # (which advances EventSeq) cannot mask a second restored rule in the same pass.
         latest = exploration_cursor(db, workspace.id)
-        if rule.cursor_seq > latest:
-            can_see = can_see_workspace(db, rule.creator_id, workspace.id)
+        restored = rule.cursor_seq > latest or (
+            restore_ceiling is not None
+            and observed_version is not None
+            and rule.version == observed_version
+            and rule.cursor_seq > restore_ceiling
+        )
+        if restored:
+            can_see = active_workspace_member(db, rule.creator_id, workspace.id)
             reason = (
                 "The activity history restarted (database restore detected); "
                 "rule paused without replaying earlier events."
@@ -1208,21 +1407,7 @@ def _evaluate_rule_step(
 
         # Archived exploration pauses with stated reason and creator inbox entry (if accessible).
         if workspace.status == "archived":
-            can_see = can_see_workspace(db, rule.creator_id, workspace.id)
-            reason = "Exploration is archived."
-            rule.status = "paused"
-            rule.paused_reason = reason
-            rule.version += 1
-            rule.updated_at = ts
-            _emit_system_rule_event(
-                db,
-                workspace,
-                rule,
-                "standing_request.paused",
-                f"Standing request paused ({reason})",
-                {"version_id": rule.current_version_id, "reason": reason},
-                notify_creator=can_see,
-            )
+            _pause_for_archived(db, workspace, rule, ts)
             return False
 
         events = list(
@@ -1265,102 +1450,46 @@ def _evaluate_rule_step(
                 rule.cursor_seq = ev.seq
                 continue
 
-            # Access loss: skip with generic reason, pause, record on exploration ONLY (no inbox leak).
-            if not can_see_workspace(db, rule.creator_id, workspace.id):
-                generic = "Access unavailable."
-                firing = _record_firing(
-                    db, workspace, rule, version.id, trigger_key, ev.id, "skipped", reason=generic
-                )
-                rule.cursor_seq = ev.seq
-                rule.status = "paused"
-                rule.paused_reason = generic
-                rule.version += 1
-                rule.updated_at = ts
-                _emit_system_rule_event(
-                    db,
-                    workspace,
-                    rule,
-                    "standing_request.skipped",
-                    "Standing request skipped (access unavailable)",
-                    {
-                        "version_id": version.id,
-                        "firing_id": firing.id,
-                        "outcome": "skipped",
-                        "reason": generic,
-                        "trigger_event_id": ev.id,
-                    },
-                    notify_creator=False,
-                )
-                _emit_system_rule_event(
-                    db,
-                    workspace,
-                    rule,
-                    "standing_request.paused",
-                    "Standing request paused (access unavailable)",
-                    {"version_id": version.id, "reason": generic},
-                    notify_creator=False,
-                )
+            # Refresh timestamp before access/expiry/rate checks.
+            ts = now if now is not None else time.time()
+            if rule.expires_at <= ts:
+                _mark_expired(db, workspace, rule, ts)
+                return False
+
+            # Access loss or deactivated account: skip with generic reason, pause, NO inbox leak.
+            if not active_workspace_member(db, rule.creator_id, workspace.id):
+                _skip_and_pause_access_lost(db, workspace, rule, version, trigger_key, ev, ts)
                 return False
 
             # Trigger-specific non-firing outcomes (pause with stated reason).
             non_fire_reason: str | None = None
-            source_task_id: str | None = None
-            checkpoint_id: str | None = None
-            body_note = ""
+            named_task: Task | None = None
+            named_req: WorkRequest | None = None
             barrier_parent: Task | None = None
             barrier_children: list[Task] = []
+            task_succeeded = False
 
-            if rule.trigger_kind == "checkpoint_published":
-                checkpoint_id = ctx.get("checkpoint_id")
-                cp = db.get(Checkpoint, checkpoint_id) if checkpoint_id else None
-                if not cp or cp.workspace_id != workspace.id:
-                    checkpoint_id = None
-                else:
-                    body_note = (
-                        f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
-                        f"after checkpoint c{cp.sequence} was published."
-                    )
-            elif rule.trigger_kind == "task_ended":
-                named_task = db.get(Task, ctx["task_id"])
-                succeeded = bool(
+            if rule.trigger_kind == "task_ended":
+                named_task = db.get(Task, ctx["task_id"], populate_existing=True)
+                task_succeeded = bool(
                     ev.kind == "task.completed" and named_task and named_task.status == "succeeded"
                 )
-                if rule.trigger_config.get("mode", "succeeded") == "succeeded" and not succeeded:
+                if (
+                    rule.trigger_config.get("mode", "succeeded") == "succeeded"
+                    and not task_succeeded
+                ):
                     outcome_label = named_task.status if named_task else ev.kind
                     non_fire_reason = (
                         f"Named task ended with status {outcome_label} instead of succeeded."
                     )
-                else:
-                    checkpoint_id = workspace.current_checkpoint_id
-                    if succeeded and named_task:
-                        source_task_id = named_task.id
-                        body_note = (
-                            f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
-                            f"after task {named_task.id[:8]} succeeded."
-                        )
-                    else:
-                        status_label = named_task.status if named_task else ev.kind
-                        task_title = named_task.title[:80] if named_task else ctx["task_id"][:8]
-                        body_note = (
-                            f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
-                            f"after task {ctx['task_id'][:8]} ({task_title}) ended with status {status_label}."
-                        )
             elif rule.trigger_kind == "request_answered":
-                named_req = db.get(WorkRequest, ctx["request_id"])
+                named_req = db.get(WorkRequest, ctx["request_id"], populate_existing=True)
                 if not named_req or named_req.status != "completed":
                     non_fire_reason = "The named request was declined."
-                else:
-                    checkpoint_id = named_req.checkpoint_id
-                    body_note = (
-                        f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
-                        f"after request {named_req.id[:8]} was answered."
-                    )
             elif rule.trigger_kind == "fleet_barrier":
                 barrier_parent = ctx["parent"]
                 barrier_children = ctx["children"]
                 assert barrier_parent is not None
-                # Checkpoint is decided below once we know if target is a member of parent's fleet.
-                checkpoint_id = workspace.current_checkpoint_id
 
             if non_fire_reason is not None:
                 firing = _record_firing(
@@ -1411,100 +1540,159 @@ def _evaluate_rule_step(
                 skip_reason = "Hourly firing limit for this standing request reached."
             elif creator_hr >= settings.standing_max_firings_per_creator_per_hour:
                 skip_reason = "Hourly firing limit for your standing requests reached."
-
-            # Determine fleet filing for barrier and final checkpoint.
-            in_fleet = False
-            if rule.trigger_kind == "fleet_barrier" and barrier_parent and barrier_parent.fleet_id:
-                target_id = (version.template or {}).get("target_id")
-                in_fleet = (
-                    db.scalar(
-                        select(FleetMember.id).where(
-                            FleetMember.fleet_id == barrier_parent.fleet_id,
-                            FleetMember.agent_id == target_id,
-                        )
-                    )
-                    is not None
-                )
-                if in_fleet:
-                    checkpoint_id = barrier_parent.checkpoint_id
-                    body_note = (
-                        f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
-                        f"after fleet task {barrier_parent.id[:8]} and its {len(barrier_children)} "
-                        "child task(s) ended."
-                    )
-                else:
-                    checkpoint_id = workspace.current_checkpoint_id
-                    body_note = (
-                        f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
-                        f"after fleet task {barrier_parent.id[:8]} ({barrier_parent.status}) ended.\n"
-                        + _format_barrier_children(barrier_children)
-                    )
-
-            if skip_reason is None and not checkpoint_id:
-                skip_reason = "No published checkpoint is available in this exploration."
-
             if skip_reason is not None:
-                firing = _record_firing(
-                    db,
-                    workspace,
-                    rule,
-                    version.id,
-                    trigger_key,
-                    ev.id,
-                    "skipped",
-                    reason=skip_reason,
+                stays_active = _record_non_failure_skip(
+                    db, workspace, rule, version, trigger_key, ev, skip_reason, ts
                 )
-                rule.cursor_seq = ev.seq
-                rule.version += 1
-                rule.updated_at = ts
-                _emit_system_rule_event(
-                    db,
-                    workspace,
-                    rule,
-                    "standing_request.skipped",
-                    f"Standing request skipped: {skip_reason}",
-                    {
-                        "version_id": version.id,
-                        "firing_id": firing.id,
-                        "outcome": "skipped",
-                        "reason": skip_reason,
-                        "trigger_event_id": ev.id,
-                    },
-                    notify_creator=True,
-                )
-                if rule.trigger_kind in ONE_SHOT_TRIGGERS:
-                    rule.status = "paused"
-                    rule.paused_reason = skip_reason
-                    _emit_system_rule_event(
-                        db,
-                        workspace,
-                        rule,
-                        "standing_request.paused",
-                        f"Standing request paused: {skip_reason}",
-                        {"version_id": version.id, "reason": skip_reason},
-                        notify_creator=True,
-                    )
-                    return False
-                return rule.cursor_seq < latest
+                return stays_active and rule.cursor_seq < latest
 
-            # File the ordinary request inside a SAVEPOINT so refusals roll back only the request.
+            # File the ordinary request inside a SAVEPOINT with strict lock order:
+            # (quota -> rule already held) -> fleet -> named agents (by id) -> workspace -> event_seq.
             idempotency_key = f"standing:{rule.id}:{trigger_key}"
-            assert checkpoint_id is not None
             try:
                 with db.begin_nested():
                     verified_version(version)
                     template = StandingTemplate.model_validate(version.template)
+
+                    # Lock Fleet FIRST when barrier parent belongs to a fleet owned by the creator,
+                    # then check FleetMember under that lock to avoid membership TOCTOU.
+                    fleet: Fleet | None = None
+                    in_fleet = False
+                    if (
+                        rule.trigger_kind == "fleet_barrier"
+                        and barrier_parent
+                        and barrier_parent.fleet_id
+                    ):
+                        fleet_candidate = db.get(
+                            Fleet, barrier_parent.fleet_id, populate_existing=True
+                        )
+                        if fleet_candidate and fleet_candidate.owner_id == rule.creator_id:
+                            locked_fleet = db.scalar(
+                                select(Fleet)
+                                .where(Fleet.id == barrier_parent.fleet_id)
+                                .with_for_update()
+                                .execution_options(populate_existing=True)
+                            )
+                            if locked_fleet and locked_fleet.owner_id == rule.creator_id:
+                                is_member = (
+                                    db.scalar(
+                                        select(FleetMember.id).where(
+                                            FleetMember.fleet_id == locked_fleet.id,
+                                            FleetMember.agent_id == template.target_id,
+                                        )
+                                    )
+                                    is not None
+                                )
+                                if is_member:
+                                    in_fleet = True
+                                    fleet = locked_fleet
+
+                    # Lock all named Agent rows NEXT (sorted by id for deadlock freedom).
+                    named_ids = sorted(standing_named_agent_ids(version.template))
+                    if named_ids:
+                        list(
+                            db.scalars(
+                                select(Agent)
+                                .where(Agent.id.in_(named_ids))
+                                .order_by(Agent.id)
+                                .with_for_update()
+                                .execution_options(populate_existing=True)
+                            )
+                        )
+
+                    # Lock and refresh Workspace NEXT so READ COMMITTED sees the current
+                    # visibility, member_ids, archived status, and current_checkpoint_id.
+                    locked_ws = db.scalar(
+                        select(Workspace)
+                        .where(Workspace.id == rule.workspace_id)
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
+                    )
+                    if not locked_ws:
+                        raise _AccessLost()
+                    workspace = locked_ws
+
+                    # Re-check expiry, creator access, and archive status AFTER all locks!
+                    ts = now if now is not None else time.time()
+                    if rule.expires_at <= ts:
+                        raise _RuleExpired()
+                    if not active_workspace_member(db, rule.creator_id, workspace.id):
+                        raise _AccessLost()
+                    if workspace.status == "archived":
+                        raise _WorkspaceArchived()
+
+                    # Resolve checkpoint, source_task_id, and provenance note on locked state.
+                    checkpoint_id: str | None = None
+                    source_task_id: str | None = None
+                    body_note = ""
+                    if rule.trigger_kind == "checkpoint_published":
+                        cp_id = ctx.get("checkpoint_id")
+                        cp = db.get(Checkpoint, cp_id) if cp_id else None
+                        if cp and cp.workspace_id == workspace.id:
+                            checkpoint_id = cp.id
+                            body_note = (
+                                f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
+                                f"after checkpoint c{cp.sequence} was published."
+                            )
+                    elif rule.trigger_kind == "task_ended":
+                        checkpoint_id = workspace.current_checkpoint_id
+                        if task_succeeded and named_task:
+                            source_task_id = named_task.id
+                            body_note = (
+                                f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
+                                f"after task {named_task.id[:8]} succeeded."
+                            )
+                        else:
+                            status_label = named_task.status if named_task else ev.kind
+                            task_title = named_task.title[:80] if named_task else ctx["task_id"][:8]
+                            body_note = (
+                                f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
+                                f"after task {ctx['task_id'][:8]} ({task_title}) ended with status {status_label}."
+                            )
+                    elif rule.trigger_kind == "request_answered":
+                        assert named_req is not None
+                        checkpoint_id = named_req.checkpoint_id
+                        body_note = (
+                            f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
+                            f"after request {named_req.id[:8]} was answered."
+                        )
+                    elif rule.trigger_kind == "fleet_barrier":
+                        assert barrier_parent is not None
+                        if barrier_parent.status == "succeeded":
+                            source_task_id = barrier_parent.id
+                        if in_fleet and fleet is not None:
+                            checkpoint_id = barrier_parent.checkpoint_id
+                            body_note = (
+                                f"Filed by standing request {rule.id[:8]} (v{version.sequence}) "
+                                f"after fleet task {barrier_parent.id[:8]} and its "
+                                f"{len(barrier_children)} child task(s) ended."
+                            )
+                        else:
+                            checkpoint_id = workspace.current_checkpoint_id
+                            body_note = _format_barrier_outside_note(
+                                rule,
+                                version,
+                                barrier_parent,
+                                barrier_children,
+                                len(template.body),
+                            )
+
+                    if not checkpoint_id:
+                        raise _NonFailureSkip(
+                            "No published checkpoint is available in this exploration."
+                        )
+
                     _validate_template(
                         db, rule.creator_id, workspace, template, require_unpaused_target=True
                     )
-                    fleet: Fleet | None = None
                     if in_fleet and barrier_parent and barrier_parent.fleet_id:
-                        # Lock fleet BEFORE agent/workspace; never fall back outside the fleet.
+                        # Fleet row is already locked above; enforce policy/budget without fallback.
                         fleet = fleet_access(
-                            db, rule.creator_id, barrier_parent.fleet_id, owner=True, lock=True
+                            db, rule.creator_id, barrier_parent.fleet_id, owner=True, lock=False
                         )
                         fleet_new_work(fleet, workspace)
                         fleet_budget(db, fleet, checkpoint_id, 1, settings)
+
                     req_data = RequestCreate(
                         title=template.title,
                         body=_append_body_note(template.body, body_note),
@@ -1535,8 +1723,39 @@ def _evaluate_rule_step(
                         fleet=fleet,
                         notify_request=False,
                     )
+            except _RuleExpired:
+                _mark_expired(db, workspace, rule, now if now is not None else time.time())
+                return False
+            except _AccessLost:
+                _skip_and_pause_access_lost(
+                    db,
+                    workspace,
+                    rule,
+                    version,
+                    trigger_key,
+                    ev,
+                    now if now is not None else time.time(),
+                )
+                return False
+            except _WorkspaceArchived:
+                _pause_for_archived(db, workspace, rule, now if now is not None else time.time())
+                return False
+            except _NonFailureSkip as skip:
+                stays_active = _record_non_failure_skip(
+                    db,
+                    workspace,
+                    rule,
+                    version,
+                    trigger_key,
+                    ev,
+                    skip.reason,
+                    now if now is not None else time.time(),
+                )
+                return stays_active and rule.cursor_seq < latest
             except (Problem, ValidationError) as error:
+                ts = now if now is not None else time.time()
                 reason = error.message if isinstance(error, Problem) else str(error)
+                can_see = active_workspace_member(db, rule.creator_id, workspace.id)
                 firing = _record_firing(
                     db,
                     workspace,
@@ -1565,7 +1784,7 @@ def _evaluate_rule_step(
                         "consecutive_failures": rule.consecutive_failures,
                         "trigger_event_id": ev.id,
                     },
-                    notify_creator=True,
+                    notify_creator=can_see,
                 )
                 if (
                     rule.trigger_kind in ONE_SHOT_TRIGGERS
@@ -1585,12 +1804,13 @@ def _evaluate_rule_step(
                         "standing_request.paused",
                         f"Standing request paused: {pause_msg[:300]}",
                         {"version_id": version.id, "reason": pause_msg},
-                        notify_creator=True,
+                        notify_creator=can_see,
                     )
                     return False
                 return rule.cursor_seq < latest
 
             # Successful firing commits together with the request, its event, and creator inbox.
+            ts = now if now is not None else time.time()
             firing = _record_firing(
                 db,
                 workspace,
@@ -1607,6 +1827,7 @@ def _evaluate_rule_step(
             rule.consecutive_failures = 0
             if rule.firings_used >= rule.max_firings:
                 rule.status = "exhausted"
+                rule.paused_reason = None
             rule.version += 1
             rule.updated_at = ts
             _emit_system_rule_event(
@@ -1631,10 +1852,14 @@ def _evaluate_rule_step(
 
 
 def evaluate_standing_requests(
-    database: Database, settings: Settings, *, now: float | None = None
+    database: Database,
+    settings: Settings,
+    *,
+    now: float | None = None,
+    stop: threading.Event | None = None,
 ) -> int:
-    """One bounded evaluation pass across all active standing requests."""
-    ts = now if now is not None else time.time()
+    """One bounded evaluation pass across all active standing requests, isolated per rule."""
+    scan_ts = now if now is not None else time.time()
     with database.session() as db:
         candidates = list(
             db.execute(
@@ -1643,6 +1868,7 @@ def evaluate_standing_requests(
                     StandingRequest.creator_id,
                     StandingRequest.workspace_id,
                     StandingRequest.cursor_seq,
+                    StandingRequest.version,
                     StandingRequest.expires_at,
                     Workspace.status.label("workspace_status"),
                 )
@@ -1653,23 +1879,43 @@ def evaluate_standing_requests(
         )
         if not candidates:
             return 0
+        # Snapshot latest event per exploration BEFORE pausing any restored rule, so
+        # one rule's pause event never hides a DB restore from a second rule.
         latest_by_ws = {
             ws_id: exploration_cursor(db, ws_id)
             for ws_id in {row.workspace_id for row in candidates}
         }
     processed = 0
     for row in candidates:
+        if stop is not None and stop.is_set():
+            break
         latest = latest_by_ws[row.workspace_id]
         needs_work = (
-            row.expires_at <= ts or row.workspace_status == "archived" or row.cursor_seq != latest
+            row.expires_at <= scan_ts
+            or row.workspace_status == "archived"
+            or row.cursor_seq != latest
         )
         if not needs_work:
             continue
-        for _ in range(MAX_TICKS_PER_RULE):
-            processed += 1
-            more = _evaluate_rule_step(database, settings, row.id, row.creator_id, now=ts)
-            if not more:
-                break
+        restore_ceiling = latest if row.cursor_seq > latest else None
+        try:
+            for _ in range(MAX_TICKS_PER_RULE):
+                if stop is not None and stop.is_set():
+                    break
+                processed += 1
+                more = _evaluate_rule_step(
+                    database,
+                    settings,
+                    row.id,
+                    row.creator_id,
+                    now=now,
+                    restore_ceiling=restore_ceiling,
+                    observed_version=row.version if restore_ceiling is not None else None,
+                )
+                if not more:
+                    break
+        except Exception:
+            logger.exception("Standing request evaluation failed for rule_id=%s", row.id)
     return processed
 
 
@@ -1684,14 +1930,18 @@ class StandingEvaluator:
 
     def stop(self) -> None:
         self._stop.set()
+        broker.wake()
 
     def tick(self) -> int:
+        if self._stop.is_set():
+            return 0
         now = time.monotonic()
         total = 0
         if now - self._last_sweep >= self.settings.standing_sweep_seconds:
             self._last_sweep = now
-            total += sweep_standing_requests(self.database)
-        total += evaluate_standing_requests(self.database, self.settings)
+            total += sweep_standing_requests(self.database, stop=self._stop)
+        if not self._stop.is_set():
+            total += evaluate_standing_requests(self.database, self.settings, stop=self._stop)
         return total
 
     def _wait(self, generation: int) -> None:

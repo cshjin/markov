@@ -28,6 +28,11 @@ class EventBroker:
             self._generation += 1
             self._condition.notify_all()
 
+    def wake(self) -> None:
+        """Wake waiting threads (for shutdown) without announcing a new commit."""
+        with self._condition:
+            self._condition.notify_all()
+
     def wait(self, timeout: float, since: int | None = None) -> None:
         """Sleep until a commit is announced. With `since`, a commit announced after
         that generation, while the caller was reading, returns at once instead of

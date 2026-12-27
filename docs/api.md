@@ -114,7 +114,7 @@ activity first). With a `since` window, the model is told the window (`after`, `
 `counts`) and leads with what changed in it. It returns `{label, text, citations, rejected_citations, cursor,
 since, omitted, model}`, where `omitted` counts what was left out of the model's
 input. Citations are written into `text` as
-`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]` or `[message:ID]`;
+`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]`, `[message:ID]` or `[standing:ID]`;
 every other way a model writes a reference is checked too: other capitalisation or
 spacing, several references or extra words in one bracket, and a bare `kind:ID` in
 prose or parentheses. Kept ones are rewritten canonically. Each kept one names a record in this exploration and has a

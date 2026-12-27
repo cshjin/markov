@@ -1721,3 +1721,643 @@ def test_migration_0016_backfills_parent_task_id_and_downgrades_cleanly(tmp_path
             assert conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
     finally:
         db.close()
+
+
+def test_deactivated_creator_skips_without_leak_allows_owner_control_and_isolates_other_rules(
+    client, team, database, config
+):
+    from markov.models import User
+
+    alice, bob = team["alice"], team["bob"]
+    proj_id = team["project"]["id"]
+    ws_id = team["workspace"]["id"]
+    bob_agent = make_agent(client, bob["headers"], proj_id, "bob-deact-agent")
+
+    bob_rule_eval = create_rule(
+        client, bob["headers"], ws_id, target_id=bob_agent["id"], title="Bob eval rule"
+    ).json()
+    bob_rule_ctrl = create_rule(
+        client, bob["headers"], ws_id, target_id=bob_agent["id"], title="Bob ctrl rule"
+    ).json()
+    alice_rule = create_rule(
+        client, alice["headers"], ws_id, target_id=team["agent"]["id"], title="Alice healthy rule"
+    ).json()
+
+    # Deactivate Bob's user account.
+    with database.session(write=True) as db:
+        bob_user = db.get(User, bob["user"]["id"])
+        assert bob_user is not None
+        bob_user.active = False
+
+    # Exploration owner Alice can still pause and cancel an inactive creator's rule without 404!
+    assert (
+        client.post(
+            f"/v1/standing-requests/{bob_rule_ctrl['id']}/pause",
+            headers=alice["headers"],
+            json={"reason": "Account inactive"},
+        ).status_code
+        == 200
+    )
+    cancelled = client.post(
+        f"/v1/standing-requests/{bob_rule_ctrl['id']}/cancel", headers=alice["headers"]
+    )
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["paused_reason"] is None
+
+    # Publish checkpoint -> Bob's active rule skips + pauses without inbox leak, AND Alice's fires!
+    publish_cp(client, alice["headers"], ws_id, title="Post-deactivation cp", content="# deact")
+    evaluate_standing_requests(database, config)
+
+    bob_view = client.get(
+        f"/v1/standing-requests/{bob_rule_eval['id']}", headers=alice["headers"]
+    ).json()
+    assert bob_view["status"] == "paused"
+    assert bob_view["paused_reason"] == "Access unavailable."
+    assert bob_view["firings_used"] == 0
+    assert bob_view["firings"][0]["outcome"] == "skipped"
+
+    alice_view = client.get(
+        f"/v1/standing-requests/{alice_rule['id']}", headers=alice["headers"]
+    ).json()
+    assert alice_view["status"] == "exhausted"
+    assert alice_view["firings_used"] == 1
+
+    # Verify zero inbox items were created for deactivated Bob on the skip/pause.
+    with database.session() as db:
+        from markov.models import InboxItem
+
+        bob_items = list(
+            db.scalars(
+                select(InboxItem).where(
+                    InboxItem.recipient_kind == "human",
+                    InboxItem.recipient_id == bob["user"]["id"],
+                    InboxItem.refs["standing_request_id"].as_string() == bob_rule_eval["id"],
+                )
+            )
+        )
+        assert bob_items == []
+
+
+def test_db_restore_pauses_multiple_affected_rules_in_same_pass(client, team, database, config):
+    from markov.brief import exploration_cursor
+
+    alice = team["alice"]
+    ws_id = team["workspace"]["id"]
+    r1 = create_rule(
+        client, alice["headers"], ws_id, target_id=team["agent"]["id"], title="Restored 1"
+    ).json()
+    r2 = create_rule(
+        client, alice["headers"], ws_id, target_id=team["agent"]["id"], title="Restored 2"
+    ).json()
+
+    with database.session(write=True) as db:
+        latest = exploration_cursor(db, ws_id)
+        for rid in (r1["id"], r2["id"]):
+            row = db.get(StandingRequest, rid)
+            assert row is not None
+            row.cursor_seq = latest + 1
+
+    evaluate_standing_requests(database, config)
+
+    for rid in (r1["id"], r2["id"]):
+        detail = client.get(f"/v1/standing-requests/{rid}", headers=alice["headers"]).json()
+        assert detail["status"] == "paused"
+        assert detail["firings_used"] == 0
+        assert "restore" in (detail["paused_reason"] or "").lower()
+
+
+def test_rule_expiring_during_lock_wait_does_not_fire(client, team, database, config, monkeypatch):
+    import markov.standing as standing_mod
+
+    alice = team["alice"]
+    ws_id = team["workspace"]["id"]
+    base_time = time.time()
+    rule = create_rule(
+        client,
+        alice["headers"],
+        ws_id,
+        target_id=team["agent"]["id"],
+        expires_at=base_time + 30,
+    ).json()
+    publish_cp(client, alice["headers"], ws_id, title="Expiring mid-lock", content="# exp")
+
+    # Simulate wall-clock advancing past expires_at during lock acquisition!
+    clock = {"now": base_time + 1}
+    real_lock = standing_mod._lock_creator_quota
+
+    def slow_lock(db, user_id):
+        row = real_lock(db, user_id)
+        clock["now"] = base_time + 120  # Rule expired while waiting on quota lock!
+        return row
+
+    monkeypatch.setattr(standing_mod, "_lock_creator_quota", slow_lock)
+    monkeypatch.setattr(standing_mod.time, "time", lambda: clock["now"])
+
+    evaluate_standing_requests(database, config)
+    detail = client.get(f"/v1/standing-requests/{rule['id']}", headers=alice["headers"]).json()
+    assert detail["status"] == "expired"
+    assert detail["paused_reason"] is None
+    assert detail["firings_used"] == 0
+
+
+def test_limit_only_patch_validates_agents_and_rejects_archived_exploration(client, team, database):
+    from markov.models import Agent
+
+    alice, bob = team["alice"], team["bob"]
+    ws_id = team["workspace"]["id"]
+    rule = create_rule(
+        client, alice["headers"], ws_id, target_id=team["agent"]["id"], max_firings=2
+    ).json()
+
+    # If the named agent's owner changed, even a limit-only PATCH must be refused!
+    with database.session(write=True) as db:
+        ag = db.get(Agent, team["agent"]["id"])
+        assert ag is not None
+        ag.owner_id = bob["user"]["id"]
+    try:
+        assert (
+            client.patch(
+                f"/v1/standing-requests/{rule['id']}",
+                headers=alice["headers"],
+                json={"max_firings": 4},
+            ).status_code
+            == 403
+        )
+    finally:
+        with database.session(write=True) as db:
+            ag = db.get(Agent, team["agent"]["id"])
+            assert ag is not None
+            ag.owner_id = alice["user"]["id"]
+
+    # Archived exploration rejects PATCH with 409.
+    ws_ver = client.get(f"/v1/workspaces/{ws_id}", headers=alice["headers"]).json()["workspace"][
+        "version"
+    ]
+    assert (
+        client.patch(
+            f"/v1/workspaces/{ws_id}",
+            headers={**alice["headers"], "If-Match": str(ws_ver)},
+            json={"status": "archived"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/v1/standing-requests/{rule['id']}",
+            headers=alice["headers"],
+            json={"max_firings": 4},
+        ).status_code
+        == 409
+    )
+
+
+def test_fleet_barrier_terminal_parent_with_open_child_sets_source_task_and_long_titles_preserve_footer(
+    client, team, database, config
+):
+    from markov.models import WorkRequest as WR
+    from markov.security import canonical_hash
+
+    alice = team["alice"]
+    proj_id = team["project"]["id"]
+    ws_id = team["workspace"]["id"]
+    cp1 = team["checkpoint"]
+
+    lead = team["agent"]
+    worker = make_agent(client, alice["headers"], proj_id, "fb-worker", mode="connector")
+    outside = make_agent(client, alice["headers"], proj_id, "fb-outside", mode="hosted")
+    fleet = client.post(
+        "/v1/fleets",
+        headers=alice["headers"],
+        json={"project_id": proj_id, "handle": "barrier-f", "name": "Barrier"},
+    ).json()
+    for ag in (lead, worker):
+        client.post(
+            f"/v1/fleets/{fleet['id']}/members",
+            headers=alice["headers"],
+            json={"agent_id": ag["id"]},
+        )
+
+    batch = client.post(
+        f"/v1/fleets/{fleet['id']}/delegations",
+        headers={**alice["headers"], "Idempotency-Key": str(uuid.uuid4())},
+        json={
+            "workspace_id": ws_id,
+            "checkpoint_id": cp1["id"],
+            "items": [
+                {
+                    "target_agent_id": lead["id"],
+                    "kind": "analysis",
+                    "title": "Succeeded parent with open child",
+                    "body": "Parent delegates then finishes.",
+                }
+            ],
+        },
+    ).json()
+    parent = batch["delegations"][0]["task"]
+    lead_runner = enroll_agent(client, alice["headers"], lead["id"], name="Lead FB")
+    worker_runner = enroll_agent(client, alice["headers"], worker["id"], name="Worker FB")
+
+    p_claim = claim(client, lead_runner)
+    child = client.post(
+        f"/v1/tasks/{parent['id']}/attempts/{p_claim['attempt']['id']}/delegations",
+        headers={**lead_runner["headers"], "Idempotency-Key": str(uuid.uuid4())},
+        json={
+            "epoch": p_claim["attempt"]["epoch"],
+            "target_agent_id": worker["id"],
+            "kind": "analysis",
+            "title": "Open child",
+            "body": "Still running after parent finishes.",
+        },
+    ).json()["task"]
+
+    # Complete parent BEFORE creating the fleet_barrier rule!
+    assert (
+        client.post(
+            f"/v1/tasks/{parent['id']}/attempts/{p_claim['attempt']['id']}/result",
+            headers=lead_runner["headers"],
+            json=result_payload(p_claim),
+        ).status_code
+        == 200
+    )
+
+    # Insert 21 additional long-titled completed children so total children = 22.
+    with database.session(write=True) as db:
+        parent_row = db.get(Task, parent["id"])
+        assert parent_row is not None
+        for idx in range(21):
+            req = WR(
+                tenant_id=parent_row.tenant_id,
+                project_id=parent_row.project_id,
+                workspace_id=ws_id,
+                checkpoint_id=cp1["id"],
+                requester_id=alice["user"]["id"],
+                actor_kind="agent",
+                actor_id=lead["id"],
+                target_kind="agent",
+                target_id=worker["id"],
+                kind="analysis",
+                title=f"LongTitle{idx:02d}_" + ("Z" * 140),
+                body="Child body",
+                status="completed",
+                fleet_id=fleet["id"],
+                idempotency_key=f"long-child-{idx}-{uuid.uuid4().hex[:8]}",
+                payload_sha256=canonical_hash({"idx": idx}),
+            )
+            db.add(req)
+            db.flush()
+            db.add(
+                Task(
+                    tenant_id=parent_row.tenant_id,
+                    project_id=parent_row.project_id,
+                    workspace_id=ws_id,
+                    request_id=req.id,
+                    checkpoint_id=cp1["id"],
+                    fleet_id=fleet["id"],
+                    parent_task_id=parent["id"],
+                    requester_id=alice["user"]["id"],
+                    agent_id=worker["id"],
+                    title=req.title,
+                    goal="Child goal",
+                    status="succeeded",
+                    manifest={"parent_task_id": parent["id"]},
+                    manifest_sha256=canonical_hash({"parent": parent["id"], "idx": idx}),
+                )
+            )
+
+    # Creating fleet_barrier while parent is terminal and child is open MUST succeed (201)
+    # even with a maximum-length 15,000-character body!
+    rule_resp = create_rule(
+        client,
+        alice["headers"],
+        ws_id,
+        trigger={"kind": "fleet_barrier", "task_id": parent["id"]},
+        target_id=outside["id"],
+        title="Max body barrier summary",
+        body="A" * 15000,
+    )
+    assert rule_resp.status_code == 201, rule_resp.text
+    rule = rule_resp.json()
+
+    # Complete the last open child -> rule fires!
+    w_claim = claim(client, worker_runner)
+    assert w_claim["task"]["id"] == child["id"]
+    assert (
+        client.post(
+            f"/v1/tasks/{child['id']}/attempts/{w_claim['attempt']['id']}/result",
+            headers=worker_runner["headers"],
+            json=result_payload(w_claim),
+        ).status_code
+        == 200
+    )
+    evaluate_standing_requests(database, config)
+    detail = client.get(f"/v1/standing-requests/{rule['id']}", headers=alice["headers"]).json()
+    assert detail["status"] == "exhausted"
+    task = client.get(
+        f"/v1/tasks/{detail['firings'][0]['task_id']}", headers=alice["headers"]
+    ).json()
+    # Parent succeeded -> becomes source_task_id!
+    assert task["manifest"]["source_task_id"] == parent["id"]
+    assert len(task["goal"]) <= 16000
+    assert "...and 2 more child task(s)." in task["goal"]
+
+
+def test_event_provenance_on_agent_message_and_objection_disputed(client, team, database, config):
+    import asyncio
+
+    from markov.worker import HostedWorker
+
+    alice = team["alice"]
+    proj_id = team["project"]["id"]
+    ws_id = team["workspace"]["id"]
+    runner = enroll(client, team)
+
+    # 1. Connector agent.message event carries standing_request_id.
+    rule_msg = create_rule(
+        client, alice["headers"], ws_id, target_id=team["agent"]["id"], title="Message provenance"
+    ).json()
+    publish_cp(client, alice["headers"], ws_id, title="Trigger msg", content="# msg")
+    evaluate_standing_requests(database, config)
+    d_msg = client.get(f"/v1/standing-requests/{rule_msg['id']}", headers=alice["headers"]).json()
+    msg_task_id = d_msg["firings"][0]["task_id"]
+    w = claim(client, runner)
+    assert w["task"]["id"] == msg_task_id
+    sent = client.post(
+        f"/v1/tasks/{msg_task_id}/attempts/{w['attempt']['id']}/messages",
+        headers=runner["headers"],
+        json={
+            "epoch": w["attempt"]["epoch"],
+            "body": "Quick status note.",
+            "to": {"kind": "human", "id": alice["user"]["id"]},
+            "kind": "message",
+        },
+    )
+    assert sent.status_code == 201, sent.text
+    client.post(f"/v1/tasks/{msg_task_id}/cancel", headers=alice["headers"])
+
+    with database.session() as db:
+        agent_msg_ev = db.scalar(
+            select(Event).where(
+                Event.workspace_id == ws_id,
+                Event.kind == "agent.message",
+                Event.refs["task_id"].as_string() == msg_task_id,
+            )
+        )
+        assert agent_msg_ev is not None
+        assert agent_msg_ev.refs.get("standing_request_id") == rule_msg["id"]
+
+    # 2. Hosted peer review collaboration events and objection.disputed carry standing_request_id.
+    lead_h = make_agent(client, alice["headers"], proj_id, "h-lead", mode="hosted")
+    chal_h = make_agent(client, alice["headers"], proj_id, "h-chal", mode="hosted")
+    rule_pr = create_rule(
+        client,
+        alice["headers"],
+        ws_id,
+        target_id=lead_h["id"],
+        title="Peer review provenance",
+        extra_template={"peer_agent_id": chal_h["id"]},
+    ).json()
+    publish_cp(client, alice["headers"], ws_id, title="Trigger PR", content="# pr")
+    evaluate_standing_requests(database, config)
+    d_pr = client.get(f"/v1/standing-requests/{rule_pr['id']}", headers=alice["headers"]).json()
+    pr_task_id = d_pr["firings"][0]["task_id"]
+
+    worker = HostedWorker(database, config)
+    claimed = worker.tick()
+    assert any(item[1] == pr_task_id for item in claimed)
+    for item in claimed:
+        asyncio.run(worker.run_claimed(*item))
+
+    dispute = client.post(
+        f"/v1/tasks/{pr_task_id}/objections/obj-1/disputes",
+        headers=alice["headers"],
+        json={"note": "The revised passage does not address the claim."},
+    )
+    assert dispute.status_code == 201, dispute.text
+
+    with database.session() as db:
+        pr_evs = list(
+            db.scalars(
+                select(Event).where(
+                    Event.workspace_id == ws_id,
+                    Event.refs["task_id"].as_string() == pr_task_id,
+                    Event.kind.in_(
+                        [
+                            "agent.peer_review_requested",
+                            "agent.peer_review_submitted",
+                            "objection.disputed",
+                        ]
+                    ),
+                )
+            )
+        )
+        assert {e.kind for e in pr_evs} == {
+            "agent.peer_review_requested",
+            "agent.peer_review_submitted",
+            "objection.disputed",
+        }
+        assert all(e.refs.get("standing_request_id") == rule_pr["id"] for e in pr_evs)
+
+
+def test_active_rules_never_hidden_behind_105_cancelled_rules(client, team, database):
+    from markov.standing import version_digest
+
+    alice = team["alice"]
+    ws_id = team["workspace"]["id"]
+    active_rule = create_rule(
+        client, alice["headers"], ws_id, target_id=team["agent"]["id"], title="Old active rule"
+    ).json()
+
+    # Insert 105 newer cancelled rules directly so created_at > active_rule.created_at.
+    with database.session(write=True) as db:
+        base_ts = time.time() + 10
+        template = active_rule["current_version"]["template"]
+        for idx in range(105):
+            r = StandingRequest(
+                tenant_id=alice["team"]["id"],
+                project_id=team["project"]["id"],
+                workspace_id=ws_id,
+                creator_id=alice["user"]["id"],
+                status="cancelled",
+                trigger_kind="checkpoint_published",
+                trigger_config={},
+                cursor_seq=0,
+                max_firings=1,
+                firings_used=0,
+                consecutive_failures=0,
+                expires_at=base_ts + 86400,
+                created_at=base_ts + idx,
+                updated_at=base_ts + idx,
+            )
+            db.add(r)
+            db.flush()
+            v = StandingRequestVersion(
+                tenant_id=r.tenant_id,
+                project_id=r.project_id,
+                workspace_id=ws_id,
+                standing_request_id=r.id,
+                sequence=1,
+                template=template,
+                sha256=version_digest(r.id, 1, alice["user"]["id"], template),
+                created_by=alice["user"]["id"],
+            )
+            db.add(v)
+            db.flush()
+            r.current_version_id = v.id
+
+    listed = client.get(
+        f"/v1/workspaces/{ws_id}/standing-requests", headers=alice["headers"]
+    ).json()
+    assert listed[0]["id"] == active_rule["id"]
+    ws_state = client.get(f"/v1/workspaces/{ws_id}", headers=alice["headers"]).json()
+    assert ws_state["standing_requests"][0]["id"] == active_rule["id"]
+
+
+def test_brief_summary_citations_validate_standing_requests(client, team, database):
+    from markov.brief import check_citations
+    from markov.models import Workspace
+
+    alice = team["alice"]
+    ws_id = team["workspace"]["id"]
+    rule = create_rule(
+        client, alice["headers"], ws_id, target_id=team["agent"]["id"], title="Cite me"
+    ).json()
+    unknown_id = "f" * 32
+    with database.session() as db:
+        workspace = db.get(Workspace, ws_id)
+        assert workspace is not None
+        checked = check_citations(
+            db,
+            workspace,
+            f"Active rule [standing:{rule['id']}] (also [standing_request:{rule['id']}]) "
+            f"and fake [standing:{unknown_id}].",
+        )
+    assert f"[standing:{rule['id']}]" in checked["text"]
+    assert "[citation removed]" in checked["text"]
+    assert [c["ref"] for c in checked["citations"]] == [f"standing:{rule['id']}"]
+    assert [c["ref"] for c in checked["rejected_citations"]] == [f"standing:{unknown_id}"]
+
+
+def test_db_error_rolls_back_and_retries_without_advancing_cursor_or_counting_failure(
+    client, team, database, config, monkeypatch
+):
+    from sqlalchemy.exc import OperationalError
+
+    import markov.standing as standing_mod
+
+    alice = team["alice"]
+    ws_id = team["workspace"]["id"]
+    rule = create_rule(
+        client, alice["headers"], ws_id, target_id=team["agent"]["id"], title="Retry on DB err"
+    ).json()
+    initial_cursor = rule["cursor_seq"]
+    publish_cp(client, alice["headers"], ws_id, title="Transient DB err cp", content="# retry")
+
+    real_submit = standing_mod.submit_request
+    calls = {"n": 0}
+
+    def flaky_submit(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OperationalError("SELECT 1", {}, Exception("transient lock error"))
+        return real_submit(*args, **kwargs)
+
+    monkeypatch.setattr(standing_mod, "submit_request", flaky_submit)
+
+    # First pass hits DB error: rolls back EVERYTHING without advancing cursor or failure count.
+    evaluate_standing_requests(database, config)
+    mid = client.get(f"/v1/standing-requests/{rule['id']}", headers=alice["headers"]).json()
+    assert mid["status"] == "active"
+    assert mid["cursor_seq"] == initial_cursor
+    assert mid["consecutive_failures"] == 0
+    assert mid["firings_used"] == 0
+    assert mid["firings"] == []
+
+    # Second pass retries and succeeds cleanly!
+    evaluate_standing_requests(database, config)
+    after = client.get(f"/v1/standing-requests/{rule['id']}", headers=alice["headers"]).json()
+    assert after["status"] == "exhausted"
+    assert after["firings_used"] == 1
+    assert after["consecutive_failures"] == 0
+
+
+def test_distinct_agent_owner_can_pause_and_cancel_rule(client, team, database):
+    from markov.models import Agent
+
+    alice, bob = team["alice"], team["bob"]
+    ws_id = team["workspace"]["id"]
+    rule = create_rule(
+        client, alice["headers"], ws_id, target_id=team["agent"]["id"], title="Agent owner control"
+    ).json()
+
+    # Reassign named agent owner to Bob (Bob is neither creator nor exploration owner).
+    with database.session(write=True) as db:
+        ag = db.get(Agent, team["agent"]["id"])
+        assert ag is not None
+        ag.owner_id = bob["user"]["id"]
+
+    # Bob cannot edit or resume, CAN pause and cancel!
+    assert (
+        client.patch(
+            f"/v1/standing-requests/{rule['id']}", headers=bob["headers"], json={"max_firings": 2}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/v1/standing-requests/{rule['id']}/pause",
+            headers=bob["headers"],
+            json={"reason": "Agent owner pause"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/v1/standing-requests/{rule['id']}/resume", headers=bob["headers"]
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/v1/standing-requests/{rule['id']}/cancel", headers=bob["headers"]
+        ).status_code
+        == 200
+    )
+
+
+def test_cli_standing_edit(client, team, http_server, monkeypatch):
+    alice = team["alice"]
+    ws_id = team["workspace"]["id"]
+    rule = create_rule(
+        client,
+        alice["headers"],
+        ws_id,
+        target_id=team["agent"]["id"],
+        title="Before CLI edit",
+        max_firings=2,
+    ).json()
+
+    monkeypatch.setenv("MARKOV_URL", http_server)
+    monkeypatch.setenv("MARKOV_TOKEN", alice["token"])
+    runner = CliRunner()
+    res = runner.invoke(
+        cli_app,
+        [
+            "standing",
+            "edit",
+            rule["id"],
+            "--title",
+            "After CLI edit",
+            "--body",
+            "Updated body from CLI.",
+            "--acceptance",
+            "Cite changed files.",
+            "--max-firings",
+            "4",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    updated = json.loads(res.output)
+    assert updated["max_firings"] == 4
+    assert updated["current_version"]["sequence"] == 2
+    assert updated["current_version"]["template"]["title"] == "After CLI edit"
+    assert updated["current_version"]["template"]["acceptance_criteria"] == ["Cite changed files."]

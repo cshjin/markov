@@ -159,6 +159,7 @@ export function WorkspacePage() {
   const activeTasks = state.tasks.filter(
     (task) => !['succeeded', 'failed', 'cancelled'].includes(task.status),
   )
+  const standingParam = params.get('standing') ?? undefined
   const activeStanding = (state.standing_requests ?? []).filter(
     (rule) => rule.status === 'active' && !rule.expired,
   )
@@ -932,13 +933,14 @@ export function WorkspacePage() {
         />
       )}
       {settings && <WorkspaceSettings state={state} onClose={() => setSettings(false)} />}
-      {standingOpen && (
+      {(standingOpen || !!standingParam) && (
         <StandingRequestsDialog
           state={state}
-          initialRuleId={standingRuleId}
+          initialRuleId={standingRuleId ?? standingParam}
           onClose={() => {
             setStandingOpen(false)
             setStandingRuleId(undefined)
+            if (standingParam) selectParam('standing')
           }}
           onOpenTask={openTask}
         />

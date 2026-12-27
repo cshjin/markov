@@ -113,15 +113,26 @@ test('create, trigger, edit, pause, resume, and cancel a standing request with b
   await expect(versionsSection).toContainText('v1 · Check next checkpoint assumptions')
   await expectAccessible(page, 'dialog[open]')
 
-  // Pause -> banner disappears; resume -> banner reappears; cancel -> permanently cancelled.
+  // Pause -> banner disappears; resume -> banner reappears; cancel -> permanently cancelled & no Paused callout.
   await dialog.getByRole('button', { name: 'Pause' }).click()
   await expect(dialog.locator('.status-paused')).toBeVisible()
+  await expect(dialog.getByText(/Paused:/)).toBeVisible()
   await dialog.getByRole('button', { name: 'Resume' }).click()
   await expect(dialog.locator('.status-active')).toBeVisible()
   await dialog.getByRole('button', { name: 'Cancel rule' }).click()
   await expect(dialog.locator('.status-cancelled')).toBeVisible()
+  await expect(dialog.getByText(/Paused:/)).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Close dialog' }).click()
   await expect(page.getByRole('region', { name: 'Waiting for' })).toHaveCount(0)
+
+  // System rule events in History show "Standing request", never "Team member".
+  await page.getByRole('tab', { name: 'History' }).click()
+  const firedRow = page
+    .locator('.event-row', { hasText: 'Standing request filed: Check next checkpoint assumptions' })
+    .first()
+  await expect(firedRow).toBeVisible()
+  await expect(firedRow.locator('.event-meta')).toContainText('Standing request')
+  await expect(firedRow.locator('.event-meta')).not.toContainText('Team member')
 
   expect(errors).toEqual([])
 })
