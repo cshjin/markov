@@ -484,11 +484,25 @@ def fleet_workspace_access(db: Session, user_id: str, fleet: Fleet, workspace_id
     return workspace
 
 
+def lock_project_no_key_update(db: Session, project_id: str) -> Project | None:
+    """Lock a project row with PostgreSQL FOR NO KEY UPDATE.
+
+    Serializes handle reservations and promotion link creation without conflicting
+    with FOR KEY SHARE foreign-key checks taken by concurrent checkpoint/task inserts.
+    """
+    return db.scalar(
+        select(Project)
+        .where(Project.id == project_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+
+
 def project_handle_available(
     db: Session, project: Project, handle: str, *, joining_user_id: str | None = None
 ) -> None:
     """Serialize the shared person/agent/fleet namespace on the project row."""
-    db.refresh(project, with_for_update=True)
+    lock_project_no_key_update(db, project.id)
     person = (
         select(User.id)
         .join(ProjectMember, ProjectMember.user_id == User.id)
@@ -656,3 +670,50 @@ def standing_request_access(
             "Only the creator, the exploration owner, or an owner of a named agent can pause or cancel this standing request.",
         )
     return rule, workspace
+
+
+def require_promotion_client(client_header: str | None) -> None:
+    """MCP clients cannot preview, execute, or inspect local-to-group promotions."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients cannot perform local-to-group promotions.",
+        )
+
+
+def promotion_project_access(
+    db: Session, user_id: str, project_id: str, client_header: str | None
+) -> Project:
+    """Every promotion route requires current human project membership and refuses MCP clients."""
+    project = project_access(db, user_id, project_id)
+    require_promotion_client(client_header)
+    return project
+
+
+def promotion_workspace_access(
+    db: Session,
+    user_id: str,
+    workspace_id: str,
+    client_header: str | None,
+    *,
+    writable: bool = False,
+) -> Workspace:
+    """Authorize reading or incrementally promoting into a linked hub exploration."""
+    workspace = workspace_access(db, user_id, workspace_id)
+    require_promotion_client(client_header)
+    if writable and workspace.status == "archived":
+        raise Problem(
+            409,
+            "WORKSPACE_ARCHIVED",
+            "Reopen this exploration before promoting additional checkpoints into it.",
+        )
+    return workspace
+
+
+def promotion_agent_access(db: Session, user_id: str, project: Project, agent_id: str) -> Agent:
+    """A mapped hub agent must live in the target project and belong to the promoting user."""
+    agent = agent_access(db, user_id, agent_id, owner=True)
+    if (agent.project_id, agent.tenant_id) != (project.id, project.tenant_id):
+        raise not_found()
+    return agent

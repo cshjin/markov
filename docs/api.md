@@ -82,6 +82,10 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/standing-requests/{id}/pause` | Pause an active standing request |
 | `POST /v1/standing-requests/{id}/resume` | Resume a paused rule from the latest event position |
 | `POST /v1/standing-requests/{id}/cancel` | Permanently cancel a standing request |
+| `POST /v1/projects/{id}/promotions/preview` | Validate a local promotion bundle and return `preview_sha256` without storing anything |
+| `POST /v1/projects/{id}/promotions` | Execute or resume a previewed local promotion (`Idempotency-Key` + `preview_sha256`) |
+| `GET /v1/projects/{id}/promotions` | List accessible local-to-group promotion links in a project |
+| `GET /v1/workspaces/{id}/promotion` | Inspect an exploration's promotion link and checkpoint `local_origin` provenance |
 
 ## Anchored artifact comments
 
@@ -202,6 +206,41 @@ rejected (`422`) on HTTP routes. Editing (`PATCH`) creates a new immutable versi
 changing already-filed requests or allowing changes to the trigger or expiry. Exploration
 exports include `standing_requests`, `standing_request_versions`, and
 `standing_request_firings`. See [ADR 0011](adr/0011-standing-requests.md).
+
+## Local-to-group promotion
+
+Selected explorations from a local Markov SQLite database (personal sidecar or local
+`markov init` install) can be promoted to an authorized team-hub project in two explicit
+phases:
+
+1. `POST /v1/projects/{id}/promotions/preview` (read-only) validates the bundle, rejects
+   forbidden credential/private-session keys and raw tokens (`mk_…`, `Bearer …`), checks
+   every checkpoint and file against safe path/size/UTF-8 rules and `source_sha256`
+   (`422 HASH_MISMATCH`), checks owner-only agent mappings, verifies immutable provenance
+   for any already-promoted items (`409 PROVENANCE_CONFLICT` on divergence), runs secret
+   scan warnings, and returns an exact execution-plan-bound `preview_sha256`.
+2. `POST /v1/projects/{id}/promotions` runs inside one atomic database transaction and
+   requires `Idempotency-Key` (8–100 chars) and the exact `preview_sha256`
+   (`409 PREVIEW_MISMATCH` if either the bundle or resolved hub plan changed before a
+   fresh execution). Replaying the same `(promoter_id, idempotency_key)` with the same
+   project and payload returns the saved completed receipt independently of later hub
+   state changes (or resumes an `in_progress` receipt from `PromotionLink` maps) without
+   creating duplicates; reusing a key with a different payload or project returns
+   `409 IDEMPOTENCY_CONFLICT`. Subsequent promotions from the same
+   `(source_instance_id, source_workspace_id)` attach to the existing `PromotionLink`,
+   preserve decision supersession (`source_supersedes_id`), and append only new
+   checkpoints.
+
+Every promotion route requires a human credential and current `project_access` /
+`workspace_access` (`404` for outsiders or removed members; `409 WORKSPACE_ARCHIVED` for
+archived hub explorations) and refuses runner credentials and MCP clients (`403`).
+Promoted checkpoints record an immutable `local_origin` object alongside their manifest,
+promoted decisions always set `accepts_checkpoint: false`, and promoted evidence preserves
+its bounded trust label (`self_reported`, `shared_context`, or `synthetic`) without
+fabricating hub tasks or attempts. `GET /v1/workspaces/{id}/export` includes the
+exploration's `promotion` link and each checkpoint's `local_origin`. See
+[Start local, share with your group](local-to-group.md) and
+[ADR 0013](adr/0013-local-to-group-promotion.md).
 
 ## Waiting for changes
 

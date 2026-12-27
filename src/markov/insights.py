@@ -1234,10 +1234,15 @@ def project_outcomes(
         for ev_task_id, ev_details in db.execute(
             select(Evidence.task_id, Evidence.details).where(
                 Evidence.project_id == project.id,
+                Evidence.task_id.is_not(None),
                 Evidence.task_id.in_(window_tasks_subq),
             )
         ):
-            if ev_task_id in task_id_set and isinstance(ev_details, dict):
+            if (
+                ev_task_id is not None
+                and ev_task_id in task_id_set
+                and isinstance(ev_details, dict)
+            ):
                 evidence_by_task[ev_task_id].append(ev_details)
 
         # Ordered by committed (seq, created_at, id) so first review respects commit order.

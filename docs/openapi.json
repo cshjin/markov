@@ -8592,6 +8592,246 @@
         }
       }
     },
+    "/v1/projects/{project_id}/promotions/preview": {
+      "post": {
+        "tags": [
+          "local promotions"
+        ],
+        "summary": "Preview",
+        "operationId": "preview_v1_projects__project_id__promotions_preview_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromotionBundle"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Preview V1 Projects  Project Id  Promotions Preview Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/projects/{project_id}/promotions": {
+      "post": {
+        "tags": [
+          "local promotions"
+        ],
+        "summary": "Promote",
+        "operationId": "promote_v1_projects__project_id__promotions_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 8,
+              "maxLength": 100,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromotionExecute"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Promote V1 Projects  Project Id  Promotions Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "local promotions"
+        ],
+        "summary": "List Promotions",
+        "operationId": "list_promotions_v1_projects__project_id__promotions_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "source_instance_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Instance Id"
+            }
+          },
+          {
+            "name": "source_workspace_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Promotions V1 Projects  Project Id  Promotions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/promotion": {
+      "get": {
+        "tags": [
+          "local promotions"
+        ],
+        "summary": "Workspace Promotion",
+        "operationId": "workspace_promotion_v1_workspaces__workspace_id__promotion_get",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Workspace Promotion V1 Workspaces  Workspace Id  Promotion Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -11574,6 +11814,685 @@
           "name"
         ],
         "title": "ProjectCreate"
+      },
+      "PromotionAgentMapping": {
+        "properties": {
+          "source_agent_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Agent Id"
+          },
+          "source_handle": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{1,31}$",
+            "title": "Source Handle"
+          },
+          "source_name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Name"
+          },
+          "source_execution_mode": {
+            "type": "string",
+            "enum": [
+              "hosted",
+              "connector",
+              "opencode",
+              "acp"
+            ],
+            "title": "Source Execution Mode",
+            "default": "hosted"
+          },
+          "source_description": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Source Description",
+            "default": ""
+          },
+          "source_tagline": {
+            "type": "string",
+            "maxLength": 140,
+            "title": "Source Tagline",
+            "default": ""
+          },
+          "source_capabilities": {
+            "items": {
+              "type": "string",
+              "maxLength": 40,
+              "minLength": 2,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9 _./+&-]*$"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Source Capabilities"
+          },
+          "target_agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Agent Id"
+          },
+          "target_handle": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{1,31}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Handle"
+          },
+          "create_if_missing": {
+            "type": "boolean",
+            "title": "Create If Missing",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_handle",
+          "source_name"
+        ],
+        "title": "PromotionAgentMapping"
+      },
+      "PromotionBundle": {
+        "properties": {
+          "source_instance_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Instance Id"
+          },
+          "source_workspace_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Workspace Id"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 16000,
+            "minLength": 1,
+            "title": "Goal"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "project",
+              "restricted"
+            ],
+            "title": "Visibility",
+            "default": "project"
+          },
+          "member_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Member Ids"
+          },
+          "tags": {
+            "items": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Tags"
+          },
+          "checkpoints": {
+            "items": {
+              "$ref": "#/components/schemas/PromotionCheckpointItem"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Checkpoints"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/PromotionDecisionItem"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Decisions"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/PromotionEvidenceItem"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Evidence"
+          },
+          "agent_mappings": {
+            "items": {
+              "$ref": "#/components/schemas/PromotionAgentMapping"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Agent Mappings"
+          },
+          "excluded_summary": {
+            "$ref": "#/components/schemas/PromotionExcludedSummary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_instance_id",
+          "source_workspace_id",
+          "title",
+          "goal",
+          "checkpoints"
+        ],
+        "title": "PromotionBundle"
+      },
+      "PromotionCheckpointItem": {
+        "properties": {
+          "source_checkpoint_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Checkpoint Id"
+          },
+          "source_sequence": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Source Sequence"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 16000,
+            "minLength": 1,
+            "title": "Summary"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/PromotionFile"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Files"
+          },
+          "deleted_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Deleted Paths"
+          },
+          "repository": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Repository",
+            "default": ""
+          },
+          "base_commit": {
+            "type": "string",
+            "pattern": "^([0-9a-fA-F]{7,64})?$",
+            "title": "Base Commit",
+            "default": ""
+          },
+          "coverage": {
+            "type": "string",
+            "enum": [
+              "selected_files",
+              "document_only"
+            ],
+            "title": "Coverage",
+            "default": "selected_files"
+          },
+          "findings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Findings"
+          },
+          "risks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Risks"
+          },
+          "source_base_checkpoint_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Base Checkpoint Id"
+          },
+          "source_task_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Task Id"
+          },
+          "source_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Source Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_checkpoint_id",
+          "source_sequence",
+          "title",
+          "summary",
+          "source_sha256"
+        ],
+        "title": "PromotionCheckpointItem"
+      },
+      "PromotionDecisionItem": {
+        "properties": {
+          "source_decision_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Decision Id"
+          },
+          "source_checkpoint_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Checkpoint Id"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "rationale": {
+            "type": "string",
+            "maxLength": 16000,
+            "minLength": 1,
+            "title": "Rationale"
+          },
+          "source_accepted_checkpoint": {
+            "type": "boolean",
+            "title": "Source Accepted Checkpoint",
+            "default": false
+          },
+          "source_supersedes_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Supersedes Id"
+          },
+          "source_created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_decision_id",
+          "source_checkpoint_id",
+          "title",
+          "rationale"
+        ],
+        "title": "PromotionDecisionItem"
+      },
+      "PromotionEvidenceItem": {
+        "properties": {
+          "source_evidence_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Evidence Id"
+          },
+          "source_checkpoint_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Checkpoint Id"
+          },
+          "kind": {
+            "type": "string",
+            "maxLength": 30,
+            "minLength": 1,
+            "title": "Kind"
+          },
+          "trust": {
+            "type": "string",
+            "enum": [
+              "self_reported",
+              "shared_context",
+              "synthetic"
+            ],
+            "title": "Trust",
+            "default": "self_reported"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 180,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Summary",
+            "default": ""
+          },
+          "source_agent_handle": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{1,31}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Agent Handle"
+          },
+          "details": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Details"
+          },
+          "source_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Source Sha256"
+          },
+          "source_details_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Details Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_evidence_id",
+          "source_checkpoint_id",
+          "kind",
+          "source_sha256"
+        ],
+        "title": "PromotionEvidenceItem"
+      },
+      "PromotionExcludedSummary": {
+        "properties": {
+          "unselected_checkpoints": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Unselected Checkpoints",
+            "default": 0
+          },
+          "private_sessions_excluded": {
+            "type": "boolean",
+            "const": true,
+            "title": "Private Sessions Excluded",
+            "default": true
+          },
+          "credentials_excluded": {
+            "type": "boolean",
+            "const": true,
+            "title": "Credentials Excluded",
+            "default": true
+          },
+          "excluded_items": {
+            "items": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Excluded Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PromotionExcludedSummary"
+      },
+      "PromotionExecute": {
+        "properties": {
+          "source_instance_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Instance Id"
+          },
+          "source_workspace_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Source Workspace Id"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "goal": {
+            "type": "string",
+            "maxLength": 16000,
+            "minLength": 1,
+            "title": "Goal"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "project",
+              "restricted"
+            ],
+            "title": "Visibility",
+            "default": "project"
+          },
+          "member_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Member Ids"
+          },
+          "tags": {
+            "items": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Tags"
+          },
+          "checkpoints": {
+            "items": {
+              "$ref": "#/components/schemas/PromotionCheckpointItem"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Checkpoints"
+          },
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/PromotionDecisionItem"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Decisions"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/PromotionEvidenceItem"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Evidence"
+          },
+          "agent_mappings": {
+            "items": {
+              "$ref": "#/components/schemas/PromotionAgentMapping"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Agent Mappings"
+          },
+          "excluded_summary": {
+            "$ref": "#/components/schemas/PromotionExcludedSummary"
+          },
+          "preview_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Preview Sha256"
+          },
+          "acknowledge_warnings": {
+            "type": "boolean",
+            "title": "Acknowledge Warnings",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_instance_id",
+          "source_workspace_id",
+          "title",
+          "goal",
+          "checkpoints",
+          "preview_sha256"
+        ],
+        "title": "PromotionExecute"
+      },
+      "PromotionFile": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 4194304,
+            "title": "Content"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "100644",
+              "100755"
+            ],
+            "title": "Mode",
+            "default": "100644"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "document",
+              "code",
+              "log",
+              "data"
+            ],
+            "title": "Kind",
+            "default": "document"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "content"
+        ],
+        "title": "PromotionFile"
       },
       "PublicationConfirm": {
         "properties": {

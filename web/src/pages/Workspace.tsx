@@ -18,6 +18,7 @@ import {
   FileText,
   FlaskConical,
   GitCommitHorizontal,
+  Laptop,
   Link2,
   ListChecks,
   LockKeyhole,
@@ -199,6 +200,12 @@ export function WorkspacePage() {
               )}
               {workspace.visibility === 'restricted' ? 'Selected people' : 'Project members'}
             </Badge>
+            {state.promotion && (
+              <Badge tone="blue">
+                <Laptop size={11} />
+                Promoted from local
+              </Badge>
+            )}
           </div>
           <h1>{workspace.title}</h1>
           <p>{workspace.goal}</p>
@@ -420,7 +427,15 @@ export function WorkspacePage() {
                           ? 'CURRENT CHECKPOINT'
                           : 'SELECTED EARLIER CHECKPOINT'}
                       </span>
-                      <Badge tone="sage">c{checkpoint.sequence} · published</Badge>
+                      <div className="checkpoint-summary-badges">
+                        <Badge tone="sage">c{checkpoint.sequence} · published</Badge>
+                        {checkpoint.local_origin && (
+                          <Badge tone="blue">
+                            <Laptop size={11} />
+                            Promoted · local c{checkpoint.local_origin.source_sequence}
+                          </Badge>
+                        )}
+                      </div>
                     </div>
                     <h2>{checkpoint.title}</h2>
                     <UseInSession
@@ -433,6 +448,20 @@ export function WorkspacePage() {
                       }}
                     />
                     <Markdown>{checkpoint.summary}</Markdown>
+                    {checkpoint.local_origin && (
+                      <div
+                        className="local-origin-strip"
+                        role="region"
+                        aria-label="Local promotion provenance"
+                      >
+                        <Laptop size={14} />
+                        <span>
+                          Promoted from <code>{checkpoint.local_origin.source_instance_id}</code> ·
+                          local c{checkpoint.local_origin.source_sequence} · verified sha256{' '}
+                          <code>{checkpoint.local_origin.source_sha256.slice(0, 16)}…</code>
+                        </span>
+                      </div>
+                    )}
                     <div className="checkpoint-byline">
                       <Avatar
                         name={personName(checkpoint.author_id, state.principals)}
@@ -778,14 +807,13 @@ export function WorkspacePage() {
               return evidenceItems.length ? (
                 <div className="evidence-grid">
                   {evidenceItems.map((evidence) => {
-                    const task = state.tasks.find((t) => t.id === evidence.task_id)
+                    const task = evidence.task_id
+                      ? state.tasks.find((t) => t.id === evidence.task_id)
+                      : undefined
                     const cp = state.checkpoints.find((c) => c.id === evidence.checkpoint_id)
-                    return (
-                      <button
-                        className="panel evidence-card"
-                        key={evidence.id}
-                        onClick={() => openTask(evidence.task_id)}
-                      >
+                    const promotedOrigin = evidence.details.local_origin
+                    const cardContent = (
+                      <>
                         <div className="evidence-card-top">
                           <span
                             className={`evidence-icon ${evidence.kind === 'test_run' ? 'blue' : ''}`}
@@ -799,13 +827,30 @@ export function WorkspacePage() {
                           <Badge tone={evidence.trust === 'synthetic' ? 'amber' : 'sage'}>
                             {evidence.trust.replaceAll('_', ' ')}
                           </Badge>
-                          <ArrowUpRight size={16} />
+                          {promotedOrigin && (
+                            <Badge tone="blue">
+                              <Laptop size={11} />
+                              Promoted from local
+                            </Badge>
+                          )}
+                          {evidence.task_id && <ArrowUpRight size={16} />}
                         </div>
-                        <h3>{task?.title ?? 'Execution record'}</h3>
+                        <h3>
+                          {task?.title ??
+                            (typeof evidence.details.promoted_title === 'string' &&
+                            evidence.details.promoted_title
+                              ? evidence.details.promoted_title
+                              : 'Execution record')}
+                        </h3>
                         <p>
-                          {evidence.kind === 'test_run'
-                            ? `Named recipe · exit code ${evidence.details.exit_code}`
-                            : `${typeof evidence.details.model === 'string' && evidence.details.model ? evidence.details.model : 'Model'} · no experiment run`}
+                          {promotedOrigin
+                            ? typeof evidence.details.promoted_summary === 'string' &&
+                              evidence.details.promoted_summary
+                              ? evidence.details.promoted_summary
+                              : `Promoted from ${promotedOrigin.source_instance_id} · ${evidence.kind.replaceAll('_', ' ')}`
+                            : evidence.kind === 'test_run'
+                              ? `Named recipe · exit code ${evidence.details.exit_code}`
+                              : `${typeof evidence.details.model === 'string' && evidence.details.model ? evidence.details.model : 'Model'} · no experiment run`}
                         </p>
                         <div className="evidence-card-facts">
                           <span>
@@ -821,7 +866,20 @@ export function WorkspacePage() {
                           <span>{timeAgo(evidence.created_at)}</span>
                         </div>
                         <code>sha256 {evidence.sha256.slice(0, 20)}…</code>
+                      </>
+                    )
+                    return evidence.task_id ? (
+                      <button
+                        className="panel evidence-card"
+                        key={evidence.id}
+                        onClick={() => openTask(evidence.task_id!)}
+                      >
+                        {cardContent}
                       </button>
+                    ) : (
+                      <article className="panel evidence-card" key={evidence.id}>
+                        {cardContent}
+                      </article>
                     )
                   })}
                 </div>
@@ -1240,6 +1298,7 @@ function CheckpointsView({
               <small>
                 {timeAgo(cp.created_at)}
                 {cp.id === state.workspace.current_checkpoint_id && ' · current shared'}
+                {cp.local_origin && ` · local c${cp.local_origin.source_sequence}`}
               </small>
             </div>
           </button>
@@ -1252,7 +1311,15 @@ function CheckpointsView({
       <div className="checkpoint-content">
         <section className="panel">
           <div className="checkpoint-summary-header">
-            <Badge tone="sage">c{selected.sequence}</Badge>
+            <div className="checkpoint-summary-badges">
+              <Badge tone="sage">c{selected.sequence}</Badge>
+              {selected.local_origin && (
+                <Badge tone="blue">
+                  <Laptop size={11} />
+                  Promoted from local · local c{selected.local_origin.source_sequence}
+                </Badge>
+              )}
+            </div>
             <span className="muted text-small">{fullDate(selected.created_at)}</span>
           </div>
           <h2>{selected.title}</h2>
@@ -1302,6 +1369,47 @@ function CheckpointsView({
             <code>{selected.manifest_sha256}</code>
             <CopyButton value={selected.manifest_sha256} />
           </div>
+          {selected.local_origin && (
+            <section className="local-origin-box" aria-label="Local origin provenance">
+              <div className="local-origin-box-header">
+                <span>LOCAL ORIGIN PROVENANCE · VERIFIED SOURCE SHA-256</span>
+                <CopyButton value={selected.local_origin.source_sha256} />
+              </div>
+              <dl className="local-origin-meta">
+                <div>
+                  <dt>Source instance</dt>
+                  <dd>
+                    <code>{selected.local_origin.source_instance_id}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Source exploration</dt>
+                  <dd>
+                    <code>{selected.local_origin.source_workspace_id}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Original checkpoint</dt>
+                  <dd>
+                    local c{selected.local_origin.source_sequence} ·{' '}
+                    <code>{selected.local_origin.source_checkpoint_id.slice(0, 12)}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Promoted by</dt>
+                  <dd>
+                    {personName(selected.local_origin.promoted_by, state.principals)} ·{' '}
+                    {fullDate(selected.local_origin.promoted_at)}
+                  </dd>
+                </div>
+              </dl>
+              <code className="local-origin-hash">{selected.local_origin.source_sha256}</code>
+              <p className="local-origin-note">
+                Promoted from a local Markov instance. Source content hash verified; promotion does
+                not imply team acceptance or independent verification.
+              </p>
+            </section>
+          )}
         </section>
         <section className="panel sources-panel">
           <SectionHeading

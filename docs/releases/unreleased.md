@@ -133,6 +133,19 @@ without changing the frozen-input, human-acceptance model.
     volume (`tasks`, `attempts_per_task`, `median_time_to_decision_seconds`, 11 canonical
     `failure_classes`, per-agent breakdown, and honest `usage` with `incomplete_usage` / `≥`
     labeling that never invents `$0` cost), `markov project outcomes`, and an **Outcomes** page.
+- **Local-to-group promotion** ([#83](https://github.com/cshjin/markov/issues/83),
+  [ADR 0013](../adr/0013-local-to-group-promotion.md)): explicitly preview and promote
+  selected checkpoints, decisions, and evidence from a local SQLite database (personal
+  sidecar or standalone local install) into a team-hub project with immutable
+  `local_origin` provenance, owner-scoped agent identity mapping (`connector`, `opencode`,
+  and `acp` auto-created agents start on `manual` policy), trust preservation (local
+  decisions never confer team acceptance; evidence keeps its bounded trust label),
+  strict credential and private-session exclusion, idempotent resumable receipts, and
+  incremental checkpoint appends. Adds `POST /v1/projects/{id}/promotions/preview`,
+  `POST /v1/projects/{id}/promotions`, `GET /v1/projects/{id}/promotions`,
+  `GET /v1/workspaces/{id}/promotion`, `markov share preview|promote|status`,
+  `local_origin` provenance badges in the exploration UI, and export coverage. See
+  [Start local, share with your group](../local-to-group.md).
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -166,6 +179,10 @@ without changing the frozen-input, human-acceptance model.
   `work_requests.source_comment_id` for explicit comment-to-work-request provenance.
 - Migration `0019` adds `users.preferences` (non-null JSON, server default `'{}'`) for per-user
   UI preferences such as per-project hidden onboarding cards.
+- Migration `0020` adds `promotion_links` and `promotion_receipts`, adds nullable
+  `checkpoints.local_origin` JSON provenance, and makes `evidence.task_id` and
+  `evidence.attempt_id` nullable so promoted local evidence carries its own provenance
+  without synthetic hub tasks.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

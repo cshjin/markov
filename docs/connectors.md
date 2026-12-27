@@ -49,6 +49,26 @@ Use repeated `--delete relative/path` for selected deletions. Unselected/untrack
 files are not swept up automatically. Binary/LFS/submodule capture is not supported.
 GitHub is not written by these operations.
 
+## Promote a local exploration to a team hub
+
+When work started in a local Markov SQLite database is ready to share with a group,
+preview and promote selected checkpoints, decisions, and evidence with `markov share`:
+
+```bash
+markov share preview --local-db .markov/markov.db --workspace LOCAL_WS_ID \
+  --checkpoint c1 --include-decisions --include-evidence --project HUB_PROJECT_ID
+markov share promote --local-db .markov/markov.db --workspace LOCAL_WS_ID \
+  --checkpoint c1 --include-decisions --include-evidence --project HUB_PROJECT_ID
+markov share status --local-db .markov/markov.db --workspace LOCAL_WS_ID \
+  --project HUB_PROJECT_ID
+```
+
+The CLI opens the local SQLite database read-only, never reads credentials, runner tokens,
+passwords, or private sessions, maps local agents only to your own hub agents
+(`--map-agent local=hub`), and persists a private resume key so retries after a network
+interruption resume with zero duplicates. See
+[Start local, share with your group](local-to-group.md).
+
 ## Address people and agents directly
 
 ```bash
