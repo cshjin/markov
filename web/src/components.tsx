@@ -339,6 +339,7 @@ export function TextLink({ children, onClick }: { children: ReactNode; onClick: 
 type Toast = { id: number; message: string; error?: boolean }
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
+  const containerRef = useRef<HTMLDivElement>(null)
   const notify = useCallback((message: string, error = false) => {
     const id = Date.now() + Math.random()
     setToasts((current) => [...current.slice(-3), { id, message, error }])
@@ -347,10 +348,36 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       error ? 8000 : 4500,
     )
   }, [])
+  useEffect(() => {
+    const node = containerRef.current as
+      (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null
+    if (!node || typeof node.showPopover !== 'function') return
+    try {
+      if (toasts.length > 0) {
+        // Re-promote above any already-open top-layer <dialog>.showModal().
+        try {
+          node.hidePopover?.()
+        } catch {
+          // Ignore when not currently open.
+        }
+        node.showPopover()
+      } else {
+        node.hidePopover?.()
+      }
+    } catch {
+      // Fallback to fixed stacking if popover API is unavailable in the browser.
+    }
+  }, [toasts])
   return (
     <ToastContext.Provider value={notify}>
       {children}
-      <div className="toasts" aria-live="polite">
+      <div
+        ref={containerRef}
+        className="toasts"
+        popover="manual"
+        aria-live="polite"
+        aria-atomic="false"
+      >
         {toasts.map((toast) => (
           <div className={`toast ${toast.error ? 'toast-error' : ''}`} key={toast.id}>
             {toast.error ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}

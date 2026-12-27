@@ -129,7 +129,7 @@ export function TaskDrawer({
         approved,
         manifest_sha256: task!.manifest_sha256,
         note,
-        ...(approved
+        ...(approved && canShareSessionExcerpt
           ? {
               context_sharing: effectiveContextSharing,
               ...(effectiveContextSharing === 'owner_approved_excerpt'
@@ -186,6 +186,11 @@ export function TaskDrawer({
     }
   }
   const canManage = isOwner || task?.requester_id === me.user.id
+  const approvalExpired = Boolean(
+    task?.status === 'approval_required' &&
+    (task.readiness?.code === 'approval_expired' ||
+      (task.approval && task.approval.expires_at * 1000 <= Date.now())),
+  )
   const foreignWorkspace = Boolean(workspaceId && task && task.workspace_id !== workspaceId)
   const taskWorkspaceBinding =
     workspaceState && task && workspaceState.workspace.id === task.workspace_id
@@ -760,7 +765,31 @@ export function TaskDrawer({
                   <code>{task.manifest_sha256}</code>
                   <CopyButton value={task.manifest_sha256} />
                 </div>
-                {task.approval?.approver_id === me.user.id ? (
+                {approvalExpired ? (
+                  <div className="warning-callout" role="status">
+                    <p>
+                      <strong>
+                        This approval expired
+                        {task.approval ? ` on ${fullDate(task.approval.expires_at)}` : ''}.
+                      </strong>{' '}
+                      Expired approvals cannot be approved or declined. Create a fresh work request
+                      to review and approve current inputs, or cancel this expired task.
+                    </p>
+                    {!foreignWorkspace && (
+                      <div className="button-row">
+                        <Button
+                          icon={ArrowRight}
+                          onClick={() => {
+                            onClose()
+                            onRerun(task)
+                          }}
+                        >
+                          Create fresh request
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ) : task.approval?.approver_id === me.user.id ? (
                   <>
                     {canShareSessionExcerpt && (
                       <fieldset className="context-sharing-fieldset">
@@ -821,6 +850,30 @@ export function TaskDrawer({
                         placeholder="Any context for the team…"
                       />
                     </Field>
+                    {approve.isError && (
+                      <div className="inline-error" role="alert">
+                        <strong>Unable to record approval</strong>
+                        <p>
+                          {approve.error instanceof Error
+                            ? approve.error.message
+                            : 'Unable to record approval.'}
+                        </p>
+                        {approve.error instanceof ApiError &&
+                          approve.error.code === 'APPROVAL_EXPIRED' &&
+                          !foreignWorkspace && (
+                            <Button
+                              variant="secondary"
+                              icon={ArrowRight}
+                              onClick={() => {
+                                onClose()
+                                onRerun(task)
+                              }}
+                            >
+                              Create fresh request
+                            </Button>
+                          )}
+                      </div>
+                    )}
                     <div className="button-row">
                       <Button
                         variant="secondary"
@@ -873,6 +926,16 @@ export function TaskDrawer({
                         placeholder="Describe the local state and any side effects you checked."
                       />
                     </Field>
+                    {reconcile.isError && (
+                      <div className="inline-error" role="alert">
+                        <strong>Unable to record outcome</strong>
+                        <p>
+                          {reconcile.error instanceof Error
+                            ? reconcile.error.message
+                            : 'Unable to record confirmed outcome.'}
+                        </p>
+                      </div>
+                    )}
                     <Button
                       disabled={!note.trim()}
                       loading={reconcile.isPending}
@@ -1257,6 +1320,14 @@ export function TaskDrawer({
                   </div>
                 ))}
               </section>
+            )}
+            {cancel.isError && (
+              <div className="inline-error" role="alert">
+                <strong>Unable to cancel task</strong>
+                <p>
+                  {cancel.error instanceof Error ? cancel.error.message : 'Unable to cancel task.'}
+                </p>
+              </div>
             )}
             <div className="task-footer-actions">
               {['succeeded', 'failed', 'cancelled'].includes(task.status) ? (

@@ -1216,27 +1216,41 @@ export function MessageCard({
             )}
           </div>
         )}
-        {taskStatus && (
-          <button type="button" className="inline-task" onClick={() => onTask(task.id)}>
-            <Bot size={17} />
-            <div>
-              <strong>{task.title}</strong>
-              <small>
-                {task.status === 'queued'
-                  ? 'Waiting for an available execution endpoint'
-                  : task.status === 'running'
-                    ? 'Working from the frozen shared checkpoint'
-                    : task.status === 'approval_required'
-                      ? 'Waiting for the agent owner’s approval'
-                      : task.status === 'failed'
-                        ? task.error
-                        : 'Open the work item for its outcome and evidence'}
-              </small>
-            </div>
-            <Status value={task.status} />
-            <ArrowRight size={15} />
-          </button>
-        )}
+        {taskStatus &&
+          (() => {
+            const approvalExpired = Boolean(
+              task.status === 'approval_required' &&
+              task.approval &&
+              task.approval.expires_at * 1000 <= Date.now(),
+            )
+            return (
+              <button type="button" className="inline-task" onClick={() => onTask(task.id)}>
+                <Bot size={17} />
+                <div>
+                  <strong>{task.title}</strong>
+                  <small>
+                    {task.status === 'queued'
+                      ? 'Waiting for an available execution endpoint'
+                      : task.status === 'running'
+                        ? 'Working from the frozen shared checkpoint'
+                        : task.status === 'approval_required'
+                          ? approvalExpired
+                            ? 'Approval expired — open to create a fresh request'
+                            : 'Waiting for the agent owner’s approval'
+                          : task.status === 'failed'
+                            ? task.error
+                            : 'Open the work item for its outcome and evidence'}
+                  </small>
+                </div>
+                {approvalExpired ? (
+                  <Badge tone="amber">Approval expired</Badge>
+                ) : (
+                  <Status value={task.status} />
+                )}
+                <ArrowRight size={15} />
+              </button>
+            )
+          })()}
         {onReply && !isArchived && (
           <div className="message-actions">
             <button
