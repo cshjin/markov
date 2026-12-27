@@ -191,12 +191,15 @@ def _bound_evidence_details(
 
     summary_bytes = len(json.dumps(summary, allow_nan=False, ensure_ascii=False).encode("utf-8"))
     if summary_bytes > _BOUNDED_EVIDENCE_TARGET_BYTES:
-        compact: dict[str, Any] = {
-            key: raw_details[key]
-            for key in _SCALAR_EVIDENCE_KEYS
-            if key in raw_details
-            and (raw_details[key] is None or isinstance(raw_details[key], (bool, int, float, str)))
-        }
+        compact: dict[str, Any] = {}
+        for key in _SCALAR_EVIDENCE_KEYS:
+            if key not in raw_details:
+                continue
+            val = raw_details[key]
+            if isinstance(val, str):
+                compact[key] = _truncate_utf8(val, 2048)
+            elif val is None or isinstance(val, (bool, int, float)):
+                compact[key] = val
         if isinstance(raw_details.get("argv"), list):
             compact["argv"] = [_truncate_utf8(str(arg), 256) for arg in raw_details["argv"][:20]]
         for stream in ("stdout", "stderr"):
@@ -206,6 +209,14 @@ def _bound_evidence_details(
         compact["original_details_bytes"] = raw_bytes
         compact["original_details_sha256"] = original_sha256
         summary = compact
+
+    if len(json.dumps(summary, allow_nan=False, ensure_ascii=False).encode("utf-8")) > 60_000:
+        summary = {
+            "truncated": True,
+            "source_details_sha256": original_sha256,
+            "original_details_bytes": raw_bytes,
+            "keys_count": len(raw_details),
+        }
 
     return summary, canonical_hash(summary), original_sha256
 
@@ -987,6 +998,17 @@ def share_promote(
                 )
             if not yes and not typer.confirm("Resume this unconfirmed promotion to the team hub?"):
                 raise typer.Exit()
+        elif key and expected_preview:
+            # Explicit --key + --preview-sha256 supports direct lost-response replay even after
+            # hub state has moved on since the original preview/commit.
+            request_key = key
+            preview_hash = expected_preview
+            if not as_json:
+                console.print(f"[bold]Submitting promotion[/bold] (Idempotency-Key: {request_key})")
+            if not yes and not typer.confirm(
+                "Submit this previewed promotion bundle to the team hub?"
+            ):
+                raise typer.Exit()
         else:
             preview = client.post(f"/projects/{quote(project, safe='')}/promotions/preview", bundle)
             preview_hash = str(preview["preview_sha256"])
@@ -1023,7 +1045,7 @@ def share_promote(
                 key=request_key,
             )
         except ClientError as error:
-            if error.code == "PREVIEW_MISMATCH" and reused_saved_key:
+            if error.code == "PREVIEW_MISMATCH":
                 _clear_resume_key(client.url, project, bundle)
             if error.status == 0 or error.status >= 500:
                 raise ClientError(

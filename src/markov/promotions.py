@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from markov.acp_contract import validate_json_depth
 from markov.config import Settings
 from markov.db import persist
-from markov.errors import Problem, conflict
+from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.models import (
     Agent,
@@ -353,10 +353,12 @@ def _promoted_decision_rationale(
 
 def _order_decisions(
     db: Session,
+    user_id: str,
     decisions: list[PromotionDecisionItem],
     existing_link: PromotionLink | None,
+    existing_workspace: Workspace | None,
 ) -> list[PromotionDecisionItem]:
-    """Validate supersession graph and return decisions topologically ordered (predecessors first)."""
+    """Validate supersession graph & authority and return decisions topologically ordered."""
     if not decisions:
         return []
     by_id = {dec.source_decision_id: dec for dec in decisions}
@@ -388,13 +390,27 @@ def _order_decisions(
             )
         superseded_by_in_bundle[pred] = dec.source_decision_id
         # If this is a brand new decision superseding an already-promoted decision on the hub,
-        # verify that hub decision has not already been superseded by another decision.
+        # enforce the exact same author/owner authorization and single-supersession check as
+        # POST /v1/workspaces/{id}/decisions.
         if (
             existing_link is not None
             and dec.source_decision_id not in promoted_dec_map
             and pred in promoted_dec_map
         ):
             hub_pred_id = promoted_dec_map[pred]
+            previous = db.get(Decision, hub_pred_id)
+            if (
+                previous is None
+                or existing_workspace is None
+                or previous.workspace_id != existing_workspace.id
+            ):
+                raise not_found()
+            if previous.author_id != user_id and existing_workspace.owner_id != user_id:
+                raise Problem(
+                    403,
+                    "FORBIDDEN",
+                    "Only the author or exploration owner can supersede a decision.",
+                )
             existing_successor = db.scalar(
                 select(Decision.id).where(Decision.supersedes_id == hub_pred_id)
             )
@@ -519,6 +535,7 @@ def _verify_existing_provenance(
             or ev_origin.get("source_checkpoint_id") != ev.source_checkpoint_id
             or ev_origin.get("source_sha256") != ev.source_sha256
             or ev_origin.get("source_details_sha256") != ev.source_details_sha256
+            or ev_origin.get("source_agent_handle") != ev.source_agent_handle
             or existing_details.get("promoted_title") != expected_title
             or existing_details.get("promoted_summary") != ev.summary
         ):
@@ -641,6 +658,35 @@ def _plan_agents(
                 "owner_id": user_id,
             }
         )
+
+    # Validate and bind any inherited link.agent_map entries referenced by NEW evidence items.
+    explicit_handles = {m.source_handle for m in bundle.agent_mappings}
+    promoted_ev_map = existing_link.promoted_evidence_map if existing_link else {}
+    inherited_handles = sorted(
+        {
+            ev.source_agent_handle
+            for ev in bundle.evidence
+            if ev.source_agent_handle
+            and ev.source_evidence_id not in promoted_ev_map
+            and ev.source_agent_handle not in explicit_handles
+            and ev.source_agent_handle in existing_map
+        }
+    )
+    for source_handle in inherited_handles:
+        target = promotion_agent_access(db, user_id, project, existing_map[source_handle])
+        plan.append(
+            {
+                "source_handle": source_handle,
+                "source_agent_id": None,
+                "action": "map_existing",
+                "inherited": True,
+                "hub_agent_id": target.id,
+                "hub_handle": target.handle,
+                "execution_mode": target.execution_mode,
+                "policy": target.policy,
+                "owner_id": target.owner_id,
+            }
+        )
     return plan
 
 
@@ -650,6 +696,7 @@ def _validate_and_prepare_bundle(
     project: Project,
     bundle: PromotionBundle,
     existing_link: PromotionLink | None,
+    existing_workspace: Workspace | None,
     settings: Settings,
 ) -> tuple[list[dict[str, Any]], list[PromotionDecisionItem], list[dict[str, Any]], list[str]]:
     """Validate zero-secret boundaries, file paths/sizes, content hashes, references, provenance, and agents."""
@@ -778,7 +825,9 @@ def _validate_and_prepare_bundle(
                 f"Decision '{dec.source_decision_id}' references unselected checkpoint "
                 f"'{dec.source_checkpoint_id}'.",
             )
-    ordered_decisions = _order_decisions(db, bundle.decisions, existing_link)
+    ordered_decisions = _order_decisions(
+        db, user_id, bundle.decisions, existing_link, existing_workspace
+    )
 
     mapped_handles = {m.source_handle for m in bundle.agent_mappings}
     if existing_link:
@@ -920,9 +969,13 @@ def _build_preview_contract(
         existing_workspace.member_ids if existing_workspace else bundle.member_ids
     )
     payload_hash = bundle_payload_sha256(project.id, bundle)
+    base_checkpoint_id = existing_workspace.current_checkpoint_id if existing_workspace else None
+    base_checkpoint_sequence = existing_workspace.checkpoint_seq if existing_workspace else 0
     execution_plan = {
         "mode": mode,
         "target_workspace_id": existing_workspace.id if existing_workspace else None,
+        "base_checkpoint_id": base_checkpoint_id,
+        "base_checkpoint_sequence": base_checkpoint_sequence,
         "audience": {
             "visibility": effective_visibility,
             "member_ids": effective_member_ids,
@@ -972,6 +1025,8 @@ def _build_preview_contract(
         "target_exploration": {
             "action": mode,
             "workspace_id": existing_workspace.id if existing_workspace else None,
+            "base_checkpoint_id": base_checkpoint_id,
+            "base_checkpoint_sequence": base_checkpoint_sequence,
             "title": existing_workspace.title if existing_workspace else bundle.title,
             "goal": existing_workspace.goal if existing_workspace else bundle.goal,
             "visibility": effective_visibility,
@@ -1048,7 +1103,7 @@ def preview_promotion(
         )
 
     prepared_checkpoints, ordered_decisions, agent_plan, warnings = _validate_and_prepare_bundle(
-        db, user_id, project, bundle, existing_link, settings
+        db, user_id, project, bundle, existing_link, existing_workspace, settings
     )
     return _build_preview_contract(
         db,
@@ -1165,7 +1220,7 @@ def execute_promotion(
         )
 
     prepared_checkpoints, ordered_decisions, agent_plan, warnings = _validate_and_prepare_bundle(
-        db, user_id, project, data, existing_link, settings
+        db, user_id, project, data, existing_link, workspace, settings
     )
     current_contract = _build_preview_contract(
         db,

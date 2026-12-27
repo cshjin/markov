@@ -2493,3 +2493,679 @@ def test_m5_default_local_db_discovers_markov_home_personal_sqlite(tmp_path, mon
     default_personal.write_bytes(b"")
     monkeypatch.setattr(Path, "home", lambda: fake_home)
     assert _resolve_local_db(None) == default_personal.resolve()
+
+
+def test_r2_h1_decision_supersession_requires_author_or_exploration_owner(client, team, config):
+    """R2 High #1: Only the superseded decision's author or exploration owner can supersede it (403 otherwise)."""
+    project_id = team["project"]["id"]
+    alice_headers = team["alice"]["headers"]
+    bob_headers = team["bob"]["headers"]
+
+    # Invite a third member (Charlie) into the project so we can test non-author, non-owner supersession too.
+    inv = client.post(
+        f"/v1/projects/{project_id}/invitations", headers=alice_headers, json={}
+    ).json()["token"]
+    charlie = register(client, "charliesup")
+    client.post(
+        "/v1/invitations/accept", headers=charlie["headers"], json={"token": inv}
+    ).raise_for_status()
+
+    cp1 = make_checkpoint_item(
+        source_checkpoint_id="r2-h1-cp-1",
+        source_sequence=1,
+        title="Baseline",
+        summary="Decision authority test.",
+        files=[{"path": "plan.md", "content": "plan v1\n"}],
+        settings=config,
+    )
+    b1 = make_bundle(
+        source_instance_id="local:r2-h1",
+        source_workspace_id="localws-r2-h1",
+        checkpoints=[cp1],
+        decisions=[
+            {
+                "source_decision_id": "r2-h1-dec-alice",
+                "source_checkpoint_id": "r2-h1-cp-1",
+                "title": "Alice initial decision",
+                "rationale": "Initial direction.",
+            }
+        ],
+        settings=config,
+    )
+    p1 = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=alice_headers, json=b1
+    ).json()
+    client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**alice_headers, "Idempotency-Key": "r2-h1-seed-01"},
+        json={**b1, "preview_sha256": p1["preview_sha256"]},
+    ).raise_for_status()
+
+    # Bob is neither dec-alice's author nor the exploration owner -> MUST get 403 FORBIDDEN!
+    bob_supersede = make_bundle(
+        source_instance_id="local:r2-h1",
+        source_workspace_id="localws-r2-h1",
+        checkpoints=[cp1],
+        decisions=[
+            {
+                "source_decision_id": "r2-h1-dec-bob-bad",
+                "source_checkpoint_id": "r2-h1-cp-1",
+                "title": "Unauthorized override",
+                "rationale": "Trying to supersede Alice's decision.",
+                "source_supersedes_id": "r2-h1-dec-alice",
+            }
+        ],
+        settings=config,
+    )
+    bob_prev = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=bob_headers, json=bob_supersede
+    )
+    assert bob_prev.status_code == 403, bob_prev.text
+    bob_exec = client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**bob_headers, "Idempotency-Key": "r2-h1-bob-bad-01"},
+        json={**bob_supersede, "preview_sha256": "a" * 64},
+    )
+    assert bob_exec.status_code == 403, bob_exec.text
+
+    # Bob records his own decision; Charlie (neither author nor owner) gets 403 trying to supersede it,
+    # while Alice (exploration owner) is allowed to supersede Bob's decision (201).
+    bob_own = make_bundle(
+        source_instance_id="local:r2-h1",
+        source_workspace_id="localws-r2-h1",
+        checkpoints=[cp1],
+        decisions=[
+            {
+                "source_decision_id": "r2-h1-dec-bob-own",
+                "source_checkpoint_id": "r2-h1-cp-1",
+                "title": "Bob's decision",
+                "rationale": "Bob's note.",
+            }
+        ],
+        settings=config,
+    )
+    p_bob_own = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=bob_headers, json=bob_own
+    ).json()
+    client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**bob_headers, "Idempotency-Key": "r2-h1-bob-own-01"},
+        json={**bob_own, "preview_sha256": p_bob_own["preview_sha256"]},
+    ).raise_for_status()
+
+    charlie_supersede = make_bundle(
+        source_instance_id="local:r2-h1",
+        source_workspace_id="localws-r2-h1",
+        checkpoints=[cp1],
+        decisions=[
+            {
+                "source_decision_id": "r2-h1-dec-charlie-bad",
+                "source_checkpoint_id": "r2-h1-cp-1",
+                "title": "Charlie override",
+                "rationale": "Not author or owner.",
+                "source_supersedes_id": "r2-h1-dec-bob-own",
+            }
+        ],
+        settings=config,
+    )
+    assert (
+        client.post(
+            f"/v1/projects/{project_id}/promotions/preview",
+            headers=charlie["headers"],
+            json=charlie_supersede,
+        ).status_code
+        == 403
+    )
+
+    alice_owner_supersede = make_bundle(
+        source_instance_id="local:r2-h1",
+        source_workspace_id="localws-r2-h1",
+        checkpoints=[cp1],
+        decisions=[
+            {
+                "source_decision_id": "r2-h1-dec-alice-owner",
+                "source_checkpoint_id": "r2-h1-cp-1",
+                "title": "Owner supersedes Bob's decision",
+                "rationale": "Exploration owner supersedes.",
+                "source_supersedes_id": "r2-h1-dec-bob-own",
+            }
+        ],
+        settings=config,
+    )
+    p_alice_ok = client.post(
+        f"/v1/projects/{project_id}/promotions/preview",
+        headers=alice_headers,
+        json=alice_owner_supersede,
+    )
+    assert p_alice_ok.status_code == 200, p_alice_ok.text
+    r_alice_ok = client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**alice_headers, "Idempotency-Key": "r2-h1-alice-ok-01"},
+        json={**alice_owner_supersede, "preview_sha256": p_alice_ok.json()["preview_sha256"]},
+    )
+    assert r_alice_ok.status_code == 201, r_alice_ok.text
+
+
+def test_r2_h2_inherited_agent_map_validated_and_bound_in_preview_hash(client, team, config):
+    """R2 High #2: Inherited link.agent_map entries require owner=True and are bound into preview_sha256."""
+    project_id = team["project"]["id"]
+    alice_headers = team["alice"]["headers"]
+    bob_headers = team["bob"]["headers"]
+
+    alice_agent_2 = client.post(
+        "/v1/agents",
+        headers=alice_headers,
+        json={
+            "project_id": project_id,
+            "name": "Alice second agent",
+            "handle": "alice-agent-2",
+            "execution_mode": "hosted",
+        },
+    ).json()
+
+    cp1 = make_checkpoint_item(
+        source_checkpoint_id="r2-h2-cp-1",
+        source_sequence=1,
+        title="Agent inherit seed",
+        summary="Seed agent_map.",
+        files=[{"path": "f.md", "content": "f\n"}],
+        settings=config,
+    )
+    seed_bundle = make_bundle(
+        source_instance_id="local:r2-h2",
+        source_workspace_id="localws-r2-h2",
+        checkpoints=[cp1],
+        agent_mappings=[
+            {
+                "source_handle": "local-bot",
+                "source_name": "Local Bot",
+                "target_agent_id": team["agent"]["id"],
+            }
+        ],
+        settings=config,
+    )
+    p_seed = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=alice_headers, json=seed_bundle
+    ).json()
+    client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**alice_headers, "Idempotency-Key": "r2-h2-seed-01"},
+        json={**seed_bundle, "preview_sha256": p_seed["preview_sha256"]},
+    ).raise_for_status()
+
+    # 1. Bob tries to promote new evidence inheriting Alice's `local-bot` mapping -> 403 FORBIDDEN!
+    ev_details = {"model": "m1", "duration_seconds": 0.5}
+    inherited_ev_bundle = make_bundle(
+        source_instance_id="local:r2-h2",
+        source_workspace_id="localws-r2-h2",
+        checkpoints=[cp1],
+        evidence=[
+            {
+                "source_evidence_id": "r2-h2-ev-new",
+                "source_checkpoint_id": "r2-h2-cp-1",
+                "kind": "model_analysis",
+                "trust": "self_reported",
+                "title": "Inherited agent evidence",
+                "summary": "References inherited local-bot.",
+                "source_agent_handle": "local-bot",
+                "details": ev_details,
+                "source_sha256": canonical_hash(ev_details),
+            }
+        ],
+        settings=config,
+    )
+    assert (
+        client.post(
+            f"/v1/projects/{project_id}/promotions/preview",
+            headers=bob_headers,
+            json=inherited_ev_bundle,
+        ).status_code
+        == 403
+    )
+
+    # 2. Alice previews new evidence inheriting `local-bot -> alice_agent_1`.
+    #    Before executing, Alice remaps `local-bot -> alice_agent_2` on the link.
+    #    Executing the stale preview MUST return 409 PREVIEW_MISMATCH!
+    alice_ev_prev = client.post(
+        f"/v1/projects/{project_id}/promotions/preview",
+        headers=alice_headers,
+        json=inherited_ev_bundle,
+    )
+    assert alice_ev_prev.status_code == 200, alice_ev_prev.text
+    assert any(
+        item["source_handle"] == "local-bot" and item["hub_agent_id"] == team["agent"]["id"]
+        for item in alice_ev_prev.json()["agent_plan"]
+    )
+
+    remap_bundle = make_bundle(
+        source_instance_id="local:r2-h2",
+        source_workspace_id="localws-r2-h2",
+        checkpoints=[cp1],
+        agent_mappings=[
+            {
+                "source_handle": "local-bot",
+                "source_name": "Local Bot",
+                "target_agent_id": alice_agent_2["id"],
+            }
+        ],
+        settings=config,
+    )
+    p_remap = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=alice_headers, json=remap_bundle
+    ).json()
+    client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**alice_headers, "Idempotency-Key": "r2-h2-remap-01"},
+        json={**remap_bundle, "preview_sha256": p_remap["preview_sha256"]},
+    ).raise_for_status()
+
+    stale_exec = client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**alice_headers, "Idempotency-Key": "r2-h2-stale-ev-01"},
+        json={**inherited_ev_bundle, "preview_sha256": alice_ev_prev.json()["preview_sha256"]},
+    )
+    assert stale_exec.status_code == 409, stale_exec.text
+    assert stale_exec.json()["error"]["code"] == "PREVIEW_MISMATCH"
+
+
+def test_r2_h3_append_preview_binds_base_checkpoint_head(client, team, config):
+    """R2 High #3: An intervening hub checkpoint publication invalidates an append preview (409 PREVIEW_MISMATCH)."""
+    project_id = team["project"]["id"]
+    headers = team["alice"]["headers"]
+
+    cp1 = make_checkpoint_item(
+        source_checkpoint_id="r2-h3-cp-1",
+        source_sequence=1,
+        title="CP 1",
+        summary="Initial local cp.",
+        files=[{"path": "v1.md", "content": "v1\n"}],
+        settings=config,
+    )
+    cp2 = make_checkpoint_item(
+        source_checkpoint_id="r2-h3-cp-2",
+        source_sequence=2,
+        title="CP 2",
+        summary="Follow-up local cp.",
+        files=[{"path": "v2.md", "content": "v2\n"}],
+        settings=config,
+    )
+    b1 = make_bundle(
+        source_instance_id="local:r2-h3",
+        source_workspace_id="localws-r2-h3",
+        checkpoints=[cp1],
+        settings=config,
+    )
+    p1 = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=headers, json=b1
+    ).json()
+    r1 = client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**headers, "Idempotency-Key": "r2-h3-init-01"},
+        json={**b1, "preview_sha256": p1["preview_sha256"]},
+    ).json()
+    hub_ws_id = r1["workspace"]["id"]
+    hub_cp1_id = r1["promoted_checkpoints"][0]["id"]
+
+    # Preview appending cp2 against hub head c1.
+    b2 = make_bundle(
+        source_instance_id="local:r2-h3",
+        source_workspace_id="localws-r2-h3",
+        checkpoints=[cp1, cp2],
+        settings=config,
+    )
+    p2 = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=headers, json=b2
+    ).json()
+    assert p2["target_exploration"]["base_checkpoint_id"] == hub_cp1_id
+    assert p2["target_exploration"]["base_checkpoint_sequence"] == 1
+
+    # Publish an ordinary hub checkpoint, advancing the hub workspace head to c2!
+    draft = client.post(
+        f"/v1/workspaces/{hub_ws_id}/checkpoint-drafts",
+        headers=headers,
+        json={
+            "title": "Hub intervening checkpoint",
+            "summary": "Teammate published on hub.",
+            "files": [{"path": "hub.md", "content": "from hub\n"}],
+        },
+    ).json()["draft"]
+    client.post(
+        f"/v1/checkpoint-drafts/{draft['id']}/publish",
+        headers=headers,
+        json={"manifest_sha256": draft["manifest_sha256"]},
+    ).raise_for_status()
+
+    # Executing with the pre-intervening preview_sha256 MUST return 409 PREVIEW_MISMATCH!
+    stale = client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**headers, "Idempotency-Key": "r2-h3-stale-01"},
+        json={**b2, "preview_sha256": p2["preview_sha256"]},
+    )
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["error"]["code"] == "PREVIEW_MISMATCH"
+
+
+def test_r2_m4_provenance_conflict_on_evidence_source_agent_handle(client, team, config):
+    """R2 Medium #4: Changing source_agent_handle on an already-promoted evidence record -> 409 PROVENANCE_CONFLICT."""
+    project_id = team["project"]["id"]
+    headers = team["alice"]["headers"]
+
+    cp1 = make_checkpoint_item(
+        source_checkpoint_id="r2-m4-cp-1",
+        source_sequence=1,
+        title="M4 CP",
+        summary="Check evidence agent provenance.",
+        files=[{"path": "m4.md", "content": "m4\n"}],
+        settings=config,
+    )
+    ev_details = {"model": "local-m4", "duration_seconds": 1.1}
+    b1 = make_bundle(
+        source_instance_id="local:r2-m4",
+        source_workspace_id="localws-r2-m4",
+        checkpoints=[cp1],
+        evidence=[
+            {
+                "source_evidence_id": "r2-m4-ev-1",
+                "source_checkpoint_id": "r2-m4-cp-1",
+                "kind": "model_analysis",
+                "trust": "self_reported",
+                "title": "M4 Ev",
+                "summary": "Summary",
+                "source_agent_handle": "local-m4-bot",
+                "details": ev_details,
+                "source_sha256": canonical_hash(ev_details),
+            }
+        ],
+        agent_mappings=[
+            {
+                "source_handle": "local-m4-bot",
+                "source_name": "Local M4 Bot",
+                "target_agent_id": team["agent"]["id"],
+            }
+        ],
+        settings=config,
+    )
+    p1 = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=headers, json=b1
+    ).json()
+    client.post(
+        f"/v1/projects/{project_id}/promotions",
+        headers={**headers, "Idempotency-Key": "r2-m4-init-01"},
+        json={**b1, "preview_sha256": p1["preview_sha256"]},
+    ).raise_for_status()
+
+    # Resubmit same source_evidence_id with source_agent_handle changed to None -> 409 PROVENANCE_CONFLICT!
+    b_altered = make_bundle(
+        source_instance_id="local:r2-m4",
+        source_workspace_id="localws-r2-m4",
+        checkpoints=[cp1],
+        evidence=[
+            {
+                "source_evidence_id": "r2-m4-ev-1",
+                "source_checkpoint_id": "r2-m4-cp-1",
+                "kind": "model_analysis",
+                "trust": "self_reported",
+                "title": "M4 Ev",
+                "summary": "Summary",
+                "source_agent_handle": None,
+                "details": ev_details,
+                "source_sha256": canonical_hash(ev_details),
+            }
+        ],
+        settings=config,
+    )
+    prev_altered = client.post(
+        f"/v1/projects/{project_id}/promotions/preview", headers=headers, json=b_altered
+    )
+    assert prev_altered.status_code == 409, prev_altered.text
+    assert prev_altered.json()["error"]["code"] == "PROVENANCE_CONFLICT"
+
+
+def test_r2_m5_explicit_key_preview_replay_and_clear_stale_resume_on_mismatch(
+    client, team, http_server, tmp_path, monkeypatch
+):
+    """R2 Medium #5: Explicit --key + --preview-sha256 replays after lost 201 without local state,
+    and 409 PREVIEW_MISMATCH clears stale share-resume.json so the next promote succeeds cleanly."""
+    local = build_local_db(tmp_path)
+    project_id = team["project"]["id"]
+    runner = CliRunner()
+
+    # Part A: Explicit --key + --preview-sha256 replay from a fresh config dir (no share-resume.json!).
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "m5-dir-a"))
+    prev_res = runner.invoke(
+        cli,
+        [
+            "share",
+            "preview",
+            "--local-db",
+            str(local["db_path"]),
+            "--workspace",
+            local["workspace"]["id"],
+            "--checkpoint",
+            "c1",
+            "--project",
+            project_id,
+            "--hub-url",
+            http_server,
+            "--hub-token",
+            team["alice"]["token"],
+            "--json",
+        ],
+    )
+    assert prev_res.exit_code == 0, prev_res.output
+    initial_preview_hash = json.loads(prev_res.output)["preview_sha256"]
+    explicit_key = "r2-m5-explicit-replay-01"
+
+    first_promo = runner.invoke(
+        cli,
+        [
+            "share",
+            "promote",
+            "--local-db",
+            str(local["db_path"]),
+            "--workspace",
+            local["workspace"]["id"],
+            "--checkpoint",
+            "c1",
+            "--project",
+            project_id,
+            "--hub-url",
+            http_server,
+            "--hub-token",
+            team["alice"]["token"],
+            "--key",
+            explicit_key,
+            "--preview-sha256",
+            initial_preview_hash,
+            "--yes",
+            "--json",
+        ],
+    )
+    assert first_promo.exit_code == 0, first_promo.output
+    first_data = json.loads(first_promo.output)
+    assert first_data["replayed"] is False
+
+    # Replay from a brand-new empty config dir using the SAME explicit --key and OLD --preview-sha256!
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "m5-dir-fresh"))
+    replay_promo = runner.invoke(
+        cli,
+        [
+            "share",
+            "promote",
+            "--local-db",
+            str(local["db_path"]),
+            "--workspace",
+            local["workspace"]["id"],
+            "--checkpoint",
+            "c1",
+            "--project",
+            project_id,
+            "--hub-url",
+            http_server,
+            "--hub-token",
+            team["alice"]["token"],
+            "--key",
+            explicit_key,
+            "--preview-sha256",
+            initial_preview_hash,
+            "--yes",
+            "--json",
+        ],
+    )
+    assert replay_promo.exit_code == 0, replay_promo.output
+    replay_data = json.loads(replay_promo.output)
+    assert replay_data["replayed"] is True
+    assert replay_data["workspace"]["id"] == first_data["workspace"]["id"]
+
+    # Part B: Stale share-resume.json entry hitting 409 PREVIEW_MISMATCH is cleared automatically,
+    # allowing the next `markov share promote` to succeed cleanly!
+    stale_dir = tmp_path / "m5-dir-stale"
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(stale_dir))
+    hub_ws_id = first_data["workspace"]["id"]
+
+    # Simulate Run 1 saving share-resume.json for c2, failing BEFORE reaching the server.
+    original_post = MarkovClient.post
+    fail_before_send = {"done": False}
+
+    def fail_pre_send(self, path, data=None, *, key=None, timeout=None):
+        if path.endswith("/promotions") and not fail_before_send["done"]:
+            fail_before_send["done"] = True
+            raise ClientError("Simulated pre-commit network error", status=0)
+        return original_post(self, path, data, key=key, timeout=timeout)
+
+    monkeypatch.setattr(MarkovClient, "post", fail_pre_send)
+    c2_args = [
+        "share",
+        "promote",
+        "--local-db",
+        str(local["db_path"]),
+        "--workspace",
+        local["workspace"]["id"],
+        "--checkpoint",
+        "c1",
+        "--checkpoint",
+        "c2",
+        "--project",
+        project_id,
+        "--hub-url",
+        http_server,
+        "--hub-token",
+        team["alice"]["token"],
+        "--yes",
+        "--json",
+    ]
+    failed_attempt = runner.invoke(cli, c2_args)
+    assert failed_attempt.exit_code != 0
+    resume_file = stale_dir / "share-resume.json"
+    assert resume_file.exists() and json.loads(resume_file.read_text(encoding="utf-8"))
+
+    # Now advance the hub workspace head so the saved preview_sha256 becomes stale!
+    draft = client.post(
+        f"/v1/workspaces/{hub_ws_id}/checkpoint-drafts",
+        headers=team["alice"]["headers"],
+        json={
+            "title": "Hub advance before retry",
+            "summary": "Makes saved preview stale.",
+            "files": [{"path": "adv.md", "content": "adv\n"}],
+        },
+    ).json()["draft"]
+    client.post(
+        f"/v1/checkpoint-drafts/{draft['id']}/publish",
+        headers=team["alice"]["headers"],
+        json={"manifest_sha256": draft["manifest_sha256"]},
+    ).raise_for_status()
+
+    # Retry hits 409 PREVIEW_MISMATCH and clears the stale share-resume.json entry!
+    mismatch_attempt = runner.invoke(cli, c2_args)
+    assert mismatch_attempt.exit_code != 0
+    assert json.loads(resume_file.read_text(encoding="utf-8")) == {}
+
+    # Subsequent run now fetches a fresh preview and succeeds cleanly!
+    fresh_ok = runner.invoke(cli, c2_args)
+    assert fresh_ok.exit_code == 0, fresh_ok.output
+    assert len(json.loads(fresh_ok.output)["promoted_checkpoints"]) == 1
+
+
+def test_r2_m6_compact_evidence_fallback_clips_70kb_scalar_strings(
+    client, team, http_server, tmp_path, monkeypatch
+):
+    """R2 Medium #6: Even a 70 KB scalar string inside _SCALAR_EVIDENCE_KEYS promotes strictly <= 60 KB."""
+    from markov.share_cli import _bound_evidence_details
+
+    # Construct an adversarial details dict with >48 KB across 60 keys (forcing compact fallback)
+    # AND 70 KB scalar strings in `model` and `response_id`!
+    huge_scalar = "M" * 70_000
+    adversarial_details: dict[str, Any] = {f"extra_{i:02d}": "x" * 1800 for i in range(45)}
+    adversarial_details["model"] = huge_scalar
+    adversarial_details["response_id"] = "R" * 70_000
+    adversarial_details["stdout"] = "S" * 70_000
+    adversarial_details["exit_code"] = 0
+    orig_sha = canonical_hash(adversarial_details)
+
+    bounded, bounded_sha, preserved_orig_sha = _bound_evidence_details(
+        adversarial_details, orig_sha
+    )
+    encoded = json.dumps(bounded, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    assert len(encoded) <= 60_000
+    assert bounded["truncated"] is True
+    assert bounded_sha == canonical_hash(bounded)
+    assert preserved_orig_sha == orig_sha
+    assert len(bounded["model"].encode("utf-8")) <= 2048
+
+    # End-to-end promotion through the hub with that exact 70 KB scalar-string evidence record!
+    local = build_local_db(tmp_path)
+    local_db = Database(local["cfg"].database_url)
+    try:
+        with local_db.session(write=True) as ldb:
+            ldb.add(
+                Evidence(
+                    tenant_id=local["workspace"]["tenant_id"],
+                    project_id=local["workspace"]["project_id"],
+                    workspace_id=local["workspace"]["id"],
+                    checkpoint_id=local["cp1"]["id"],
+                    task_id=None,
+                    attempt_id=None,
+                    kind="model_analysis",
+                    trust="self_reported",
+                    details=adversarial_details,
+                    sha256=orig_sha,
+                )
+            )
+    finally:
+        local_db.close()
+
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(tmp_path / "m6-cli"))
+    runner = CliRunner()
+    res = runner.invoke(
+        cli,
+        [
+            "share",
+            "promote",
+            "--local-db",
+            str(local["db_path"]),
+            "--workspace",
+            local["workspace"]["id"],
+            "--checkpoint",
+            "c1",
+            "--include-evidence",
+            "--map-agent",
+            f"local-mesher={team['agent']['handle']}",
+            "--project",
+            team["project"]["id"],
+            "--hub-url",
+            http_server,
+            "--hub-token",
+            team["alice"]["token"],
+            "--yes",
+            "--json",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    promoted = json.loads(res.output)
+    matched = next(
+        ev
+        for ev in promoted["promoted_evidence"]
+        if ev["details"].get("local_origin", {}).get("source_details_sha256") == orig_sha
+    )
+    assert matched["details"]["truncated"] is True
+    assert len(json.dumps(matched["details"]).encode("utf-8")) <= 65536
