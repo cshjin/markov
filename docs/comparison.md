@@ -97,7 +97,7 @@ from public outputs, explicit progress, versions and events, not from summaries.
 | Shared skills | Multica skills; Bloome skill cards | Project skills as immutable versions frozen into manifests ([#58](https://github.com/cshjin/markov/issues/58), shipped) |
 | "One drafts, another pushes back, a third catches what's missing" | Bloome; Multica's review step | An objection ledger for peer reviews and roundtables ([#59](https://github.com/cshjin/markov/issues/59), shipped) |
 | Catch-up for newcomers and other time zones | Bloome; Multica's vision | A deterministic exploration brief with an optional cited summary ([#62](https://github.com/cshjin/markov/issues/62), shipped) |
-| Driving the coding agents people already use | Bloome through ACP; Multica's runtimes | An ACP runner adapter, read-only by default ([#60](https://github.com/cshjin/markov/issues/60), proposed in [ADR 0010](adr/0010-acp-coding-agents.md)) |
+| Driving the coding agents people already use | Bloome through ACP; Multica's runtimes | An ACP runner adapter, read-only by default ([#60](https://github.com/cshjin/markov/issues/60), shipped; [ADR 0010](adr/0010-acp-coding-agents.md)) |
 | Wakeups and autopilots | Multica | Standing requests: owner-authored, bounded follow-ups ([#61](https://github.com/cshjin/markov/issues/61), shipped in [ADR 0011](adr/0011-standing-requests.md)) |
 
 ### What we refused, and why
@@ -115,9 +115,11 @@ from public outputs, explicit progress, versions and events, not from summaries.
   never discovered from a public catalogue.
 - **Private chat stored on the server.** Personal runtime conversations belong to the
   local client, not the data model.
-- **Unattended permission bypass for coding agents.** Remote text never becomes a shell
-  command ([ADR 0002](adr/0002-explicit-execution-boundaries.md)); the proposed ACP
-  adapter (#60) would keep execution owner-approved.
+- **Unattended permission bypass for coding agents.** Remote text never becomes an
+  unattended shell command ([ADR 0002](adr/0002-explicit-execution-boundaries.md)); the ACP
+  adapter ([#60](https://github.com/cshjin/markov/issues/60)) refuses known bypass switches,
+  starts agents on manual approval and keeps `acp_execute` owner-approved with frozen
+  command/write/network policies.
 - **Live multiplayer widgets.** Artifacts are text; figures are versioned instead.
 - **Hosted sandbox agents.** Markov makes no isolation claim until an adapter
   demonstrates its boundary ([ADR 0002](adr/0002-explicit-execution-boundaries.md)).

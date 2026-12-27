@@ -212,6 +212,92 @@ Recipe runners are owner-managed, not OS-isolated. The subprocess receives a min
 environment and no Markov/model token, but ordinary project code may still access
 the owner's operating-system resources. Results retain the `self_reported` label.
 
+## Coding agents through ACP
+
+An ACP runner drives local coding agents that speak the
+[Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio), such as
+`opencode acp`, `gemini --acp`, `codex-acp` and `claude-agent-acp`. See
+[ADR 0010](adr/0010-acp-coding-agents.md).
+
+This leaves MarkovStudio's OpenCode V2 stateless-generation contract
+([#45](https://github.com/cshjin/markov/issues/45), [ADR 0006](adr/0006-opencode-native-workbench.md))
+unchanged: OpenCode-mode agents continue to call the pinned stateless generation endpoint
+with no local tools, while `opencode acp` can be enrolled like any other ACP coding agent.
+
+Create an ACP-mode agent (which always starts on manual approval) and define named profiles
+in a local `acp.toml`:
+
+```toml
+[profiles.claude_read]
+operation = "acp_read"
+argv = ["claude-agent-acp"]
+version_probe = ["claude-agent-acp", "--version"]
+auth_probe = ["claude", "auth", "status"]
+timeout_seconds = 300
+env_allowlist = ["ANTHROPIC_API_KEY"]
+default_read = true
+description = "Read-only Claude Code over ACP"
+
+[profiles.claude_read.config_env]
+CLAUDE_CONFIG_DIR = "/path/to/markov-only-claude-config"
+
+[profiles.claude_exec]
+operation = "acp_execute"
+argv = ["claude-agent-acp"]
+version_probe = ["claude-agent-acp", "--version"]
+timeout_seconds = 600
+env_allowlist = ["ANTHROPIC_API_KEY"]
+
+[profiles.claude_exec.policy]
+command_prefixes = [["pytest"], ["python", "-m", "pytest"]]
+write_patterns = ["out/**", "src/*.py"]
+network = false
+```
+
+Enroll and start the runner:
+
+```bash
+markov agent create --project PROJECT_ID --name "My ACP agent" --handle my-acp --acp
+markov runner enroll --agent AGENT_ID --acp-profiles ./acp.toml
+# or: markov runner enroll-acp --agent AGENT_ID --profiles ./acp.toml
+markov runner start
+```
+
+- **Two-way binding.** An `acp` agent accepts only `acp` runners, and the `acp` adapter is
+  refused for any other agent.
+- **Server-computed hashes and probes.** Enrollment runs each profile's `version_probe`
+  (five-second timeout) and sends the definitions to the server, which computes each
+  profile's canonical hash (ignoring any client-supplied hash). `MARKOV_*` environment
+  variables (case-insensitive) and known permission-bypass switches
+  (`--dangerously-skip-permissions`, `--yolo`, `bypassPermissions`, `danger-full-access`)
+  are refused.
+- **Fresh workspace and unsafe inputs.** Each attempt materializes the manifest's input
+  files under `inputs/` in a new private temporary directory (`0700` on POSIX) outside
+  Markov's config directory and outside any repository. Known executable agent, hook, MCP
+  and editor config paths (`.claude/`, `.gemini/`, `.codex/`, `.opencode/`, `opencode.json`,
+  `opencode.jsonc`, `.copilot/`, `.github/hooks/`, `.mcp.json`, `.vscode/`, `.cursor/`, in
+  any case) are refused before launch with `acp_unsafe_inputs`.
+- **Two operations.**
+  - `acp_read` (for `analysis` requests): read-only by policy and detection, not by OS
+    isolation. Advertises reading only, tracks tool calls by `toolCallId`, rejects writes,
+    commands, network fetches, mode switches and `allow_always`, and fails with
+    `acp_policy_violation` if any disallowed call executes or the working directory changes.
+    New ACP agents start on `manual` policy; the owner may later switch to `auto` for
+    `acp_read` only.
+  - `acp_execute` (for `experiment` requests): always requires the owner's exact manifest
+    approval, including from a fleet, and shares the exploration's execution lock with
+    recipes. Enforces default-deny `command_prefixes`, `write_patterns` and `network` rules,
+    and publishes valid changed text files under `results/<task>/files/<path>` (excluded
+    from fleet pools in v1). Commands are chosen by a model that read the request text and
+    nothing is sandboxed; run the runner as a separate OS user, container or VM when host
+    confinement is needed.
+- **Authentication and version changes.** Heartbeats report only per-profile status
+  (`ready`, `auth_required`, `changed`) and never modify enrolled definitions or hashes.
+  If an agent answers `auth_required`, the attempt fails with `acp_auth_required` and that
+  profile stops claiming. An enrolled `auth_probe` is re-checked every five minutes; without
+  one, sign in on the runner machine and run `markov runner ready <profile>` (or restart the
+  runner). A changed version probe marks the profile `changed` until re-enrolled.
+
 ## Desktop / MCP
 
 After installing `markov` into a client-accessible PATH, add a stdio MCP server:
@@ -256,3 +342,4 @@ execution are handled by the runner protocol.
 | MCP stdio | Yes | Yes, delegated client | Host-dependent; can inspect queued work | No |
 | OpenAI connector | Frozen task context | Leased result/message protocol | Yes | No; fresh task context |
 | Recipe connector | Selected context and own approved workspace | Leased results | Yes | No |
+| ACP connector | Frozen inputs materialized in fresh temp dir | Leased results, failures and changed files (`acp_execute`) | Yes | No; one fresh ACP session per attempt |

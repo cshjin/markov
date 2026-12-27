@@ -135,7 +135,28 @@ export function TeamPage() {
         <div className="agent-grid">
           {project.agents.map((agent) => {
             const owned = agent.owner_id === me.user.id
-            const online = agent.runners.some((r) => r.online)
+            const onlineRunners = agent.runners.filter((r) => r.online)
+            const onlineAcpProfiles =
+              agent.execution_mode === 'acp'
+                ? onlineRunners
+                    .filter((r) => r.adapter === 'acp')
+                    .flatMap((r) => r.acp_profiles ?? [])
+                : []
+            const online =
+              agent.execution_mode === 'acp'
+                ? onlineAcpProfiles.some((profile) => profile.status === 'ready')
+                : onlineRunners.length > 0
+            const connectionLabel = agent.paused
+              ? 'Paused'
+              : online
+                ? 'Ready for work'
+                : agent.execution_mode === 'acp' &&
+                    onlineAcpProfiles.some((profile) => profile.status === 'auth_required')
+                  ? 'Sign-in required on runner'
+                  : agent.execution_mode === 'acp' &&
+                      onlineAcpProfiles.some((profile) => profile.status === 'changed')
+                    ? 'Profile changed · re-enroll'
+                    : 'Waiting for a runner'
             const taskCount = project.tasks.filter(
               (t) =>
                 t.agent_id === agent.id &&
@@ -172,14 +193,16 @@ export function TeamPage() {
                 <div className="agent-card-badges">
                   <span className={`agent-connection ${!agent.paused && online ? 'online' : ''}`}>
                     <span className="status-dot" />
-                    {agent.paused ? 'Paused' : online ? 'Ready for work' : 'Waiting for a runner'}
+                    {connectionLabel}
                   </span>
                   <Badge>
                     {agent.execution_mode === 'hosted'
                       ? 'Shared-context runtime'
                       : agent.execution_mode === 'opencode'
                         ? 'MarkovStudio runtime'
-                        : 'Own connector'}
+                        : agent.execution_mode === 'acp'
+                          ? 'ACP coding agent'
+                          : 'Own connector'}
                   </Badge>
                 </div>
                 <dl className="agent-properties">
@@ -191,7 +214,9 @@ export function TeamPage() {
                   <dt>Delegation</dt>
                   <dd>
                     {agent.policy === 'auto'
-                      ? 'Auto-accept shared analysis'
+                      ? agent.execution_mode === 'acp'
+                        ? 'Auto-accept acp_read (acp_execute asks)'
+                        : 'Auto-accept shared analysis'
                       : 'Ask before accepting'}
                   </dd>
                   <dt>Model</dt>
@@ -223,6 +248,11 @@ export function TeamPage() {
                               : runner.online
                                 ? 'online'
                                 : `last seen ${timeAgo(runner.last_seen)}`}
+                            {runner.adapter === 'acp' && runner.acp_profiles?.length
+                              ? ` · profiles: ${runner.acp_profiles
+                                  .map((p) => `${p.name} (${p.operation}, ${p.status})`)
+                                  .join(', ')}`
+                              : ''}
                           </small>
                         </div>
                         {owned && runner.adapter !== 'hosted' && runner.status !== 'revoked' && (
@@ -493,7 +523,11 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
           <Field label="Where will it work?">
             <select
               value={mode}
-              onChange={(e) => setMode(e.target.value as 'hosted' | 'connector' | 'opencode')}
+              onChange={(e) => {
+                const next = e.target.value as 'hosted' | 'connector' | 'opencode' | 'acp'
+                setMode(next)
+                if (next === 'acp') setPolicy('manual')
+              }}
             >
               {desktop && (
                 <option value="opencode">
@@ -502,6 +536,7 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
               )}
               <option value="hosted">Markov hosted · shared-context analysis</option>
               <option value="connector">My own environment · enroll a connector</option>
+              <option value="acp">Coding agent over ACP · read-only by default</option>
             </select>
           </Field>
         )}
@@ -517,17 +552,45 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
             onChange={(e) => setInstructions(e.target.value)}
           />
         </Field>
-        <Field label="Accepting work">
-          <select value={policy} onChange={(e) => setPolicy(e.target.value as 'auto' | 'manual')}>
-            <option value="auto">Automatically accept shared-context analysis</option>
+        <Field
+          label="Accepting work"
+          hint={
+            mode === 'acp' && !existing
+              ? 'New ACP agents always start on manual approval. You can switch to auto-accept for acp_read later.'
+              : mode === 'acp'
+                ? 'Automatic acceptance applies to acp_read only; acp_execute always requires your exact approval.'
+                : undefined
+          }
+        >
+          <select
+            value={mode === 'acp' && !existing ? 'manual' : policy}
+            disabled={mode === 'acp' && !existing}
+            onChange={(e) => setPolicy(e.target.value as 'auto' | 'manual')}
+          >
+            <option value="auto">
+              {mode === 'acp'
+                ? 'Automatically accept acp_read (acp_execute still asks)'
+                : 'Automatically accept shared-context analysis'}
+            </option>
             <option value="manual">Ask me before accepting each task</option>
           </select>
         </Field>
+        {mode === 'acp' && policy === 'auto' && existing && (
+          <div className="warning-callout">
+            <p>
+              Warning: automatic acceptance launches a tool-using coding agent on your computer
+              whenever someone in the exploration requests acp_read analysis. acp_read is read-only
+              by policy and detection, not OS isolation. acp_execute always requires your exact
+              approval.
+            </p>
+          </div>
+        )}
         <div className="info-callout">
           <ShieldCheck size={20} />
           <p>
-            Named local experiments always need exact owner approval. Hosted analysis receives
-            shared snapshots and has no local tools.
+            {mode === 'acp'
+              ? 'ACP agents accept only ACP runners. acp_read is read-only by policy and detection, not isolation; acp_execute always requires exact owner approval.'
+              : 'Named local experiments always need exact owner approval. Hosted analysis receives shared snapshots and has no local tools.'}
           </p>
         </div>
         <div className="dialog-actions">
@@ -544,12 +607,15 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
 }
 
 function ConnectRunnerModal({ agent, onClose }: { agent: Agent; onClose: () => void }) {
-  const [mode, setMode] = useState('openai')
+  const isAcpAgent = agent.execution_mode === 'acp'
+  const [mode, setMode] = useState(isAcpAgent ? 'acp' : 'openai')
   const enroll = useAction(() =>
     post<{ enrollment_token: string; expires_at: number }>(`/agents/${agent.id}/enrollments`),
   )
   const command = enroll.data
-    ? `markov runner enroll --url ${window.location.origin} --enrollment-token ${enroll.data.enrollment_token}${mode === 'recipes' ? ' --recipes ./recipes.toml' : ''}`
+    ? isAcpAgent
+      ? `markov runner enroll --url ${window.location.origin} --enrollment-token ${enroll.data.enrollment_token} --acp-profiles ./acp.toml`
+      : `markov runner enroll --url ${window.location.origin} --enrollment-token ${enroll.data.enrollment_token}${mode === 'recipes' ? ' --recipes ./recipes.toml' : ''}`
     : ''
   return (
     <Dialog
@@ -574,9 +640,17 @@ function ConnectRunnerModal({ agent, onClose }: { agent: Agent; onClose: () => v
           </span>
         </div>
         <Field label="Runner adapter">
-          <select value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="openai">OpenAI-compatible model · shared context only</option>
-            <option value="recipes">Named local recipes · owner-managed execution</option>
+          <select value={mode} onChange={(e) => setMode(e.target.value)} disabled={isAcpAgent}>
+            {isAcpAgent ? (
+              <option value="acp">
+                ACP coding agent · enrolled acp_read / acp_execute profiles
+              </option>
+            ) : (
+              <>
+                <option value="openai">OpenAI-compatible model · shared context only</option>
+                <option value="recipes">Named local recipes · owner-managed execution</option>
+              </>
+            )}
           </select>
         </Field>
         {!enroll.data ? (
@@ -608,9 +682,11 @@ function ConnectRunnerModal({ agent, onClose }: { agent: Agent; onClose: () => v
             <div className="info-callout">
               <ShieldCheck size={20} />
               <p>
-                {mode === 'recipes'
-                  ? 'Configure recipes.toml with explicit command arrays and working directories before enrolling. Every run requires owner approval. This profile is owner-managed, not an operating-system sandbox.'
-                  : 'Set MARKOV_MODEL_BASE_URL and MARKOV_MODEL_NAME on the runner. Platform credentials remain separate from model credentials.'}
+                {isAcpAgent
+                  ? 'Define named ACP profiles in acp.toml with exact argv, version_probe, env_allowlist (never MARKOV_*), and policy rules for acp_execute. If a profile needs sign-in, sign in locally and run markov runner ready <profile>.'
+                  : mode === 'recipes'
+                    ? 'Configure recipes.toml with explicit command arrays and working directories before enrolling. Every run requires owner approval. This profile is owner-managed, not an operating-system sandbox.'
+                    : 'Set MARKOV_MODEL_BASE_URL and MARKOV_MODEL_NAME on the runner. Platform credentials remain separate from model credentials.'}
               </p>
             </div>
           </>

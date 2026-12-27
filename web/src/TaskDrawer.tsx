@@ -14,7 +14,7 @@ import {
   Square,
   Upload,
 } from 'lucide-react'
-import { api, fullDate, personName, post } from './api'
+import { api, bytes, fullDate, personName, post } from './api'
 import {
   Avatar,
   Badge,
@@ -27,13 +27,18 @@ import {
   Markdown,
   Status,
 } from './components'
-import { useAction } from './hooks'
+import { useAction, useToast } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
 import { DriftPanel } from './InputDrift'
 import { CarriedObjections, ObjectionLedger } from './Objections'
 import { SaveReviewAsSkill, SkillReceipt } from './pages/Skills'
 import type { CriterionAssessment, Task, WorkRequest, WorkspaceState } from './types'
+
+function isResultSummaryInput(input: { path: string; source_task_id?: string | null }): boolean {
+  if (!input.source_task_id) return false
+  return !(input.path.startsWith('results/') && input.path.includes('/files/'))
+}
 
 export function TaskDrawer({
   taskId,
@@ -89,6 +94,36 @@ export function TaskDrawer({
   const isOwner =
     owner === me.user.id ||
     project?.workspaces.find((w) => w.id === task?.workspace_id)?.owner_id === me.user.id
+  const isAcp = task?.operation === 'acp_read' || task?.operation === 'acp_execute'
+  const acpMaterializedInputs = (task?.manifest?.inputs ?? []).filter(
+    (input) => !isResultSummaryInput(input),
+  )
+  const acpEnvNames = isAcp
+    ? Array.from(
+        new Set([
+          ...(task?.manifest?.operation.env_allowlist ?? []),
+          ...(task?.manifest?.operation.config_env_names ?? []),
+        ]),
+      ).sort()
+    : []
+  const failureHeading = (reason?: string | null) => {
+    switch (reason) {
+      case 'inputs_drifted':
+        return 'Stopped because its inputs changed'
+      case 'incomplete_ledger':
+        return 'Result not published — incomplete objection ledger'
+      case 'acp_policy_violation':
+        return 'Stopped for ACP policy violation'
+      case 'acp_unsafe_inputs':
+        return 'Refused unsafe executable configuration inputs'
+      case 'acp_inputs_too_large':
+        return 'Inputs exceeded the frozen ACP byte limit'
+      case 'acp_auth_required':
+        return 'ACP agent requires sign-in on its runner'
+      default:
+        return 'Execution note'
+    }
+  }
   const canManage = isOwner || task?.requester_id === me.user.id
   const failureDiagnostic =
     task?.status === 'failed'
@@ -248,7 +283,11 @@ export function TaskDrawer({
                 <p>
                   {task.operation === 'recipe'
                     ? 'Authorize the enrolled command below, using these checkpoint inputs, and sharing its output back to this exploration.'
-                    : 'Authorize one shared-context analysis of this checkpoint. This grants no local filesystem or shell access.'}
+                    : task.operation === 'acp_execute'
+                      ? 'Authorize one ACP coding-agent execution session (acp_execute) on the owner’s runner with the frozen policy below, and sharing its output and allowed changed files back to this exploration.'
+                      : task.operation === 'acp_read'
+                        ? 'Authorize one ACP coding-agent session (acp_read) on the owner’s runner using these materialized inputs, and sharing its output back to this exploration.'
+                        : 'Authorize one shared-context analysis of this checkpoint. This grants no local filesystem or shell access.'}
                 </p>
                 {task.manifest?.operation.recipe && (
                   <div className="operation-preview">
@@ -261,6 +300,119 @@ export function TaskDrawer({
                       <dt>Evidence source</dt>
                       <dd>Runner self-report</dd>
                     </dl>
+                  </div>
+                )}
+                {isAcp && task.manifest?.operation && (
+                  <div className="operation-preview" aria-label="ACP approval boundary">
+                    <span className="eyebrow">ACP CODING AGENT · {task.operation}</span>
+                    {task.manifest.operation.argv && (
+                      <pre>{JSON.stringify(task.manifest.operation.argv, null, 2)}</pre>
+                    )}
+                    <dl>
+                      <dt>Operation</dt>
+                      <dd>
+                        <code>{task.operation}</code>
+                        {task.operation === 'acp_read'
+                          ? ' · read-only by policy and detection, not isolation'
+                          : ' · coding-agent execution (unsandboxed)'}
+                      </dd>
+                      {task.manifest.operation.profile_name && (
+                        <>
+                          <dt>Enrolled profile</dt>
+                          <dd>
+                            <code>{task.manifest.operation.profile_name}</code>
+                            {task.manifest.operation.profile_sha256
+                              ? ` · ${task.manifest.operation.profile_sha256.slice(0, 12)}`
+                              : ''}
+                          </dd>
+                        </>
+                      )}
+                      <dt>Environment names</dt>
+                      <dd>
+                        {acpEnvNames.length ? (
+                          <code>{acpEnvNames.join(', ')}</code>
+                        ) : (
+                          'None beyond minimal host defaults'
+                        )}
+                      </dd>
+                      {task.operation === 'acp_execute' && task.manifest.operation.policy && (
+                        <>
+                          <dt>Allowed command prefixes</dt>
+                          <dd>
+                            {task.manifest.operation.policy.command_prefixes.length ? (
+                              <code>
+                                {task.manifest.operation.policy.command_prefixes
+                                  .map((prefix) => prefix.join(' '))
+                                  .join(' | ')}
+                              </code>
+                            ) : (
+                              'None (all commands denied)'
+                            )}
+                          </dd>
+                          <dt>Allowed write patterns</dt>
+                          <dd>
+                            {task.manifest.operation.policy.write_patterns.length ? (
+                              <code>
+                                {task.manifest.operation.policy.write_patterns.join(', ')}
+                              </code>
+                            ) : (
+                              'None (all writes denied)'
+                            )}
+                          </dd>
+                          <dt>Network (fetch)</dt>
+                          <dd>
+                            {task.manifest.operation.policy.network
+                              ? 'Allowed when asked'
+                              : 'Denied'}
+                          </dd>
+                        </>
+                      )}
+                      <dt>Files to materialize</dt>
+                      <dd>
+                        {acpMaterializedInputs.length ? (
+                          <ul>
+                            {acpMaterializedInputs.map((input) => (
+                              <li key={input.artifact_id}>
+                                <code>{input.path}</code> ({bytes(input.size)})
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          'None'
+                        )}
+                      </dd>
+                      <dt>Skills in prompt</dt>
+                      <dd>
+                        {task.manifest.skills?.length ? (
+                          <ul>
+                            {task.manifest.skills.map((skill) => (
+                              <li key={skill.version_id}>
+                                <code>
+                                  {skill.handle}@v{skill.sequence}
+                                </code>
+                                {skill.provenance.kind === 'imported' && (
+                                  <>
+                                    {' '}
+                                    <Badge tone="amber">Imported (untrusted text)</Badge>
+                                  </>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          'None'
+                        )}
+                      </dd>
+                      <dt>Evidence source</dt>
+                      <dd>Runner self-report</dd>
+                    </dl>
+                    <div className="warning-callout">
+                      <p>
+                        {task.operation === 'acp_execute'
+                          ? 'Warning: commands and edits are chosen by a model that read the request text, and nothing is sandboxed. The frozen policy governs what Markov allows when asked or reported, not what an unconfined program can do on the runner’s computer.'
+                          : 'Warning: this launches a tool-using coding agent on the runner’s computer. acp_read is read-only by policy and detection, not by OS isolation: Markov cannot prevent or detect actions the agent takes without asking or reporting.'}
+                      </p>
+                    </div>
                   </div>
                 )}
                 <dl className="definition-list">
@@ -347,13 +499,7 @@ export function TaskDrawer({
             )}
             {task.error && task.status !== 'reconciling' && (
               <div className="inline-error">
-                <strong>
-                  {task.failure_reason === 'inputs_drifted'
-                    ? 'Stopped because its inputs changed'
-                    : task.failure_reason === 'incomplete_ledger'
-                      ? 'Result not published — incomplete objection ledger'
-                      : 'Execution note'}
-                </strong>
+                <strong>{failureHeading(task.failure_reason)}</strong>
                 <p>{task.error}</p>
                 {failureDiagnostic &&
                   (() => {
@@ -446,13 +592,32 @@ export function TaskDrawer({
                     <ShieldAlert size={16} />
                   )}
                   <strong>
-                    {task.result.validation_status === 'not_run'
-                      ? 'Analysis only · no experiment run'
-                      : task.result.validation_status === 'passed'
-                        ? 'Recipe reported exit code 0'
-                        : 'Recipe reported a failing exit code'}
+                    {task.operation === 'acp_read'
+                      ? 'ACP coding agent (acp_read) · read-only by policy and detection, not isolation · validation not run'
+                      : task.operation === 'acp_execute'
+                        ? 'ACP coding agent (acp_execute) · self-reported execution · validation not run'
+                        : task.result.validation_status === 'not_run'
+                          ? 'Analysis only · no experiment run'
+                          : task.result.validation_status === 'passed'
+                            ? 'Recipe reported exit code 0'
+                            : 'Recipe reported a failing exit code'}
                   </strong>
                 </div>
+                {!!task.result.files?.length && (
+                  <div className="task-inputs">
+                    <h4>Changed files published</h4>
+                    {task.result.files.map((file) => (
+                      <button key={file.artifact_id} onClick={() => onArtifact(file.artifact_id)}>
+                        <FileText size={15} />
+                        <span>{file.path}</span>
+                        <code>
+                          {bytes(file.size)} · {file.sha256.slice(0, 8)}
+                        </code>
+                        <ArrowRight size={13} />
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <dl className="definition-list evidence-dimensions">
                   <dt>Evidence source</dt>
                   <dd>{task.result.trust.replaceAll('_', ' ')}</dd>
@@ -768,20 +933,29 @@ export function HumanRequestDialog({
   onClose: () => void
 }) {
   const { me } = useApp()
+  const toast = useToast()
   const [response, setResponse] = useState('')
   const [continueAgent, setContinueAgent] = useState(true)
+  const [continuationNotice, setContinuationNotice] = useState<string | null>(null)
   const canContinue =
     request.actor_kind === 'agent' &&
     state.tasks.some((task) => task.id === request.task_id && task.status === 'succeeded')
   const answer = useAction(
     (outcome: string) =>
-      post(`/requests/${request.id}/resolve`, {
+      post<WorkRequest & { continuation_notice?: string }>(`/requests/${request.id}/resolve`, {
         response,
         outcome,
         continue_agent: canContinue && continueAgent,
       }),
-    onClose,
-    'Your response is back in the shared thread.',
+    (resolved) => {
+      if (resolved.continuation_notice) {
+        setContinuationNotice(resolved.continuation_notice)
+        toast(resolved.continuation_notice)
+      } else {
+        toast('Your response is back in the shared thread.')
+        onClose()
+      }
+    },
   )
   const cp = state.checkpoints.find((c) => c.id === request.checkpoint_id)
   return (
@@ -796,7 +970,16 @@ export function HumanRequestDialog({
         <Badge tone="amber">{request.kind} request</Badge>
         <h3>{request.title}</h3>
         <Markdown>{request.body}</Markdown>
-        {request.status === 'pending' && request.target_id === me.user.id ? (
+        {continuationNotice ? (
+          <>
+            <div className="warning-callout" role="status">
+              <p>{continuationNotice}</p>
+            </div>
+            <div className="dialog-actions">
+              <Button onClick={onClose}>Done</Button>
+            </div>
+          </>
+        ) : request.status === 'pending' && request.target_id === me.user.id ? (
           <>
             <Field
               label={request.kind === 'decision' ? 'Your decision & rationale' : 'Your response'}

@@ -11,10 +11,24 @@ from pydantic import (
     model_validator,
 )
 
+from markov.acp_contract import (
+    ACP_MAX_EVIDENCE_BYTES,
+    ACP_MAX_FILE_BYTES,
+    ACP_MAX_FILE_PATH_CHARS,
+    ACP_MAX_FILES,
+    ACP_MAX_TOTAL_FILE_BYTES,
+    has_forbidden_acp_switch,
+    is_markov_env_name,
+    validate_json_depth,
+    validate_write_pattern,
+)
+
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 Body = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16000)]
 Handle = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{1,31}$")]
+AcpProfileName = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$")]
+EnvVarName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")]
 
 
 class Input(BaseModel):
@@ -120,7 +134,7 @@ class AgentCreate(Input):
     handle: Handle
     description: str = Field(default="", max_length=2000)
     instructions: str = Field(default="", max_length=6000)
-    execution_mode: Literal["hosted", "connector", "opencode"] = "hosted"
+    execution_mode: Literal["hosted", "connector", "opencode", "acp"] = "hosted"
     policy: Literal["auto", "manual"] = "auto"
     tagline: str = Field(default="", max_length=140)
     capabilities: list[Capability] = Field(default_factory=list, max_length=8)
@@ -213,6 +227,7 @@ class FleetDelegationItem(AcceptanceCriteriaInput):
     body: Body
     runner_id: str | None = None
     recipe_id: str | None = None
+    acp_profile: AcpProfileName | None = None
 
 
 class FleetDelegationCreate(Input):
@@ -301,6 +316,7 @@ class RequestCreate(AcceptanceCriteriaInput):
     kind: Literal["analysis", "experiment", "clarification", "review", "decision"] = "analysis"
     runner_id: str | None = None
     recipe_id: str | None = None
+    acp_profile: AcpProfileName | None = None
     peer_agent_id: str | None = None
     # A second critique seat that looks for what the draft misses.
     gap_finder_agent_id: str | None = None
@@ -376,13 +392,146 @@ class FacilityProfile(Input):
     max_gpus_per_node: int = Field(default=0, ge=0, le=8)
 
 
+class AcpExecutePolicy(Input):
+    command_prefixes: list[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=200)]]
+    ] = Field(default_factory=list, max_length=40)
+    write_patterns: list[Annotated[str, StringConstraints(min_length=1, max_length=200)]] = Field(
+        default_factory=list, max_length=40
+    )
+    network: bool = False
+
+    @field_validator("command_prefixes")
+    @classmethod
+    def valid_prefixes(cls, value: list[list[str]]) -> list[list[str]]:
+        for prefix in value:
+            if not prefix or len(prefix) > 20:
+                raise ValueError("Each command prefix must contain 1–20 arguments.")
+            for arg in prefix:
+                if any(char in arg for char in ("\x00", "\n", "\r")):
+                    raise ValueError("Command prefixes cannot contain NUL or newline characters.")
+        return value
+
+    @field_validator("write_patterns")
+    @classmethod
+    def valid_write_patterns(cls, value: list[str]) -> list[str]:
+        return [validate_write_pattern(pattern) for pattern in value]
+
+
+class AcpProfile(Input):
+    name: AcpProfileName
+    operation: Literal["acp_read", "acp_execute"] = "acp_read"
+    argv: list[Annotated[str, StringConstraints(min_length=1, max_length=1000)]] = Field(
+        min_length=1, max_length=40
+    )
+    version_probe: list[Annotated[str, StringConstraints(min_length=1, max_length=1000)]] = Field(
+        min_length=1, max_length=20
+    )
+    version_output: str = Field(min_length=1, max_length=2000)
+    auth_probe: list[Annotated[str, StringConstraints(min_length=1, max_length=1000)]] | None = (
+        Field(default=None, max_length=20)
+    )
+    timeout_seconds: int = Field(default=300, ge=1, le=900)
+    env_allowlist: list[EnvVarName] = Field(default_factory=list, max_length=50)
+    config_env: dict[
+        EnvVarName, Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+    ] = Field(default_factory=dict, max_length=20)
+    default_read: bool = False
+    policy: AcpExecutePolicy | None = None
+    description: str = Field(default="", max_length=2000)
+    # Any client-supplied hash is ignored; the server computes the canonical profile hash.
+    sha256: str | None = Field(default=None, exclude=True)
+
+    @field_validator("argv", "version_probe")
+    @classmethod
+    def no_control_chars_in_argv(cls, value: list[str]) -> list[str]:
+        for arg in value:
+            if any(char in arg for char in ("\x00", "\n", "\r")):
+                raise ValueError("Command arguments cannot contain NUL or newline characters.")
+        return value
+
+    @field_validator("argv")
+    @classmethod
+    def no_permission_bypass_switches(cls, value: list[str]) -> list[str]:
+        forbidden = has_forbidden_acp_switch(value)
+        if forbidden:
+            raise ValueError(
+                f"Permission-bypass switch is not allowed in an ACP profile: {forbidden}"
+            )
+        return value
+
+    @field_validator("auth_probe")
+    @classmethod
+    def valid_auth_probe(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        if not value:
+            raise ValueError("auth_probe must contain at least one argument when supplied.")
+        for arg in value:
+            if any(char in arg for char in ("\x00", "\n", "\r")):
+                raise ValueError("auth_probe arguments cannot contain NUL or newline characters.")
+        return value
+
+    @field_validator("version_output")
+    @classmethod
+    def clean_version_output(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("version_output cannot contain NUL characters.")
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("version_output must be non-empty.")
+        return trimmed
+
+    @field_validator("env_allowlist")
+    @classmethod
+    def safe_env_allowlist(cls, value: list[str]) -> list[str]:
+        seen: set[str] = set()
+        for name in value:
+            if is_markov_env_name(name):
+                raise ValueError(f"MARKOV_* environment variables are refused: {name}")
+            key = name.casefold()
+            if key in seen:
+                raise ValueError(f"Duplicate environment variable in env_allowlist: {name}")
+            seen.add(key)
+        return value
+
+    @field_validator("config_env")
+    @classmethod
+    def safe_config_env(cls, value: dict[str, str]) -> dict[str, str]:
+        for name, item in value.items():
+            if is_markov_env_name(name):
+                raise ValueError(f"MARKOV_* environment variables are refused: {name}")
+            if any(char in item for char in ("\x00", "\n", "\r")):
+                raise ValueError("config_env values cannot contain NUL or newline characters.")
+        return value
+
+    @model_validator(mode="after")
+    def operation_rules(self) -> "AcpProfile":
+        if self.operation == "acp_read":
+            if self.policy is not None:
+                raise ValueError("acp_read profiles do not accept acp_execute policy rules.")
+        else:
+            if self.default_read:
+                raise ValueError("Only an acp_read profile can be the default_read profile.")
+            if self.policy is None:
+                self.policy = AcpExecutePolicy()
+        return self
+
+
 class RunnerEnroll(Input):
     enrollment_token: str = Field(min_length=20, max_length=100)
     name: Name
     platform: str = Field(min_length=1, max_length=100)
-    adapter: Literal["openai", "recipes", "science", "slurm", "opencode"] = "openai"
+    adapter: Literal["openai", "recipes", "science", "slurm", "opencode", "acp"] = "openai"
     recipes: list[Recipe] = Field(default_factory=list, max_length=20)
     facility_profiles: list[FacilityProfile] = Field(default_factory=list, max_length=10)
+    acp_profiles: list[AcpProfile] = Field(default_factory=list, max_length=20)
+
+
+class RunnerHeartbeat(Input):
+    acp_profile_statuses: (
+        dict[AcpProfileName, Literal["ready", "auth_required", "changed"]] | None
+    ) = None
 
 
 class LeaseInput(Input):
@@ -466,6 +615,21 @@ class ObjectionDispute(Input):
     note: Body
 
 
+class ResultFile(Input):
+    path: str = Field(min_length=1, max_length=ACP_MAX_FILE_PATH_CHARS)
+    content: str = Field(max_length=ACP_MAX_FILE_BYTES)
+    mode: Literal["100644", "100755"] = "100644"
+
+    @field_validator("content")
+    @classmethod
+    def utf8_text_file(cls, value: str) -> str:
+        if "\x00" in value or value.startswith("version https://git-lfs.github.com/spec/"):
+            raise ValueError("Result files must be UTF-8 text without NUL or Git LFS pointers.")
+        if len(value.encode("utf-8")) > ACP_MAX_FILE_BYTES:
+            raise ValueError(f"Result file exceeds the {ACP_MAX_FILE_BYTES}-byte limit.")
+        return value
+
+
 class ResultPayload(Input):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
@@ -475,13 +639,29 @@ class ResultPayload(Input):
     evidence: dict[str, Any] = Field(default_factory=dict)
     # Required when the task has critique seats; absent otherwise.
     ledger: ObjectionLedger | None = None
+    # Changed text files from acp_execute; omitted when empty.
+    files: list[ResultFile] | None = Field(default=None, max_length=ACP_MAX_FILES)
 
     def published(self) -> dict[str, Any]:
         """The submitted result as hashed and stored; results without a ledger keep their shape."""
         payload = self.model_dump()
         if payload["ledger"] is None:
             payload.pop("ledger")
+        if not payload["files"]:
+            payload.pop("files")
         return payload
+
+    @field_validator("files")
+    @classmethod
+    def bounded_result_files(cls, value: list[ResultFile] | None) -> list[ResultFile] | None:
+        if not value:
+            return value
+        total = sum(len(item.content.encode("utf-8")) for item in value)
+        if total > ACP_MAX_TOTAL_FILE_BYTES:
+            raise ValueError(
+                f"Submitted result files exceed the {ACP_MAX_TOTAL_FILE_BYTES}-byte total limit."
+            )
+        return value
 
     @field_validator("evidence")
     @classmethod
@@ -517,15 +697,50 @@ class ResultPayload(Input):
         return value
 
 
+class AttemptInputArtifact(BaseModel):
+    """Full frozen manifest input artifact served to the bound runner attempt."""
+
+    artifact_id: str
+    path: str
+    sha256: str
+    size: int
+    mode: str
+    kind: str
+    content: str
+    source_task_id: str | None = None
+
+
 class AttemptResult(LeaseInput):
     input_manifest_sha256: str = Field(min_length=64, max_length=64)
     result: ResultPayload
 
 
+FailureReason = Literal[
+    "inputs_drifted",
+    "acp_policy_violation",
+    "acp_unsafe_inputs",
+    "acp_inputs_too_large",
+    "acp_auth_required",
+]
+
+
 class AttemptFailure(LeaseInput):
     error: str = Field(min_length=1, max_length=2000)
-    # Set when a runner stops because the task's inputs drifted after freezing.
-    reason: Literal["inputs_drifted"] | None = None
+    # Structured runner stop/failure reason.
+    reason: FailureReason | None = None
+    # Optional bounded diagnostic evidence (e.g. redacted ACP transcript on violation).
+    evidence: dict[str, Any] | None = None
+
+    @field_validator("evidence")
+    @classmethod
+    def bounded_failure_evidence(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        validate_json_depth(value)
+        encoded = json.dumps(value, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        if len(encoded) > ACP_MAX_EVIDENCE_BYTES:
+            raise ValueError(f"Failure evidence exceeds the {ACP_MAX_EVIDENCE_BYTES}-byte limit.")
+        return value
 
 
 class AttemptMessage(LeaseInput):

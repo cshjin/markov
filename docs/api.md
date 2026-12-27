@@ -53,6 +53,7 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/workspaces/{id}/requests` | Human request or agent work |
 | `POST /v1/requests/{id}/resolve` | Addressed person's response |
 | `GET /v1/tasks/{id}` | Frozen criteria/inputs, readiness, attempts, evidence and latest review |
+| `GET /v1/tasks/{id}/attempts/{attempt}/inputs/{artifact_id}?epoch=…` | Runner fetches one frozen manifest input artifact in full (unaffected by `context_max_chars`) |
 | `POST /v1/approvals/{id}/resolve` | Named owner's exact approval/decline |
 | `POST /v1/tasks/{id}/review` | Human acceptance or changes requested |
 | `POST /v1/tasks/{id}/objections/{objection_id}/disputes` | Append-only disagreement with an objection disposition (optional `Idempotency-Key`) |
@@ -295,6 +296,49 @@ prompt and optional model. `max_output_tokens` is null for this adapter; usage/c
 remain unknown unless actually reported. Existing task acknowledgment, heartbeat,
 cancellation, result idempotency and reconciliation endpoints remain authoritative.
 
+## ACP coding-agent execution
+
+Agents created with `execution_mode: "acp"` start with `policy: "manual"` regardless of
+the creation payload and accept only runners enrolled with `adapter: "acp"`; the `acp`
+adapter is refused for non-`acp` agents. The owner may later set `policy: "auto"` for
+`acp_read` only; `acp_execute` always requires exact owner approval, including from a
+fleet, and shares the exploration's execution lock with recipe runs.
+
+- **Enrollment and heartbeats.** `POST /v1/runners/enroll` accepts `acp_profiles` (named
+  profiles with `operation` `acp_read` or `acp_execute`, `argv`, `version_probe`,
+  `version_output`, optional `auth_probe`, `timeout_seconds` ≤ 900, `env_allowlist`,
+  `config_env`, at most one `default_read`, and for `acp_execute` `policy: {command_prefixes,
+  write_patterns, network}`). `MARKOV_*` environment names (case-insensitive) and known
+  permission-bypass switches are refused. The server computes each profile's canonical
+  `sha256` and ignores any client-supplied hash. `POST /v1/runners/{id}/heartbeat` accepts
+  `{"acp_profile_statuses": {"<name>": "ready" | "auth_required" | "changed"}}` and never
+  mutates enrolled definitions or hashes.
+- **Requests and continuations.** `POST /v1/workspaces/{id}/requests`, fleet batches and
+  runner delegations accept optional `acp_profile` (and `runner_id` for ACP `analysis`).
+  The server freezes `runner_id`, `profile_name`, `profile_sha256`, `argv`, environment
+  names, `policy` (for `acp_execute`) and `limits.input_limit_bytes` (`2 * max_checkpoint_bytes`)
+  into the manifest, or returns `422 CAPABILITY_UNAVAILABLE` if no ready profile matches or
+  multiple default-read runners are ambiguous. Human answers continuing an ACP task keep the
+  earlier runner and profile only if the earlier task was `acp_read` and both remain active
+  and `ready`; otherwise they use the sole ready default read profile, or record the answer
+  without filing a continuation (with `continuation_notice` and a `task.continuation_skipped`
+  event) and never roll back the answer.
+- **Input fetch, result files and evidence.** `GET /v1/tasks/{id}/attempts/{attempt}/inputs/{artifact_id}?epoch=`
+  verifies the bound runner credential, epoch and lease and serves only frozen manifest
+  inputs in full. For `acp_execute`, `ResultPayload` accepts an optional bounded `files`
+  array (≤ 50 UTF-8 text files, ≤ 256 KiB each, ≤ 4 MiB total, normalized relative paths
+  ≤ 450 chars matching frozen `write_patterns`, omitted when empty). The server re-validates
+  and redacts them, stores each as an immutable `ArtifactVersion` at
+  `results/<task_id>/files/<path>`, keeps only `{path, artifact_id, sha256, size}` in
+  `task.result.files`, and excludes them from fleet context pools in v1. ACP evidence and
+  `unknowns` are recursively redacted on the server, with `trust` forced to `self_reported`
+  and `validation_status` kept at `not_run`.
+- **Idempotent failures.** `POST /v1/tasks/{id}/attempts/{attempt}/failure` accepts
+  `reason` values `inputs_drifted`, `acp_policy_violation`, `acp_unsafe_inputs`,
+  `acp_inputs_too_large` and `acp_auth_required`, plus an optional bounded `evidence` object
+  (server-redacted and stored as an `Evidence` row). Attempts store `failure_sha256`: an
+  identical retry returns `200` with the failed task, while a differing retry returns `409`.
+
 ## Checkpoint archives
 
 The ZIP endpoint applies the same current workspace authorization as artifact
@@ -394,7 +438,9 @@ or descriptions. List/export views omit this transient diagnostic.
 | `no_runner` | Start the hosted worker, or enroll a compatible connector |
 | `runner_offline` | No recent eligible heartbeat; check connector connectivity or hosted capacity |
 | `runner_unavailable` | Relevant endpoints are paused or revoked |
-| `capability_unavailable` | No active endpoint matches the frozen operation/recipe |
+| `capability_unavailable` | No active endpoint matches the frozen operation/recipe/profile |
+| `auth_required` | The frozen ACP profile needs sign-in on its runner computer |
+| `profile_changed` | The frozen ACP profile's version probe changed; re-enroll and file a new request |
 | `agent_paused`, `fleet_paused` | The owner has paused delegation |
 | `fleet_membership_changed` | The original fleet membership is unavailable |
 | `approval_required`, `approval_expired` | Exact owner approval is needed or expired |

@@ -3652,6 +3652,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunnerHeartbeat"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Data"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3893,6 +3910,76 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Get Context V1 Tasks  Task Id  Attempts  Attempt Id  Context Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/attempts/{attempt_id}/inputs/{artifact_id}": {
+      "get": {
+        "tags": [
+          "delegated work"
+        ],
+        "summary": "Get Attempt Input",
+        "operationId": "get_attempt_input_v1_tasks__task_id__attempts__attempt_id__inputs__artifact_id__get",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          },
+          {
+            "name": "artifact_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Artifact Id"
+            }
+          },
+          {
+            "name": "epoch",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "title": "Epoch"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptInputArtifact"
                 }
               }
             }
@@ -7838,6 +7925,173 @@
   },
   "components": {
     "schemas": {
+      "AcpExecutePolicy": {
+        "properties": {
+          "command_prefixes": {
+            "items": {
+              "items": {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "maxItems": 40,
+            "title": "Command Prefixes"
+          },
+          "write_patterns": {
+            "items": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 40,
+            "title": "Write Patterns"
+          },
+          "network": {
+            "type": "boolean",
+            "title": "Network",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AcpExecutePolicy"
+      },
+      "AcpProfile": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$",
+            "title": "Name"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "acp_read",
+              "acp_execute"
+            ],
+            "title": "Operation",
+            "default": "acp_read"
+          },
+          "argv": {
+            "items": {
+              "type": "string",
+              "maxLength": 1000,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 40,
+            "minItems": 1,
+            "title": "Argv"
+          },
+          "version_probe": {
+            "items": {
+              "type": "string",
+              "maxLength": 1000,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Version Probe"
+          },
+          "version_output": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Version Output"
+          },
+          "auth_probe": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auth Probe"
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "maximum": 900.0,
+            "minimum": 1.0,
+            "title": "Timeout Seconds",
+            "default": 300
+          },
+          "env_allowlist": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Env Allowlist"
+          },
+          "config_env": {
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,127}$": {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              }
+            },
+            "type": "object",
+            "maxProperties": 20,
+            "title": "Config Env"
+          },
+          "default_read": {
+            "type": "boolean",
+            "title": "Default Read",
+            "default": false
+          },
+          "policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AcpExecutePolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Description",
+            "default": ""
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "argv",
+          "version_probe",
+          "version_output"
+        ],
+        "title": "AcpProfile"
+      },
       "AgentCreate": {
         "properties": {
           "project_id": {
@@ -7872,7 +8126,8 @@
             "enum": [
               "hosted",
               "connector",
-              "opencode"
+              "opencode",
+              "acp"
             ],
             "title": "Execution Mode",
             "default": "hosted"
@@ -7971,6 +8226,18 @@
               }
             ],
             "title": "Recipe Id"
+          },
+          "acp_profile": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acp Profile"
           },
           "epoch": {
             "type": "integer",
@@ -8182,13 +8449,31 @@
             "anyOf": [
               {
                 "type": "string",
-                "const": "inputs_drifted"
+                "enum": [
+                  "inputs_drifted",
+                  "acp_policy_violation",
+                  "acp_unsafe_inputs",
+                  "acp_inputs_too_large",
+                  "acp_auth_required"
+                ]
               },
               {
                 "type": "null"
               }
             ],
             "title": "Reason"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
           }
         },
         "additionalProperties": false,
@@ -8198,6 +8483,61 @@
           "error"
         ],
         "title": "AttemptFailure"
+      },
+      "AttemptInputArtifact": {
+        "properties": {
+          "artifact_id": {
+            "type": "string",
+            "title": "Artifact Id"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "source_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Task Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "artifact_id",
+          "path",
+          "sha256",
+          "size",
+          "mode",
+          "kind",
+          "content"
+        ],
+        "title": "AttemptInputArtifact",
+        "description": "Full frozen manifest input artifact served to the bound runner attempt."
       },
       "AttemptMessage": {
         "properties": {
@@ -9376,6 +9716,18 @@
               }
             ],
             "title": "Recipe Id"
+          },
+          "acp_profile": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acp Profile"
           }
         },
         "additionalProperties": false,
@@ -10688,6 +11040,18 @@
             ],
             "title": "Recipe Id"
           },
+          "acp_profile": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acp Profile"
+          },
           "peer_agent_id": {
             "anyOf": [
               {
@@ -11042,6 +11406,37 @@
         ],
         "title": "ResearchDecisionCreate"
       },
+      "ResultFile": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 450,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 262144,
+            "title": "Content"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "100644",
+              "100755"
+            ],
+            "title": "Mode",
+            "default": "100644"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "content"
+        ],
+        "title": "ResultFile"
+      },
       "ResultPayload": {
         "properties": {
           "summary": {
@@ -11080,6 +11475,21 @@
                 "type": "null"
               }
             ]
+          },
+          "files": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ResultFile"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files"
           }
         },
         "additionalProperties": false,
@@ -11366,7 +11776,8 @@
               "recipes",
               "science",
               "slurm",
-              "opencode"
+              "opencode",
+              "acp"
             ],
             "title": "Adapter",
             "default": "openai"
@@ -11386,6 +11797,14 @@
             "type": "array",
             "maxItems": 10,
             "title": "Facility Profiles"
+          },
+          "acp_profiles": {
+            "items": {
+              "$ref": "#/components/schemas/AcpProfile"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Acp Profiles"
           }
         },
         "additionalProperties": false,
@@ -11396,6 +11815,34 @@
           "platform"
         ],
         "title": "RunnerEnroll"
+      },
+      "RunnerHeartbeat": {
+        "properties": {
+          "acp_profile_statuses": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}$": {
+                    "type": "string",
+                    "enum": [
+                      "ready",
+                      "auth_required",
+                      "changed"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acp Profile Statuses"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RunnerHeartbeat"
       },
       "SeatOutcome": {
         "properties": {

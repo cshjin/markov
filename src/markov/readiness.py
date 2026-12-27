@@ -10,13 +10,19 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from markov.acp_contract import ACP_OPERATIONS
 from markov.config import Settings
 from markov.errors import Problem
 from markov.models import Agent, Approval, Attempt, Fleet, Runner, Task
 from markov.objections import critique_agent_ids
 from markov.policy import can_see_workspace, fleet_member_access, workspace_access
 from markov.security import canonical_hash
-from markov.tasks import TERMINAL, needs_current_approval, runner_matches_task
+from markov.tasks import (
+    EXECUTION_LOCK_OPERATIONS,
+    TERMINAL,
+    needs_current_approval,
+    runner_matches_task,
+)
 
 OCCUPIED = {"running", "cancellation_requested", "reconciling"}
 
@@ -134,19 +140,19 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
             "This agent has an active or uncertain execution.",
             "Wait for it to finish, or ask its owner to resolve the active execution.",
         )
-    if task.operation == "recipe" and db.scalar(
+    if task.operation in EXECUTION_LOCK_OPERATIONS and db.scalar(
         select(Task.id)
         .where(
             Task.workspace_id == workspace.id,
-            Task.operation == "recipe",
+            Task.operation.in_(EXECUTION_LOCK_OPERATIONS),
             Task.status.in_(OCCUPIED),
         )
         .limit(1)
     ):
         return observation(
             "execution_busy",
-            "A recipe execution already occupies this exploration.",
-            "Wait for it to finish or reconcile its outcome before starting another recipe.",
+            "An experiment or recipe execution already occupies this exploration.",
+            "Wait for it to finish or reconcile its outcome before starting another execution.",
         )
     for critic_id in critique_agent_ids(task):
         peer = db.get(Agent, critic_id)
@@ -162,7 +168,7 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
                 "Ask that agent's owner to review access and shared-analysis policy, or create a request with a different agent.",
             )
     runners = list(db.scalars(select(Runner).where(Runner.agent_id == agent.id)))
-    if task.operation == "recipe":
+    if task.operation in {"recipe", *ACP_OPERATIONS}:
         runners = [r for r in runners if r.id == task.manifest["operation"]["runner_id"]]
     if not runners:
         return observation(
@@ -177,14 +183,40 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
         return observation(
             "runner_unavailable",
             "The registered execution endpoints are paused or revoked.",
-            "Ask the agent owner to resume a paused runner or enroll a replacement. Recipes require a fresh request for a replacement runner.",
+            "Ask the agent owner to resume a paused runner or enroll a replacement. Recipes and ACP tasks require a fresh request for a replacement runner.",
         )
+    if task.operation in ACP_OPERATIONS:
+        op = task.manifest["operation"]
+        profile = next(
+            (
+                p
+                for runner in active
+                for p in (runner.acp_profiles or [])
+                if p.get("name") == op["profile_name"]
+                and p.get("operation") == task.operation
+                and p.get("sha256") == op["profile_sha256"]
+            ),
+            None,
+        )
+        if profile:
+            if profile.get("status") == "auth_required":
+                return observation(
+                    "auth_required",
+                    f"ACP profile '{op['profile_name']}' requires sign-in on its runner.",
+                    f"Sign in to the agent on that computer, then run `markov runner ready {op['profile_name']}` or wait for its auth probe.",
+                )
+            if profile.get("status") == "changed":
+                return observation(
+                    "profile_changed",
+                    f"ACP profile '{op['profile_name']}' changed on its runner.",
+                    "Re-enroll the agent with its updated profile and create a fresh request.",
+                )
     matching = [runner for runner in active if runner_matches_task(runner, task)]
     if not matching:
         return observation(
             "capability_unavailable",
-            "No active runner matches the frozen operation and recipe.",
-            "Reconnect the matching runtime, or create a new request for the changed recipe and approve its exact manifest.",
+            "No active runner matches the frozen operation and profile.",
+            "Reconnect the matching runtime, or create a new request for the changed profile/recipe and approve its exact manifest.",
         )
     if not any(now - runner.last_seen <= settings.runner_offline_seconds for runner in matching):
         return observation(

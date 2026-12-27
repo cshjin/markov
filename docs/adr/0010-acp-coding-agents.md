@@ -1,7 +1,7 @@
 # Coding agents through ACP: read-only by default, execution only by exact approval
 
-Status: proposed. Implementation of [#60](https://github.com/cshjin/markov/issues/60)
-waits for this record to be accepted. It extends
+Status: accepted. Implemented in [#60](https://github.com/cshjin/markov/issues/60).
+It extends
 [ADR 0002](0002-explicit-execution-boundaries.md) and leaves the OpenCode contract of
 [ADR 0006](0006-opencode-native-workbench.md) unchanged.
 

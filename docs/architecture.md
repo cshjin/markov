@@ -301,6 +301,8 @@ provenance in task details. See [Fleet workflows](fleets.md) and
 | Outbound OpenAI connector | Same task contract, model credentials stay on runner | `self_reported` |
 | Native OpenCode V2 worker | Frozen shared prompt through an owned native runtime's stateless endpoint | `self_reported`; validation `not_run` |
 | Named recipe connector | Exact enrolled argv/cwd; owner approval; minimal environment | `self_reported` |
+| ACP coding agent (`acp_read`) | Fresh private temp dir with materialized inputs; read-only by policy and detection, not isolation | `self_reported`; validation `not_run` |
+| ACP coding agent (`acp_execute`) | Fresh private temp dir; default-deny enrolled command/write/network policy; exact owner approval; unsandboxed | `self_reported`; validation `not_run` |
 | Deterministic test adapter | Synthetic fixture output | `synthetic` |
 
 Recipe commands never come from chat text. The connector checks its local recipe
@@ -311,6 +313,11 @@ are not claimed to be frozen.
 
 A completed recipe can report failing tests: task execution status and validation
 outcome are separate. Likewise, human acceptance never upgrades evidence trust.
+ACP coding agents ([ADR 0010](adr/0010-acp-coding-agents.md)) run one fresh session per
+attempt in a private temporary directory with enrolled profiles, server-computed hashes,
+client-side path confinement, tool-call violation tracking and outbox-backed idempotent
+failure reporting; `acp_execute` shares the exploration's execution lock with recipes and
+always requires exact owner approval.
 No current adapter claims OS-level isolation or independent reproduction.
 
 See [ADR 0002](adr/0002-explicit-execution-boundaries.md) for this boundary.

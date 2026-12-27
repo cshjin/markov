@@ -79,7 +79,7 @@ def effective_policy(fleet: Fleet, settings: Settings) -> FleetPolicy:
 
 def requires_approval(policy: FleetPolicy, operation: str) -> bool:
     return (
-        operation == "recipe"
+        operation in {"recipe", "acp_execute"}
         or not policy.auto_accept_analysis
         or "analysis" in policy.require_approval_for
     )
@@ -109,6 +109,8 @@ def pool_inputs(
             ArtifactVersion.workspace_id == workspace.id,
             ArtifactVersion.project_id == fleet.project_id,
             ArtifactVersion.tenant_id == fleet.tenant_id,
+            # ACP execute changed files are excluded from fleet pools in v1.
+            ~ArtifactVersion.path.like("results/%/files/%"),
         )
         .order_by(ArtifactVersion.created_at.desc(), ArtifactVersion.id)
     )
@@ -227,6 +229,7 @@ def _create(
             kind=item.kind,
             runner_id=item.runner_id,
             recipe_id=item.recipe_id,
+            acp_profile=item.acp_profile,
             acceptance_criteria=item.acceptance_criteria,
         ),
         settings,
@@ -297,6 +300,8 @@ def submit_fleet_work(
     for item_payload in payload["items"]:
         if not item_payload["acceptance_criteria"]:
             item_payload.pop("acceptance_criteria")
+        if not item_payload.get("acp_profile"):
+            item_payload.pop("acp_profile", None)
     digest = canonical_hash(payload)
     previous = _replay(db, user_id, keys[0], digest)
     if previous:
@@ -422,6 +427,8 @@ def delegate_work(
     payload = data.model_dump()
     if not data.acceptance_criteria:
         payload.pop("acceptance_criteria")
+    if not data.acp_profile:
+        payload.pop("acp_profile", None)
     digest = canonical_hash(payload)
     previous = _replay(db, fleet.owner_id, item_key, digest)
     if previous:

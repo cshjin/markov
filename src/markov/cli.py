@@ -39,6 +39,8 @@ from markov.access import (
     tunnel_command,
     url_host,
 )
+from markov.acp import load_acp_profiles, mark_acp_profile_ready, run_version_probe
+from markov.acp_contract import ACP_OPERATIONS, acp_profile_hash
 from markov.brief_cli import brief as brief_command
 from markov.capture import CaptureError, capture_snapshot
 from markov.client import (
@@ -502,8 +504,12 @@ def create_agent(
     name: Annotated[str, typer.Option()],
     handle: Annotated[str, typer.Option()],
     connector: bool = False,
+    acp: bool = False,
     manual: bool = False,
 ) -> None:
+    if connector and acp:
+        raise ClientError("Choose either --connector or --acp, not both.")
+    execution_mode = "acp" if acp else "connector" if connector else "hosted"
     with MarkovClient() as client:
         output(
             client.post(
@@ -512,8 +518,8 @@ def create_agent(
                     "project_id": project,
                     "name": name,
                     "handle": handle.lstrip("@"),
-                    "execution_mode": "connector" if connector else "hosted",
-                    "policy": "manual" if manual else "auto",
+                    "execution_mode": execution_mode,
+                    "policy": "manual" if (manual or acp) else "auto",
                 },
             )
         )
@@ -698,6 +704,7 @@ def fleet_delegate(
     kind: str = "analysis",
     runner: str | None = None,
     recipe: str | None = None,
+    acp_profile: str | None = None,
     acceptance: Annotated[list[str] | None, typer.Option("--acceptance")] = None,
     key: Annotated[
         str | None,
@@ -706,7 +713,9 @@ def fleet_delegate(
 ) -> None:
     """Submit an atomic owner-initiated batch; named experiments still need approval."""
     if kind == "experiment" and len(target) != 1:
-        raise ClientError("Select one target and its enrolled runner/recipe for an experiment.")
+        raise ClientError(
+            "Select one target and its enrolled runner/recipe or ACP profile for an experiment."
+        )
     with MarkovClient() as client:
         current = client.get(fleet_path(fleet))
         project = client.get(f"/projects/{current['project_id']}")
@@ -725,6 +734,7 @@ def fleet_delegate(
                         "body": body,
                         "runner_id": runner,
                         "recipe_id": recipe,
+                        "acp_profile": acp_profile,
                         "acceptance_criteria": acceptance or [],
                     }
                     for agent_id in targets
@@ -779,6 +789,16 @@ def ask(
             help="A project skill (ID or handle) for this request only; repeat up to 10 times.",
         ),
     ] = None,
+    runner: Annotated[
+        str | None,
+        typer.Option(
+            "--runner", help="Runner ID for ACP analysis when selecting a specific runner."
+        ),
+    ] = None,
+    acp_profile: Annotated[
+        str | None,
+        typer.Option("--acp-profile", help="Enrolled ACP read profile name."),
+    ] = None,
 ) -> None:
     """Address an agent directly, using a fixed checkpoint and a bounded task."""
     with MarkovClient() as client:
@@ -792,6 +812,8 @@ def ask(
             roundtable=roundtable,
             acceptance_criteria=acceptance,
             skill_ids=skill,
+            runner_id=runner,
+            acp_profile=acp_profile,
         )
         task = result["task"]
         console.print(
@@ -813,6 +835,7 @@ def request_work(
     checkpoint: str | None = None,
     runner: str | None = None,
     recipe: str | None = None,
+    acp_profile: str | None = None,
     acceptance: Annotated[
         list[str] | None,
         typer.Option(
@@ -842,6 +865,8 @@ def request_work(
             data["runner_id"] = runner
         if recipe:
             data["recipe_id"] = recipe
+        if acp_profile:
+            data["acp_profile"] = acp_profile
         output(client.post(f"/workspaces/{workspace}/requests", data, key=str(uuid.uuid4())))
 
 
@@ -902,12 +927,29 @@ def task_approve(
                 "title": task["title"],
                 "operation": task["manifest"]["operation"],
                 "inputs": task["manifest"]["inputs"],
+                "skills": [
+                    {
+                        "handle": s["handle"],
+                        "sequence": s["sequence"],
+                        "imported": s.get("provenance", {}).get("kind") == "imported",
+                    }
+                    for s in task["manifest"].get("skills", [])
+                ],
                 "acceptance_criteria": task["manifest"].get("acceptance_criteria", []),
                 "limits": task["manifest"]["limits"],
                 "manifest_sha256": task["manifest_sha256"],
                 "input_drift": describe(task.get("input_drift")) or None,
             }
         )
+        if task["operation"] in ACP_OPERATIONS:
+            warning = (
+                "Warning: acp_execute runs commands and edits chosen by a model that read the "
+                "request text, and nothing is sandboxed. The policy governs only what Markov allows."
+                if task["operation"] == "acp_execute"
+                else "Warning: acp_read launches a tool-using coding agent on the runner's computer. "
+                "It is read-only by policy and detection, not by OS isolation."
+            )
+            console.print(warning, style="yellow", markup=False)
         if not yes and not typer.confirm("Approve this exact action and input manifest?"):
             raise typer.Exit()
         output(
@@ -1014,6 +1056,10 @@ def enroll_runner(
     url: str | None = None,
     name: str | None = None,
     recipes: Path | None = None,
+    acp_profiles: Annotated[
+        Path | None,
+        typer.Option("--acp-profiles", help="TOML file defining named ACP coding-agent profiles."),
+    ] = None,
     profile: Path | None = None,
     adapter: str = "openai",
     facility_definition: Path | None = None,
@@ -1024,12 +1070,25 @@ def enroll_runner(
         raise ClientError(
             f"A runner profile already exists at {target}. Use --profile with a new path to preserve it."
         )
-    definitions = load_recipes(recipes) if recipes else []
-    if adapter not in {"openai", "recipes", "science", "slurm"}:
-        raise ClientError("Choose openai, recipes, science or slurm.")
+    if adapter not in {"openai", "recipes", "science", "slurm", "acp"}:
+        raise ClientError("Choose openai, recipes, science, slurm or acp.")
     if recipes and adapter not in {"openai", "recipes"}:
         raise ClientError("Recipe configuration belongs to a recipes runner.")
-    selected_adapter = "slurm" if facility_definition else "recipes" if recipes else adapter
+    if acp_profiles and (recipes or facility_definition or adapter not in {"openai", "acp"}):
+        raise ClientError("ACP profile configuration belongs to an acp runner.")
+    if adapter == "acp" and not acp_profiles:
+        raise ClientError("Supply --acp-profiles ./acp.toml when enrolling an ACP runner.")
+    definitions = load_recipes(recipes) if recipes else []
+    acp_definitions = load_acp_profiles(acp_profiles) if acp_profiles else []
+    selected_adapter = (
+        "acp"
+        if acp_profiles
+        else "slurm"
+        if facility_definition
+        else "recipes"
+        if recipes
+        else adapter
+    )
     facility_definitions = []
     profiles = []
     if facility_definition:
@@ -1055,6 +1114,7 @@ def enroll_runner(
                 "adapter": selected_adapter,
                 "recipes": definitions,
                 "facility_profiles": profiles,
+                "acp_profiles": acp_definitions,
             },
         )
         write_private_json(
@@ -1064,6 +1124,7 @@ def enroll_runner(
                 "runner_id": enrolled["runner"]["id"],
                 "token": enrolled["token"],
                 "recipes": definitions,
+                "acp_profiles": enrolled["runner"].get("acp_profiles", []),
                 "adapter": selected_adapter,
                 "facility_definitions": facility_definitions,
                 "expires_at": enrolled["expires_at"],
@@ -1071,6 +1132,63 @@ def enroll_runner(
         )
         console.print(f"[green]Runner enrolled.[/green] ID: {enrolled['runner']['id']}")
         console.print(f"Private profile: {target}\nStart: markov runner start --profile {target}")
+
+
+@runner_app.command("enroll-acp")
+def enroll_acp_runner(
+    profiles: Annotated[
+        Path,
+        typer.Option(
+            "--profiles", "-f", help="TOML file defining named ACP coding-agent profiles."
+        ),
+    ],
+    agent: str | None = None,
+    enrollment_token: Annotated[str | None, typer.Option(envvar="MARKOV_ENROLLMENT_TOKEN")] = None,
+    url: str | None = None,
+    name: str | None = None,
+    profile: Path | None = None,
+) -> None:
+    """Enroll an ACP coding-agent runner from a local TOML profiles file."""
+    enroll_runner(
+        agent=agent,
+        enrollment_token=enrollment_token,
+        url=url,
+        name=name,
+        acp_profiles=profiles,
+        profile=profile,
+        adapter="acp",
+    )
+
+
+@runner_app.command("ready")
+def ready_acp_profile(
+    profile_name: str,
+    profile: Path | None = None,
+) -> None:
+    """Clear auth_required for an enrolled ACP profile after signing in on this computer."""
+    saved = read_private_json(profile or config_dir() / "runner.json")
+    if not saved or saved.get("adapter") != "acp":
+        raise ClientError(
+            "No enrolled ACP runner profile found. Specify --profile if stored elsewhere."
+        )
+    enrolled = next(
+        (item for item in saved.get("acp_profiles", []) if item.get("name") == profile_name),
+        None,
+    )
+    if not enrolled:
+        raise ClientError(f"ACP profile '{profile_name}' is not enrolled in this runner profile.")
+    probe_out = run_version_probe(enrolled)
+    if acp_profile_hash({**enrolled, "version_output": probe_out}) != enrolled.get("sha256"):
+        raise ClientError(
+            f"ACP profile '{profile_name}' version changed on this computer. Re-enroll the runner instead."
+        )
+    mark_acp_profile_ready(saved["runner_id"], profile_name)
+    with MarkovClient(url=saved["url"], token=saved["token"], source="runner") as client:
+        client.post(
+            f"/runners/{saved['runner_id']}/heartbeat",
+            {"acp_profile_statuses": {profile_name: "ready"}},
+        )
+    console.print(f"[green]ACP profile '{profile_name}' marked ready.[/green]")
 
 
 @runner_app.command("start")

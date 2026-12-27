@@ -34,6 +34,27 @@ export interface Recipe {
   description: string
   sha256: string
 }
+export interface AcpExecutePolicy {
+  command_prefixes: string[][]
+  write_patterns: string[]
+  network: boolean
+}
+export interface AcpProfile {
+  name: string
+  operation: 'acp_read' | 'acp_execute'
+  argv: string[]
+  version_probe: string[]
+  version_output: string
+  auth_probe?: string[] | null
+  timeout_seconds: number
+  env_allowlist: string[]
+  config_env: Record<string, string>
+  default_read: boolean
+  policy?: AcpExecutePolicy | null
+  description: string
+  sha256: string
+  status: 'ready' | 'auth_required' | 'changed'
+}
 export interface Runner extends RecordBase {
   agent_id: string
   owner_id: string
@@ -45,6 +66,7 @@ export interface Runner extends RecordBase {
   profile: string
   last_seen: number
   recipes: Recipe[]
+  acp_profiles?: AcpProfile[]
   capabilities: string[]
   facility_profiles?: {
     id: string
@@ -68,7 +90,7 @@ export interface Agent extends RecordBase {
   instructions?: string
   tagline?: string
   capabilities?: string[]
-  execution_mode: 'hosted' | 'connector' | 'opencode'
+  execution_mode: 'hosted' | 'connector' | 'opencode' | 'acp'
   policy: 'auto' | 'manual'
   paused: boolean
   runners: Runner[]
@@ -196,6 +218,7 @@ export interface FleetDelegation {
     body: string
     runner_id?: string
     recipe_id?: string
+    acp_profile?: string
     acceptance_criteria: string[]
   }[]
 }
@@ -475,6 +498,7 @@ export interface TaskResult {
   attempt_id: string
   input_manifest_sha256: string
   drift_at_publication?: InputDrift
+  files?: { path: string; artifact_id: string; sha256: string; size: number }[]
   ledger?: {
     schema_version: string
     seats?: SeatOutcome[]
@@ -618,14 +642,32 @@ export interface Task extends RecordBase {
     fleet_pool_refs?: PoolReference[]
     fleet_pool_omitted?: PoolOmission[]
     research_refs?: { id: string; kind: string; sha256: string; version: number }[]
-    inputs: { artifact_id: string; path: string; sha256: string; size: number }[]
-    operation: { kind: string; runner_id?: string; recipe?: Recipe }
+    inputs: {
+      artifact_id: string
+      path: string
+      sha256: string
+      size: number
+      source_task_id?: string | null
+    }[]
+    operation: {
+      kind: string
+      runner_id?: string
+      recipe?: Recipe
+      profile_name?: string
+      profile_sha256?: string
+      argv?: string[]
+      env_allowlist?: string[]
+      config_env_names?: string[]
+      timeout_seconds?: number
+      policy?: AcpExecutePolicy | null
+    }
     constraints: string[]
     output_contract: string[]
     limits: {
       max_runtime_seconds: number
       max_agent_rounds: number
       max_output_tokens: number | null
+      input_limit_bytes?: number
     }
     agent: { id: string; name: string }
     roundtable?: { id: string; name?: string; handle?: string }[]
@@ -901,6 +943,7 @@ export interface RequestInput {
   roundtable_agent_ids?: string[]
   runner_id?: string
   recipe_id?: string
+  acp_profile?: string
   source_task_id?: string
   acceptance_criteria?: string[]
 }
