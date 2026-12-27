@@ -15,6 +15,7 @@ import { HANDLE_PATTERN } from './patterns'
 import {
   Activity,
   ArrowRight,
+  BarChart3,
   Blocks,
   BookOpen,
   ChartScatter,
@@ -80,6 +81,9 @@ const GetStartedPage = lazy(() =>
   import('./pages/Start').then((m) => ({ default: m.GetStartedPage })),
 )
 const SkillsPage = lazy(() => import('./pages/Skills').then((m) => ({ default: m.SkillsPage })))
+const OutcomesPage = lazy(() =>
+  import('./pages/Outcomes').then((m) => ({ default: m.OutcomesPage })),
+)
 
 export function App() {
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false })
@@ -347,7 +351,16 @@ function Shell({ me }: { me: Me }) {
   })
   useWait(
     '/activity/wait',
-    [['inbox'], ['projects'], ['project'], ['workspace'], ['fleet-tasks']],
+    [
+      ['inbox'],
+      ['inbox-digest'],
+      ['projects'],
+      ['project'],
+      ['project-outcomes'],
+      ['agent-audit'],
+      ['workspace'],
+      ['fleet-tasks'],
+    ],
     true,
   )
   const setProjectId = (id: string) => {
@@ -381,6 +394,7 @@ function Shell({ me }: { me: Me }) {
     '/fleets': 'Agent fleets',
     '/capabilities': 'Capabilities',
     '/skills': 'Skills',
+    '/outcomes': 'Outcomes',
     '/activity': 'Activity',
     '/settings': 'Settings',
     '/start': 'Get started',
@@ -485,6 +499,10 @@ function Shell({ me }: { me: Me }) {
               <BookOpen size={18} />
               Skills
             </NavLink>
+            <NavLink to="/outcomes">
+              <BarChart3 size={18} />
+              Outcomes
+            </NavLink>
             <NavLink to="/activity">
               <Activity size={18} />
               Activity
@@ -579,6 +597,7 @@ function Shell({ me }: { me: Me }) {
                   <Route path="/fleets/:fleetId" element={<FleetsPage />} />
                   <Route path="/capabilities" element={<CapabilitiesPage />} />
                   <Route path="/skills" element={<SkillsPage />} />
+                  <Route path="/outcomes" element={<OutcomesPage />} />
                   <Route path="/activity" element={<ActivityPage />} />
                   <Route path="/settings" element={<SettingsPage />} />
                   <Route path="/start" element={<GetStartedPage />} />

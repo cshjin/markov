@@ -890,6 +890,7 @@ export interface BriefSummary {
 export interface InboxItem extends RecordBase {
   project_id: string
   workspace_id: string | null
+  workspace_title?: string | null
   recipient_kind: string
   recipient_id: string
   kind: string
@@ -904,6 +905,127 @@ export interface InboxItem extends RecordBase {
     campaign_id?: string
     standing_request_id?: string
   }
+}
+export interface InboxDigestBucket {
+  count: number
+  items: InboxItem[]
+  truncated: boolean
+}
+export interface InboxDigest {
+  needs_approval: InboxDigestBucket
+  needs_decision: InboxDigestBucket
+  awaiting_review: InboxDigestBucket
+  fyi: InboxDigestBucket
+  totals: {
+    open: number
+    actionable: number
+    unread: number
+  }
+}
+export interface OutcomeTaskCounts {
+  total: number
+  succeeded: number
+  accepted: number
+  changes_requested: number
+  awaiting_review: number
+  failed: number
+  cancelled: number
+  reconciling: number
+  active: number
+}
+export type FailureClass =
+  | 'model_budget'
+  | 'model_error'
+  | 'incomplete_ledger'
+  | 'acp_policy_violation'
+  | 'acp_unsafe_inputs'
+  | 'acp_inputs_too_large'
+  | 'acp_auth_required'
+  | 'lease_reconciled'
+  | 'cancelled'
+  | 'validation_failed'
+  | 'other'
+export interface OutcomeUsage {
+  input_tokens: number | null
+  output_tokens: number | null
+  cost_usd: number | null
+  incomplete_usage: boolean
+  unreported_tasks: number
+}
+export interface AgentOutcomeRow {
+  agent_id: string
+  name: string
+  handle: string
+  execution_mode: 'hosted' | 'connector' | 'opencode' | 'acp'
+  tasks: OutcomeTaskCounts
+  attempts_per_task: number | null
+  median_time_to_decision_seconds: number | null
+  failure_classes: Record<FailureClass, number>
+  usage: OutcomeUsage
+}
+export interface ProjectOutcomes {
+  project_id: string
+  workspace_id: string | null
+  window_days: number
+  visible_explorations: number
+  tasks: OutcomeTaskCounts
+  attempts_per_task: number | null
+  median_time_to_decision_seconds: number | null
+  failure_classes: Record<FailureClass, number>
+  usage: OutcomeUsage
+  by_agent: AgentOutcomeRow[]
+}
+export interface AgentAuditRunner {
+  id: string
+  name: string
+  platform: string
+  adapter: string
+  status: string
+  online: boolean
+  profile: string
+  last_seen: number
+}
+export interface AgentAuditEntry {
+  id: string
+  seq: number
+  kind: string
+  at: number
+  summary: string
+  workspace_id: string | null
+  workspace_title: string | null
+  task_id: string | null
+  runner_id: string | null
+  actor_kind: string
+  actor_id: string
+  details: Record<string, unknown>
+}
+export interface AgentAudit {
+  agent: {
+    id: string
+    project_id: string
+    owner_id: string
+    name: string
+    handle: string
+    execution_mode: 'hosted' | 'connector' | 'opencode' | 'acp'
+    policy: 'auto' | 'manual'
+    paused: boolean
+    runners: AgentAuditRunner[]
+  }
+  summary: {
+    visible_explorations: number
+    tasks: OutcomeTaskCounts
+    runners: {
+      total: number
+      active: number
+      revoked: number
+      online: number
+    }
+    approvals_requested: number
+    standing_firings: number
+  }
+  entries: AgentAuditEntry[]
+  has_more: boolean
+  next_before_seq: number | null
 }
 export interface Me {
   user: User

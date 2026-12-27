@@ -24,7 +24,51 @@ from markov.models import (
     Task,
     User,
 )
-from markov.policy import visible_workspaces
+from markov.policy import project_access, visible_workspaces
+
+MAX_HIDDEN_PROJECTS = 500
+
+
+def is_onboarding_hidden(user: User | None, project_id: str) -> bool:
+    prefs = user.preferences if user and isinstance(user.preferences, dict) else {}
+    hidden = prefs.get("onboarding_hidden_projects")
+    return isinstance(hidden, list) and project_id in hidden
+
+
+def set_onboarding_hidden(
+    db: Session, user_id: str, project_id: str, *, hidden: bool
+) -> dict[str, Any]:
+    """Persist whether the caller has hidden the setup card for one authorized project."""
+    project = project_access(db, user_id, project_id)
+    user = db.scalar(
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    assert user is not None
+    prefs = dict(user.preferences) if isinstance(user.preferences, dict) else {}
+    raw = prefs.get("onboarding_hidden_projects")
+    current = list(
+        dict.fromkeys(
+            pid for pid in (raw if isinstance(raw, list) else []) if isinstance(pid, str) and pid
+        )
+    )
+    if hidden:
+        if project.id not in current:
+            current.append(project.id)
+        if len(current) > MAX_HIDDEN_PROJECTS:
+            current = current[-MAX_HIDDEN_PROJECTS:]
+    else:
+        current = [pid for pid in current if pid != project.id]
+    # Assign a fresh dict so SQLAlchemy tracks the JSON column mutation on SQLite & PostgreSQL.
+    user.preferences = {**prefs, "onboarding_hidden_projects": current}
+    db.flush()
+    return {
+        "project_id": project.id,
+        "hidden": hidden,
+        "onboarding_hidden": hidden,
+    }
 
 
 def lists_any(key: str) -> ColumnElement[bool]:
@@ -189,8 +233,10 @@ def onboarding(db: Session, user_id: str, project_id: str) -> dict[str, Any]:
             "can_invite": role == "owner",
         },
     }
+    user = db.get(User, user_id)
     return {
         "steps": steps,
         "done": sum(step["done"] for step in steps.values()),
         "total": len(steps),
+        "onboarding_hidden": is_onboarding_hidden(user, project_id),
     }

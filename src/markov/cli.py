@@ -20,6 +20,7 @@ import typer
 from dotenv import set_key
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 from sqlalchemy.engine import make_url
@@ -78,7 +79,12 @@ runner_app = typer.Typer(
 task_app = typer.Typer(
     no_args_is_help=True, help="Inspect, approve, cancel, or reconcile delegated work."
 )
-agent_app = typer.Typer(no_args_is_help=True, help="Create stable personal agent identities.")
+agent_app = typer.Typer(
+    no_args_is_help=True, help="Create and audit stable personal agent identities."
+)
+project_app = typer.Typer(
+    no_args_is_help=True, help="Inspect project outcomes and authorized summaries."
+)
 fleet_app = typer.Typer(
     no_args_is_help=True,
     help="Group your agents, inspect shared results, and delegate bounded work.",
@@ -90,6 +96,7 @@ app.add_typer(checkpoint_app, name="checkpoint")
 app.add_typer(runner_app, name="runner")
 app.add_typer(task_app, name="task")
 app.add_typer(agent_app, name="agent")
+app.add_typer(project_app, name="project")
 app.add_typer(fleet_app, name="fleet")
 app.add_typer(workspace_app, name="workspace")
 app.add_typer(studio_app, name="studio")
@@ -460,10 +467,161 @@ def projects() -> None:
 
 
 @app.command()
-def inbox() -> None:
+def inbox(
+    digest: Annotated[
+        bool,
+        typer.Option("--digest", help="Show the grouped 'Today' digest of open inbox items."),
+    ] = False,
+    project: Annotated[
+        str | None, typer.Option("--project", help="Limit digest to one project ID.")
+    ] = None,
+) -> None:
     """Read your own and your agents' durable inboxes."""
     with MarkovClient() as client:
-        output(client.get("/inbox"))
+        if digest:
+            query = "?" + urlencode({"project_id": project}) if project else ""
+            output(client.get(f"/inbox/digest{query}"))
+        else:
+            output(client.get("/inbox"))
+
+
+def _format_duration(seconds: float | None) -> str:
+    if seconds is None:
+        return "—"
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    if seconds < 3600:
+        return f"{seconds / 60:.1f}m"
+    if seconds < 86400:
+        return f"{seconds / 3600:.1f}h"
+    return f"{seconds / 86400:.1f}d"
+
+
+def _format_usage(usage: dict[str, Any]) -> str:
+    prefix = "≥ " if usage.get("incomplete_usage") else ""
+    in_tok = usage.get("input_tokens")
+    out_tok = usage.get("output_tokens")
+    cost = usage.get("cost_usd")
+    if in_tok is None and out_tok is None:
+        token_part = "tokens unreported"
+    else:
+        in_str = f"{prefix}{in_tok:,} in" if in_tok is not None else "in unreported"
+        out_str = f"{prefix}{out_tok:,} out" if out_tok is not None else "out unreported"
+        token_part = f"{in_str} / {out_str}"
+    cost_part = f"{prefix}${cost:.4f}" if cost is not None else "cost unreported"
+    unreported = int(usage.get("unreported_tasks") or 0)
+    suffix = f" ({unreported} task(s) unreported)" if usage.get("incomplete_usage") else ""
+    return f"{token_part} · {cost_part}{suffix}"
+
+
+def _resolve_project_id(client: MarkovClient, project: str | None) -> str:
+    if project:
+        return project
+    accessible = client.get("/projects")
+    if len(accessible) == 1:
+        return str(accessible[0]["id"])
+    if not accessible:
+        raise ClientError("You do not belong to any project yet.")
+    raise ClientError("You belong to multiple projects; specify --project ID.")
+
+
+def _resolve_agent_id(client: MarkovClient, target: str, project: str | None) -> str:
+    if not target.startswith("@") and re.fullmatch(r"[0-9a-f]{32}", target):
+        return target
+    handle = target.lstrip("@")
+    if project:
+        detail = client.get(f"/projects/{quote(project, safe='')}")
+        matched = [a for a in detail.get("agents", []) if a.get("handle") == handle]
+        if len(matched) == 1:
+            return str(matched[0]["id"])
+        raise ClientError(f"No agent @{handle} found in project {project}.")
+    accessible = client.get("/projects")
+    found: list[str] = []
+    for proj in accessible:
+        detail = client.get(f"/projects/{quote(proj['id'], safe='')}")
+        for agent in detail.get("agents", []):
+            if agent.get("handle") == handle:
+                found.append(str(agent["id"]))
+    if len(found) == 1:
+        return found[0]
+    if len(found) > 1:
+        raise ClientError(f"Multiple projects contain @{handle}; specify --project ID.")
+    raise ClientError(f"No agent matching '{target}' was found in your accessible projects.")
+
+
+@project_app.command("outcomes")
+def project_outcomes_cmd(
+    project: Annotated[
+        str | None,
+        typer.Option("--project", help="Project ID (defaults to your sole accessible project)."),
+    ] = None,
+    days: Annotated[
+        int, typer.Option("--days", min=1, max=3650, help="Rolling window in days.")
+    ] = 30,
+    workspace: Annotated[
+        str | None, typer.Option("--workspace", "-w", help="Limit to one visible exploration.")
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")] = False,
+) -> None:
+    """Inspect work completed, human review outcomes, failure classes, and reported usage."""
+    with MarkovClient() as client:
+        project_id = _resolve_project_id(client, project)
+        query: dict[str, Any] = {"days": days}
+        if workspace:
+            query["workspace_id"] = workspace
+        data = client.get(f"/projects/{quote(project_id, safe='')}/outcomes?" + urlencode(query))
+    if as_json:
+        output(data)
+        return
+    tasks = data["tasks"]
+    console.print(
+        f"[bold]Project outcomes[/bold] · last {data['window_days']}d · "
+        f"{data['visible_explorations']} visible exploration(s)"
+    )
+    console.print(
+        f"  Accepted: [green]{tasks['accepted']}[/green] · "
+        f"Awaiting review: {tasks['awaiting_review']} · "
+        f"Changes requested: {tasks['changes_requested']}"
+    )
+    console.print(
+        f"  Succeeded: {tasks['succeeded']} · Failed: {tasks['failed']} · "
+        f"Cancelled: {tasks['cancelled']} · Reconciling: {tasks['reconciling']} · "
+        f"Active: {tasks['active']} · Total: {tasks['total']}"
+    )
+    attempts = f"{data['attempts_per_task']:.2f}" if data["attempts_per_task"] is not None else "—"
+    console.print(
+        f"  Attempts / finished task: {attempts} · "
+        f"Median time to decision: {_format_duration(data['median_time_to_decision_seconds'])}"
+    )
+    console.print(f"  Usage: {_format_usage(data['usage'])}")
+    failures = [(cls, cnt) for cls, cnt in data["failure_classes"].items() if cnt > 0]
+    if failures:
+        fail_table = Table(title="Failure classes")
+        fail_table.add_column("Class")
+        fail_table.add_column("Count", justify="right")
+        for cls, cnt in sorted(failures, key=lambda pair: (-pair[1], pair[0])):
+            fail_table.add_row(cls, str(cnt))
+        console.print(fail_table)
+    else:
+        console.print("  Failure classes: none recorded in this window.")
+    if data["by_agent"]:
+        agent_table = Table(title="Outcomes by agent (visible explorations)")
+        for col in ["Agent", "Accepted", "Awaiting", "Changes", "Failed", "Cancelled", "Usage"]:
+            agent_table.add_column(
+                col, justify="right" if col not in {"Agent", "Usage"} else "left"
+            )
+        for row in data["by_agent"]:
+            t = row["tasks"]
+            agent_table.add_row(
+                f"@{row['handle']}",
+                str(t["accepted"]),
+                str(t["awaiting_review"]),
+                str(t["changes_requested"]),
+                str(t["failed"]),
+                str(t["cancelled"]),
+                _format_usage(row["usage"]),
+            )
+        console.print(agent_table)
 
 
 @workspace_app.command("list")
@@ -523,6 +681,60 @@ def create_agent(
                 },
             )
         )
+
+
+@agent_app.command("audit")
+def agent_audit_cmd(
+    agent: Annotated[str, typer.Argument(help="Agent ID or @handle.")],
+    project: Annotated[
+        str | None, typer.Option("--project", help="Project ID when resolving a @handle.")
+    ] = None,
+    limit: Annotated[
+        int, typer.Option("--limit", min=1, max=200, help="Maximum timeline entries.")
+    ] = 50,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON instead of text.")] = False,
+) -> None:
+    """Inspect an agent identity's authorized audit timeline across visible explorations."""
+    with MarkovClient() as client:
+        agent_id = _resolve_agent_id(client, agent, project)
+        data = client.get(
+            f"/agents/{quote(agent_id, safe='')}/audit?" + urlencode({"limit": limit})
+        )
+    if as_json:
+        output(data)
+        return
+    info = data["agent"]
+    summary = data["summary"]
+    t = summary["tasks"]
+    r = summary["runners"]
+    state = "paused" if info["paused"] else "active"
+    console.print(
+        f"[bold]{escape(info['name'])}[/bold] (@{escape(info['handle'])}) · "
+        f"{info['execution_mode']} · {info['policy']} · {state}"
+    )
+    console.print(
+        f"  Visible explorations: {summary['visible_explorations']} · "
+        f"Accepted: {t['accepted']} · Succeeded: {t['succeeded']} · "
+        f"Awaiting review: {t['awaiting_review']} · Failed: {t['failed']} · Active: {t['active']}"
+    )
+    console.print(
+        f"  Runners: {r['online']} online / {r['active']} active / {r['revoked']} revoked · "
+        f"Approvals requested: {summary['approvals_requested']} · "
+        f"Standing firings: {summary['standing_firings']}"
+    )
+    if not data["entries"]:
+        console.print("  No audit events recorded yet.")
+        return
+    table = Table(title="Authorized audit timeline")
+    table.add_column("Time")
+    table.add_column("Kind")
+    table.add_column("Exploration")
+    table.add_column("Summary")
+    for entry in data["entries"]:
+        ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(entry["at"]))
+        ws_label = entry["workspace_title"] or "Project"
+        table.add_row(ts, entry["kind"], ws_label, entry["summary"])
+    console.print(table)
 
 
 def fleet_path(fleet_id: str) -> str:

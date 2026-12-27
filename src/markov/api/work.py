@@ -1,7 +1,7 @@
 import time
 
 from fastapi import APIRouter, Body, Query
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from markov.api.dependencies import (
     DB,
@@ -15,7 +15,7 @@ from markov.db import persist
 from markov.drift import changed_since, drift_summary, event_cursor, task_drift
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
-from markov.models import Agent, Event, Message, Task, WorkRequest
+from markov.models import Agent, Event, InboxItem, Message, Task, WorkRequest
 from markov.objections import dispute_view
 from markov.policy import (
     can_see_workspace,
@@ -125,6 +125,17 @@ def review_task(task_id: str, data: TaskReview, user: Human, db: DB, version: Ve
     task.review_note = data.note
     task.reviewed_by = user.id
     task.version += 1
+    db.execute(
+        update(InboxItem)
+        .where(
+            InboxItem.workspace_id == workspace.id,
+            InboxItem.resolved_at.is_(None),
+            InboxItem.kind.in_(["result", "result_review"]),
+            InboxItem.refs["task_id"].as_string() == task.id,
+        )
+        .values(resolved_at=time.time())
+        .execution_options(synchronize_session="fetch")
+    )
     drift = task_drift(db, task)
     emit(
         db,

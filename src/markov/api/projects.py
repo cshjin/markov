@@ -1,13 +1,14 @@
 import secrets
 import time
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from sqlalchemy import select
 
 from markov.api.dependencies import DB, Config, Human, Version
 from markov.db import persist
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
+from markov.insights import project_outcomes
 from markov.models import (
     Agent,
     Credential,
@@ -21,7 +22,7 @@ from markov.models import (
     User,
     Workspace,
 )
-from markov.onboarding import onboarding
+from markov.onboarding import onboarding, set_onboarding_hidden
 from markov.policy import (
     project_access,
     project_handle_available,
@@ -32,6 +33,7 @@ from markov.policy import (
 from markov.schemas import (
     InviteAccept,
     InviteCreate,
+    OnboardingVisibility,
     ProjectCreate,
     WorkspaceCreate,
     WorkspaceUpdate,
@@ -127,6 +129,26 @@ def project_onboarding(project_id: str, user: Human, db: DB) -> dict:
     """The signed-in person's setup progress, from recorded state only."""
     project = project_access(db, user.id, project_id)
     return onboarding(db, user.id, project.id)
+
+
+@router.put("/projects/{project_id}/onboarding/visibility")
+def update_project_onboarding_visibility(
+    project_id: str, data: OnboardingVisibility, user: Human, db: DB
+) -> dict:
+    """Persist hiding or showing the setup progress card for this person and project."""
+    return set_onboarding_hidden(db, user.id, project_id, hidden=data.hidden)
+
+
+@router.get("/projects/{project_id}/outcomes")
+def get_project_outcomes(
+    project_id: str,
+    user: Human,
+    db: DB,
+    days: int = Query(default=30, ge=1, le=3650),
+    workspace_id: str | None = None,
+) -> dict:
+    """Work-completed outcomes, failure classes, and honest usage over visible explorations."""
+    return project_outcomes(db, user.id, project_id, days=days, workspace_id=workspace_id)
 
 
 @router.post("/projects/{project_id}/invitations", status_code=201)

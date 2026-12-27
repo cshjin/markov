@@ -91,6 +91,10 @@ class ProjectCreate(Input):
     color: Literal["sage", "blue", "amber", "lavender"] = "sage"
 
 
+class OnboardingVisibility(Input):
+    hidden: bool
+
+
 class InviteCreate(Input):
     email: EmailStr | None = None
 
