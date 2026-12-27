@@ -418,6 +418,17 @@ export function TaskDrawer({
                 <dl className="definition-list">
                   <dt>Approved by</dt>
                   <dd>{personName(task.approval!.approver_id, project?.members ?? [])}</dd>
+                  {task.operation === 'analyze' && task.manifest?.agent?.model_name && (
+                    <>
+                      <dt>Hosted model</dt>
+                      <dd>
+                        {task.manifest.agent.model_profile
+                          ? `${task.manifest.agent.model_profile} · `
+                          : ''}
+                        {task.manifest.agent.model_name}
+                      </dd>
+                    </>
+                  )}
                   <dt>Time limit</dt>
                   <dd>{task.manifest?.limits.max_runtime_seconds}s</dd>
                   <dt>Valid until</dt>
@@ -730,9 +741,22 @@ export function TaskDrawer({
                       {typeof evidence.details.model === 'string' && evidence.details.model && (
                         <>
                           <dt>Model</dt>
-                          <dd>{evidence.details.model}</dd>
+                          <dd>
+                            {typeof evidence.details.model_profile === 'string' &&
+                            evidence.details.model_profile
+                              ? `${evidence.details.model_profile} · `
+                              : ''}
+                            {evidence.details.model}
+                          </dd>
                         </>
                       )}
+                      {Array.isArray(evidence.details.models) &&
+                        evidence.details.models.length > 1 && (
+                          <>
+                            <dt>Models used</dt>
+                            <dd>{evidence.details.models.join(', ')}</dd>
+                          </>
+                        )}
                       <dt>Runtime</dt>
                       <dd>
                         {typeof evidence.details.duration_seconds === 'number' &&
@@ -768,6 +792,28 @@ export function TaskDrawer({
                           </>
                         )}
                     </dl>
+                    {Array.isArray(evidence.details.calls) && evidence.details.calls.length > 0 && (
+                      <div className="seat-model-calls" aria-label="Seat model provenance">
+                        <h4>Seat model provenance</h4>
+                        <ul>
+                          {evidence.details.calls.map((call, index) => (
+                            <li
+                              key={`${index}:${call.agent_id ?? ''}:${call.role ?? ''}:${call.stage ?? ''}`}
+                            >
+                              <span>
+                                <strong>{call.role ?? 'lead'}</strong>
+                                {call.stage ? ` (${call.stage})` : ''}
+                                {call.agent_handle ? ` · @${call.agent_handle}` : ''}
+                              </span>
+                              <code>
+                                {call.model_profile ? `${call.model_profile} · ` : ''}
+                                {call.model ?? 'unknown'}
+                              </code>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                     <details className="raw-details">
                       <summary>
                         Inspect execution record

@@ -218,10 +218,18 @@ that asks only for the missing answers; if that fails too, the result is not pub
 and the task fails with the objection IDs and the reasons, preserving only a bounded,
 redacted failure diagnostic in the attempt's provenance without raising trust. The ledger is
 stored with the immutable result; checks are structural, never semantic, and the
-ledger never raises evidence trust. The intermediate messages retain each seat's
-attribution and role. The agents may use the same configured model; role separation is
-not independent experimental verification. There is one critique-and-revise round per
-task; another round is an explicit follow-up.
+ledger never raises evidence trust. The intermediate messages retain each seat's attribution, role, and model provenance
+(`model` and `model_profile`). Hosted agents may each bind a server-configured allowlisted
+model profile (`MARKOV_MODEL_PROFILES`), frozen into every hosted seat in the manifest
+(`{model_profile, model_name, max_output_tokens}`) so lead, challenger, gap-finder, and
+roundtable seats can run different models while keeping endpoints and API keys strictly on
+the server; model diversity still stays `shared_context` and is never independent
+experimental verification. Acceptance policy supports `auto` (all authorized project
+members), `owner_only` (auto-accept for the agent's owner, exact owner approval for
+teammates), and `manual` (exact owner approval for every request); recipes and
+`acp_execute` always require exact owner approval regardless of policy, and an `owner_only`
+secondary seat is eligible without approval only when the task's requester owns that seat.
+There is one critique-and-revise round per task; another round is an explicit follow-up.
 
 A roundtable is the same idea with up to three independent seats: the lead drafts, the
 seats answer independently and blind to each other, and one synthesis call combines
@@ -331,7 +339,8 @@ exploration exports contain the complete stored observable history and artifact
 contents. Backups preserve the whole database.
 
 The first release supports text artifacts, local password accounts, browser device
-pairing, personal API tokens, and one instance-level hosted model configuration.
+pairing, personal API tokens, an instance-level hosted model configuration, and optional
+server-configured allowlisted per-agent hosted model profiles.
 SSO/OIDC, verified email, remote HTTP MCP authorization, A2A interoperability,
 OS-isolated execution, large binary/S3 storage, automatic GitHub writes, and arbitrary
 private-session resumption are extension points, not shipped claims.

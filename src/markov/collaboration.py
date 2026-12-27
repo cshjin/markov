@@ -66,6 +66,8 @@ def principals(db: Session, workspace: Workspace) -> list[dict[str, Any]]:
                     "paused": agent.paused,
                     "tagline": agent.tagline,
                     "capabilities": agent.capabilities,
+                    "policy": agent.policy,
+                    "model_profile": agent.model_profile,
                 }
             )
     return result

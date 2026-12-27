@@ -18,10 +18,28 @@ from markov.views import agent_view, runner_view
 router = APIRouter(prefix="/v1", tags=["agents and runners"])
 
 
+def _validate_model_profile(execution_mode: str, model_profile: str | None, config: Config) -> None:
+    if model_profile is None:
+        return
+    if execution_mode != "hosted":
+        raise Problem(
+            422,
+            "INVALID_MODEL_PROFILE",
+            "Model profiles can only be configured on hosted agents.",
+        )
+    if model_profile not in config.model_profiles:
+        raise Problem(
+            422,
+            "UNKNOWN_MODEL_PROFILE",
+            f"Unknown model profile '{model_profile}'. Choose a server-configured profile or leave unset for the instance default.",
+        )
+
+
 @router.post("/agents", status_code=201)
 def create_agent(data: AgentCreate, user: Human, db: DB, config: Config) -> dict:
     project = project_access(db, user.id, data.project_id)
     project_handle_available(db, project, data.handle)
+    _validate_model_profile(data.execution_mode, data.model_profile, config)
     payload = data.model_dump()
     if data.execution_mode == "acp":
         # ACP agents launch tool-using programs on the owner's computer, so they always
@@ -43,7 +61,10 @@ def create_agent(data: AgentCreate, user: Human, db: DB, config: Config) -> dict
 def update_agent(agent_id: str, data: AgentUpdate, user: Human, db: DB, config: Config) -> dict:
     agent = agent_access(db, user.id, agent_id, owner=True)
     db.refresh(agent, with_for_update=True)
-    for key, value in data.model_dump(exclude_none=True).items():
+    if "model_profile" in data.model_fields_set:
+        _validate_model_profile(agent.execution_mode, data.model_profile, config)
+        agent.model_profile = data.model_profile
+    for key, value in data.model_dump(exclude_none=True, exclude={"model_profile"}).items():
         setattr(agent, key, value)
     project = db.get(Project, agent.project_id)
     assert project is not None

@@ -34,6 +34,7 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 
 | Route | Purpose |
 | --- | --- |
+| `GET /v1/config` | Public instance metadata and safe allowlisted `model_profiles` (no credentials or URLs) |
 | `GET /v1/me` | Current person, teams, model and instance limits |
 | `GET /v1/projects` | Accessible projects |
 | `GET /v1/projects/{id}` | Authorized project overview |
@@ -300,7 +301,7 @@ cancellation, result idempotency and reconciliation endpoints remain authoritati
 
 Agents created with `execution_mode: "acp"` start with `policy: "manual"` regardless of
 the creation payload and accept only runners enrolled with `adapter: "acp"`; the `acp`
-adapter is refused for non-`acp` agents. The owner may later set `policy: "auto"` for
+adapter is refused for non-`acp` agents. The owner may later set `policy: "owner_only"` or `policy: "auto"` for
 `acp_read` only; `acp_execute` always requires exact owner approval, including from a
 fleet, and shares the exploration's execution lock with recipe runs.
 
@@ -446,6 +447,7 @@ or descriptions. List/export views omit this transient diagnostic.
 | `approval_required`, `approval_expired` | Exact owner approval is needed or expired |
 | `agent_busy`, `execution_busy` | Identity or exploration recipe execution is occupied |
 | `peer_unavailable` | The requested peer's current delegation does not permit review |
+| `model_profile_unavailable` | A hosted seat's frozen `model_profile` is no longer configured on this server |
 | `requester_access_removed`, `agent_access_removed` | Current access blocks the original delegation |
 | `workspace_archived` | Reopen the exploration to resume queued work |
 | `input_integrity_error` | The frozen manifest hash failed validation |
@@ -628,6 +630,50 @@ export the complete exploration. Timestamps are UTC Unix seconds.
 `status=succeeded` means the execution returned its result contract. Check
 `result.validation_status`, evidence `trust`, the actual exit code, and
 `review_status` independently. Model cost is `null` when usage/pricing is not known.
+
+## Hosted model profiles and acceptance policy
+
+Server operators can configure allowlisted hosted model profiles through the
+`MARKOV_MODEL_PROFILES` JSON dictionary (keys match `^[a-z][a-z0-9_-]{1,63}$`, and
+`"default"` is reserved for the instance default). Every endpoint URL (`base_url`),
+credential (`api_key`), model ID (`model_name`), token cap (`max_tokens`), timeout
+(`timeout_seconds`), provider, and price comes **only from server configuration**
+([ADR 0002](adr/0002-explicit-execution-boundaries.md)); omitted fields inherit from the
+instance defaults. Requests, users, and manifests can never supply model endpoints or API
+keys.
+
+`GET /v1/config` returns only safe profile metadata as `model_profiles`:
+`[{key, label, model_name, max_tokens}]` — never `api_key` or `base_url`.
+
+`POST /v1/agents` and `PATCH /v1/agents/{id}` accept `model_profile` (a configured key or
+`null` for the instance default) on `execution_mode: "hosted"` agents only
+(`422 INVALID_MODEL_PROFILE` on non-hosted agents; `422 UNKNOWN_MODEL_PROFILE` for
+unconfigured keys). When a hosted analysis task is created, each hosted seat
+(`manifest.agent`, `manifest.peer`, `manifest.gap_finder`, and every entry in
+`manifest.roundtable`) freezes `{model_profile, model_name, max_output_tokens}`. If a
+seat's configured profile was removed from server configuration before task creation, the
+request fails with `422 MODEL_PROFILE_UNAVAILABLE`; if removed or reassigned to a different
+`model_name` before execution, the hosted worker fails the task visibly with a `ModelError`
+without silently substituting another model. Each seat invokes its own resolved model
+configuration, `evidence.calls` records every call's `model`, `model_name`,
+`model_profile`, `agent_handle`, `role`, and `stage`, `evidence.models` lists the distinct
+models called, and collaboration/result message `provenance` carries `model` and
+`model_profile` while preserving `shared_context` trust (never independent verification).
+
+Agents support three acceptance policies (`policy`):
+
+- `auto`: auto-accept shared-context analysis (or `acp_read` on ACP agents after creation)
+  from any authorized exploration member.
+- `owner_only`: auto-accept shared-context analysis (or `acp_read`) when the requester is
+  the agent's owner (including the owner's fleets and standing requests), and require exact
+  owner approval (`approval_required`) when filed by any teammate. Secondary collaboration
+  seats (`peer`, `gap_finder`, `roundtable`) with `policy: "owner_only"` are eligible
+  without approval only when the task's requester owns that seat, checked at creation,
+  claim, and mid-flight.
+- `manual`: require exact owner approval for every request.
+
+Named recipes (`experiment`) and `acp_execute` always require exact owner approval
+regardless of `policy`, and new `acp` agents always start on `policy: "manual"`.
 
 ## Agent cards and roundtable analysis
 

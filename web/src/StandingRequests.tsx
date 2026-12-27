@@ -25,6 +25,7 @@ import {
   Status,
 } from './components'
 import { useApp } from './context'
+import { autoAcceptsFor } from './agents'
 import { useToast } from './hooks'
 import type {
   ProjectState,
@@ -525,6 +526,7 @@ function StandingRequestForm({
   onBack: () => void
   onSaved: (rule: StandingRequest) => Promise<void>
 }) {
+  const { me } = useApp()
   const toast = useToast()
   const initialTemplate = editing?.current_version?.template
   const [triggerKind, setTriggerKind] = useState<StandingTriggerKind>(
@@ -600,7 +602,7 @@ function StandingRequestForm({
     (agent) =>
       agent.id !== targetId &&
       agent.execution_mode === 'hosted' &&
-      agent.policy === 'auto' &&
+      autoAcceptsFor(agent, me.user.id) &&
       !agent.paused,
   )
   const seatOption = (agentId: string) => {
@@ -608,7 +610,7 @@ function StandingRequestForm({
     if (owned) {
       const note = owned.paused
         ? 'paused'
-        : owned.execution_mode !== 'hosted' || owned.policy !== 'auto'
+        : owned.execution_mode !== 'hosted' || !autoAcceptsFor(owned, me.user.id)
           ? 'unavailable'
           : null
       return { id: owned.id, handle: owned.handle, name: owned.name, note }

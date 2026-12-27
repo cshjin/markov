@@ -74,13 +74,23 @@ def seats(manifest: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def critique_agent_ids(task: Task) -> list[str]:
-    """Every agent besides the lead that must be available for this task to run."""
+    """Every critique seat agent besides the lead that must be available for this task to run."""
     manifest = task.manifest or {}
     ids = [task.peer_agent_id] if task.peer_agent_id else []
     gap_finder = manifest.get("gap_finder") or {}
     if gap_finder.get("id"):
         ids.append(gap_finder["id"])
     return ids
+
+
+def secondary_agent_ids(task: Task) -> list[str]:
+    """Every non-lead collaboration seat (challenger, gap-finder, roundtable) for this task."""
+    manifest = task.manifest or {}
+    ids = critique_agent_ids(task)
+    for member in manifest.get("roundtable") or []:
+        if isinstance(member, dict) and isinstance(member.get("id"), str) and member["id"]:
+            ids.append(member["id"])
+    return list(dict.fromkeys(ids))
 
 
 def allowed_sources(manifest: dict[str, Any]) -> set[str]:

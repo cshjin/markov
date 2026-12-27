@@ -322,6 +322,21 @@ def visible_workspaces(db: Session, user_id: str, project_id: str) -> list[Works
     ]
 
 
+def agent_auto_accepts(agent: Agent, requester_id: str) -> bool:
+    """Whether `agent`'s current acceptance policy auto-accepts shared analysis from `requester_id`.
+
+    - "auto": any authorized exploration participant
+    - "owner_only": only the agent's own owner (`requester_id == agent.owner_id`)
+    - "manual": always requires exact owner approval
+    Recipes and acp_execute always require exact owner approval regardless of policy.
+    """
+    if agent.policy == "auto":
+        return True
+    if agent.policy == "owner_only":
+        return requester_id == agent.owner_id
+    return False
+
+
 def agent_access(db: Session, user_id: str, agent_id: str, *, owner: bool = False) -> Agent:
     agent = db.get(Agent, agent_id)
     if not agent:

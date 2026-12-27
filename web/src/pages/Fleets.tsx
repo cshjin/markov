@@ -310,7 +310,12 @@ function FleetMembers({
                     : agent.runners.some((runner) => runner.online)
                       ? 'recent runner heartbeat'
                       : 'no recent runner heartbeat'}{' '}
-                  · {agent.policy === 'manual' ? 'manual acceptance' : 'shared-analysis delegation'}
+                  ·{' '}
+                  {agent.policy === 'manual'
+                    ? 'manual acceptance'
+                    : agent.policy === 'owner_only'
+                      ? 'auto for owner, approval for teammates'
+                      : 'shared-analysis delegation'}
                 </small>
               </div>
               {owned && (

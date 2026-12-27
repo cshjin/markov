@@ -520,6 +520,13 @@ export function MessageCard({
             </Badge>
           )}
           {message.intent.startsWith('roundtable_') && <Badge tone="blue">roundtable</Badge>}
+          {isAgent && (message.provenance?.model_profile || message.provenance?.model) && (
+            <Badge>
+              {message.provenance.model_profile
+                ? `${message.provenance.model_profile}${message.provenance.model ? ` · ${message.provenance.model}` : ''}`
+                : message.provenance.model}
+            </Badge>
+          )}
         </div>
         {recipients.length > 0 && (
           <div className="message-to">

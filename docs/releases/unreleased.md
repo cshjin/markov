@@ -95,6 +95,21 @@ without changing the frozen-input, human-acceptance model.
   also routes quit-time service stops to MarkovStudio's own engine registration.
   `scripts/versions.py --upstream` now separates the `v2.6.0+` Rust/Rune desktop rewrite
   as an explicit architectural migration rather than an Electron pin bump.
+- **Per-agent hosted model profiles and per-requester acceptance policy**
+  ([#82](https://github.com/cshjin/markov/issues/82)): operators can define allowlisted
+  hosted model profiles in `MARKOV_MODEL_PROFILES` (inheriting omitted defaults, exposing
+  only `{key, label, model_name, max_tokens}` via `GET /v1/config`, never URLs or API keys).
+  Hosted agents bind an optional `model_profile`, frozen per seat (`agent`, `peer`,
+  `gap_finder`, `roundtable`) into task manifests so multi-seat peer reviews and roundtables
+  can call different hosted models while preserving `shared_context` trust and recording
+  per-call `model`/`model_profile` in `evidence.calls`, `evidence.models`, and message
+  provenance. Removed profiles fail visibly (`422 MODEL_PROFILE_UNAVAILABLE` at creation;
+  `ModelError` on claim/execution) without substituting another model. Acceptance policy
+  adds `owner_only` (auto-accept for the agent's owner, exact owner approval for teammates;
+  recipes and `acp_execute` still always require exact owner approval; secondary seats
+  check requester ownership at creation, claim, and mid-flight; ACP agents still start on
+  `manual`). Adds `markov agent update`, `--model-profile` / `--policy` CLI flags,
+  `markov doctor` profile output, and Team/Discussion/TaskDrawer UI support.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -123,6 +138,9 @@ without changing the frozen-input, human-acceptance model.
   now carry `parent_task_id`, and `task.reconciled` carries `outcome`.
 - Migration `0017` adds `runners.acp_profiles` (JSON, default `[]`) and
   `attempts.failure_sha256` (nullable string) for ACP profiles and idempotent failure retries.
+- Migration `0018` adds nullable `agents.model_profile` (`String(64)`) for server-configured
+  hosted model profile bindings; downgrading to `0017` tightens any `owner_only` agent
+  policies to `manual` before dropping the column.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

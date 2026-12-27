@@ -8132,10 +8132,23 @@
             "title": "Execution Mode",
             "default": "hosted"
           },
+          "model_profile": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Profile"
+          },
           "policy": {
             "type": "string",
             "enum": [
               "auto",
+              "owner_only",
               "manual"
             ],
             "title": "Policy",
@@ -8309,12 +8322,25 @@
             ],
             "title": "Instructions"
           },
+          "model_profile": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Profile"
+          },
           "policy": {
             "anyOf": [
               {
                 "type": "string",
                 "enum": [
                   "auto",
+                  "owner_only",
                   "manual"
                 ]
               },

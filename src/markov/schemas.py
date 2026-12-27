@@ -128,6 +128,9 @@ Capability = Annotated[
 ]
 
 
+AgentPolicy = Literal["auto", "owner_only", "manual"]
+
+
 class AgentCreate(Input):
     project_id: str
     name: Name
@@ -135,7 +138,8 @@ class AgentCreate(Input):
     description: str = Field(default="", max_length=2000)
     instructions: str = Field(default="", max_length=6000)
     execution_mode: Literal["hosted", "connector", "opencode", "acp"] = "hosted"
-    policy: Literal["auto", "manual"] = "auto"
+    model_profile: str | None = Field(default=None, max_length=64)
+    policy: AgentPolicy = "auto"
     tagline: str = Field(default="", max_length=140)
     capabilities: list[Capability] = Field(default_factory=list, max_length=8)
 
@@ -158,7 +162,8 @@ class AgentUpdate(Input):
     name: Name | None = None
     description: str | None = Field(default=None, max_length=2000)
     instructions: str | None = Field(default=None, max_length=6000)
-    policy: Literal["auto", "manual"] | None = None
+    model_profile: str | None = Field(default=None, max_length=64)
+    policy: AgentPolicy | None = None
     paused: bool | None = None
     tagline: str | None = Field(default=None, max_length=140)
     capabilities: list[Capability] | None = Field(default=None, max_length=8)
@@ -679,14 +684,15 @@ class ResultPayload(Input):
                 type(metric) is not int or (key != "exit_code" and metric < 0)
             ):
                 raise ValueError(f"{key} must be an integer or null")
-        for key in ("model", "provider", "response_id", "stdout", "stderr"):
+        for key in ("model", "model_profile", "provider", "response_id", "stdout", "stderr"):
             if value.get(key) is not None and not isinstance(value[key], str):
                 raise ValueError(f"{key} must be text or null")
-        if "argv" in value and (
-            not isinstance(value["argv"], list)
-            or not all(isinstance(arg, str) for arg in value["argv"])
-        ):
-            raise ValueError("argv must be an array of strings")
+        for key in ("argv", "models"):
+            if key in value and (
+                not isinstance(value[key], list)
+                or not all(isinstance(item, str) for item in value[key])
+            ):
+                raise ValueError(f"{key} must be an array of strings")
         for key in ("omitted", "skills_included"):
             # What reached the model is shown to reviewers; it must keep its shape.
             if key in value and (

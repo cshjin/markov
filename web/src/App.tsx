@@ -54,7 +54,7 @@ import {
 import { useAction } from './hooks'
 import { desktop } from './desktop'
 import { AppContext, useApp } from './context'
-import type { InboxItem, Me, Project, ProjectState, SearchResult } from './types'
+import type { InboxItem, Me, Project, ProjectState, PublicConfig, SearchResult } from './types'
 const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })))
 const Explorations = lazy(() =>
   import('./pages/Dashboard').then((m) => ({ default: m.Explorations })),
@@ -111,7 +111,7 @@ function AuthScreen() {
   const location = useLocation()
   const config = useQuery({
     queryKey: ['public-config'],
-    queryFn: () => api<{ demo_enabled: boolean; allow_registration: boolean }>('/config'),
+    queryFn: () => api<PublicConfig>('/config'),
   })
   const complete = () => {
     if (location.pathname === '/login') navigate('/')
@@ -327,7 +327,7 @@ function Shell({ me }: { me: Me }) {
   const [mobile, setMobile] = useState(false)
   const config = useQuery({
     queryKey: ['public-config'],
-    queryFn: () => api<{ version: string }>('/config'),
+    queryFn: () => api<PublicConfig>('/config'),
     staleTime: Infinity,
   })
   const projects = useQuery({ queryKey: ['projects'], queryFn: () => api<Project[]>('/projects') })

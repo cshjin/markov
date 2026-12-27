@@ -99,6 +99,8 @@ from public outputs, explicit progress, versions and events, not from summaries.
 | Catch-up for newcomers and other time zones | Bloome; Multica's vision | A deterministic exploration brief with an optional cited summary ([#62](https://github.com/cshjin/markov/issues/62), shipped) |
 | Driving the coding agents people already use | Bloome through ACP; Multica's runtimes | An ACP runner adapter, read-only by default ([#60](https://github.com/cshjin/markov/issues/60), shipped; [ADR 0010](adr/0010-acp-coding-agents.md)) |
 | Wakeups and autopilots | Multica | Standing requests: owner-authored, bounded follow-ups ([#61](https://github.com/cshjin/markov/issues/61), shipped in [ADR 0011](adr/0011-standing-requests.md)) |
+| Per-seat model diversity | Bloome; Multica | Server-configured allowlisted hosted model profiles frozen per seat ([#82](https://github.com/cshjin/markov/issues/82), shipped) |
+| Finer per-requester delegation | Multica; Bloome | `owner_only` acceptance policy (auto for owner, exact approval for teammates) ([#82](https://github.com/cshjin/markov/issues/82), shipped) |
 
 ### What we refused, and why
 
@@ -126,9 +128,7 @@ from public outputs, explicit progress, versions and events, not from summaries.
 
 ### Open gaps worth watching
 
-- Per-agent model profiles, so roundtable seats can use different models.
 - An outcome and usage ledger with failure classes, like Multica's analytics.
-- A per-requester acceptance policy, finer than `auto` and `manual`.
 - Steering a running attempt; it conflicts with frozen inputs and would need recorded
   amendments.
 

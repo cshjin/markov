@@ -1,10 +1,56 @@
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+MODEL_PROFILE_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{1,63}$")
+RESERVED_MODEL_PROFILE_KEYS = frozenset({"default"})
+
+
+class UnknownModelProfileError(KeyError):
+    """Raised when a requested model profile key is not configured on this server."""
+
+
+class ModelProfileConfig(BaseModel):
+    """One server-configured hosted model profile (ADR 0002).
+
+    Endpoints, credentials, model IDs, token caps, and pricing come only from
+    server configuration; omitted fields inherit from the instance default.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str | None = Field(default=None, min_length=1, max_length=120)
+    model_name: str = Field(min_length=1, max_length=200)
+    provider: Literal["openai", "mock"] | None = None
+    base_url: str | None = Field(default=None, min_length=1, max_length=2000)
+    api_key: str | None = None
+    timeout_seconds: int | None = Field(default=None, ge=5, le=1800)
+    max_tokens: int | None = Field(default=None, ge=256, le=32768)
+    input_price_per_million: float | None = Field(default=None, ge=0)
+    output_price_per_million: float | None = Field(default=None, ge=0)
+
+    @field_validator("label", "model_name", "base_url", mode="before")
+    @classmethod
+    def strip_text(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("base_url")
+    @classmethod
+    def http_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("Model profile base_url must be an http:// or https:// URL.")
+        return value
 
 
 class Settings(BaseSettings):
@@ -49,6 +95,7 @@ class Settings(BaseSettings):
     model_max_tokens: int = Field(default=8192, ge=256, le=32768)
     model_input_price_per_million: float | None = Field(default=None, ge=0)
     model_output_price_per_million: float | None = Field(default=None, ge=0)
+    model_profiles: dict[str, ModelProfileConfig] = Field(default_factory=dict)
     context_max_chars: int = Field(default=48000, ge=2000, le=256000)
     embedded_worker: bool = True
     worker_concurrency: int = Field(default=2, ge=1, le=16)
@@ -84,6 +131,75 @@ class Settings(BaseSettings):
     standing_max_consecutive_failures: int = Field(default=3, ge=1, le=3)
     standing_max_active_per_workspace: int = Field(default=10, ge=1, le=200)
     standing_max_active_per_project: int = Field(default=50, ge=1, le=1000)
+
+    @field_validator("model_profiles")
+    @classmethod
+    def valid_model_profile_keys(
+        cls, value: dict[str, ModelProfileConfig]
+    ) -> dict[str, ModelProfileConfig]:
+        for key in value:
+            if key in RESERVED_MODEL_PROFILE_KEYS or not MODEL_PROFILE_KEY_RE.fullmatch(key):
+                raise ValueError(
+                    f"Invalid model profile key {key!r}. Keys must match "
+                    "^[a-z][a-z0-9_-]{1,63}$ and cannot be 'default'."
+                )
+        return value
+
+    def resolve_model_profile(self, profile_key: str | None) -> "Settings":
+        """Return effective Settings for a hosted seat's profile key (None = instance default)."""
+        if profile_key is None:
+            return self
+        profile = self.model_profiles.get(profile_key)
+        if profile is None:
+            raise UnknownModelProfileError(profile_key)
+        update: dict[str, Any] = {
+            "model_name": profile.model_name,
+            "model_provider": (
+                profile.provider if profile.provider is not None else self.model_provider
+            ),
+            "model_base_url": (
+                profile.base_url if profile.base_url is not None else self.model_base_url
+            ),
+            "model_api_key": (
+                profile.api_key
+                if "api_key" in profile.model_fields_set and profile.api_key is not None
+                else self.model_api_key
+            ),
+            "model_timeout_seconds": (
+                profile.timeout_seconds
+                if profile.timeout_seconds is not None
+                else self.model_timeout_seconds
+            ),
+            "model_max_tokens": (
+                profile.max_tokens if profile.max_tokens is not None else self.model_max_tokens
+            ),
+            "model_input_price_per_million": (
+                profile.input_price_per_million
+                if "input_price_per_million" in profile.model_fields_set
+                else self.model_input_price_per_million
+            ),
+            "model_output_price_per_million": (
+                profile.output_price_per_million
+                if "output_price_per_million" in profile.model_fields_set
+                else self.model_output_price_per_million
+            ),
+        }
+        return self.model_copy(update=update)
+
+    def public_model_profiles(self) -> list[dict[str, Any]]:
+        """Safe public metadata for GET /v1/config; never exposes api_key or base_url."""
+        items: list[dict[str, Any]] = []
+        for key, profile in self.model_profiles.items():
+            effective = self.resolve_model_profile(key)
+            items.append(
+                {
+                    "key": key,
+                    "label": profile.label or effective.model_name,
+                    "model_name": effective.model_name,
+                    "max_tokens": effective.model_max_tokens,
+                }
+            )
+        return items
 
 
 @lru_cache

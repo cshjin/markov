@@ -46,7 +46,8 @@ import { useAction } from '../hooks'
 import { useApp } from '../context'
 import { AgentRuntime } from '../DesktopActions'
 import { desktop } from '../desktop'
-import type { Agent, Runner } from '../types'
+import { policyLabel } from '../agents'
+import type { Agent, AgentPolicy, PublicConfig, Runner } from '../types'
 
 export function TeamPage() {
   const { project, projectId, me, openNewProject } = useApp()
@@ -204,6 +205,13 @@ export function TeamPage() {
                           ? 'ACP coding agent'
                           : 'Own connector'}
                   </Badge>
+                  {agent.execution_mode === 'hosted' && agent.model_profile && (
+                    <Badge tone={agent.model_profile_available === false ? 'amber' : 'blue'}>
+                      {agent.model_profile_available === false
+                        ? `profile: ${agent.model_profile} (unavailable)`
+                        : `profile: ${agent.model_profile}`}
+                    </Badge>
+                  )}
                 </div>
                 <dl className="agent-properties">
                   <dt>Belongs to</dt>
@@ -212,18 +220,20 @@ export function TeamPage() {
                     {personName(agent.owner_id, project.members)}
                   </dd>
                   <dt>Delegation</dt>
-                  <dd>
-                    {agent.policy === 'auto'
-                      ? agent.execution_mode === 'acp'
-                        ? 'Auto-accept acp_read (acp_execute asks)'
-                        : 'Auto-accept shared analysis'
-                      : 'Ask before accepting'}
-                  </dd>
+                  <dd>{policyLabel(agent)}</dd>
                   <dt>Model</dt>
                   <dd>
-                    {agent.model_provider === 'mock'
-                      ? 'Deterministic mock adapter'
-                      : (agent.model ?? 'Configured on the runner')}
+                    {agent.execution_mode === 'hosted'
+                      ? agent.model_profile && agent.model_profile_available === false
+                        ? `Profile “${agent.model_profile}” unavailable on this server`
+                        : agent.model_provider === 'mock'
+                          ? agent.model_profile
+                            ? `${agent.model_profile_label ?? agent.model} (mock)`
+                            : 'Deterministic mock adapter'
+                          : agent.model_profile_label && agent.model_profile_label !== agent.model
+                            ? `${agent.model_profile_label} (${agent.model})`
+                            : (agent.model ?? 'Configured on the server')
+                      : 'Configured on the runner'}
                   </dd>
                   <dt>Open handoffs</dt>
                   <dd>{taskCount}</dd>
@@ -412,6 +422,12 @@ function InviteModal({ onClose }: { onClose: () => void }) {
 
 function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => void }) {
   const { me, projectId } = useApp()
+  const config = useQuery({
+    queryKey: ['public-config'],
+    queryFn: () => api<PublicConfig>('/config'),
+    staleTime: Infinity,
+  })
+  const modelProfiles = config.data?.model_profiles ?? me.model.profiles ?? []
   const [name, setName] = useState(existing?.name ?? `${me.user.name.split(' ')[0]}'s agent`)
   const [handle, setHandle] = useState(existing?.handle ?? `${me.user.handle.slice(0, 26)}-agent`)
   const [description, setDescription] = useState(existing?.description ?? '')
@@ -419,7 +435,8 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
   const [capabilityText, setCapabilityText] = useState((existing?.capabilities ?? []).join(', '))
   const [instructions, setInstructions] = useState(existing?.instructions ?? '')
   const [mode, setMode] = useState(existing?.execution_mode ?? (desktop ? 'opencode' : 'hosted'))
-  const [policy, setPolicy] = useState(existing?.policy ?? 'auto')
+  const [modelProfile, setModelProfile] = useState(existing?.model_profile ?? '')
+  const [policy, setPolicy] = useState<AgentPolicy>(existing?.policy ?? 'auto')
   const capabilities = capabilityText
     .split(',')
     .map((item) => item.trim().toLowerCase())
@@ -435,6 +452,9 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
             policy,
             tagline,
             capabilities,
+            ...(mode === 'hosted' && modelProfile !== (existing.model_profile ?? '')
+              ? { model_profile: modelProfile || null }
+              : {}),
           })
         : post('/agents', {
             project_id: projectId,
@@ -446,6 +466,7 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
             capabilities,
             execution_mode: mode,
             policy,
+            ...(mode === 'hosted' && modelProfile ? { model_profile: modelProfile } : {}),
           }),
     onClose,
     existing ? 'Agent settings saved.' : 'Your agent has a place on the team.',
@@ -526,6 +547,7 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
               onChange={(e) => {
                 const next = e.target.value as 'hosted' | 'connector' | 'opencode' | 'acp'
                 setMode(next)
+                if (next !== 'hosted') setModelProfile('')
                 if (next === 'acp') setPolicy('manual')
               }}
             >
@@ -537,6 +559,29 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
               <option value="hosted">Markov hosted · shared-context analysis</option>
               <option value="connector">My own environment · enroll a connector</option>
               <option value="acp">Coding agent over ACP · read-only by default</option>
+            </select>
+          </Field>
+        )}
+        {mode === 'hosted' && (modelProfiles.length > 0 || Boolean(existing?.model_profile)) && (
+          <Field
+            label="Hosted model profile"
+            hint="Allowlisted server-configured hosted models. Endpoints and credentials remain on the server."
+          >
+            <select value={modelProfile} onChange={(e) => setModelProfile(e.target.value)}>
+              <option value="">
+                Instance default ({config.data?.model_name ?? me.model.name})
+              </option>
+              {existing?.model_profile &&
+                !modelProfiles.some((item) => item.key === existing.model_profile) && (
+                  <option value={existing.model_profile} disabled>
+                    {existing.model_profile} (unavailable on this server)
+                  </option>
+                )}
+              {modelProfiles.map((profile) => (
+                <option key={profile.key} value={profile.key}>
+                  {profile.label} · {profile.model_name} ({profile.max_tokens} max tokens)
+                </option>
+              ))}
             </select>
           </Field>
         )}
@@ -556,32 +601,39 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
           label="Accepting work"
           hint={
             mode === 'acp' && !existing
-              ? 'New ACP agents always start on manual approval. You can switch to auto-accept for acp_read later.'
+              ? 'New ACP agents always start on manual approval. You can switch to owner-only or automatic acceptance for acp_read later.'
               : mode === 'acp'
-                ? 'Automatic acceptance applies to acp_read only; acp_execute always requires your exact approval.'
-                : undefined
+                ? 'Automatic and owner-only acceptance apply to acp_read only; acp_execute always requires your exact approval.'
+                : 'Recipes and experiments always require your exact approval regardless of policy.'
           }
         >
           <select
             value={mode === 'acp' && !existing ? 'manual' : policy}
             disabled={mode === 'acp' && !existing}
-            onChange={(e) => setPolicy(e.target.value as 'auto' | 'manual')}
+            onChange={(e) => setPolicy(e.target.value as AgentPolicy)}
           >
             <option value="auto">
               {mode === 'acp'
-                ? 'Automatically accept acp_read (acp_execute still asks)'
-                : 'Automatically accept shared-context analysis'}
+                ? 'Automatic for project members (acp_read only; acp_execute asks)'
+                : 'Automatic for project members'}
             </option>
-            <option value="manual">Ask me before accepting each task</option>
+            <option value="owner_only">
+              {mode === 'acp'
+                ? 'Automatic for me, approval for teammates (acp_read only)'
+                : 'Automatic for me, approval for teammates (owner_only)'}
+            </option>
+            <option value="manual">Manual approval for every request</option>
           </select>
         </Field>
-        {mode === 'acp' && policy === 'auto' && existing && (
+        {mode === 'acp' && (policy === 'auto' || policy === 'owner_only') && existing && (
           <div className="warning-callout">
             <p>
-              Warning: automatic acceptance launches a tool-using coding agent on your computer
-              whenever someone in the exploration requests acp_read analysis. acp_read is read-only
-              by policy and detection, not OS isolation. acp_execute always requires your exact
-              approval.
+              Warning:{' '}
+              {policy === 'owner_only'
+                ? 'owner-only acceptance launches a tool-using coding agent on your computer whenever you request acp_read analysis (teammates still require your approval).'
+                : 'automatic acceptance launches a tool-using coding agent on your computer whenever someone in the exploration requests acp_read analysis.'}{' '}
+              acp_read is read-only by policy and detection, not OS isolation. acp_execute always
+              requires your exact approval.
             </p>
           </div>
         )}

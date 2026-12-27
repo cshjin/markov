@@ -506,23 +506,89 @@ def create_agent(
     connector: bool = False,
     acp: bool = False,
     manual: bool = False,
+    policy: Annotated[
+        str | None,
+        typer.Option(
+            "--policy",
+            help="Acceptance policy: auto, owner_only, or manual.",
+        ),
+    ] = None,
+    model_profile: Annotated[
+        str | None,
+        typer.Option(
+            "--model-profile",
+            help="Server-configured hosted model profile key (hosted agents only; omit for instance default).",
+        ),
+    ] = None,
 ) -> None:
     if connector and acp:
         raise ClientError("Choose either --connector or --acp, not both.")
+    if manual and policy is not None:
+        raise ClientError("Use either --manual or --policy, not both.")
+    if policy is not None and policy not in {"auto", "owner_only", "manual"}:
+        raise ClientError("Policy must be one of: auto, owner_only, manual.")
     execution_mode = "acp" if acp else "connector" if connector else "hosted"
+    resolved_policy = "manual" if (manual or acp) else (policy or "auto")
+    payload: dict[str, Any] = {
+        "project_id": project,
+        "name": name,
+        "handle": handle.lstrip("@"),
+        "execution_mode": execution_mode,
+        "policy": resolved_policy,
+    }
+    if model_profile is not None:
+        payload["model_profile"] = None if model_profile in {"", "default"} else model_profile
     with MarkovClient() as client:
-        output(
-            client.post(
-                "/agents",
-                {
-                    "project_id": project,
-                    "name": name,
-                    "handle": handle.lstrip("@"),
-                    "execution_mode": execution_mode,
-                    "policy": "manual" if (manual or acp) else "auto",
-                },
-            )
+        output(client.post("/agents", payload))
+
+
+@agent_app.command("update")
+def update_agent(
+    agent_id: str,
+    name: str | None = None,
+    description: str | None = None,
+    instructions: str | None = None,
+    tagline: str | None = None,
+    policy: Annotated[
+        str | None,
+        typer.Option(
+            "--policy",
+            help="Acceptance policy: auto, owner_only, or manual.",
+        ),
+    ] = None,
+    model_profile: Annotated[
+        str | None,
+        typer.Option(
+            "--model-profile",
+            help="Server-configured hosted model profile key, or 'default' to reset to the instance default.",
+        ),
+    ] = None,
+    paused: Annotated[bool | None, typer.Option("--paused/--active")] = None,
+) -> None:
+    """Update your agent identity's delegation policy, hosted model profile, or card."""
+    if policy is not None and policy not in {"auto", "owner_only", "manual"}:
+        raise ClientError("Policy must be one of: auto, owner_only, manual.")
+    payload: dict[str, Any] = {}
+    if name is not None:
+        payload["name"] = name
+    if description is not None:
+        payload["description"] = description
+    if instructions is not None:
+        payload["instructions"] = instructions
+    if tagline is not None:
+        payload["tagline"] = tagline
+    if policy is not None:
+        payload["policy"] = policy
+    if model_profile is not None:
+        payload["model_profile"] = None if model_profile in {"", "default"} else model_profile
+    if paused is not None:
+        payload["paused"] = paused
+    if not payload:
+        raise ClientError(
+            "Provide at least one field to update (--policy, --model-profile, --name, --paused/--active, etc.)."
         )
+    with MarkovClient() as client:
+        output(client.call("PATCH", "/agents/" + quote(agent_id, safe=""), payload))
 
 
 def fleet_path(fleet_id: str) -> str:
@@ -1265,6 +1331,21 @@ def doctor() -> None:
     settings = get_settings()
     console.print(f"Python {platform.python_version()} · Markov {__version__}")
     console.print(f"Model: {settings.model_name} ({settings.model_provider})")
+    if settings.model_profiles:
+        console.print(f"Model profiles ({len(settings.model_profiles)}):")
+        for key, profile in settings.model_profiles.items():
+            effective = settings.resolve_model_profile(key)
+            label = f" — {profile.label}" if profile.label else ""
+            endpoint = (
+                "mock"
+                if effective.model_provider == "mock"
+                else public_url(effective.model_base_url)
+            )
+            console.print(
+                f"  - {key}{label}: {effective.model_name} "
+                f"(max_tokens={effective.model_max_tokens}, {effective.model_provider}, {endpoint})",
+                markup=False,
+            )
     console.print(f"Storage: {make_url(settings.database_url).get_backend_name()}")
     if settings.model_provider == "mock":
         console.print("Deterministic mock adapter enabled; no real model call will be made.")
@@ -1279,6 +1360,24 @@ def doctor() -> None:
         if status == "available"
         else "Endpoint reachable; the model was not listed in its catalog."
     )
+    for key in settings.model_profiles:
+        effective = settings.resolve_model_profile(key)
+        if effective.model_provider == "mock":
+            continue
+        p_status = model_status(effective, timeout=15)
+        if p_status == "available":
+            console.print(f"[green]Profile '{key}' ({effective.model_name}) is available.[/green]")
+        elif p_status == "unlisted":
+            console.print(
+                f"Profile '{key}' ({effective.model_name}): endpoint reachable, model not listed.",
+                markup=False,
+            )
+        else:
+            console.print(
+                f"Profile '{key}' ({effective.model_name}): endpoint unreachable.",
+                style="yellow",
+                markup=False,
+            )
 
 
 @app.command()

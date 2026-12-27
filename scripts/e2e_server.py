@@ -24,8 +24,25 @@ def _e2e_port() -> int:
 
 
 def main() -> None:
-    base = Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else None
+    tmpdir = os.environ.get("TMPDIR", "").strip()
+    base = (
+        Path(tmpdir)
+        if tmpdir and Path(tmpdir).is_dir()
+        else (Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else None)
+    )
     port = _e2e_port()
+    default_profiles = {
+        "gemma": {
+            "label": "Gemma 4 31B (ALCF)",
+            "model_name": "google/gemma-4-31B-it",
+            "max_tokens": 16384,
+        },
+        "qwen": {
+            "label": "Qwen3 235B (ALCF)",
+            "model_name": "Qwen/Qwen3-235B-A22B",
+            "max_tokens": 12288,
+        },
+    }
     with tempfile.TemporaryDirectory(prefix="markov-e2e-", dir=base) as directory:
         settings = Settings(
             _env_file=None,
@@ -33,6 +50,11 @@ def main() -> None:
             data_dir=Path(directory),
             demo_enabled=True,
             model_provider="mock",
+            **(
+                {}
+                if os.environ.get("MARKOV_MODEL_PROFILES", "").strip()
+                else {"model_profiles": default_profiles}
+            ),
             embedded_worker=True,
             worker_poll_seconds=0.2,
             app_url=f"http://127.0.0.1:{port}",

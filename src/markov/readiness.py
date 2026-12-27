@@ -14,8 +14,13 @@ from markov.acp_contract import ACP_OPERATIONS
 from markov.config import Settings
 from markov.errors import Problem
 from markov.models import Agent, Approval, Attempt, Fleet, Runner, Task
-from markov.objections import critique_agent_ids
-from markov.policy import can_see_workspace, fleet_member_access, workspace_access
+from markov.objections import secondary_agent_ids
+from markov.policy import (
+    agent_auto_accepts,
+    can_see_workspace,
+    fleet_member_access,
+    workspace_access,
+)
 from markov.security import canonical_hash
 from markov.tasks import (
     EXECUTION_LOCK_OPERATIONS,
@@ -154,19 +159,36 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
             "An experiment or recipe execution already occupies this exploration.",
             "Wait for it to finish or reconcile its outcome before starting another execution.",
         )
-    for critic_id in critique_agent_ids(task):
-        peer = db.get(Agent, critic_id)
+    for seat_id in secondary_agent_ids(task):
+        peer = db.get(Agent, seat_id)
         if (
             not peer
             or peer.paused
-            or peer.policy != "auto"
+            or not agent_auto_accepts(peer, task.requester_id)
             or not can_see_workspace(db, peer.owner_id, workspace.id)
         ):
             return observation(
                 "peer_unavailable",
-                "A requested review seat (challenger or gap-finder) is unavailable under current delegation.",
+                "A requested collaboration seat (challenger, gap-finder, or roundtable peer) is unavailable under current delegation.",
                 "Ask that agent's owner to review access and shared-analysis policy, or create a request with a different agent.",
             )
+    if task.operation == "analyze" and agent.execution_mode == "hosted":
+        manifest = task.manifest or {}
+        for seat in (
+            manifest.get("agent"),
+            manifest.get("peer"),
+            manifest.get("gap_finder"),
+            *(manifest.get("roundtable") or []),
+        ):
+            if not isinstance(seat, dict):
+                continue
+            profile_key = seat.get("model_profile")
+            if profile_key is not None and profile_key not in settings.model_profiles:
+                return observation(
+                    "model_profile_unavailable",
+                    f"Frozen model profile '{profile_key}' is no longer configured on this server.",
+                    "Ask the server operator to restore the profile, or update the agent's model profile and create a new request.",
+                )
     runners = list(db.scalars(select(Runner).where(Runner.agent_id == agent.id)))
     if task.operation in {"recipe", *ACP_OPERATIONS}:
         runners = [r for r in runners if r.id == task.manifest["operation"]["runner_id"]]
