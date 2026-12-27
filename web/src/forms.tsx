@@ -471,12 +471,22 @@ export function NewRequestModal({
   const selectedTarget = targetOptions.find((p) => p.id === target)
   const effectiveTarget = selectedTarget ? target : ''
   const agent = agents.find((a) => a.id === effectiveTarget)
-  // Peers must be hosted, auto-accept for this requester, allow secondary seats, have an available profile, be active, and differ from the lead.
+  // Peers must be hosted, auto-accept for this requester, allow secondary seats, have no active
+  // live session bridge (bridged agents are lead-only for 1:1 context-sharing approval),
+  // have an available profile, be active, and differ from the lead.
+  const bridgedHostedPeers = agents.filter(
+    (a) =>
+      a.id !== effectiveTarget &&
+      a.execution_mode === 'hosted' &&
+      !a.paused &&
+      (a.session_bridges ?? []).some((bridge) => bridge.status === 'active'),
+  )
   const eligiblePeers = agents.filter(
     (a) =>
       a.id !== effectiveTarget &&
       a.execution_mode === 'hosted' &&
       autoAcceptsFor(a, me.user.id) &&
+      !(a.session_bridges ?? []).some((bridge) => bridge.status === 'active') &&
       a.boundaries?.allow_secondary_seats !== false &&
       (!a.boundaries?.allowed_operations?.length ||
         a.boundaries.allowed_operations.includes('analyze')) &&
@@ -969,6 +979,12 @@ export function NewRequestModal({
                     </option>
                   ))}
                 </select>
+              )}
+              {mode !== 'solo' && bridgedHostedPeers.length > 0 && (
+                <small className="field-hint">
+                  Agents with an active live session bridge accept direct lead requests only (for
+                  1:1 owner context-sharing approval) and are omitted from secondary seats.
+                </small>
               )}
             </Field>
           )}

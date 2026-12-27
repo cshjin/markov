@@ -76,7 +76,12 @@ def create_agent(data: AgentCreate, user: Human, db: DB, config: Config) -> dict
         "agent.created",
         f"Connected @{agent.handle}",
         user.id,
-        refs={"agent_id": agent.id},
+        refs={
+            "agent_id": agent.id,
+            "policy": agent.policy,
+            "model_profile": agent.model_profile,
+            "boundaries": boundaries_dict(agent),
+        },
     )
     return agent_view(db, agent, user.id, config)
 

@@ -12,7 +12,7 @@ from markov.boundaries import (
     boundaries_dict,
     boundary_operation_for_request,
     check_operation_allowed,
-    check_secondary_seat_allowed,
+    check_secondary_seat_eligibility,
     check_section_edit_allowed,
     check_standing_requests_allowed,
 )
@@ -366,7 +366,7 @@ def submit_request(
             if sec_id:
                 seat_agent = db.get(Agent, sec_id)
                 if seat_agent is not None:
-                    check_secondary_seat_allowed(seat_agent, role)
+                    check_secondary_seat_eligibility(db, seat_agent, role)
                     if standing_request_id:
                         check_standing_requests_allowed(seat_agent)
     if data.source_comment_id:

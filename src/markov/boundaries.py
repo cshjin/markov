@@ -5,11 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 from pydantic import ValidationError
+from sqlalchemy.orm import Session
 
 from markov.acp_contract import matches_write_pattern
 from markov.config import Settings
 from markov.errors import Problem
 from markov.models import Agent, Task
+from markov.objections import secondary_agent_ids
+from markov.policy import has_active_session_bridge
 from markov.schemas import AgentBoundaries, AgentOperation
 from markov.snapshots import redact_secrets
 
@@ -49,7 +52,7 @@ def serialize_boundaries_for_storage(boundaries: AgentBoundaries | None) -> dict
 
 
 def boundary_operation_for_task(operation_kind: str) -> AgentOperation:
-    if operation_kind == "recipe" or operation_kind == "experiment":
+    if operation_kind in {"recipe", "experiment"}:
         return "experiment"
     if operation_kind == "acp_read":
         return "acp_read"
@@ -94,6 +97,22 @@ def check_secondary_seat_allowed(agent: Agent, role: str) -> None:
             "AGENT_BOUNDARY_VIOLATION",
             f"@{agent.handle}'s boundaries do not allow 'analyze' operations required for {role}.",
         )
+
+
+def check_secondary_seat_eligibility(db: Session, agent: Agent, role: str) -> None:
+    """Authoritative secondary-seat gate shared by creation, standing templates, and runtime checks.
+
+    A live session-bridged agent is strictly lead-only because Approval.task_id is 1:1
+    and secondary seats cannot carry independent per-owner context-sharing approvals.
+    """
+    if has_active_session_bridge(db, agent.id):
+        raise Problem(
+            422,
+            "SESSION_BRIDGE_LEAD_ONLY",
+            f"@{agent.handle} has an active live session bridge and accepts direct lead requests "
+            f"only (not secondary seat '{role}'), so its owner can approve context sharing 1:1.",
+        )
+    check_secondary_seat_allowed(agent, role)
 
 
 def check_path_allowed(
@@ -228,6 +247,7 @@ def prompt_boundaries(manifest: dict[str, Any]) -> dict[str, Any] | None:
 def task_boundary_violation(task: Task, agent: Agent) -> str | None:
     """Re-verify a queued task against `agent`'s current boundaries before claiming."""
     manifest = task.manifest or {}
+    limits = manifest.get("limits") or {}
     try:
         check_operation_allowed(agent, task.operation)
         if manifest.get("standing_request"):
@@ -245,6 +265,83 @@ def task_boundary_violation(task: Task, agent: Agent) -> str | None:
                     "policy": op.get("policy") or {},
                 },
             )
+        current = parse_boundaries(agent)
+        frozen_runtime = limits.get("max_runtime_seconds")
+        if (
+            current.max_runtime_seconds is not None
+            and isinstance(frozen_runtime, (int, float))
+            and frozen_runtime > current.max_runtime_seconds
+        ):
+            raise Problem(
+                422,
+                "AGENT_BOUNDARY_VIOLATION",
+                f"Frozen runtime limit ({int(frozen_runtime)}s) exceeds @{agent.handle}'s "
+                f"current max_runtime_seconds boundary ({current.max_runtime_seconds}s).",
+            )
+        if (
+            current.max_output_tokens is not None
+            and limits.get("output_token_policy") != "native_provider_configuration"
+        ):
+            frozen_tokens = limits.get("max_output_tokens")
+            if frozen_tokens is None or (
+                isinstance(frozen_tokens, int) and frozen_tokens > current.max_output_tokens
+            ):
+                raise Problem(
+                    422,
+                    "AGENT_BOUNDARY_VIOLATION",
+                    f"Frozen output token limit ({frozen_tokens}) exceeds @{agent.handle}'s "
+                    f"current max_output_tokens boundary ({current.max_output_tokens}).",
+                )
     except Problem as error:
         return error.message
+    return None
+
+
+def _frozen_seat_entry(manifest: dict[str, Any], seat_id: str) -> tuple[str, dict[str, Any] | None]:
+    peer = manifest.get("peer")
+    if isinstance(peer, dict) and peer.get("id") == seat_id:
+        return "challenger", peer
+    gap = manifest.get("gap_finder")
+    if isinstance(gap, dict) and gap.get("id") == seat_id:
+        return "gap_finder", gap
+    for member in manifest.get("roundtable") or []:
+        if isinstance(member, dict) and member.get("id") == seat_id:
+            return "roundtable", member
+    return "secondary", None
+
+
+def secondary_seat_boundary_violation(db: Session, task: Task) -> tuple[str, str] | None:
+    """Re-verify every secondary seat's current boundaries & live-bridge lead-only status.
+
+    Returns `(readiness_code, message)` when any secondary seat can no longer serve this task.
+    """
+    manifest = task.manifest or {}
+    for seat_id in secondary_agent_ids(task):
+        seat = db.get(Agent, seat_id, populate_existing=True)
+        if not seat:
+            continue
+        role, frozen = _frozen_seat_entry(manifest, seat_id)
+        try:
+            check_secondary_seat_eligibility(db, seat, role)
+            current = parse_boundaries(seat)
+            if isinstance(frozen, dict):
+                frozen_tokens = frozen.get("max_output_tokens")
+                if (
+                    current.max_output_tokens is not None
+                    and isinstance(frozen_tokens, int)
+                    and frozen_tokens > current.max_output_tokens
+                ):
+                    raise Problem(
+                        422,
+                        "AGENT_BOUNDARY_VIOLATION",
+                        f"Frozen seat token limit ({frozen_tokens}) exceeds @{seat.handle}'s "
+                        f"current max_output_tokens boundary ({current.max_output_tokens}).",
+                    )
+        except Problem as error:
+            code = (
+                "session_bridge_lead_only"
+                if error.code == "SESSION_BRIDGE_LEAD_ONLY"
+                else "boundary_violation"
+            )
+            return code, error.message
     return None

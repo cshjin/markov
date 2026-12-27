@@ -38,6 +38,7 @@ from markov.schemas import (
     ProposedEditPreviewDraft,
     ProposedEditPreviewResponse,
     Reconcile,
+    RunnerClaim,
     RunnerHeartbeat,
     TaskReview,
 )
@@ -306,11 +307,27 @@ def heartbeat(
     db.refresh(endpoint, with_for_update=True)
     now = time.time()
     endpoint.last_seen = now
-    db.execute(
-        update(SessionBridge)
-        .where(SessionBridge.runner_id == endpoint.id, SessionBridge.status == "active")
-        .values(last_seen=now)
-    )
+    bridge_status: str | None = None
+    if data and data.bridge_id:
+        bridge = db.get(SessionBridge, data.bridge_id, populate_existing=True)
+        if (
+            not bridge
+            or bridge.agent_id != endpoint.agent_id
+            or (bridge.runner_id is not None and bridge.runner_id != endpoint.id)
+            or bridge.status != "active"
+        ):
+            bridge_status = (
+                bridge.status if bridge and bridge.agent_id == endpoint.agent_id else "disconnected"
+            )
+        else:
+            bridge.last_seen = now
+            bridge_status = "active"
+    else:
+        db.execute(
+            update(SessionBridge)
+            .where(SessionBridge.runner_id == endpoint.id, SessionBridge.status == "active")
+            .values(last_seen=now)
+        )
     if data and data.acp_profile_statuses is not None:
         if endpoint.adapter != "acp":
             raise Problem(
@@ -336,12 +353,35 @@ def heartbeat(
             }
             for profile in (endpoint.acp_profiles or [])
         ]
-    return {"ok": True, "server_time": time.time()}
+    return {
+        "ok": True,
+        "server_time": time.time(),
+        **({"bridge_status": bridge_status} if bridge_status is not None else {}),
+    }
 
 
 @router.post("/runners/{runner_id}/claim")
-def claim(runner_id: str, endpoint: Endpoint, db: DB, config: Config) -> dict:
+def claim(
+    runner_id: str,
+    endpoint: Endpoint,
+    db: DB,
+    config: Config,
+    data: RunnerClaim | None = Body(default=None),
+) -> dict:
     same_runner(endpoint, runner_id)
+    if data and data.bridge_id:
+        bridge = db.get(SessionBridge, data.bridge_id, populate_existing=True)
+        if (
+            not bridge
+            or bridge.agent_id != endpoint.agent_id
+            or (bridge.runner_id is not None and bridge.runner_id != endpoint.id)
+            or bridge.status != "active"
+        ):
+            raise Problem(
+                410,
+                "BRIDGE_DISCONNECTED",
+                "This live session bridge has been disconnected.",
+            )
     claimed = claim_task(db, endpoint, config)
     if not claimed:
         return {"task": None}
@@ -357,11 +397,16 @@ def claim(runner_id: str, endpoint: Endpoint, db: DB, config: Config) -> dict:
             # than returning an error that would leave the task first in the queue.
             fail_attempt(db, endpoint, task.id, attempt.id, attempt.epoch, str(error))
             return {"task": None}
+    max_runtime_cap = int(
+        (task.manifest or {}).get("limits", {}).get("max_runtime_seconds") or config.lease_seconds
+    )
+    effective_lease = max(1, min(config.lease_seconds, max_runtime_cap))
     return {
         "task": runner_task_view(db, task),
         "attempt": record(attempt),
         "context": package,
-        "lease_seconds": config.lease_seconds,
+        "lease_seconds": effective_lease,
+        "deadline_at": attempt.created_at + max_runtime_cap,
         **native,
     }
 

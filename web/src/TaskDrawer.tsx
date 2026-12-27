@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useWait } from './useWait'
@@ -41,7 +41,7 @@ import { DiffViewer } from './DiffViewer'
 import { useAction, useToast } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
-import { boundaryPills, hasCustomBoundaries } from './agents'
+import { boundaryPills, hasCustomBoundaries, isProviderManagedTokenPolicy } from './agents'
 import { DriftPanel } from './InputDrift'
 import { CarriedObjections, ObjectionLedger } from './Objections'
 import { SaveReviewAsSkill, SkillReceipt } from './pages/Skills'
@@ -90,7 +90,7 @@ export function TaskDrawer({
   })
   useWait(
     taskQuery.data?.workspace_id ? `/workspaces/${taskQuery.data.workspace_id}/wait` : '',
-    [['task', taskId], ['workspace'], ['project'], ['projects']],
+    [['task', taskId], ['workspace'], ['project'], ['projects'], ['agent-session-bridges']],
     !!taskQuery.data?.workspace_id,
   )
   const task = taskQuery.data
@@ -108,6 +108,15 @@ export function TaskDrawer({
     (bridge) => bridge.status === 'active',
   )
   const hasActiveSessionBridge = activeSessionBridges.length > 0
+  const canShareSessionExcerpt = hasActiveSessionBridge && task?.operation !== 'recipe'
+  const effectiveContextSharing: ContextSharingMode = canShareSessionExcerpt
+    ? contextSharing
+    : 'shared_only'
+  useEffect(() => {
+    if (!canShareSessionExcerpt && contextSharing !== 'shared_only') {
+      setContextSharing('shared_only')
+    }
+  }, [canShareSessionExcerpt, contextSharing])
   const approve = useAction(
     (approved: boolean) =>
       post(`/approvals/${task!.approval!.id}/resolve`, {
@@ -116,8 +125,8 @@ export function TaskDrawer({
         note,
         ...(approved
           ? {
-              context_sharing: contextSharing,
-              ...(contextSharing === 'owner_approved_excerpt'
+              context_sharing: effectiveContextSharing,
+              ...(effectiveContextSharing === 'owner_approved_excerpt'
                 ? { approved_context_excerpt: approvedExcerpt.trim() }
                 : {}),
             }
@@ -644,25 +653,48 @@ export function TaskDrawer({
                     </>
                   )
                 })()}
-                {hasCustomBoundaries(task.manifest?.boundaries) && (
-                  <div className="approval-boundaries" aria-label="Enforced agent boundaries">
-                    <span className="eyebrow">ENFORCED AGENT BOUNDARIES</span>
-                    {boundaryPills(task.manifest?.boundaries).length > 0 && (
-                      <div className="agent-boundary-pills">
-                        {boundaryPills(task.manifest?.boundaries).map((pill) => (
-                          <Badge key={pill} tone="blue">
-                            {pill}
-                          </Badge>
-                        ))}
+                {hasCustomBoundaries(task.manifest?.boundaries) &&
+                  (() => {
+                    const pillOpts = {
+                      outputTokenPolicy: task.manifest?.limits?.output_token_policy,
+                      executionMode: taskAgent?.execution_mode,
+                      hasOpenCodeBridge: activeSessionBridges.some(
+                        (bridge) => bridge.runtime_kind === 'opencode',
+                      ),
+                    }
+                    const pills = boundaryPills(task.manifest?.boundaries, pillOpts)
+                    const providerManagedTokens =
+                      isProviderManagedTokenPolicy(pillOpts) &&
+                      task.manifest?.boundaries?.max_output_tokens != null
+                    return (
+                      <div className="approval-boundaries" aria-label="Agent boundaries">
+                        <span className="eyebrow">
+                          {providerManagedTokens ? 'AGENT BOUNDARIES' : 'ENFORCED AGENT BOUNDARIES'}
+                        </span>
+                        {pills.length > 0 && (
+                          <div className="agent-boundary-pills">
+                            {pills.map((pill) => (
+                              <Badge key={pill} tone="blue">
+                                {pill}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                        {providerManagedTokens && (
+                          <p className="field-hint">
+                            Output token ceiling is provider-managed (configured ceiling:{' '}
+                            {task.manifest?.boundaries?.max_output_tokens} tok; not request-enforced
+                            by this adapter).
+                          </p>
+                        )}
+                        {task.manifest?.boundaries?.scope_note && (
+                          <p className="agent-scope-note">
+                            <strong>Scope note:</strong> {task.manifest.boundaries.scope_note}
+                          </p>
+                        )}
                       </div>
-                    )}
-                    {task.manifest?.boundaries?.scope_note && (
-                      <p className="agent-scope-note">
-                        <strong>Scope note:</strong> {task.manifest.boundaries.scope_note}
-                      </p>
-                    )}
-                  </div>
-                )}
+                    )
+                  })()}
                 <div className="hash-box">
                   <span>EXACT ACTION MANIFEST</span>
                   <code>{task.manifest_sha256}</code>
@@ -670,7 +702,7 @@ export function TaskDrawer({
                 </div>
                 {task.approval?.approver_id === me.user.id ? (
                   <>
-                    {hasActiveSessionBridge && (
+                    {canShareSessionExcerpt && (
                       <fieldset className="context-sharing-fieldset">
                         <legend>Context sharing for this answer</legend>
                         <p className="field-hint">
@@ -687,7 +719,7 @@ export function TaskDrawer({
                             type="radio"
                             name={`context-sharing-${task.id}`}
                             value="shared_only"
-                            checked={contextSharing === 'shared_only'}
+                            checked={effectiveContextSharing === 'shared_only'}
                             onChange={() => setContextSharing('shared_only')}
                           />
                           <span>
@@ -699,12 +731,12 @@ export function TaskDrawer({
                             type="radio"
                             name={`context-sharing-${task.id}`}
                             value="owner_approved_excerpt"
-                            checked={contextSharing === 'owner_approved_excerpt'}
+                            checked={effectiveContextSharing === 'owner_approved_excerpt'}
                             onChange={() => setContextSharing('owner_approved_excerpt')}
                           />
                           <span>Include an explicit context excerpt from my session</span>
                         </label>
-                        {contextSharing === 'owner_approved_excerpt' && (
+                        {effectiveContextSharing === 'owner_approved_excerpt' && (
                           <Field
                             label="Owner-approved context excerpt"
                             hint="Max 8,000 characters. Secrets are redacted server-side; shared only for this single approved attempt."
@@ -740,7 +772,8 @@ export function TaskDrawer({
                       <Button
                         icon={Check}
                         disabled={
-                          contextSharing === 'owner_approved_excerpt' && !approvedExcerpt.trim()
+                          effectiveContextSharing === 'owner_approved_excerpt' &&
+                          !approvedExcerpt.trim()
                         }
                         onClick={() => approve.mutate(true)}
                         loading={approve.isPending}

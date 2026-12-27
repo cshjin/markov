@@ -853,6 +853,7 @@ export interface Task extends RecordBase {
       max_runtime_seconds: number
       max_agent_rounds: number
       max_output_tokens: number | null
+      output_token_policy?: 'request_enforced' | 'native_provider_configuration'
       input_limit_bytes?: number
     }
     agent: {

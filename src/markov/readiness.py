@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from markov.acp_contract import ACP_OPERATIONS
-from markov.boundaries import parse_boundaries, task_boundary_violation
+from markov.boundaries import secondary_seat_boundary_violation, task_boundary_violation
 from markov.config import Settings
 from markov.errors import Problem
 from markov.models import Agent, Approval, Attempt, Fleet, Runner, Task
@@ -173,14 +173,20 @@ def task_readiness(db: Session, task: Task, user_id: str, settings: Settings) ->
             "An experiment or recipe execution already occupies this exploration.",
             "Wait for it to finish or reconcile its outcome before starting another execution.",
         )
+    secondary_problem = secondary_seat_boundary_violation(db, task)
+    if secondary_problem is not None:
+        code, message = secondary_problem
+        return observation(
+            code,
+            message,
+            "Ask that agent's owner to review its boundary settings or live session bridge, or create a request with a different secondary agent.",
+        )
     for seat_id in secondary_agent_ids(task):
         peer = db.get(Agent, seat_id)
         if (
             not peer
             or peer.paused
             or not agent_auto_accepts(peer, task.requester_id)
-            or not parse_boundaries(peer).allow_secondary_seats
-            or (has_active_session_bridge(db, peer.id) and peer.owner_id != task.requester_id)
             or not can_see_workspace(db, peer.owner_id, workspace.id)
         ):
             return observation(

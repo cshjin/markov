@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { HANDLE_PATTERN } from '../patterns'
+import { onTabKey } from '../tabs'
 import {
   AlertTriangle,
   ArrowRight,
@@ -223,7 +224,10 @@ export function TeamPage() {
             const activeBridges = (agent.session_bridges ?? []).filter(
               (bridge) => bridge.status === 'active',
             )
-            const pills = boundaryPills(agent.boundaries)
+            const pills = boundaryPills(agent.boundaries, {
+              executionMode: agent.execution_mode,
+              hasOpenCodeBridge: activeBridges.some((bridge) => bridge.runtime_kind === 'opencode'),
+            })
             return (
               <article className="panel agent-card" key={agent.id}>
                 <div className="agent-card-header">
@@ -1202,17 +1206,17 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
     .map((item) => item.trim().toLowerCase())
     .filter(Boolean)
     .slice(0, 8)
+  const parsedPaths = allowedPathsText
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+  const tooManyPaths = parsedPaths.length > 30
   const toggleOperation = (op: AgentOperation) => {
     setAllowedOps((current) =>
       current.includes(op) ? current.filter((item) => item !== op) : [...current, op],
     )
   }
   const buildBoundaries = (): AgentBoundaries => {
-    const parsedPaths = allowedPathsText
-      .split(/[\n,]+/)
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .slice(0, 30)
     const parsedTokens = maxOutputTokens.trim() ? Number.parseInt(maxOutputTokens.trim(), 10) : null
     const parsedRuntime = maxRuntimeSeconds.trim()
       ? Number.parseInt(maxRuntimeSeconds.trim(), 10)
@@ -1231,15 +1235,20 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
       scope_note: scopeNote.trim() ? scopeNote.trim() : null,
     }
   }
+  const nextBoundaries = buildBoundaries()
+  const boundariesChanged = JSON.stringify(nextBoundaries) !== JSON.stringify(initialBoundaries)
   const action = useAction(
-    () =>
-      existing
+    () => {
+      if (tooManyPaths) {
+        throw new Error('Specify at most 30 allowed file path glob patterns (one per line).')
+      }
+      return existing
         ? patch(`/agents/${existing.id}`, {
             name,
             description,
             instructions,
             policy,
-            boundaries: buildBoundaries(),
+            ...(boundariesChanged ? { boundaries: nextBoundaries } : {}),
             tagline,
             capabilities,
             ...(mode === 'hosted' && modelProfile !== (existing.model_profile ?? '')
@@ -1256,9 +1265,10 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
             capabilities,
             execution_mode: mode,
             policy,
-            boundaries: buildBoundaries(),
+            boundaries: nextBoundaries,
             ...(mode === 'hosted' && modelProfile ? { model_profile: modelProfile } : {}),
-          }),
+          })
+    },
     onClose,
     existing ? 'Agent settings saved.' : 'Your agent has a place on the team.',
   )
@@ -1506,7 +1516,7 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
             </fieldset>
             <Field
               label="Allowed file path globs"
-              hint="Optional · newline or comma separated (max 30), e.g. docs/**, README.md. Restricts section targets and proposed edits."
+              hint="Optional · one relative POSIX glob pattern per line (max 30), e.g. docs/**. Commas in filenames are preserved."
             >
               <textarea
                 rows={2}
@@ -1514,6 +1524,12 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
                 value={allowedPathsText}
                 onChange={(e) => setAllowedPathsText(e.target.value)}
               />
+              {tooManyPaths && (
+                <p className="inline-error" role="alert">
+                  Entered {parsedPaths.length} path patterns; remove {parsedPaths.length - 30} to
+                  stay within the 30-pattern limit.
+                </p>
+              )}
             </Field>
             <Field
               label="Scope note"
@@ -1553,7 +1569,12 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
           <Button variant="secondary" type="button" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" loading={action.isPending} icon={existing ? Check : Plus}>
+          <Button
+            type="submit"
+            loading={action.isPending}
+            disabled={tooManyPaths}
+            icon={existing ? Check : Plus}
+          >
             {existing ? 'Save delegation' : 'Create agent identity'}
           </Button>
         </div>
@@ -1563,6 +1584,13 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
 }
 
 type ConnectTab = 'opencode' | 'acp' | 'runner'
+const CONNECT_TABS: ConnectTab[] = ['opencode', 'acp', 'runner']
+
+function defaultTabForMode(mode?: Agent['execution_mode']): ConnectTab {
+  if (mode === 'acp') return 'acp'
+  if (mode === 'connector') return 'runner'
+  return 'opencode'
+}
 
 function ConnectRunnerModal({
   initialAgent,
@@ -1577,19 +1605,17 @@ function ConnectRunnerModal({
   const [selectedAgentId, setSelectedAgentId] = useState(defaultAgent?.id ?? '')
   const selectedAgent =
     ownedAgents.find((item) => item.id === selectedAgentId) ?? defaultAgent ?? undefined
-  const defaultTab: ConnectTab =
-    selectedAgent?.execution_mode === 'acp'
-      ? 'acp'
-      : selectedAgent?.execution_mode === 'connector'
-        ? 'runner'
-        : 'opencode'
-  const [tab, setTab] = useState<ConnectTab>(defaultTab)
+  const [tab, setTab] = useState<ConnectTab>(() => defaultTabForMode(selectedAgent?.execution_mode))
+  const [sessionIdInput, setSessionIdInput] = useState('')
   const [runnerMode, setRunnerMode] = useState<'openai' | 'recipes'>('openai')
   const [enrollData, setEnrollData] = useState<{
     agentId: string
     enrollment_token: string
     expires_at: number
   } | null>(null)
+  useEffect(() => {
+    setTab(defaultTabForMode(selectedAgent?.execution_mode))
+  }, [selectedAgent?.id, selectedAgent?.execution_mode])
   const enroll = useAction(
     () =>
       post<{ enrollment_token: string; expires_at: number }>(
@@ -1605,10 +1631,12 @@ function ConnectRunnerModal({
   const activeEnroll =
     enrollData && selectedAgent && enrollData.agentId === selectedAgent.id ? enrollData : null
   const origin = window.location.origin
-  const handle = selectedAgent?.handle ?? 'my-agent'
+  const agentIdRef = selectedAgent?.id ?? '<AGENT_ID>'
+  const cleanedSessionId = sessionIdInput.trim()
+  const sessionPlaceholder = cleanedSessionId || '<SESSION_ID>'
   const listOpenCodeCmd = 'markov session list-opencode --opencode-url http://127.0.0.1:4096'
-  const connectOpenCodeCmd = `markov session connect --agent @${handle} --session <SESSION_ID> --opencode-url http://127.0.0.1:4096`
-  const acpQuickCmd = `markov runner enroll-acp --url ${origin} --agent @${handle}`
+  const connectOpenCodeCmd = `markov session connect --agent ${agentIdRef} --session ${sessionPlaceholder} --opencode-url http://127.0.0.1:4096`
+  const acpQuickCmd = `markov runner enroll-acp --url ${origin} --agent ${agentIdRef} --profiles ./acp.toml`
   const acpTokenCmd = activeEnroll
     ? `markov runner enroll --url ${origin} --enrollment-token ${activeEnroll.enrollment_token} --acp-profiles ./acp.toml`
     : ''
@@ -1656,11 +1684,19 @@ function ConnectRunnerModal({
                 ))}
               </select>
             </Field>
-            <div className="segmented connect-tabs" role="tablist" aria-label="Connection methods">
+            <div
+              className="segmented connect-tabs"
+              role="tablist"
+              aria-label="Connection methods"
+              onKeyDown={(e) =>
+                onTabKey(e, CONNECT_TABS, tab, (id) => setTab(id as ConnectTab), 'connect-tab')
+              }
+            >
               <button
                 type="button"
                 role="tab"
                 id="connect-tab-opencode"
+                tabIndex={tab === 'opencode' ? 0 : -1}
                 aria-selected={tab === 'opencode'}
                 aria-controls="connect-panel-opencode"
                 className={tab === 'opencode' ? 'active' : ''}
@@ -1672,6 +1708,7 @@ function ConnectRunnerModal({
                 type="button"
                 role="tab"
                 id="connect-tab-acp"
+                tabIndex={tab === 'acp' ? 0 : -1}
                 aria-selected={tab === 'acp'}
                 aria-controls="connect-panel-acp"
                 className={tab === 'acp' ? 'active' : ''}
@@ -1683,6 +1720,7 @@ function ConnectRunnerModal({
                 type="button"
                 role="tab"
                 id="connect-tab-runner"
+                tabIndex={tab === 'runner' ? 0 : -1}
                 aria-selected={tab === 'runner'}
                 aria-controls="connect-panel-runner"
                 className={tab === 'runner' ? 'active' : ''}
@@ -1692,141 +1730,104 @@ function ConnectRunnerModal({
               </button>
             </div>
 
-            {tab === 'opencode' && (
-              <div
-                id="connect-panel-opencode"
-                role="tabpanel"
-                aria-labelledby="connect-tab-opencode"
-                className="connect-panel"
-              >
-                <div className="info-callout">
-                  <ShieldCheck size={20} />
-                  <p>
-                    <strong>Private OpenCode conversations stay strictly local.</strong> Markov
-                    never uploads your session transcript or local paths. Every teammate question to
-                    a session-bridged agent waits for your explicit approval, where you choose
-                    either <em>Shared checkpoint only</em> or a bounded, secret-redacted excerpt you
-                    approve for that single answer.
-                  </p>
-                </div>
-                {selectedAgent.execution_mode !== 'opencode' &&
-                  selectedAgent.execution_mode !== 'connector' && (
-                    <div className="warning-callout">
-                      <p>
-                        @{selectedAgent.handle} uses <code>{selectedAgent.execution_mode}</code>{' '}
-                        mode. Choose or create an <code>opencode</code> or <code>connector</code>{' '}
-                        agent to bridge a live OpenCode session.
-                      </p>
-                    </div>
-                  )}
-                <div className="code-block">
-                  <span>STEP 1 · LIST LOCAL OPENCODE SESSIONS (READ-ONLY)</span>
-                  <pre>{listOpenCodeCmd}</pre>
-                  <CopyButton value={listOpenCodeCmd} label="Copy list-opencode command" />
-                </div>
-                <div className="code-block">
-                  <span>STEP 2 · BRIDGE AN EXISTING SESSION TO @{selectedAgent.handle}</span>
-                  <pre>{connectOpenCodeCmd}</pre>
-                  <CopyButton value={connectOpenCodeCmd} label="Copy session connect command" />
-                </div>
-                <p className="field-hint">
-                  Sign in on your machine first with <code>markov login --url {origin}</code>. Press{' '}
-                  <code>Ctrl+C</code> at any time to cleanly disconnect the session bridge.
+            <div
+              id="connect-panel-opencode"
+              role="tabpanel"
+              aria-labelledby="connect-tab-opencode"
+              className="connect-panel"
+              hidden={tab !== 'opencode'}
+            >
+              <div className="info-callout">
+                <ShieldCheck size={20} />
+                <p>
+                  <strong>Private OpenCode conversations stay strictly local.</strong> Markov never
+                  uploads your session transcript or local paths. Every teammate question to a
+                  session-bridged agent waits for your explicit approval, where you choose either{' '}
+                  <em>Shared checkpoint only</em> or a bounded, secret-redacted excerpt you approve
+                  for that single answer.
                 </p>
               </div>
-            )}
-
-            {tab === 'acp' && (
-              <div
-                id="connect-panel-acp"
-                role="tabpanel"
-                aria-labelledby="connect-tab-acp"
-                className="connect-panel"
-              >
-                <div className="info-callout">
-                  <ShieldCheck size={20} />
-                  <p>
-                    Connect local coding CLIs over ACP — including <code>opencode acp</code>,{' '}
-                    <code>claude-agent-acp</code>, <code>codex-acp</code>, and{' '}
-                    <code>gemini --acp</code>. Each attempt runs in a fresh private temporary
-                    directory with explicit read/execute profile policies; <code>acp_execute</code>{' '}
-                    always requires your exact approval.
-                  </p>
-                </div>
-                {selectedAgent.execution_mode !== 'acp' && (
+              {selectedAgent.execution_mode !== 'opencode' &&
+                selectedAgent.execution_mode !== 'connector' && (
                   <div className="warning-callout">
                     <p>
-                      @{selectedAgent.handle} is in <code>{selectedAgent.execution_mode}</code>{' '}
-                      mode. ACP runners enroll only on <code>acp</code>-mode agents.
+                      @{selectedAgent.handle} uses <code>{selectedAgent.execution_mode}</code> mode.
+                      Choose or create an <code>opencode</code> or <code>connector</code> agent to
+                      bridge a live OpenCode session.
                     </p>
                   </div>
                 )}
-                <div className="code-block">
-                  <span>QUICK ENROLL AN ACP CODING AGENT CLI</span>
-                  <pre>{acpQuickCmd}</pre>
-                  <CopyButton value={acpQuickCmd} label="Copy ACP enroll command" />
-                </div>
-                {selectedAgent.execution_mode === 'acp' &&
-                  (!activeEnroll ? (
-                    <Button
-                      variant="secondary"
-                      icon={KeyRound}
-                      loading={enroll.isPending}
-                      onClick={() => enroll.mutate()}
-                    >
-                      Generate one-use enrollment token for acp.toml
-                    </Button>
-                  ) : (
-                    <>
-                      <Badge tone="amber">
-                        One use · expires{' '}
-                        {new Date(activeEnroll.expires_at * 1000).toLocaleTimeString()}
-                      </Badge>
-                      <div className="code-block">
-                        <span>ENROLL WITH CUSTOM ACP.TOML</span>
-                        <pre>{acpTokenCmd}</pre>
-                        <CopyButton value={acpTokenCmd} label="Copy token enrollment command" />
-                      </div>
-                    </>
-                  ))}
-                <div className="code-block">
-                  <span>START THE ACP RUNNER</span>
-                  <pre>markov runner start</pre>
-                  <CopyButton value="markov runner start" label="Copy start command" />
-                </div>
+              <div className="code-block">
+                <span>STEP 1 · LIST LOCAL OPENCODE SESSIONS (READ-ONLY)</span>
+                <pre>{listOpenCodeCmd}</pre>
+                <CopyButton value={listOpenCodeCmd} label="Copy list-opencode command" />
               </div>
-            )}
-
-            {tab === 'runner' && (
-              <div
-                id="connect-panel-runner"
-                role="tabpanel"
-                aria-labelledby="connect-tab-runner"
-                className="connect-panel"
+              <Field
+                label="Local OpenCode session ID (optional)"
+                hint="Paste a session ID from Step 1 to fill Step 2 automatically; leave blank for a copyable template."
               >
-                <Field label="Outbound runner adapter">
-                  <select
-                    value={runnerMode}
-                    onChange={(e) => setRunnerMode(e.target.value as 'openai' | 'recipes')}
+                <input
+                  maxLength={160}
+                  placeholder="e.g. ses_01JXYZ..."
+                  value={sessionIdInput}
+                  onChange={(e) => setSessionIdInput(e.target.value)}
+                />
+              </Field>
+              <div className="code-block">
+                <span>
+                  {cleanedSessionId
+                    ? `STEP 2 · BRIDGE SESSION ${cleanedSessionId} TO @${selectedAgent.handle}`
+                    : `STEP 2 · TEMPLATE COMMAND FOR @${selectedAgent.handle} (REPLACE <SESSION_ID>)`}
+                </span>
+                <pre>{connectOpenCodeCmd}</pre>
+                <CopyButton value={connectOpenCodeCmd} label="Copy session connect command" />
+              </div>
+              <p className="field-hint">
+                Sign in on your machine first with <code>markov login --url {origin}</code>. Press{' '}
+                <code>Ctrl+C</code> (or click Disconnect on the agent card) to stop cleanly.
+              </p>
+            </div>
+
+            <div
+              id="connect-panel-acp"
+              role="tabpanel"
+              aria-labelledby="connect-tab-acp"
+              className="connect-panel"
+              hidden={tab !== 'acp'}
+            >
+              <div className="info-callout">
+                <ShieldCheck size={20} />
+                <p>
+                  Connect local coding CLIs over ACP — including <code>opencode acp</code>,{' '}
+                  <code>claude-agent-acp</code>, <code>codex-acp</code>, and{' '}
+                  <code>gemini --acp</code>. Each attempt runs in a fresh private temporary
+                  directory with explicit read/execute profile policies; <code>acp_execute</code>{' '}
+                  always requires your exact approval.
+                </p>
+              </div>
+              {selectedAgent.execution_mode !== 'acp' && (
+                <div className="warning-callout">
+                  <p>
+                    @{selectedAgent.handle} is in <code>{selectedAgent.execution_mode}</code> mode.
+                    ACP runners enroll only on <code>acp</code>-mode agents.
+                  </p>
+                </div>
+              )}
+              <div className="code-block">
+                <span>QUICK ENROLL AN ACP CODING AGENT CLI</span>
+                <pre>{acpQuickCmd}</pre>
+                <CopyButton value={acpQuickCmd} label="Copy ACP enroll command" />
+              </div>
+              {selectedAgent.execution_mode === 'acp' &&
+                (!activeEnroll ? (
+                  <Button
+                    variant="secondary"
+                    icon={KeyRound}
+                    loading={enroll.isPending}
+                    onClick={() => enroll.mutate()}
                   >
-                    <option value="openai">OpenAI-compatible model · shared context only</option>
-                    <option value="recipes">Named local recipes · owner-managed execution</option>
-                  </select>
-                </Field>
-                {!activeEnroll ? (
-                  <>
-                    <p className="muted">
-                      Install the CLI with <code>uv tool install .</code>, then generate a one-use
-                      enrollment token for the machine that will run @{selectedAgent.handle}.
-                    </p>
-                    <Button
-                      icon={KeyRound}
-                      loading={enroll.isPending}
-                      onClick={() => enroll.mutate()}
-                    >
-                      Create one-use authorization
-                    </Button>
-                  </>
+                    Generate one-use enrollment token for acp.toml
+                  </Button>
                 ) : (
                   <>
                     <Badge tone="amber">
@@ -1834,27 +1835,76 @@ function ConnectRunnerModal({
                       {new Date(activeEnroll.expires_at * 1000).toLocaleTimeString()}
                     </Badge>
                     <div className="code-block">
-                      <span>1. ENROLL ON YOUR RUNNER MACHINE</span>
-                      <pre>{runnerTokenCmd}</pre>
-                      <CopyButton value={runnerTokenCmd} label="Copy enrollment command" />
-                    </div>
-                    <div className="code-block">
-                      <span>2. START THE RUNNER</span>
-                      <pre>markov runner start</pre>
-                      <CopyButton value="markov runner start" label="Copy runner start command" />
+                      <span>ENROLL WITH CUSTOM ACP.TOML</span>
+                      <pre>{acpTokenCmd}</pre>
+                      <CopyButton value={acpTokenCmd} label="Copy token enrollment command" />
                     </div>
                   </>
-                )}
-                <div className="info-callout">
-                  <ShieldCheck size={20} />
-                  <p>
-                    {runnerMode === 'recipes'
-                      ? 'Configure recipes.toml with explicit command arrays and working directories before enrolling. Every run requires owner approval.'
-                      : 'Set MARKOV_MODEL_BASE_URL and MARKOV_MODEL_NAME on the runner. Platform credentials remain separate from model credentials.'}
-                  </p>
-                </div>
+                ))}
+              <div className="code-block">
+                <span>START THE ACP RUNNER</span>
+                <pre>markov runner start</pre>
+                <CopyButton value="markov runner start" label="Copy start command" />
               </div>
-            )}
+            </div>
+
+            <div
+              id="connect-panel-runner"
+              role="tabpanel"
+              aria-labelledby="connect-tab-runner"
+              className="connect-panel"
+              hidden={tab !== 'runner'}
+            >
+              <Field label="Outbound runner adapter">
+                <select
+                  value={runnerMode}
+                  onChange={(e) => setRunnerMode(e.target.value as 'openai' | 'recipes')}
+                >
+                  <option value="openai">OpenAI-compatible model · shared context only</option>
+                  <option value="recipes">Named local recipes · owner-managed execution</option>
+                </select>
+              </Field>
+              {!activeEnroll ? (
+                <>
+                  <p className="muted">
+                    Install the CLI with <code>uv tool install .</code>, then generate a one-use
+                    enrollment token for the machine that will run @{selectedAgent.handle}.
+                  </p>
+                  <Button
+                    icon={KeyRound}
+                    loading={enroll.isPending}
+                    onClick={() => enroll.mutate()}
+                  >
+                    Create one-use authorization
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Badge tone="amber">
+                    One use · expires{' '}
+                    {new Date(activeEnroll.expires_at * 1000).toLocaleTimeString()}
+                  </Badge>
+                  <div className="code-block">
+                    <span>1. ENROLL ON YOUR RUNNER MACHINE</span>
+                    <pre>{runnerTokenCmd}</pre>
+                    <CopyButton value={runnerTokenCmd} label="Copy enrollment command" />
+                  </div>
+                  <div className="code-block">
+                    <span>2. START THE RUNNER</span>
+                    <pre>markov runner start</pre>
+                    <CopyButton value="markov runner start" label="Copy runner start command" />
+                  </div>
+                </>
+              )}
+              <div className="info-callout">
+                <ShieldCheck size={20} />
+                <p>
+                  {runnerMode === 'recipes'
+                    ? 'Configure recipes.toml with explicit command arrays and working directories before enrolling. Every run requires owner approval.'
+                    : 'Set MARKOV_MODEL_BASE_URL and MARKOV_MODEL_NAME on the runner. Platform credentials remain separate from model credentials.'}
+                </p>
+              </div>
+            </div>
           </>
         ) : (
           <Empty icon={Bot} title="Create an agent identity first.">

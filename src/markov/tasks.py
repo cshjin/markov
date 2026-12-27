@@ -25,11 +25,12 @@ from markov.boundaries import (
     check_acp_network_allowed,
     check_operation_allowed,
     check_path_allowed,
-    check_secondary_seat_allowed,
+    check_secondary_seat_eligibility,
     check_section_edit_allowed,
     check_standing_requests_allowed,
     parse_boundaries,
     resolve_effective_boundaries,
+    secondary_seat_boundary_violation,
     task_boundary_violation,
 )
 from markov.config import Settings, UnknownModelProfileError
@@ -52,6 +53,7 @@ from markov.models import (
     Message,
     ResearchPublication,
     Runner,
+    SessionBridge,
     StandingRequestVersion,
     Task,
     WorkRequest,
@@ -339,6 +341,12 @@ def _freeze_seat(
             "model_profile": seat_agent.model_profile,
             "model_name": effective.model_name,
             "max_output_tokens": seat_max_tokens,
+            **(
+                {"max_runtime_seconds": seat_bounds.max_runtime_seconds}
+                if seat_bounds.max_runtime_seconds is not None
+                else {}
+            ),
+            **({"scope_note": seat_bounds.scope_note} if seat_bounds.scope_note else {}),
         }
     )
     return frozen, effective
@@ -441,7 +449,7 @@ def make_task(
         workspace_access(db, peer.owner_id, workspace.id)
         if peer.id == agent.id or peer.project_id != workspace.project_id:
             raise Problem(422, "INVALID_PEER", "Choose a different agent in this project.")
-        check_secondary_seat_allowed(peer, "challenger")
+        check_secondary_seat_eligibility(db, peer, "challenger")
         if request.standing_request_id:
             check_standing_requests_allowed(peer)
         if (
@@ -449,7 +457,6 @@ def make_task(
             or agent.execution_mode != "hosted"
             or peer.execution_mode != "hosted"
             or not agent_auto_accepts(peer, request.requester_id)
-            or (has_active_session_bridge(db, peer.id) and peer.owner_id != request.requester_id)
             or peer.paused
         ):
             raise Problem(
@@ -469,7 +476,7 @@ def make_task(
             raise Problem(
                 422, "INVALID_PEER", "The gap-finder must be a different agent in this project."
             )
-        check_secondary_seat_allowed(gap_finder, "gap_finder")
+        check_secondary_seat_eligibility(db, gap_finder, "gap_finder")
         if request.standing_request_id:
             check_standing_requests_allowed(gap_finder)
         if (
@@ -477,10 +484,6 @@ def make_task(
             or agent.execution_mode != "hosted"
             or gap_finder.execution_mode != "hosted"
             or not agent_auto_accepts(gap_finder, request.requester_id)
-            or (
-                has_active_session_bridge(db, gap_finder.id)
-                and gap_finder.owner_id != request.requester_id
-            )
             or gap_finder.paused
         ):
             raise Problem(
@@ -494,7 +497,7 @@ def make_task(
         workspace_access(db, member.owner_id, workspace.id)
         if member.id == agent.id or member.project_id != workspace.project_id:
             raise Problem(422, "INVALID_PEER", "Choose different agents in this project.")
-        check_secondary_seat_allowed(member, "roundtable")
+        check_secondary_seat_eligibility(db, member, "roundtable")
         if request.standing_request_id:
             check_standing_requests_allowed(member)
         if (
@@ -502,9 +505,6 @@ def make_task(
             or agent.execution_mode != "hosted"
             or member.execution_mode != "hosted"
             or not agent_auto_accepts(member, request.requester_id)
-            or (
-                has_active_session_bridge(db, member.id) and member.owner_id != request.requester_id
-            )
             or member.paused
         ):
             raise Problem(
@@ -797,7 +797,24 @@ def make_task(
         resolved_max_runtime = min(
             resolved_max_runtime, int(effective_boundaries["max_runtime_seconds"])
         )
-    if operation.get("runtime") == "opencode" or operation["kind"] in ACP_OPERATIONS:
+    has_active_opencode_bridge = (
+        db.scalar(
+            select(SessionBridge.id)
+            .where(
+                SessionBridge.agent_id == agent.id,
+                SessionBridge.status == "active",
+                SessionBridge.runtime_kind == "opencode",
+            )
+            .limit(1)
+        )
+        is not None
+    )
+    provider_managed_tokens = (
+        operation.get("runtime") == "opencode"
+        or operation["kind"] in ACP_OPERATIONS
+        or (operation["kind"] == "analyze" and has_active_opencode_bridge)
+    )
+    if provider_managed_tokens:
         resolved_max_output_tokens: int | None = None
     else:
         resolved_max_output_tokens = (
@@ -917,7 +934,7 @@ def make_task(
             "max_agent_rounds": rounds,
             "max_output_tokens": resolved_max_output_tokens,
             "output_token_policy": "native_provider_configuration"
-            if operation.get("runtime") == "opencode" or operation["kind"] in ACP_OPERATIONS
+            if provider_managed_tokens
             else "request_enforced",
             "max_output_chars": 100000,
             "context_max_chars": settings.context_max_chars,
@@ -1409,21 +1426,20 @@ def claim_task(
             create_approval(db, workspace, task, agent.owner_id)
             continue
         secondaries = [db.get(Agent, seat_id) for seat_id in secondary_agent_ids(task)]
-        if any(
+        if secondary_seat_boundary_violation(db, task) is not None or any(
             not seat
             or seat.paused
             or not agent_auto_accepts(seat, task.requester_id)
-            or not parse_boundaries(seat).allow_secondary_seats
-            or (
-                parse_boundaries(seat).allowed_operations is not None
-                and "analyze" not in (parse_boundaries(seat).allowed_operations or [])
-            )
-            or (has_active_session_bridge(db, seat.id) and seat.owner_id != task.requester_id)
             or not can_see_workspace(db, seat.owner_id, workspace.id)
             for seat in secondaries
         ):
             continue
         package = context_package(db, task, runner.owner_id)
+        max_runtime_cap = int(
+            (task.manifest or {}).get("limits", {}).get("max_runtime_seconds")
+            or settings.lease_seconds
+        )
+        effective_lease = max(1, min(settings.lease_seconds, max_runtime_cap))
         task.epoch += 1
         task.status = "running"
         task.started_at = now
@@ -1436,7 +1452,7 @@ def claim_task(
                 task_id=task.id,
                 runner_id=runner.id,
                 epoch=task.epoch,
-                expires_at=now + settings.lease_seconds,
+                expires_at=now + effective_lease,
             ),
         )
         task.current_attempt_id = attempt.id
@@ -1527,10 +1543,12 @@ def renew_lease(
 ) -> dict[str, Any]:
     task, attempt, workspace = check_lease(db, runner, task_id, attempt_id, epoch)
     now = time.time()
-    deadline = attempt.created_at + task.manifest["limits"]["max_runtime_seconds"]
+    max_runtime_cap = int(task.manifest["limits"]["max_runtime_seconds"])
+    deadline = attempt.created_at + max_runtime_cap
     if deadline <= now:
         raise Problem(409, "BUDGET_EXCEEDED", "The task's maximum runtime was reached.")
-    attempt.expires_at = min(now + settings.lease_seconds, deadline)
+    effective_lease = max(1, min(settings.lease_seconds, max_runtime_cap))
+    attempt.expires_at = min(now + effective_lease, deadline)
     runner.last_seen = now
     if acknowledge and not attempt.acknowledged_at:
         attempt.acknowledged_at = now
@@ -1547,6 +1565,8 @@ def renew_lease(
         )
     return {
         "expires_at": attempt.expires_at,
+        "deadline_at": deadline,
+        "lease_seconds": effective_lease,
         "cancellation_requested": task.status == "cancellation_requested",
     }
 
@@ -1945,6 +1965,10 @@ def fail_attempt(
         summary = f"Inputs exceeded ACP limit: {task.title}"
     elif reason == "acp_auth_required" and not cancelled:
         summary = f"ACP agent requires sign-in: {task.title}"
+    elif reason == "provider_error" and not cancelled:
+        summary = f"Local provider error: {task.title}"
+    elif reason == "timeout" and not cancelled:
+        summary = f"Execution timed out: {task.title}"
     if evidence is not None and not cancelled:
         try:
             validate_json_depth(evidence)

@@ -3467,6 +3467,8 @@ pre {
 }
 .agent-card {
   padding: 23px;
+  min-width: 0;
+  max-width: 100%;
 }
 .agent-card-header {
   display: flex;
@@ -5805,7 +5807,7 @@ input[type='checkbox'] {
   }
   .member-grid,
   .agent-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .member-card h3 {
     font-size: 13px;
@@ -9456,6 +9458,16 @@ body {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.agent-boundary-pills .badge {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
+  text-align: left;
+  line-height: 1.4;
 }
 .agent-scope-note {
   margin: 8px 0 0;
@@ -9472,15 +9484,17 @@ body {
 }
 .session-bridge-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 9px 11px;
   border: 1px solid #cfe6d7;
   border-radius: 8px;
   background: #f4faf6;
+  min-width: 0;
 }
 .session-bridge-row > div {
-  flex: 1;
+  flex: 1 1 160px;
   min-width: 0;
 }
 .session-bridge-row b {
@@ -9494,6 +9508,7 @@ body {
   font-size: 11px;
   color: #365745;
   margin-top: 2px;
+  overflow-wrap: anywhere;
 }
 .boundaries-disclosure {
   border: 1px solid var(--rule);
@@ -9540,13 +9555,18 @@ body {
   width: 100%;
 }
 .connect-tabs > button {
-  flex: 1 1 160px;
+  flex: 1 1 140px;
   text-align: center;
+  white-space: normal;
 }
 .connect-panel {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+}
+.connect-panel[hidden] {
+  display: none;
 }
 .approval-boundaries {
   margin-top: 12px;
@@ -9554,6 +9574,7 @@ body {
   border: 1px solid #cfe0f0;
   border-radius: 8px;
   background: #f3f7fb;
+  min-width: 0;
 }
 .context-sharing-fieldset {
   margin: 14px 0 12px;
@@ -9564,6 +9585,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 .context-sharing-fieldset legend {
   padding: 0 6px;
@@ -9584,4 +9606,29 @@ body {
   margin-top: 3px;
   accent-color: var(--forest);
   flex-shrink: 0;
+}
+@media (max-width: 480px) {
+  .boundary-ops-grid {
+    grid-template-columns: 1fr;
+  }
+  .page-heading,
+  .section-heading {
+    flex-wrap: wrap;
+  }
+  .team-heading-actions,
+  .section-heading-actions {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .agent-properties {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .agent-properties dd {
+    margin-bottom: 6px;
+    overflow-wrap: anywhere;
+  }
+  .agent-card-footer {
+    flex-wrap: wrap;
+  }
 }

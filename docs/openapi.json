@@ -4733,6 +4733,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunnerClaim"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Data"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -10486,7 +10503,9 @@
                   "acp_policy_violation",
                   "acp_unsafe_inputs",
                   "acp_inputs_too_large",
-                  "acp_auth_required"
+                  "acp_auth_required",
+                  "provider_error",
+                  "timeout"
                 ]
               },
               {
@@ -15000,6 +15019,26 @@
         ],
         "title": "RunReconcile"
       },
+      "RunnerClaim": {
+        "properties": {
+          "bridge_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bridge Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RunnerClaim"
+      },
       "RunnerEnroll": {
         "properties": {
           "enrollment_token": {
@@ -15089,6 +15128,19 @@
               }
             ],
             "title": "Acp Profile Statuses"
+          },
+          "bridge_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bridge Id"
           }
         },
         "additionalProperties": false,

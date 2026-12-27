@@ -121,14 +121,23 @@ test('agent boundaries UI, guided Connect existing session / runner dialog, sess
     await createDialog.getByLabel('Where will it work?').selectOption('opencode')
     await createDialog.getByLabel('Accepting work').selectOption('auto')
 
-    // Expand Agent boundaries disclosure and configure settings.
+    // Expand Agent boundaries disclosure and configure settings (including a comma in filename!).
     await createDialog.locator('summary', { hasText: 'Agent boundaries' }).click()
     await createDialog.getByLabel('Analyze', { exact: true }).check()
     await createDialog.getByLabel('Max output tokens').fill('4096')
     await createDialog.getByLabel('Max runtime seconds').fill('120')
     await createDialog.getByLabel(/Allow secondary review seats/).uncheck()
     await createDialog.getByLabel(/Allow standing requests/).uncheck()
-    await createDialog.getByLabel('Allowed file path globs').fill('docs/**')
+    // Verify >30 patterns validation shows visible inline alert and disables submit (S3).
+    await createDialog
+      .getByLabel('Allowed file path globs')
+      .fill(Array.from({ length: 31 }, (_, i) => `docs/file_${i}.md`).join('\n'))
+    await expect(createDialog.getByRole('alert')).toContainText('31 path patterns')
+    await expect(createDialog.getByRole('button', { name: 'Create agent identity' })).toBeDisabled()
+
+    await createDialog
+      .getByLabel('Allowed file path globs')
+      .fill('docs/**\ndocs/report,2026_very_long_reflow_check_filename.md')
     await createDialog.getByLabel('Scope note').fill('Review architecture docs only.')
 
     // WCAG 2.1 AA check on AgentModal with boundaries expanded.
@@ -139,51 +148,77 @@ test('agent boundaries UI, guided Connect existing session / runner dialog, sess
     const agentCard = page.locator('.agent-card').filter({ hasText: `@${agentHandle}` })
     await expect(agentCard).toBeVisible()
     await expect(agentCard.getByText('Analysis only')).toBeVisible()
-    await expect(agentCard.getByText('Max 4096 tok')).toBeVisible()
+    // B3: OpenCode agents display honest provider-managed ceiling label (not request-enforced).
+    await expect(
+      agentCard.getByText('Provider-managed (configured ceiling: 4096 tok; not request-enforced)'),
+    ).toBeVisible()
     await expect(agentCard.getByText('Max 120s')).toBeVisible()
     await expect(agentCard.getByText('No secondary seats')).toBeVisible()
     await expect(agentCard.getByText('No standing rules')).toBeVisible()
-    await expect(agentCard.getByText('Paths: docs/**')).toBeVisible()
+    await expect(
+      agentCard.getByText('Paths: docs/**, docs/report,2026_very_long_reflow_check_filename.md'),
+    ).toBeVisible()
     await expect(agentCard.getByText('Review architecture docs only.')).toBeVisible()
 
-    // 2. Open the guided "Connect existing session / runner" modal and verify all 3 steps.
+    const projectState = await (await page.request.get(`/v1/projects/${project.id}`)).json()
+    const createdAgent = projectState.agents.find(
+      (item: { handle: string }) => item.handle === agentHandle,
+    )
+    expect(createdAgent).toBeTruthy()
+    expect(createdAgent.boundaries.allowed_paths).toEqual([
+      'docs/**',
+      'docs/report,2026_very_long_reflow_check_filename.md',
+    ])
+
+    // 2. Open the guided "Connect existing session / runner" modal and verify S4 & S7.
     await page.getByRole('button', { name: 'Connect existing session / runner' }).click()
     const connectDialog = page.getByRole('dialog')
     await expect(
       connectDialog.getByRole('heading', { name: 'Connect an existing session or runner.' }),
     ).toBeVisible()
-    // Tab 1: Live OpenCode session
+    // Tab 1: Live OpenCode session uses stable agent ID and live-updating Session ID input.
     await expect(connectDialog.getByText(/markov session list-opencode/)).toBeVisible()
     await expect(
-      connectDialog.getByText(new RegExp(`markov session connect --agent @${agentHandle}`)),
+      connectDialog.getByText(
+        new RegExp(`markov session connect --agent ${createdAgent.id} --session <SESSION_ID>`),
+      ),
+    ).toBeVisible()
+    await connectDialog.getByLabel('Local OpenCode session ID (optional)').fill('ses_live_99')
+    await expect(
+      connectDialog.getByText(
+        new RegExp(`markov session connect --agent ${createdAgent.id} --session ses_live_99`),
+      ),
     ).toBeVisible()
     await expect(
       connectDialog.getByText(/Private OpenCode conversations stay strictly local/),
     ).toBeVisible()
     await expectNoSeriousA11yViolations(page, 'dialog[open]')
 
-    // Tab 2: Coding agent CLI (ACP)
-    await connectDialog.getByRole('tab', { name: /Coding agent CLI \(ACP\)/ }).click()
+    // S7: Keyboard ArrowRight moves from Tab 1 to Tab 2 (Coding agent CLI ACP).
+    const opencodeTab = connectDialog.getByRole('tab', { name: /Live OpenCode session/ })
+    await opencodeTab.focus()
+    await page.keyboard.press('ArrowRight')
+    const acpTab = connectDialog.getByRole('tab', { name: /Coding agent CLI \(ACP\)/ })
+    await expect(acpTab).toHaveAttribute('aria-selected', 'true')
     await expect(connectDialog.getByText('opencode acp')).toBeVisible()
     await expect(connectDialog.getByText('claude-agent-acp')).toBeVisible()
     await expect(connectDialog.getByText('codex-acp')).toBeVisible()
     await expect(connectDialog.getByText('gemini --acp')).toBeVisible()
-    await expect(connectDialog.getByText(/markov runner enroll-acp/)).toBeVisible()
+    // S4: ACP command uses stable agent ID AND --profiles ./acp.toml.
+    await expect(
+      connectDialog.getByText(
+        new RegExp(`markov runner enroll-acp .*--agent ${createdAgent.id} --profiles ./acp.toml`),
+      ),
+    ).toBeVisible()
 
     // Tab 3: Outbound model / recipe runner
-    await connectDialog.getByRole('tab', { name: /Outbound model \/ recipe runner/ }).click()
+    await page.keyboard.press('ArrowRight')
     await expect(
       connectDialog.getByRole('button', { name: 'Create one-use authorization' }),
     ).toBeVisible()
     await connectDialog.getByRole('button', { name: 'Done' }).click()
 
-    // 3. Attach a live SessionBridge via API and verify badge + Disconnect on People & agents.
-    const projectState = await (await page.request.get(`/v1/projects/${project.id}`)).json()
-    const createdAgent = projectState.agents.find(
-      (item: { handle: string }) => item.handle === agentHandle,
-    )
-    expect(createdAgent).toBeTruthy()
-
+    // 3. Attach a live SessionBridge via API and verify badge, effective policy label & Disconnect.
     const bridgeRes = await page.request.post(`/v1/agents/${createdAgent.id}/session-bridges`, {
       headers,
       data: {
@@ -199,10 +234,21 @@ test('agent boundaries UI, guided Connect existing session / runner dialog, sess
     await expect(
       agentCard.getByText('Live opencode session · Local architecture notes'),
     ).toBeVisible()
+    await expect(
+      agentCard.getByText('Owner approval required for teammates (live session connected)'),
+    ).toBeVisible()
     await expect(agentCard.getByRole('button', { name: 'Disconnect' })).toBeVisible()
 
     // WCAG 2.1 AA check on Team page with boundary pills & live session badge.
     await expectNoSeriousA11yViolations(page)
+
+    // S7: WCAG 1.4.10 narrow 320px viewport reflow check (zero horizontal overflow on long path pill).
+    await page.setViewportSize({ width: 320, height: 900 })
+    const overflow320 = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )
+    expect(overflow320).toBeLessThanOrEqual(1)
+    await page.setViewportSize({ width: 1440, height: 1000 })
 
     // 4. Teammate sends a question to the session-bridged agent -> enters approval_required.
     const mateReq = await matePage.request.post(`/v1/workspaces/${ws.id}/requests`, {
@@ -225,8 +271,12 @@ test('agent boundaries UI, guided Connect existing session / runner dialog, sess
     await expect(
       drawer.getByRole('heading', { name: 'A precise approval. A clear boundary.' }),
     ).toBeVisible()
-    await expect(drawer.getByText('ENFORCED AGENT BOUNDARIES')).toBeVisible()
+    await expect(drawer.getByText('AGENT BOUNDARIES')).toBeVisible()
     await expect(drawer.getByText('Analysis only')).toBeVisible()
+    // B3: Honest provider-managed token note inside TaskDrawer approval panel.
+    await expect(
+      drawer.getByText(/Output token ceiling is provider-managed \(configured ceiling: 4096 tok/),
+    ).toBeVisible()
     await expect(drawer.getByText('Context sharing for this answer')).toBeVisible()
     await expect(drawer.getByLabel(/Shared checkpoint only \(recommended/)).toBeChecked()
 

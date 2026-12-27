@@ -476,14 +476,20 @@ roundtable members receive the lead agent's skills.
 
 ## Agent boundaries and owner-approved live session bridge
 
-`POST /v1/agents` and `PATCH /v1/agents/{id}` (owner-only, audited in `agent.updated`) accept an
-optional strict `boundaries` object (`AgentBoundaries`, defaulting to `{}` for backwards
-compatibility):
+`POST /v1/agents` and `PATCH /v1/agents/{id}` (owner-only, audited in `agent.created` and
+`agent.updated`) accept an optional strict `boundaries` object (`AgentBoundaries`, defaulting to
+`{}` for backwards compatibility):
 
 - `allowed_operations`: optional subset of `["analyze", "experiment", "acp_read", "acp_execute"]`
   (`null` = execution mode defaults). Disallowed operations return `422 AGENT_BOUNDARY_VIOLATION`.
 - `max_output_tokens` (`256`–`32768`) and `max_runtime_seconds` (`15`–`1800`): cap frozen task
-  manifest `limits` and seat token budgets without exceeding server/profile ceilings.
+  manifest `limits` and seat token/runtime ceilings without exceeding server/profile limits.
+  `limits.output_token_policy` is `"request_enforced"` strictly for adapters that send per-request
+  `max_tokens` (hosted and OpenAI-compatible connectors), and `"native_provider_configuration"`
+  for OpenCode native runtimes, OpenCode session bridges, and ACP sessions where output token
+  ceilings are provider-managed rather than request-enforced. Claim leases and runner/worker
+  heartbeats automatically shorten (`min(lease_seconds, max_runtime_seconds)`, heartbeating at
+  `lease / 3`) and bound downstream adapter timeouts to the remaining runtime budget.
 - `allow_secondary_seats` (default `true`): when `false`, refuses adding the agent as a
   challenger, gap-finder, or roundtable seat (`422 AGENT_BOUNDARY_VIOLATION`) and re-checks on
   claim and mid-flight.
@@ -494,19 +500,33 @@ compatibility):
   or firing standing requests naming that agent.
 - `allow_external_network` (default `false`): refuses enrolling, freezing, or claiming
   `acp_execute` profiles with `policy.network = true`.
-- `scope_note` (up to 500 characters, secret-redacted): frozen into `task.manifest.boundaries` and
-  appended to `task.manifest.constraints`.
+- `scope_note` (up to 500 characters, secret-redacted): frozen into `task.manifest.boundaries`
+  (and per hosted secondary seat) and appended to `task.manifest.constraints`.
+- **Tightened boundaries on queued work.** Re-checking current boundaries never mutates immutable
+  manifests; incompatible queued tasks refuse claims and report readiness code
+  `boundary_violation` (or `session_bridge_lead_only` if a secondary seat attached a live bridge).
 
 Live local runtime sessions (such as an existing OpenCode session) connect through explicit
 `session_bridges` metadata (`POST /v1/agents/{id}/session-bridges`,
 `GET /v1/agents/{id}/session-bridges`, `POST /v1/session-bridges/{id}/disconnect`).
 Private OpenCode transcripts, local filesystem paths, and runtime credentials are never uploaded
-to Markov, and registering a bridge never modifies `agent.policy`. Whenever an agent has an active
-`SessionBridge`, teammate questions always require exact owner approval via
-`POST /v1/approvals/{id}/resolve`, where the owner selects `context_sharing: "shared_only"` or
-`"owner_approved_excerpt"` with a bounded (≤ 8,000 characters), secret-redacted
-`approved_context_excerpt` exposed to the runner's `context_package()` only for that single
-approved attempt under `owner_approved_session_context`.
+to Markov, and registering a bridge never modifies `agent.policy`.
+
+- **Lead-only secondary-seat contract (`422 SESSION_BRIDGE_LEAD_ONLY`).** Because `Approval.task_id`
+  is 1:1, an agent with an active live `SessionBridge` accepts direct lead requests only and
+  cannot be added as a secondary collaboration seat (challenger, gap-finder, or roundtable peer).
+- **Explicit owner context-sharing approval.** Whenever an agent has an active `SessionBridge`,
+  teammate questions always require exact owner approval via `POST /v1/approvals/{id}/resolve`,
+  where the owner selects `context_sharing: "shared_only"` or `"owner_approved_excerpt"` with a
+  bounded (≤ 8,000 characters), secret-redacted `approved_context_excerpt` exposed to the runner's
+  `context_package()` only for that single approved attempt under `owner_approved_session_context`
+  (consumed by hosted/connector prompts, OpenCode stateless generation, and ACP prompts; never
+  offered for fixed-argv `recipe` runs).
+- **Remote disconnect & definite local failures.** Bridge runners send `bridge_id` on
+  `POST /v1/runners/{id}/heartbeat` (receiving `bridge_status`) and `POST /v1/runners/{id}/claim`
+  (receiving `410 BRIDGE_DISCONNECTED` when disconnected remotely), exiting cleanly within one poll
+  cycle. Local OpenCode outages or timeouts submit definite `/failure` outcomes with structured
+  reasons `provider_error` or `timeout`, reserving `reconciling` for genuine Markov transport loss.
 
 ## Native OpenCode analysis
 

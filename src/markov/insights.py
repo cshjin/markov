@@ -240,7 +240,7 @@ def _sanitize_value(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, str):
         return redact_secrets(value)[:500]
     if isinstance(value, list):
-        return [_sanitize_value(item, depth=depth + 1) for item in value[:20]]
+        return [_sanitize_value(item, depth=depth + 1) for item in value[:30]]
     if isinstance(value, dict):
         cleaned: dict[str, Any] = {}
         for k, v in value.items():

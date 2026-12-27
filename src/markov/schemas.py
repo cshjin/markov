@@ -807,6 +807,11 @@ class RunnerHeartbeat(Input):
     acp_profile_statuses: (
         dict[AcpProfileName, Literal["ready", "auth_required", "changed"]] | None
     ) = None
+    bridge_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class RunnerClaim(Input):
+    bridge_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class LeaseInput(Input):
@@ -1123,6 +1128,8 @@ FailureReason = Literal[
     "acp_unsafe_inputs",
     "acp_inputs_too_large",
     "acp_auth_required",
+    "provider_error",
+    "timeout",
 ]
 
 

@@ -321,6 +321,11 @@ without changing the frozen-input, human-acceptance model.
 - Migration `0023` adds non-null `agents.boundaries` (JSON, server default `'{}'`), nullable
   `approvals.context_sharing` / `approvals.approved_context_excerpt`, and the `session_bridges`
   table for configurable server-enforced agent boundaries and owner-approved live session bridges.
+  **Breaking boundary default for legacy ACP network profiles:** existing agents default to
+  `boundaries.allow_external_network = false`; owners using enrolled `acp_execute` profiles with
+  `policy.network = true` must explicitly enable `boundaries.allow_external_network = true` on
+  those agents (via `PATCH /v1/agents/{id}` or People & agents) before freezing or claiming
+  network-enabled ACP execute tasks.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

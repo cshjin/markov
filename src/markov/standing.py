@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from markov.boundaries import (
     boundary_operation_for_request,
     check_operation_allowed,
-    check_secondary_seat_allowed,
+    check_secondary_seat_eligibility,
     check_standing_requests_allowed,
 )
 from markov.brief import exploration_cursor
@@ -365,7 +365,7 @@ def _validate_template(
         peer = agents[template.peer_agent_id]
         if peer.id == target.id:
             raise Problem(422, "INVALID_PEER", "Choose a different agent in this project.")
-        check_secondary_seat_allowed(peer, "challenger")
+        check_secondary_seat_eligibility(db, peer, "challenger")
         if (
             target.execution_mode != "hosted"
             or peer.execution_mode != "hosted"
@@ -383,7 +383,7 @@ def _validate_template(
             raise Problem(
                 422, "INVALID_PEER", "The gap-finder must be a different agent in this project."
             )
-        check_secondary_seat_allowed(gap, "gap_finder")
+        check_secondary_seat_eligibility(db, gap, "gap_finder")
         if (
             target.execution_mode != "hosted"
             or gap.execution_mode != "hosted"
@@ -399,7 +399,7 @@ def _validate_template(
         member = agents[peer_id]
         if member.id == target.id:
             raise Problem(422, "INVALID_PEER", "Choose different agents in this project.")
-        check_secondary_seat_allowed(member, "roundtable")
+        check_secondary_seat_eligibility(db, member, "roundtable")
         if (
             target.execution_mode != "hosted"
             or member.execution_mode != "hosted"
@@ -949,7 +949,7 @@ def resume_standing_request(
     except ValidationError as error:
         raise Problem(409, "INVALID_TEMPLATE", str(error)) from error
     except Problem as error:
-        if error.code == "AGENT_BOUNDARY_VIOLATION":
+        if error.code in {"AGENT_BOUNDARY_VIOLATION", "SESSION_BRIDGE_LEAD_ONLY"}:
             raise
         raise Problem(409, error.code, error.message) from error
     _validate_trigger_open(db, workspace, rule.trigger_kind, rule.trigger_config, closed_status=409)

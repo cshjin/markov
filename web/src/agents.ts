@@ -12,8 +12,28 @@ export const DEFAULT_AGENT_BOUNDARIES: AgentBoundaries = {
   scope_note: null,
 }
 
+export interface BoundaryPillOptions {
+  outputTokenPolicy?: 'request_enforced' | 'native_provider_configuration'
+  executionMode?: Agent['execution_mode']
+  hasOpenCodeBridge?: boolean
+}
+
+export function isProviderManagedTokenPolicy(opts?: BoundaryPillOptions): boolean {
+  if (!opts) return false
+  if (opts.outputTokenPolicy === 'native_provider_configuration') return true
+  if (opts.outputTokenPolicy === 'request_enforced') return false
+  return (
+    opts.executionMode === 'opencode' ||
+    opts.executionMode === 'acp' ||
+    Boolean(opts.hasOpenCodeBridge)
+  )
+}
+
 /** Concise, honest boundary pills shown on agent cards and approval panels. */
-export function boundaryPills(boundaries?: AgentBoundaries | null): string[] {
+export function boundaryPills(
+  boundaries?: AgentBoundaries | null,
+  opts?: BoundaryPillOptions,
+): string[] {
   if (!boundaries) return []
   const pills: string[] = []
   if (boundaries.allowed_operations && boundaries.allowed_operations.length > 0) {
@@ -27,7 +47,13 @@ export function boundaryPills(boundaries?: AgentBoundaries | null): string[] {
     }
   }
   if (boundaries.max_output_tokens != null) {
-    pills.push(`Max ${boundaries.max_output_tokens} tok`)
+    if (isProviderManagedTokenPolicy(opts)) {
+      pills.push(
+        `Provider-managed (configured ceiling: ${boundaries.max_output_tokens} tok; not request-enforced)`,
+      )
+    } else {
+      pills.push(`Max ${boundaries.max_output_tokens} tok`)
+    }
   }
   if (boundaries.max_runtime_seconds != null) {
     pills.push(`Max ${boundaries.max_runtime_seconds}s`)
@@ -58,14 +84,28 @@ export function hasCustomBoundaries(boundaries?: AgentBoundaries | null): boolea
 }
 
 /** Whether `agent`'s current policy auto-accepts shared analysis from `userId`. */
-export function autoAcceptsFor(agent: Pick<Agent, 'policy' | 'owner_id'>, userId: string): boolean {
+export function autoAcceptsFor(
+  agent: Pick<Agent, 'policy' | 'owner_id' | 'session_bridges'>,
+  userId: string,
+): boolean {
+  const hasActiveBridge = (agent.session_bridges ?? []).some((bridge) => bridge.status === 'active')
+  if (hasActiveBridge && agent.owner_id !== userId) return false
   if (agent.policy === 'auto') return true
   if (agent.policy === 'owner_only') return agent.owner_id === userId
   return false
 }
 
-/** Honest, plain-language label for an agent's acceptance policy. */
-export function policyLabel(agent: Pick<Agent, 'policy' | 'execution_mode'>): string {
+/** Honest, plain-language label for an agent's effective acceptance policy. */
+export function policyLabel(
+  agent: Pick<Agent, 'policy' | 'execution_mode' | 'session_bridges'>,
+): string {
+  const hasActiveBridge = (agent.session_bridges ?? []).some((bridge) => bridge.status === 'active')
+  if (hasActiveBridge && agent.policy === 'auto') {
+    return 'Owner approval required for teammates (live session connected)'
+  }
+  if (hasActiveBridge && agent.policy === 'owner_only') {
+    return 'Automatic for owner; approval for teammates (live session connected)'
+  }
   if (agent.policy === 'auto') {
     return agent.execution_mode === 'acp'
       ? 'Auto-accept acp_read (acp_execute asks)'
@@ -92,11 +132,6 @@ export function hasAvailableModelProfile(
 
 /**
  * Whether an agent can take an analysis request (see runner_matches_task).
- * Hosted agents can when their bound model profile is available. Requests to an opencode agent run natively, so only its
- * opencode runners can claim them; ACP agents use acp runners with an acp_read profile;
- * other agents need an openai runner. An agent without an active runner can be asked
- * too (or shown with its ACP profile state). An agent whose active runners only compute
- * (science, Slurm) or run recipes cannot answer.
  */
 export function canAnalyze(agent: Agent): boolean {
   if (agent.paused) return false

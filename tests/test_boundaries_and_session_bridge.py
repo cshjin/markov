@@ -1343,3 +1343,628 @@ def test_approval_resolve_context_sharing_validation(
     assert dec.status_code == 200
     assert dec.json()["approval"]["context_sharing"] is None
     assert dec.json()["approval"]["approved_context_excerpt"] is None
+
+
+def test_b1_bridge_lifecycle_remote_disconnect_cleanup_and_reconnect(
+    http_server: str,
+    client: TestClient,
+    team: dict[str, Any],
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B1: remote disconnect stops continuous polling, init failure & Ctrl+C clean up, 503 warns honestly, reconnect works."""
+    from markov.session_cli import OpenCodeSessionBridgeRunner, confirm_remote_disconnect
+
+    alice = team["alice"]["headers"]
+    alice_token = team["alice"]["token"]
+    project_id = team["project"]["id"]
+    agent = _create_agent(
+        client, alice, project_id, "b1-bridge-agent", execution_mode="opencode", policy="manual"
+    )
+    enrolled = _enroll_runner(client, alice, agent["id"], adapter="opencode")
+    assert enrolled.status_code == 201
+    runner_id = enrolled.json()["runner"]["id"]
+    runner_token = enrolled.json()["token"]
+    runner_headers = {"Authorization": f"Bearer {runner_token}"}
+
+    # 1. Remote disconnect stops a continuously polling runner within 1 poll cycle.
+    b1 = client.post(
+        f"/v1/agents/{agent['id']}/session-bridges",
+        headers=runner_headers,
+        json={
+            "runtime_kind": "opencode",
+            "session_ref": "ses_poll_1",
+            "session_title": "Live poll",
+        },
+    )
+    assert b1.status_code == 201
+    bridge1_id = b1.json()["id"]
+
+    # Heartbeat with active bridge returns bridge_status == "active".
+    hb_active = client.post(
+        f"/v1/runners/{runner_id}/heartbeat",
+        headers=runner_headers,
+        json={"bridge_id": bridge1_id},
+    )
+    assert hb_active.status_code == 200
+    assert hb_active.json()["bridge_status"] == "active"
+
+    # Owner remotely disconnects from browser while runner polls continuously.
+    async def run_and_disconnect() -> OpenCodeSessionBridgeRunner:
+        profile = {
+            "url": http_server,
+            "agent_id": agent["id"],
+            "runner_id": runner_id,
+            "token": runner_token,
+            "adapter": "opencode",
+            "recipes": [],
+            "acp_profiles": [],
+        }
+        bridge_runner = OpenCodeSessionBridgeRunner(
+            profile,
+            Settings(_env_file=None),
+            opencode_url="http://127.0.0.1:4096",
+            session_ref="ses_poll_1",
+            bridge_id=bridge1_id,
+        )
+        task = asyncio.create_task(bridge_runner.run(once=False, poll_seconds=0.1))
+        await asyncio.sleep(0.15)
+        # Disconnect remotely via HTTP.
+        async with httpx.AsyncClient(base_url=http_server, trust_env=False) as owner_http:
+            resp = await owner_http.post(
+                f"/v1/session-bridges/{bridge1_id}/disconnect",
+                headers=alice,
+                json={},
+            )
+            assert resp.status_code == 200
+        await asyncio.wait_for(task, timeout=3.0)
+        return bridge_runner
+
+    stopped_runner = asyncio.run(run_and_disconnect())
+    assert stopped_runner.remotely_disconnected is True
+
+    # Direct claim with disconnected bridge_id returns 410 BRIDGE_DISCONNECTED.
+    claim_gone = client.post(
+        f"/v1/runners/{runner_id}/claim",
+        headers=runner_headers,
+        json={"bridge_id": bridge1_id},
+    )
+    assert claim_gone.status_code == 410
+    assert claim_gone.json()["error"]["code"] == "BRIDGE_DISCONNECTED"
+
+    # 2. Reconnecting afterward registers a fresh active bridge cleanly.
+    b2 = client.post(
+        f"/v1/agents/{agent['id']}/session-bridges",
+        headers=runner_headers,
+        json={
+            "runtime_kind": "opencode",
+            "session_ref": "ses_poll_1",
+            "session_title": "Reconnected",
+        },
+    )
+    assert b2.status_code == 201
+    assert b2.json()["status"] == "active"
+    assert b2.json()["id"] != bridge1_id
+    assert (
+        client.post(f"/v1/session-bridges/{b2.json()['id']}/disconnect", headers=alice).status_code
+        == 200
+    )
+
+    # 3. confirm_remote_disconnect honestly reports HTTP 503 failure instead of claiming success.
+    mock_503 = httpx.Client(
+        base_url="http://markov.invalid/v1",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(503, json={"error": {"message": "down"}})
+        ),
+    )
+    ok, detail = confirm_remote_disconnect(
+        "http://markov.invalid", "mk_fake", "bridge123", client=mock_503
+    )
+    assert ok is False
+    assert "503" in detail
+
+    # 4. Init failure & Ctrl+C inside connect_session_cmd still trigger remote disconnect cleanup,
+    #    and HTTP 503 during disconnect prints an explicit warning instead of claiming disconnected.
+    cfg_dir = tmp_path / "b1-cli-cfg"
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(cfg_dir))
+    monkeypatch.setattr(
+        "markov.session_cli.probe_opencode_sessions",
+        lambda url, **kw: [{"id": "ses_cleanup", "title": "Cleanup Test", "updated": 1}],
+    )
+    cli_runner = CliRunner()
+
+    # 4a. Runner init failure after bridge registration still disconnects cleanly.
+    def boom_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("simulated init boom")
+
+    monkeypatch.setattr("markov.session_cli.OpenCodeSessionBridgeRunner.__init__", boom_init)
+    res_init_fail = cli_runner.invoke(
+        cli_app,
+        [
+            "session",
+            "connect",
+            "--agent",
+            agent["id"],
+            "--session",
+            "ses_cleanup",
+            "--url",
+            http_server,
+            "--token",
+            alice_token,
+            "--once",
+        ],
+    )
+    assert res_init_fail.exit_code != 0
+    bridges_after_boom = client.get(
+        f"/v1/agents/{agent['id']}/session-bridges", headers=alice
+    ).json()
+    assert all(item["status"] == "disconnected" for item in bridges_after_boom)
+    monkeypatch.undo()
+
+    # Re-apply config dir & probe mock for 4b (Ctrl+C) and 4c (503 warning).
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(cfg_dir))
+    monkeypatch.setattr(
+        "markov.session_cli.probe_opencode_sessions",
+        lambda url, **kw: [{"id": "ses_cleanup", "title": "Cleanup Test", "updated": 1}],
+    )
+
+    async def fake_ctrl_c(self: Any, **kw: Any) -> None:
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr("markov.session_cli.OpenCodeSessionBridgeRunner.run", fake_ctrl_c)
+    res_ctrlc = cli_runner.invoke(
+        cli_app,
+        [
+            "session",
+            "connect",
+            "--agent",
+            agent["id"],
+            "--session",
+            "ses_cleanup",
+            "--url",
+            http_server,
+            "--token",
+            alice_token,
+        ],
+    )
+    assert res_ctrlc.exit_code == 0, res_ctrlc.output
+    assert "Disconnected session bridge" in res_ctrlc.output
+    bridges_after_ctrlc = client.get(
+        f"/v1/agents/{agent['id']}/session-bridges", headers=alice
+    ).json()
+    assert all(item["status"] == "disconnected" for item in bridges_after_ctrlc)
+
+    # 4c. HTTP 503 on cleanup prints an explicit warning instead of "Disconnected session bridge".
+    monkeypatch.setattr(
+        "markov.session_cli.confirm_remote_disconnect",
+        lambda url, tok, bid, **kw: (False, "HTTP 503"),
+    )
+    res_503 = cli_runner.invoke(
+        cli_app,
+        [
+            "session",
+            "connect",
+            "--agent",
+            agent["id"],
+            "--session",
+            "ses_cleanup",
+            "--url",
+            http_server,
+            "--token",
+            alice_token,
+        ],
+    )
+    assert res_503.exit_code == 0, res_503.output
+    assert "Warning: could not confirm remote disconnect" in res_503.output
+    assert "HTTP 503" in res_503.output
+
+
+def test_b2_local_opencode_errors_report_failure_and_preconnect_verification(
+    http_server: str,
+    client: TestClient,
+    team: dict[str, Any],
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B2: local OpenCode errors submit definite /failure (not reconciling) and pre-connect verifies session."""
+    from markov.session_cli import OpenCodeSessionBridgeRunner
+
+    alice = team["alice"]["headers"]
+    alice_token = team["alice"]["token"]
+    project_id = team["project"]["id"]
+    workspace_id = team["workspace"]["id"]
+    cp = _publish_checkpoint(
+        client, alice, workspace_id, [{"path": "spec.md", "content": "# Spec\nCheck errors.\n"}]
+    )
+    agent = _create_agent(
+        client, alice, project_id, "b2-opencode", execution_mode="opencode", policy="owner_only"
+    )
+    enrolled = _enroll_runner(client, alice, agent["id"], adapter="opencode")
+    assert enrolled.status_code == 201
+    runner_id = enrolled.json()["runner"]["id"]
+    runner_token = enrolled.json()["token"]
+    runner_headers = {"Authorization": f"Bearer {runner_token}"}
+
+    # Pre-connect verification: unlisted session fails BEFORE creating any SessionBridge on Markov!
+    cfg_dir = tmp_path / "b2-cli-cfg"
+    monkeypatch.setenv("MARKOV_CLIENT_CONFIG_DIR", str(cfg_dir))
+    monkeypatch.setattr(
+        "markov.session_cli.probe_opencode_sessions",
+        lambda url, **kw: [{"id": "ses_existing", "title": "Known session", "updated": 1}],
+    )
+    cli_runner = CliRunner()
+    unlisted = cli_runner.invoke(
+        cli_app,
+        [
+            "session",
+            "connect",
+            "--agent",
+            agent["id"],
+            "--session",
+            "ses_nonexistent",
+            "--url",
+            http_server,
+            "--token",
+            alice_token,
+            "--once",
+        ],
+    )
+    assert unlisted.exit_code != 0
+    assert client.get(f"/v1/agents/{agent['id']}/session-bridges", headers=alice).json() == []
+
+    # Verify all 4 local OpenCode failure classes via httpx.MockTransport submit /failure cleanly!
+    bridge = client.post(
+        f"/v1/agents/{agent['id']}/session-bridges",
+        headers=runner_headers,
+        json={"runtime_kind": "opencode", "session_ref": "ses_existing", "session_title": "Known"},
+    ).json()
+
+    failure_cases: list[tuple[str, Any, str]] = [
+        (
+            "connect_refused",
+            lambda req: (_ for _ in ()).throw(httpx.ConnectError("refused")),
+            "provider_error",
+        ),
+        (
+            "read_timeout",
+            lambda req: (_ for _ in ()).throw(httpx.ReadTimeout("timed out")),
+            "timeout",
+        ),
+        (
+            "invalid_json",
+            lambda req: httpx.Response(200, content=b"<html>oops</html>"),
+            "provider_error",
+        ),
+        (
+            "http_503",
+            lambda req: httpx.Response(503, json={"error": "overloaded"}),
+            "provider_error",
+        ),
+    ]
+
+    for idx, (label, handler, expected_reason) in enumerate(failure_cases):
+        req = client.post(
+            f"/v1/workspaces/{workspace_id}/requests",
+            headers={**alice, "Idempotency-Key": f"b2-fail-case-{idx}"},
+            json={
+                "title": f"Failure test {label}",
+                "body": "Analyze spec.md.",
+                "checkpoint_id": cp["id"],
+                "target_kind": "agent",
+                "target_id": agent["id"],
+                "kind": "analysis",
+            },
+        )
+        assert req.status_code == 201, req.text
+        task_id = req.json()["task"]["id"]
+
+        profile = {
+            "url": http_server,
+            "agent_id": agent["id"],
+            "runner_id": runner_id,
+            "token": runner_token,
+            "adapter": "opencode",
+            "recipes": [],
+            "acp_profiles": [],
+        }
+
+        async def run_one(h: Any = handler, prof: dict[str, Any] = profile) -> None:
+            mock_oc = httpx.AsyncClient(transport=httpx.MockTransport(h))
+            try:
+                br = OpenCodeSessionBridgeRunner(
+                    prof,
+                    Settings(_env_file=None),
+                    opencode_url="http://127.0.0.1:4096",
+                    session_ref="ses_existing",
+                    bridge_id=bridge["id"],
+                    opencode_client=mock_oc,
+                )
+                await br.run(once=True, poll_seconds=1)
+            finally:
+                await mock_oc.aclose()
+
+        asyncio.run(run_one())
+        detail = client.get(f"/v1/tasks/{task_id}", headers=alice).json()
+        assert detail["status"] == "failed", f"{label}: got {detail['status']}"
+        assert detail["failure_reason"] == expected_reason, f"{label}: {detail}"
+
+
+def test_b3_b4_b5_s1_s2_s5_s6_s8_contracts(
+    client: TestClient,
+    team: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Covers B3 (honest token policy), B4 (short runtime lease/heartbeat/timeout),
+    B5 (lead-only bridged seats), S1/S2 (secondary seat scope_note & queued budget diagnostics),
+    S5 (Model.Ref, /api/session priority, HTML fallback, pagination), S6 (ACP excerpt), S8 (audit 30 paths + created boundaries).
+    """
+    from markov.acp import render_acp_prompt
+    from markov.runner import effective_task_lease_seconds, task_heartbeat_interval
+    from markov.session_cli import (
+        generate_via_opencode,
+        parse_opencode_model_ref,
+        probe_opencode_sessions,
+    )
+    from markov.worker import heartbeat_interval_seconds
+
+    alice = team["alice"]["headers"]
+    project_id = team["project"]["id"]
+    workspace_id = team["workspace"]["id"]
+    cp = _publish_checkpoint(
+        client, alice, workspace_id, [{"path": "docs/spec.md", "content": "# Spec\nText.\n"}]
+    )
+
+    # S8: agent.created audit records boundaries & preserves up to 30 allowed_paths!
+    thirty_paths = [f"docs/file_{i}.md" for i in range(30)]
+    agent_30 = _create_agent(
+        client,
+        alice,
+        project_id,
+        "audit-thirty",
+        boundaries={"allowed_paths": thirty_paths, "max_output_tokens": 2048},
+    )
+    audit_30 = client.get(f"/v1/agents/{agent_30['id']}/audit", headers=alice).json()
+    created_entries = [e for e in audit_30["entries"] if e["kind"] == "agent.created"]
+    assert created_entries
+    assert len(created_entries[0]["details"]["boundaries"]["allowed_paths"]) == 30
+
+    # B3: connector agent with active opencode bridge freezes output_token_policy == native_provider_configuration!
+    conn_agent = _create_agent(
+        client,
+        alice,
+        project_id,
+        "conn-bridge-tok",
+        execution_mode="connector",
+        policy="owner_only",
+        boundaries={"max_output_tokens": 2048, "max_runtime_seconds": 15},
+    )
+    enr_conn = _enroll_runner(client, alice, conn_agent["id"], adapter="openai")
+    assert enr_conn.status_code == 201
+    conn_runner_id = enr_conn.json()["runner"]["id"]
+    conn_runner_headers = {"Authorization": f"Bearer {enr_conn.json()['token']}"}
+    client.post(
+        f"/v1/agents/{conn_agent['id']}/session-bridges",
+        headers=alice,
+        json={"runtime_kind": "opencode", "session_ref": "ses_b3", "session_title": "B3 Bridge"},
+    )
+    req_b3 = client.post(
+        f"/v1/workspaces/{workspace_id}/requests",
+        headers={**alice, "Idempotency-Key": "b3-b4-short-runtime-1"},
+        json={
+            "title": "Short 15s runtime",
+            "body": "Analyze spec.",
+            "checkpoint_id": cp["id"],
+            "target_kind": "agent",
+            "target_id": conn_agent["id"],
+            "kind": "analysis",
+        },
+    )
+    assert req_b3.status_code == 201
+    task_b3 = client.get(f"/v1/tasks/{req_b3.json()['task']['id']}", headers=alice).json()
+    assert task_b3["manifest"]["limits"]["output_token_policy"] == "native_provider_configuration"
+    assert task_b3["manifest"]["limits"]["max_output_tokens"] is None
+    assert task_b3["manifest"]["boundaries"]["max_output_tokens"] == 2048
+    assert task_b3["manifest"]["limits"]["max_runtime_seconds"] == 15
+
+    # B4: Claim lease, heartbeat interval, and worker heartbeat align to 15s runtime!
+    claimed_b4 = client.post(
+        f"/v1/runners/{conn_runner_id}/claim", headers=conn_runner_headers
+    ).json()
+    assert claimed_b4["lease_seconds"] == 15
+    assert effective_task_lease_seconds(claimed_b4) == 15.0
+    assert task_heartbeat_interval(claimed_b4) == 5.0
+    assert heartbeat_interval_seconds(15.0) == 5.0
+    attempt_b4 = claimed_b4["attempt"]
+    assert attempt_b4["expires_at"] - attempt_b4["created_at"] <= 15.1
+
+    # B5: Session-bridged agent is strictly lead-only (422 SESSION_BRIDGE_LEAD_ONLY on secondary seats).
+    lead = _create_agent(client, alice, project_id, "b5-lead")
+    bridged_hosted = _create_agent(client, alice, project_id, "b5-bridged-peer")
+    b5_bridge = client.post(
+        f"/v1/agents/{bridged_hosted['id']}/session-bridges",
+        headers=alice,
+        json={"runtime_kind": "opencode", "session_ref": "ses_b5", "session_title": "Lead only"},
+    ).json()
+    for idx, extra in enumerate(
+        (
+            {"peer_agent_id": bridged_hosted["id"]},
+            {"gap_finder_agent_id": bridged_hosted["id"]},
+            {"roundtable_agent_ids": [bridged_hosted["id"]]},
+        )
+    ):
+        res = client.post(
+            f"/v1/workspaces/{workspace_id}/requests",
+            headers={**alice, "Idempotency-Key": f"b5-lead-only-{idx}"},
+            json={
+                "title": "Peer attempt on bridged agent",
+                "body": "Review docs/spec.md.",
+                "checkpoint_id": cp["id"],
+                "target_kind": "agent",
+                "target_id": lead["id"],
+                "kind": "analysis",
+                **extra,
+            },
+        )
+        assert res.status_code == 422, extra
+        assert res.json()["error"]["code"] == "SESSION_BRIDGE_LEAD_ONLY"
+
+    # Disconnect bridge so we can create a queued task, then test S1/S2 tightening diagnostics!
+    assert (
+        client.post(f"/v1/session-bridges/{b5_bridge['id']}/disconnect", headers=alice).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/v1/agents/{bridged_hosted['id']}",
+            headers=alice,
+            json={
+                "boundaries": {
+                    "max_output_tokens": 2048,
+                    "max_runtime_seconds": 60,
+                    "scope_note": "Peer seat scope note.",
+                }
+            },
+        ).status_code
+        == 200
+    )
+    peer_req = client.post(
+        f"/v1/workspaces/{workspace_id}/requests",
+        headers={**alice, "Idempotency-Key": "s1-s2-peer-task-1"},
+        json={
+            "title": "Peer review with seat boundaries",
+            "body": "Check docs/spec.md.",
+            "checkpoint_id": cp["id"],
+            "target_kind": "agent",
+            "target_id": lead["id"],
+            "peer_agent_id": bridged_hosted["id"],
+            "kind": "analysis",
+        },
+    )
+    assert peer_req.status_code == 201
+    peer_task_id = peer_req.json()["task"]["id"]
+    peer_task = client.get(f"/v1/tasks/{peer_task_id}", headers=alice).json()
+    original_hash = peer_task["manifest_sha256"]
+    # S1: Secondary seat's scope_note & max_runtime_seconds frozen into manifest.peer!
+    assert peer_task["manifest"]["peer"]["scope_note"] == "Peer seat scope note."
+    assert peer_task["manifest"]["peer"]["max_runtime_seconds"] == 60
+
+    # S1: Tightening secondary seat's allowed_operations removes "analyze" -> readiness reports boundary_violation!
+    assert (
+        client.patch(
+            f"/v1/agents/{bridged_hosted['id']}",
+            headers=alice,
+            json={"boundaries": {"allowed_operations": ["experiment"]}},
+        ).status_code
+        == 200
+    )
+    readiness_sec = client.get(f"/v1/tasks/{peer_task_id}", headers=alice).json()
+    assert readiness_sec["readiness"]["code"] == "boundary_violation"
+    assert readiness_sec["manifest_sha256"] == original_hash
+
+    # S2: Tightening lead's max_output_tokens below frozen limit reports boundary_violation!
+    assert (
+        client.patch(
+            f"/v1/agents/{lead['id']}",
+            headers=alice,
+            json={"boundaries": {"max_output_tokens": 512}},
+        ).status_code
+        == 200
+    )
+    readiness_lead = client.get(f"/v1/tasks/{peer_task_id}", headers=alice).json()
+    assert readiness_lead["readiness"]["code"] == "boundary_violation"
+    assert "max_output_tokens" in readiness_lead["readiness"]["summary"]
+    assert readiness_lead["manifest_sha256"] == original_hash
+
+    # S5: Model.Ref serialization, /api/session priority + HTML fallback + pagination!
+    assert parse_opencode_model_ref("anthropic/claude-sonnet-4") == {
+        "providerID": "anthropic",
+        "id": "claude-sonnet-4",
+    }
+    with pytest.raises(Exception, match="providerID/modelID"):
+        parse_opencode_model_ref("claude-without-provider")
+
+    seen_reqs: list[str] = []
+
+    def paginated_html_handler(request: httpx.Request) -> httpx.Response:
+        seen_reqs.append(str(request.url))
+        if request.url.path == "/api/session":
+            # Return HTML SPA shell so probe gracefully falls through to /session!
+            return httpx.Response(
+                200, headers={"content-type": "text/html"}, text="<html>SPA</html>"
+            )
+        if request.url.path == "/session":
+            cursor = request.url.params.get("cursor")
+            if not cursor:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [{"id": "ses_p1", "title": "Page 1"}],
+                        "cursor": "cur_2",
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "ses_p2", "title": "Page 2"}]},
+            )
+        return httpx.Response(404)
+
+    probe_http = httpx.Client(transport=httpx.MockTransport(paginated_html_handler))
+    sessions = probe_opencode_sessions("http://127.0.0.1:4096", client=probe_http)
+    assert [s["id"] for s in sessions] == ["ses_p1", "ses_p2"]
+    assert seen_reqs[0].endswith("/api/session")
+
+    # Verify generate_via_opencode sends Model.Ref object {"providerID": ..., "id": ...}.
+    sent_gen_bodies: list[dict[str, Any]] = []
+
+    def gen_handler(request: httpx.Request) -> httpx.Response:
+        sent_gen_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200, json={"data": {"text": '{"summary": "ok", "citations": [], "unknowns": []}'}}
+        )
+
+    async def check_gen() -> None:
+        mock_gen = httpx.AsyncClient(transport=httpx.MockTransport(gen_handler))
+        try:
+            await generate_via_opencode(
+                "http://127.0.0.1:4096",
+                "hello",
+                timeout=12.0,
+                model="anthropic/claude-sonnet-4",
+                client=mock_gen,
+            )
+        finally:
+            await mock_gen.aclose()
+
+    asyncio.run(check_gen())
+    assert sent_gen_bodies[0]["model"] == {"providerID": "anthropic", "id": "claude-sonnet-4"}
+
+    # S6: render_acp_prompt includes owner_approved_session_context when present!
+    acp_pkg = {
+        "manifest": {
+            "goal": "Review spec.",
+            "acceptance_criteria": [],
+            "workspace": {"id": "w1", "title": "W", "goal": "G"},
+            "checkpoint": {"id": "c1", "sequence": 1, "title": "C1", "summary": "S"},
+            "decisions": [],
+            "human_responses": [],
+            "prior_results": [],
+            "research_refs": [],
+            "research_annotations": [],
+            "constraints": ["authorized_shared_inputs_only"],
+            "output_contract": ["summary", "citations", "unknowns"],
+            "agent": {"id": "a1", "name": "ACP", "handle": "acp", "instructions": ""},
+            "operation": {"kind": "acp_read"},
+            "limits": {"context_max_chars": 48000},
+        },
+        "sources": [],
+        "omitted": [],
+        "skills": [],
+        "owner_approved_session_context": {
+            "context_sharing": "owner_approved_excerpt",
+            "approval_id": "ap1",
+            "approved_by": "u1",
+            "excerpt": "Approved ACP context excerpt.",
+        },
+    }
+    acp_prompt, _, _ = render_acp_prompt(acp_pkg, ["docs/spec.md"])
+    assert "Approved ACP context excerpt." in acp_prompt

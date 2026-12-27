@@ -530,11 +530,16 @@ and [runtime matrix](adapters/runtime-capabilities.md) for precise capabilities.
   `allow_secondary_seats`, `allow_section_edits`, `allow_standing_requests`,
   `allow_external_network`, `allowed_paths`, `scope_note`) checked at request creation, task
   freezing, standing-request creation/firing, ACP enrollment, claiming, and result publication
-  (`422 AGENT_BOUNDARY_VIOLATION`), and frozen into `task.manifest["boundaries"]`. Active live
-  session bridges (`session_bridges`) advertise only opaque local session labels (never paths,
-  tokens, or private logs) and force teammate questions into `approval_required` so the owner
-  explicitly chooses `shared_only` or a bounded, secret-redacted `owner_approved_excerpt`
-  delivered strictly to that single approved attempt.
+  (`422 AGENT_BOUNDARY_VIOLATION`), and frozen into `task.manifest["boundaries"]`. Tightening
+  boundaries on queued work reports `boundary_violation` in readiness without mutating frozen
+  manifests, and short `max_runtime_seconds` values shorten claim leases, heartbeat intervals, and
+  adapter timeouts accordingly. Active live session bridges (`session_bridges`) advertise only
+  opaque local session labels (never paths, tokens, or private logs), are strictly lead-only
+  (`422 SESSION_BRIDGE_LEAD_ONLY` on secondary seats because `Approval.task_id` is 1:1), force
+  teammate questions into `approval_required` so the owner explicitly chooses `shared_only` or a
+  bounded, secret-redacted `owner_approved_excerpt` delivered strictly to that single approved
+  attempt, and observe remote disconnects (`bridge_status` / `410 BRIDGE_DISCONNECTED`) within one
+  poll cycle.
 
 ## Native OpenCode workbench
 

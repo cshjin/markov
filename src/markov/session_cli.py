@@ -12,7 +12,6 @@ Privacy & security invariants:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import platform
 import re
@@ -37,7 +36,7 @@ from markov.client import (
 from markov.config import Settings
 from markov.opencode_runtime import native_prompt
 from markov.providers import _parse_content
-from markov.runner import OutboundRunner
+from markov.runner import OutboundRunner, ProviderFailure
 from markov.schemas import ResultPayload, SessionBridgeCreate
 from markov.section_edits import normalize_model_proposed_edit
 from markov.security import canonical_hash, sha256
@@ -50,15 +49,30 @@ app = typer.Typer(
 console = Console(highlight=False)
 
 DEFAULT_OPENCODE_URL = "http://127.0.0.1:4096"
+MAX_SESSION_PAGES = 10
+MAX_DISCOVERED_SESSIONS = 500
 
 
 class OpenCodeUnavailableError(ClientError):
     """Raised when no local OpenCode server responds at the configured URL."""
 
 
+class OpenCodeExecutionError(ProviderFailure):
+    """Definite failure executing against the local OpenCode stateless endpoint.
+
+    Subclasses `ProviderFailure` (NOT `ClientError`), so `OutboundRunner.process()`
+    reports a definite `/failure` via the outbox instead of treating a local OpenCode
+    outage as a Markov transport error that strands tasks in `reconciling`.
+    """
+
+
 def validate_opencode_url(url: str) -> str:
     cleaned = url.strip()
-    parsed = urlsplit(cleaned)
+    try:
+        parsed = urlsplit(cleaned)
+        _ = parsed.port
+    except ValueError as error:
+        raise ClientError("OpenCode URL is invalid. Use an http:// or https:// URL.") from error
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ClientError("OpenCode URL must be a valid http:// or https:// address.")
     if parsed.username or parsed.password:
@@ -66,14 +80,33 @@ def validate_opencode_url(url: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path.rstrip("/"), "", ""))
 
 
-def _extract_sessions(payload: Any) -> list[dict[str, Any]]:
+def parse_opencode_model_ref(model: str) -> dict[str, str]:
+    """Parse `providerID/modelID` into OpenCode V2's `Model.Ref` object."""
+    cleaned = model.strip()
+    provider_id, sep, model_id = cleaned.partition("/")
+    provider_id = provider_id.strip()
+    model_id = model_id.strip()
+    if not sep or not provider_id or not model_id:
+        raise ClientError(
+            "Specify --model as providerID/modelID (for example: anthropic/claude-sonnet-4)."
+        )
+    return {"providerID": provider_id, "id": model_id}
+
+
+def _extract_sessions(payload: Any) -> tuple[list[dict[str, Any]], str | None]:
     raw_items: Any = payload
+    next_cursor: str | None = None
     if isinstance(payload, dict):
         raw_items = payload.get("sessions")
         if raw_items is None:
             raw_items = payload.get("data")
+        for key in ("cursor", "next_cursor", "nextCursor"):
+            candidate = payload.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                next_cursor = candidate.strip()
+                break
     if not isinstance(raw_items, list):
-        return []
+        return [], None
     sessions: list[dict[str, Any]] = []
     for item in raw_items:
         if not isinstance(item, dict):
@@ -95,7 +128,17 @@ def _extract_sessions(payload: Any) -> list[dict[str, Any]]:
         elif isinstance(item.get("updated_at"), (int, float)):
             updated = item["updated_at"]
         sessions.append({"id": session_id, "title": title, "updated": updated})
-    return sessions
+    return sessions, next_cursor
+
+
+def _looks_like_json_response(response: httpx.Response) -> bool:
+    ctype = (response.headers.get("content-type") or "").casefold()
+    if "html" in ctype:
+        return False
+    if "json" in ctype:
+        return True
+    stripped = response.text.lstrip()
+    return stripped.startswith(("{", "["))
 
 
 def probe_opencode_sessions(
@@ -109,11 +152,16 @@ def probe_opencode_sessions(
     owns_client = client is None
     http = client or httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False)
     try:
-        response: httpx.Response | None = None
-        for path in ("/session", "/api/session"):
+        discovered_path: str | None = None
+        first_payload: Any = None
+        last_status: int | None = None
+
+        # Prioritize OpenCode V2's `/api/session` before legacy `/session`, falling through on
+        # 404 or SPA HTML responses so web-served proxies do not break discovery.
+        for path in ("/api/session", "/session"):
             try:
                 candidate = http.get(base + path)
-            except httpx.HTTPError as error:
+            except (httpx.HTTPError, httpx.InvalidURL) as error:
                 raise OpenCodeUnavailableError(
                     f"No local OpenCode server responded at {base}. "
                     "Start OpenCode locally (for example `opencode serve --port 4096` or MarkovStudio) "
@@ -121,23 +169,67 @@ def probe_opencode_sessions(
                 ) from error
             if candidate.status_code == 404:
                 continue
-            response = candidate
+            if candidate.status_code >= 400:
+                last_status = candidate.status_code
+                continue
+            if not _looks_like_json_response(candidate):
+                continue
+            try:
+                parsed = candidate.json()
+            except ValueError:
+                continue
+            if not isinstance(parsed, (list, dict)):
+                continue
+            discovered_path = path
+            first_payload = parsed
             break
-        if response is None:
+
+        if discovered_path is None:
+            if last_status is not None:
+                raise OpenCodeUnavailableError(
+                    f"Local OpenCode server at {base} returned HTTP {last_status}."
+                )
             raise OpenCodeUnavailableError(
-                f"The server at {base} does not expose an OpenCode /session endpoint."
+                f"The server at {base} does not expose a JSON OpenCode /api/session or /session endpoint."
             )
-        if response.status_code >= 400:
-            raise OpenCodeUnavailableError(
-                f"Local OpenCode server at {base} returned HTTP {response.status_code}."
-            )
-        try:
-            payload = response.json()
-        except ValueError as error:
-            raise OpenCodeUnavailableError(
-                f"Local OpenCode server at {base} returned invalid JSON."
-            ) from error
-        return _extract_sessions(payload)
+
+        collected: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        seen_cursors: set[str] = set()
+        page_sessions, cursor = _extract_sessions(first_payload)
+        for item in page_sessions:
+            if item["id"] not in seen_ids:
+                seen_ids.add(item["id"])
+                collected.append(item)
+
+        pages = 1
+        while (
+            cursor
+            and cursor not in seen_cursors
+            and pages < MAX_SESSION_PAGES
+            and len(collected) < MAX_DISCOVERED_SESSIONS
+        ):
+            seen_cursors.add(cursor)
+            pages += 1
+            try:
+                page_resp = http.get(base + discovered_path, params={"cursor": cursor})
+            except (httpx.HTTPError, httpx.InvalidURL):
+                break
+            if page_resp.status_code >= 400 or not _looks_like_json_response(page_resp):
+                break
+            try:
+                page_payload = page_resp.json()
+            except ValueError:
+                break
+            more, cursor = _extract_sessions(page_payload)
+            if not more:
+                break
+            for item in more:
+                if item["id"] not in seen_ids and len(collected) < MAX_DISCOVERED_SESSIONS:
+                    seen_ids.add(item["id"])
+                    collected.append(item)
+
+        return collected
     finally:
         if owns_client:
             http.close()
@@ -148,17 +240,18 @@ async def generate_via_opencode(
     prompt: str,
     *,
     timeout: float = 120.0,
-    model: str | None = None,
+    model: str | dict[str, str] | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> str:
     """Invoke local OpenCode stateless text generation using ONLY the bounded shared prompt."""
     base = validate_opencode_url(opencode_url)
     body: dict[str, Any] = {"prompt": prompt}
-    if model:
-        body["model"] = model
+    if model is not None:
+        body["model"] = parse_opencode_model_ref(model) if isinstance(model, str) else model
+    effective_timeout = max(1.0, float(timeout))
     owns_client = client is None
     http = client or httpx.AsyncClient(
-        timeout=httpx.Timeout(timeout, connect=10),
+        timeout=httpx.Timeout(effective_timeout, connect=min(10.0, effective_timeout)),
         trust_env=False,
         follow_redirects=False,
     )
@@ -168,26 +261,36 @@ async def generate_via_opencode(
             try:
                 candidate = await http.post(base + path, json=body)
             except httpx.TimeoutException as error:
-                raise ClientError("Local OpenCode generation timed out.") from error
-            except httpx.HTTPError as error:
-                raise ClientError(f"Could not reach local OpenCode server at {base}.") from error
+                raise OpenCodeExecutionError(
+                    f"Local OpenCode generation timed out after {effective_timeout:g}s.",
+                    reason="timeout",
+                ) from error
+            except (httpx.HTTPError, httpx.InvalidURL) as error:
+                raise OpenCodeExecutionError(
+                    f"Could not reach local OpenCode server at {base}.",
+                    reason="provider_error",
+                ) from error
             if candidate.status_code == 404:
                 continue
             response = candidate
             break
         if response is None:
-            raise ClientError(
-                f"Local OpenCode server at {base} does not expose /api/experimental/generate/text."
+            raise OpenCodeExecutionError(
+                f"Local OpenCode server at {base} does not expose /api/experimental/generate/text.",
+                reason="provider_error",
             )
         if response.status_code >= 400:
-            raise ClientError(
+            raise OpenCodeExecutionError(
                 f"Local OpenCode generation returned HTTP {response.status_code}.",
-                response.status_code,
+                reason="provider_error",
             )
         try:
             parsed = response.json()
         except ValueError as error:
-            raise ClientError("Local OpenCode server returned invalid JSON.") from error
+            raise OpenCodeExecutionError(
+                "Local OpenCode server returned invalid JSON.",
+                reason="provider_error",
+            ) from error
         text: Any = None
         if isinstance(parsed, dict):
             data = parsed.get("data")
@@ -196,7 +299,10 @@ async def generate_via_opencode(
             if text is None:
                 text = parsed.get("text")
         if not isinstance(text, str) or not text.strip():
-            raise ClientError("Local OpenCode server returned an empty response.")
+            raise OpenCodeExecutionError(
+                "Local OpenCode server returned an empty response.",
+                reason="provider_error",
+            )
         return text
     finally:
         if owns_client:
@@ -299,6 +405,37 @@ def _ensure_bridge_runner(
     return profile
 
 
+def confirm_remote_disconnect(
+    url: str,
+    token: str,
+    bridge_id: str,
+    *,
+    client: httpx.Client | None = None,
+) -> tuple[bool, str]:
+    """Disconnect a session bridge and verify HTTP 2xx confirmation honestly."""
+    owns_client = client is None
+    http = client or httpx.Client(
+        base_url=url.rstrip("/") + "/v1",
+        headers={"Authorization": f"Bearer {token}", "X-Markov-Client": "runner"},
+        timeout=10,
+        trust_env=False,
+        follow_redirects=False,
+    )
+    try:
+        try:
+            response = http.post(
+                f"/session-bridges/{quote(bridge_id, safe='')}/disconnect", json={}
+            )
+        except httpx.HTTPError as error:
+            return False, f"transport error ({type(error).__name__})"
+        if 200 <= response.status_code < 300:
+            return True, "ok"
+        return False, f"HTTP {response.status_code}"
+    finally:
+        if owns_client:
+            http.close()
+
+
 class OpenCodeSessionBridgeRunner(OutboundRunner):
     """Outbound runner bridging owner-approved Markov tasks to a local OpenCode endpoint."""
 
@@ -310,15 +447,20 @@ class OpenCodeSessionBridgeRunner(OutboundRunner):
         opencode_url: str,
         session_ref: str,
         bridge_id: str,
-        opencode_model: str | None = None,
+        opencode_model: str | dict[str, str] | None = None,
         opencode_client: httpx.AsyncClient | None = None,
     ) -> None:
         super().__init__(profile, settings)
         self.opencode_url = validate_opencode_url(opencode_url)
         self.session_ref = session_ref
         self.bridge_id = bridge_id
-        self.opencode_model = opencode_model
+        self.opencode_model: dict[str, str] | None = (
+            parse_opencode_model_ref(opencode_model)
+            if isinstance(opencode_model, str)
+            else opencode_model
+        )
         self._opencode_client = opencode_client
+        self.remotely_disconnected = False
 
     async def perform(self, work: dict[str, Any]) -> ResultPayload:
         context = work["context"]
@@ -331,11 +473,19 @@ class OpenCodeSessionBridgeRunner(OutboundRunner):
         else:
             runtime = native_prompt(context)
 
+        base_timeout = float(runtime.get("max_duration_seconds") or 120)
+        deadline = self._current_deadline
+        if deadline is not None:
+            remaining = max(1.0, deadline - time.monotonic() - 2.0)
+            call_timeout = min(base_timeout, remaining)
+        else:
+            call_timeout = base_timeout
+
         started = time.monotonic()
         raw_text = await generate_via_opencode(
             self.opencode_url,
             str(runtime["prompt"]),
-            timeout=float(runtime.get("max_duration_seconds") or 120),
+            timeout=call_timeout,
             model=self.opencode_model,
             client=self._opencode_client,
         )
@@ -374,6 +524,11 @@ class OpenCodeSessionBridgeRunner(OutboundRunner):
             else []
         )
         safe_summary = redact_secrets_preserving_lines(str(parsed["summary"]))[:max_chars]
+        model_label = (
+            f"{self.opencode_model['providerID']}/{self.opencode_model['id']}"
+            if self.opencode_model
+            else "opencode-local"
+        )
         return ResultPayload(
             summary=safe_summary,
             citations=list(dict.fromkeys(p for p in citations if p in allowed_citations))[:100],
@@ -381,7 +536,7 @@ class OpenCodeSessionBridgeRunner(OutboundRunner):
             proposed_edit=proposed_edit,
             evidence={
                 "provider": "opencode",
-                "model": self.opencode_model or "opencode-local",
+                "model": model_label,
                 "runtime": "opencode_session_bridge",
                 "session_ref": self.session_ref,
                 "bridge_id": self.bridge_id,
@@ -392,28 +547,41 @@ class OpenCodeSessionBridgeRunner(OutboundRunner):
             },
         )
 
-    async def disconnect_bridge(self) -> None:
-        with contextlib.suppress(ClientError, httpx.HTTPError):
-            await self.call(f"/session-bridges/{quote(self.bridge_id, safe='')}/disconnect")
-
-    async def run(self, *, once: bool = False, poll_seconds: int = 5) -> None:
+    async def run(self, *, once: bool = False, poll_seconds: float = 5) -> None:
         try:
-            await super().run(once=once, poll_seconds=poll_seconds)
-        finally:
-            # Re-open a brief client if super().run already closed self.http.
-            async with httpx.AsyncClient(
-                base_url=self.profile["url"].rstrip("/") + "/v1",
-                headers={
-                    "Authorization": f"Bearer {self.profile['token']}",
-                    "X-Markov-Client": "runner",
-                },
-                timeout=10,
-                trust_env=False,
-            ) as cleanup:
-                with contextlib.suppress(httpx.HTTPError):
-                    await cleanup.post(
-                        f"/session-bridges/{quote(self.bridge_id, safe='')}/disconnect", json={}
+            while True:
+                await self.drain_outbox()
+                hb = await self.call(
+                    f"/runners/{self.runner_id}/heartbeat",
+                    {"bridge_id": self.bridge_id},
+                )
+                if hb.get("bridge_status") != "active":
+                    self.remotely_disconnected = True
+                    print("Session bridge disconnected remotely. Stopping.", flush=True)
+                    return
+                try:
+                    work: dict[str, Any] = await self.call(
+                        f"/runners/{self.runner_id}/claim",
+                        {"bridge_id": self.bridge_id},
                     )
+                except ClientError as error:
+                    if error.status == 410 and error.code == "BRIDGE_DISCONNECTED":
+                        self.remotely_disconnected = True
+                        print("Session bridge disconnected remotely. Stopping.", flush=True)
+                        return
+                    raise
+                task = work.get("task")
+                if isinstance(task, dict):
+                    print(f"Claimed {task['id']}: {task['title']}", flush=True)
+                    result = await self.process(work)
+                    print(f"Task {result['id']}: {result['status']}", flush=True)
+                elif once:
+                    print("No eligible work is queued.", flush=True)
+                if once:
+                    return
+                await asyncio.sleep(poll_seconds)
+        finally:
+            await self.http.aclose()
 
 
 @app.command("list-opencode")
@@ -422,7 +590,7 @@ def list_opencode_cmd(
         str,
         typer.Option(
             "--opencode-url",
-            help="Local OpenCode HTTP server URL (read-only /session probe).",
+            help="Local OpenCode HTTP server URL (read-only /api/session probe).",
         ),
     ] = DEFAULT_OPENCODE_URL,
     as_json: Annotated[
@@ -504,8 +672,18 @@ def connect_session_cmd(
     ] = "shared_only",
     model: Annotated[
         str | None,
-        typer.Option("--model", help="Optional local OpenCode model ID override."),
+        typer.Option(
+            "--model",
+            help="Optional local OpenCode model reference as providerID/modelID (e.g. anthropic/claude-sonnet-4).",
+        ),
     ] = None,
+    allow_unlisted_session: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unlisted-session",
+            help="Allow connecting even if --session is not currently returned by OpenCode /api/session.",
+        ),
+    ] = False,
     once: Annotated[
         bool,
         typer.Option(
@@ -527,7 +705,9 @@ def connect_session_cmd(
 ) -> None:
     """Attach a live local OpenCode session to a Markov agent and run owner-approved tasks."""
     base_opencode = validate_opencode_url(opencode_url)
-    # Validate session_ref locally before contacting the hub.
+    model_ref = parse_opencode_model_ref(model) if model is not None else None
+
+    # Validate session_ref locally before contacting either server.
     validated = SessionBridgeCreate(
         runtime_kind="opencode",
         session_ref=session,
@@ -535,55 +715,85 @@ def connect_session_cmd(
         workspace_id=workspace,
         context_sharing_default=context_sharing,
     )
-    resolved_title = validated.session_title
-    if not resolved_title:
-        try:
-            listed = probe_opencode_sessions(base_opencode)
-            match = next((s for s in listed if s["id"] == validated.session_ref), None)
-            if match and match.get("title"):
-                resolved_title = str(match["title"])[:200]
-        except OpenCodeUnavailableError:
-            pass
-    if not resolved_title:
-        resolved_title = validated.session_ref
 
-    with MarkovClient(url=url, token=token) as client:
-        agent_record = _resolve_agent_record(client, agent, project)
-        profile = _ensure_bridge_runner(client, agent_record, session_ref=validated.session_ref)
-        bridge_payload: dict[str, Any] = {
-            "runtime_kind": "opencode",
-            "session_ref": validated.session_ref,
-            "session_title": resolved_title,
-            "runner_id": profile["runner_id"],
-            "context_sharing_default": context_sharing,
-        }
-        if workspace:
-            bridge_payload["workspace_id"] = workspace
-        bridge = client.post(
-            f"/agents/{quote(str(agent_record['id']), safe='')}/session-bridges",
-            bridge_payload,
+    # Pre-connect verification: confirm local OpenCode is reachable and the session exists
+    # before registering any bridge on Markov.
+    discovered = probe_opencode_sessions(base_opencode)
+    matched_session = next((s for s in discovered if s["id"] == validated.session_ref), None)
+    if matched_session is None and not allow_unlisted_session:
+        raise ClientError(
+            f"Session '{validated.session_ref}' was not found on local OpenCode server at "
+            f"{base_opencode}. Run `markov session list-opencode --opencode-url {base_opencode}` "
+            "to inspect active session IDs, or pass --allow-unlisted-session to override."
         )
+    resolved_title = (
+        validated.session_title
+        or (
+            str(matched_session["title"])[:200]
+            if matched_session and matched_session.get("title")
+            else ""
+        )
+        or validated.session_ref
+    )
 
-    bridge_id = str(bridge["id"])
-    console.print(
-        f"[green]Connected live OpenCode session[/green] "
-        f"'{resolved_title}' ({validated.session_ref}) to @{agent_record['handle']} "
-        f"[bridge {bridge_id[:8]}]"
-    )
-    console.print(
-        "Private OpenCode chat stays local. Teammate requests require your explicit approval."
-    )
-    runner = OpenCodeSessionBridgeRunner(
-        profile,
-        Settings(_env_file=None),
-        opencode_url=base_opencode,
-        session_ref=validated.session_ref,
-        bridge_id=bridge_id,
-        opencode_model=model,
-    )
+    bridge_id: str | None = None
+    profile: dict[str, Any] | None = None
+    runner: OpenCodeSessionBridgeRunner | None = None
     try:
-        asyncio.run(runner.run(once=once, poll_seconds=poll_seconds))
-    except KeyboardInterrupt:
-        console.print("\nDisconnecting session bridge…")
+        with MarkovClient(url=url, token=token) as client:
+            agent_record = _resolve_agent_record(client, agent, project)
+            profile = _ensure_bridge_runner(client, agent_record, session_ref=validated.session_ref)
+            bridge_payload: dict[str, Any] = {
+                "runtime_kind": "opencode",
+                "session_ref": validated.session_ref,
+                "session_title": resolved_title,
+                "runner_id": profile["runner_id"],
+                "context_sharing_default": context_sharing,
+            }
+            if workspace:
+                bridge_payload["workspace_id"] = workspace
+            bridge = client.post(
+                f"/agents/{quote(str(agent_record['id']), safe='')}/session-bridges",
+                bridge_payload,
+            )
+            bridge_id = str(bridge["id"])
+
+        console.print(
+            f"[green]Connected live OpenCode session[/green] "
+            f"'{resolved_title}' ({validated.session_ref}) to @{agent_record['handle']} "
+            f"[bridge {bridge_id[:8]}]"
+        )
+        console.print(
+            "Private OpenCode chat stays local. Teammate requests require your explicit approval."
+        )
+        runner = OpenCodeSessionBridgeRunner(
+            profile,
+            Settings(_env_file=None),
+            opencode_url=base_opencode,
+            session_ref=validated.session_ref,
+            bridge_id=bridge_id,
+            opencode_model=model_ref,
+        )
+        try:
+            asyncio.run(runner.run(once=once, poll_seconds=poll_seconds))
+        except KeyboardInterrupt:
+            console.print("\nDisconnecting session bridge…")
     finally:
-        console.print(f"Disconnected session bridge {bridge_id[:8]}.")
+        if bridge_id is not None and profile is not None:
+            if runner is not None and runner.remotely_disconnected:
+                console.print(
+                    f"Disconnected session bridge {bridge_id[:8]} (disconnected remotely)."
+                )
+            else:
+                ok, detail = confirm_remote_disconnect(
+                    str(profile["url"]), str(profile["token"]), bridge_id
+                )
+                if ok:
+                    console.print(f"Disconnected session bridge {bridge_id[:8]}.")
+                else:
+                    console.print(
+                        f"[yellow]Warning: could not confirm remote disconnect for session bridge "
+                        f"{bridge_id[:8]} ({detail}). Disconnect it from People & agents if it "
+                        "still appears active.[/yellow]",
+                        soft_wrap=True,
+                    )
