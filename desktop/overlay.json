@@ -2,10 +2,10 @@
   {
     "path": "packages/gui-plugins/src/main.ts",
     "replacements": [
-      ["import goal from \"./goal\"", "import goal from \"./goal\"\nimport markovstudio from \"./markovstudio\""],
+      ["import mcpApp from \"./mcp-app\"", "import mcpApp from \"./mcp-app\"\nimport markovstudio from \"./markovstudio\""],
       [
-        "  goal,\n})",
-        "  goal,\n  markovstudio: { ...markovstudio, mainEntry: () => import(\"./markovstudio/main\") },\n})"
+        "  \"mcp-app\": mcpApp,\n})",
+        "  \"mcp-app\": mcpApp,\n  markovstudio: { ...markovstudio, mainEntry: () => import(\"./markovstudio/main\") },\n})"
       ]
     ]
   },
@@ -13,12 +13,12 @@
     "path": "packages/gui-plugins/src/renderer.ts",
     "replacements": [
       [
-        "import goalRenderer from \"./goal/renderer\"",
-        "import goalRenderer from \"./goal/renderer\"\nimport markovstudio from \"./markovstudio\"\nimport markovstudioRenderer from \"./markovstudio/renderer\""
+        "import mcpAppRenderer from \"./mcp-app/renderer\"",
+        "import mcpAppRenderer from \"./mcp-app/renderer\"\nimport markovstudio from \"./markovstudio\"\nimport markovstudioRenderer from \"./markovstudio/renderer\""
       ],
       [
-        "  goal: { ...goal, windowEntry: eager(goalRenderer) },",
-        "  goal: { ...goal, windowEntry: eager(goalRenderer) },\n  markovstudio: { ...markovstudio, windowEntry: eager(markovstudioRenderer) },"
+        "  \"mcp-app\": { ...mcpApp, windowEntry: eager(mcpAppRenderer) },",
+        "  \"mcp-app\": { ...mcpApp, windowEntry: eager(mcpAppRenderer) },\n  markovstudio: { ...markovstudio, windowEntry: eager(markovstudioRenderer) },"
       ]
     ]
   },
@@ -26,12 +26,12 @@
     "path": "packages/gui-plugins/README.md",
     "replacements": [
       [
-        "  goal,\n})",
-        "  goal,\n  markovstudio: { ...markovstudio, mainEntry: () => import(\"./markovstudio/main\") },\n})"
+        "  \"mcp-app\": mcpApp,\n})",
+        "  \"mcp-app\": mcpApp,\n  markovstudio: { ...markovstudio, mainEntry: () => import(\"./markovstudio/main\") },\n})"
       ],
       [
-        "  goal: { ...goal, windowEntry: eager(goalRenderer) },",
-        "  goal: { ...goal, windowEntry: eager(goalRenderer) },\n  markovstudio: { ...markovstudio, windowEntry: eager(markovstudioRenderer) },"
+        "  \"mcp-app\": { ...mcpApp, windowEntry: eager(mcpAppRenderer) },",
+        "  \"mcp-app\": { ...mcpApp, windowEntry: eager(mcpAppRenderer) },\n  markovstudio: { ...markovstudio, windowEntry: eager(markovstudioRenderer) },"
       ]
     ]
   },
@@ -216,15 +216,6 @@
     "replacements": [["  \"opencode-go\",\n  \"opencode\",\n", ""]]
   },
   {
-    "path": "packages/app/src/providers/connect/dialog.tsx",
-    "replacements": [
-      [
-        "const POPULAR = [\"opencode-go\", \"opencode\", \"openai\", \"github-copilot\", \"anthropic\", \"google\"]",
-        "const POPULAR = [\"openai\", \"anthropic\", \"google\", \"github-copilot\"]"
-      ]
-    ]
-  },
-  {
     "path": "packages/app/src/settings/providers/providers.tsx",
     "replacements": [
       [
@@ -246,7 +237,7 @@
     "path": "packages/app/src/runtime/i18n/en.ts",
     "replacements": [
       [
-        "\"command.provider.connect.description\": \"Sign in to OpenCode Go, OpenCode Console, or another model provider\"",
+        "\"command.provider.connect.description\": \"Sign in to OpenCode or connect another model provider\"",
         "\"command.provider.connect.description\": \"Connect a model provider such as OpenAI, Anthropic, or a local endpoint\""
       ],
       ["\"server.thisComputer\": \"This computer\"", "\"server.thisComputer\": \"Local\""],
@@ -255,6 +246,28 @@
       [
         "\"settings.servers.description\": \"Manage server connections\"",
         "\"settings.servers.description\": \"The engines that run your sessions and agents\""
+      ],
+      [
+        "  \"settings.general.row.keepServiceRunning.description\":\n    \"Keep sessions, terminals and MCP servers going after you quit. Turn off to stop OpenCode, including for the CLI, when the app quits\",",
+        "  \"settings.general.row.keepServiceRunning.description\":\n    \"Keep the local session engine, terminals and MCP servers ready after you quit; MarkovStudio's personal research service and active Markov runner work stop when the app quits. Turn off to stop the local engine on quit too\","
+      ]
+    ]
+  },
+  {
+    "path": "packages/app/src/runtime/i18n/desktop-native.ts",
+    "replacements": [
+      [
+        "  \"desktop.backgroundNotice.message\": \"OpenCode keeps running in the background\",\n  \"desktop.backgroundNotice.detail\":\n    \"Your sessions, terminals and MCP servers keep going after you quit. You can change this anytime in Settings > General.\",",
+        "  \"desktop.backgroundNotice.message\": \"MarkovStudio's local engine keeps running in the background\",\n  \"desktop.backgroundNotice.detail\":\n    \"Your local session engine, terminals and MCP servers stay ready after you quit. MarkovStudio's personal research service and active agent work stop when the app closes. You can change this anytime in Settings > General.\","
+      ]
+    ]
+  },
+  {
+    "path": "packages/ui/src/i18n/en.ts",
+    "replacements": [
+      [
+        "\"ui.secret.card.tooltip\": \"Saved to OpenCode Secrets; removing this chip only detaches it from this message.\"",
+        "\"ui.secret.card.tooltip\": \"Saved to MarkovStudio's secret store; removing this chip only detaches it from this message.\""
       ]
     ]
   },
@@ -275,9 +288,9 @@
     "rebrand": {
       "pattern": "(?<![A-Za-z0-9])OpenCode(?![A-Za-z0-9])(?!\\s+(?:Go|Console|Zen|Free)\\b)",
       "replacement": "MarkovStudio",
-      "exclude_keys": "^(?:server\\.|session\\.error\\.incompatible|provider\\.connect\\.(?:opencode|console)\\.|dialog\\.model\\.unpaid\\.|usage\\.|command\\.usage\\.|settings\\.about\\.(?!notices))"
+      "exclude_keys": "^(?:server\\.|session\\.error\\.incompatible|provider\\.connect\\.(?:opencode|console)\\.|command\\.provider\\.connect\\.description$|dialog\\.model\\.unpaid\\.|usage\\.|command\\.usage\\.|settings\\.about\\.(?!notices))"
     },
-    "expected": 1933
+    "expected": 1938
   },
   {
     "name": "plugin locales",
@@ -291,7 +304,7 @@
       "replacement": "MarkovStudio",
       "exclude_keys": "\\.prompt$"
     },
-    "expected": 633
+    "expected": 635
   },
   {
     "path": "packages/desktop/src/main/lifecycle/configure.ts",
@@ -302,7 +315,7 @@
       ],
       [
         "  const testRoot = createTestRoot()\n  const customUserData = debugBuild(build) && !testRoot ? process.env.OPENCODE_DESKTOP_USER_DATA : undefined\n  app.setPath(\n    \"userData\",\n    customUserData ?? (testRoot ? path.join(testRoot, \"desktop\") : path.join(app.getPath(\"appData\"), APP_ID)),\n  )\n",
-        "  const testRoot = createTestRoot()\n  const customUserData = debugBuild(build) && !testRoot ? process.env.OPENCODE_DESKTOP_USER_DATA : undefined\n\n  // MarkovStudio keeps its own settings, history, engine data and imports, separate from an OpenCode install.\n  const markov = testRoot\n    ? undefined\n    : prepareMarkovHome({ home: homedir(), appData: appDataDirectory({ home: homedir() }), appId: APP_ID })\n\n  if (markov) {\n    process.env.MARKOV_HOME = markov.layout.home\n\n    // The bundled engine reads MarkovStudio's own configuration, never the shell's OpenCode overrides.\n    for (const key of [\"OPENCODE_CONFIG\", \"OPENCODE_CONFIG_DIR\", \"OPENCODE_CONFIG_CONTENT\", \"OPENCODE_DB\"]) {\n      const value = process.env[key]\n\n      if (!value || value === \":memory:\") continue\n      process.env[`MARKOV_IMPORT_${key}`] = value\n      delete process.env[key]\n    }\n  }\n\n  const userData = customUserData ?? (testRoot ? path.join(testRoot, \"desktop\") : markov?.layout.desktop)\n\n  if (!userData) throw new Error(\"MarkovStudio could not resolve its data directory.\")\n\n  app.setPath(\"userData\", userData)\n"
+        "  const testRoot = createTestRoot()\n  const customUserData = debugBuild(build) && !testRoot ? process.env.OPENCODE_DESKTOP_USER_DATA : undefined\n\n  // MarkovStudio keeps its own settings, history, engine data and imports, separate from an OpenCode install.\n  const markov = testRoot\n    ? undefined\n    : prepareMarkovHome({ home: homedir(), appData: appDataDirectory({ home: homedir() }), appId: APP_ID })\n\n  if (markov) {\n    process.env.MARKOV_HOME = markov.layout.home\n\n    // The bundled engine reads MarkovStudio's own configuration, never the shell's OpenCode overrides.\n    for (const key of [\"OPENCODE_CONFIG\", \"OPENCODE_CONFIG_DIR\", \"OPENCODE_CONFIG_CONTENT\", \"OPENCODE_DB\"]) {\n      const value = process.env[key]\n\n      if (!value || value === \":memory:\") continue\n      process.env[`MARKOV_IMPORT_${key}`] = value\n      delete process.env[key]\n    }\n  } else {\n    // Test roots stay self-contained; inherited Markov roots must never escape into a real ~/.markov.\n    delete process.env.MARKOV_HOME\n    delete process.env.MARKOV_ENGINE_ROOT\n  }\n\n  const userData = customUserData ?? (testRoot ? path.join(testRoot, \"desktop\") : markov?.layout.desktop)\n\n  if (!userData) throw new Error(\"MarkovStudio could not resolve its data directory.\")\n\n  app.setPath(\"userData\", userData)\n"
       ],
       ["  app.setPath(\"userData\", userData)", "  app.setPath(\"userData\", userData)"],
       [
@@ -316,15 +329,15 @@
     "replacements": [
       [
         "import { SidecarCredentials } from \"./sidecar-credentials\"",
-        "import { SidecarCredentials } from \"./sidecar-credentials\"\nimport { ensureEnginePort, markovEngine } from \"./markov-engine\""
+        "import { SidecarCredentials } from \"./sidecar-credentials\"\nimport { activeMarkovEngine, ensureEnginePort } from \"./markov-engine\""
       ],
       [
         "  const version = reuse ? undefined : serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")\n",
-        "  const version = reuse ? undefined : serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })\n  // MarkovStudio's engine keeps its state, port and configuration under the Markov home.\n  const markov = reuse ? undefined : markovEngine()\n\n  if (markov) yield* Effect.promise(() => ensureEnginePort(markov))\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")\n"
+        "  const version = reuse ? undefined : serviceVersion({ channel: CHANNEL, isolated, mode, version: cli.version })\n  // MarkovStudio's engine keeps its state, port and configuration under the Markov home unless a dev override owns routing.\n  const markov = activeMarkovEngine({ packaged: app.isPackaged })\n\n  if (markov) yield* Effect.promise(() => ensureEnginePort(markov))\n\n  if (isolated) process.env.XDG_STATE_HOME = app.getPath(\"userData\")\n"
       ],
       [
-        "  const file = reuse\n    ? reuseFile\n    : process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n      ? path.join(\n          process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n          \"opencode\",\n          \"service-local.json\",\n        )\n      : undefined\n",
-        "  const file = reuse\n    ? reuseFile\n    : (markov?.file ??\n      (process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n        ? path.join(\n            process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n            \"opencode\",\n            \"service-local.json\",\n          )\n        : undefined))\n"
+        "function serviceFile(path: Path.Path, reuse: boolean) {\n  if (reuse) return process.env.OPENCODE_DESKTOP_REUSE_SERVICE_FILE || undefined\n\n  return process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n    ? path.join(\n        process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n        \"opencode\",\n        \"service-local.json\",\n      )\n    : undefined\n}\n",
+        "function serviceFile(path: Path.Path, reuse: boolean) {\n  if (reuse) return process.env.OPENCODE_DESKTOP_REUSE_SERVICE_FILE || undefined\n\n  const markov = activeMarkovEngine({ packaged: app.isPackaged })\n\n  if (markov) return markov.file\n\n  return !app.isPackaged && process.env.OPENCODE_DESKTOP_SERVER_CHANNEL === \"local\"\n    ? path.join(\n        process.env.XDG_STATE_HOME ?? path.join(app.getPath(\"home\"), \".local\", \"state\"),\n        \"opencode\",\n        \"service-local.json\",\n      )\n    : undefined\n}\n"
       ],
       [
         "  return { cli, client, file, isolated, version }\n",
@@ -341,11 +354,11 @@
     "replacements": [
       [
         "import { CHANNEL } from \"../constants\"",
-        "import { CHANNEL } from \"../constants\"\nimport { markovEngine } from \"./markov-engine\""
+        "import { CHANNEL } from \"../constants\"\nimport { activeMarkovEngine } from \"./markov-engine\""
       ],
       [
         "  probe = import(\"@opencode/client/service\").then(({ Service }) => Service.discover({ version })).catch(() => undefined)\n",
-        "  const service = markovEngine()\n\n  probe = import(\"@opencode/client/service\")\n    .then(({ Service }) => Service.discover({ version, file: service?.file }))\n    .catch(() => undefined)\n"
+        "  const service = activeMarkovEngine({ packaged: app.isPackaged })\n\n  probe = import(\"@opencode/client/service\")\n    .then(({ Service }) => Service.discover({ version, file: service?.file }))\n    .catch(() => undefined)\n"
       ]
     ]
   },

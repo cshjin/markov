@@ -27,6 +27,20 @@ ENGINE = "desktop/src/native/jobs.ts"
 # Guides for building from the pinned source. Release notes and trial pages describe a
 # published build and keep the OpenCode version that build shipped.
 GUIDES = ("docs/opencode-desktop.md", "docs/opencode-desktop.zh-CN.md", "desktop/README.md")
+GUIDE_PATTERNS = (
+    ("opencode", r"OpenCode\s+[*`]{0,3}v?(\d+\.\d+\.\d+)"),
+    ("opencode_env", r"OPENCODE_VERSION=(\d+\.\d+\.\d+)"),
+    ("commit", r"`([0-9a-f]{40})`"),
+    ("bun", r"Bun\s+[*`]{0,3}(\d+\.\d+\.\d+)"),
+    ("electron", r"Electron is pinned to (\d+\.\d+\.\d+)"),
+)
+GUIDE_REQUIRED = {
+    "docs/opencode-desktop.md": frozenset(
+        {"opencode", "opencode_env", "commit", "bun", "electron"}
+    ),
+    "docs/opencode-desktop.zh-CN.md": frozenset({"opencode", "commit", "bun"}),
+    "desktop/README.md": frozenset({"bun"}),
+}
 # Other maintained text that names the engine release the desktop bundles. Whitespace
 # may wrap, as it does in Markdown.
 ENGINE_MENTIONS = (
@@ -37,6 +51,12 @@ ENGINE_MENTIONS = (
     ),
 )
 DESCRIPTION = r"for\s+the\s+OpenCode\s+v(\d+\.\d+\.\d+)\s+engine"
+NEXT_LINK = re.compile(r'<([^>]+)>;\s*rel="next"')
+MAX_RELEASE_PAGES = 10
+# OpenCode v2.6.0 replaced the Electron/SolidJS desktop and @opencode/plugin/gui SDK
+# with a Rust/Rune rewrite. Electron-based MarkovStudio follows stable 2.x releases
+# below this ceiling; moving to Rune is a separate architectural migration.
+OPENCODE_COMPATIBLE_CEILING = (2, 6, 0)
 
 
 def npm_version(version: str) -> str:
@@ -210,19 +230,33 @@ def pin_problems(root: Path) -> list[str]:
         # The native runner refuses any other engine release.
         engine = re.search(r'export const ENGINE_VERSION = "([^"]*)"', read(root, ENGINE))
         expect(f"{ENGINE} ENGINE_VERSION", engine.group(1) if engine else None, sdk)
+    expected_by_key = {
+        "opencode": sdk,
+        "opencode_env": sdk,
+        "commit": pin["commit"],
+        "bun": pin["bun_version"],
+        "electron": pin["electron_version"],
+    }
+    ceiling_version = (
+        ".".join(str(part) for part in OPENCODE_COMPATIBLE_CEILING)
+        if STABLE.fullmatch(tag)
+        and release_key(tag)[0] == OPENCODE_COMPATIBLE_CEILING[0]
+        and release_key(tag) < OPENCODE_COMPATIBLE_CEILING
+        else None
+    )
     for guide in GUIDES:
         if guide in missing:
             continue
         text = read(root, guide)
-        for pattern, expected in (
-            (r"OpenCode\s+\*{0,2}v?(\d+\.\d+\.\d+)", sdk),
-            (r"OPENCODE_VERSION=(\d+\.\d+\.\d+)", sdk),
-            (r"`([0-9a-f]{40})`", pin["commit"]),
-            (r"Bun\s+\*{0,2}(\d+\.\d+\.\d+)", pin["bun_version"]),
-            (r"Electron is pinned to (\d+\.\d+\.\d+)", pin["electron_version"]),
-        ):
-            for value in re.findall(pattern, text):
-                expect(guide, value, expected)
+        required = GUIDE_REQUIRED.get(guide, frozenset())
+        for key, pattern in GUIDE_PATTERNS:
+            found: list[str | None] = re.findall(pattern, text)
+            if key == "opencode" and ceiling_version is not None:
+                found = [value for value in found if value != ceiling_version]
+            if not found and key in required:
+                found = [None]
+            for value in found:
+                expect(guide, value, expected_by_key[key])
     for path, pattern in ENGINE_MENTIONS:
         if path not in missing:
             for value in re.findall(pattern, read(root, path)) or [None]:
@@ -239,18 +273,48 @@ def release_key(tag: str) -> tuple[int, int, int]:
 
 
 def upstream_status(pinned: str, releases: list[dict]) -> dict:
-    """Stable releases newer than the pin in its major line, and any newer major line."""
+    """Compatible stable releases newer than the pin, plus any newer architecture or major line."""
     current = release_key(pinned)
-    stable = sorted(
-        (release_key(release["tag_name"]), release["tag_name"])
-        for release in releases
-        if not release.get("draft")
-        and not release.get("prerelease")
-        and STABLE.fullmatch(release["tag_name"])
+    stable: list[tuple[tuple[int, int, int], str]] = []
+    for release in releases:
+        if not isinstance(release, dict) or not isinstance(release.get("tag_name"), str):
+            raise ValueError("OpenCode release entry must be a JSON object with a string tag_name.")
+        tag = release["tag_name"]
+        if not release.get("draft") and not release.get("prerelease") and STABLE.fullmatch(tag):
+            stable.append((release_key(tag), tag))
+    stable.sort()
+    ceiling = (
+        OPENCODE_COMPATIBLE_CEILING
+        if current[0] == OPENCODE_COMPATIBLE_CEILING[0] and current < OPENCODE_COMPATIBLE_CEILING
+        else None
     )
-    newer = [tag for key, tag in stable if key[0] == current[0] and key > current]
+    newer = [
+        tag
+        for key, tag in stable
+        if key[0] == current[0] and key > current and (ceiling is None or key < ceiling)
+    ]
+    architecture = (
+        [tag for key, tag in stable if key[0] == current[0] and key >= ceiling]
+        if ceiling is not None
+        else []
+    )
     major = [tag for key, tag in stable if key[0] > current[0]]
-    return {"pinned": pinned, "newer": newer, "newer_major": major[-1] if major else None}
+    return {
+        "pinned": pinned,
+        "newer": newer,
+        "newer_architecture": architecture[-1] if architecture else None,
+        "newer_major": major[-1] if major else None,
+    }
+
+
+def next_link(header: str | None) -> str | None:
+    match = NEXT_LINK.search(header or "")
+    if not match:
+        return None
+    target = match.group(1)
+    if not target.startswith("https://api.github.com/"):
+        raise ValueError(f"Unexpected pagination link host: {target!r}")
+    return target
 
 
 def fetch_releases() -> list[dict]:
@@ -258,23 +322,48 @@ def fetch_releases() -> list[dict]:
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    with urllib.request.urlopen(
-        urllib.request.Request(RELEASES, headers=headers), timeout=30
-    ) as response:
-        return list(json.load(response))
+    releases: list[dict] = []
+    url: str | None = RELEASES
+    for _ in range(MAX_RELEASE_PAGES):
+        if not url:
+            return releases
+        with urllib.request.urlopen(
+            urllib.request.Request(url, headers=headers), timeout=30
+        ) as response:
+            page = json.load(response)
+            if not isinstance(page, list):
+                raise ValueError("GitHub releases response is not a JSON list.")
+            for item in page:
+                if not isinstance(item, dict) or not isinstance(item.get("tag_name"), str):
+                    raise ValueError("GitHub releases entry is missing a string tag_name.")
+            releases.extend(page)
+            url = next_link(response.headers.get("Link"))
+    if url:
+        raise ValueError(
+            f"GitHub releases pagination exceeded {MAX_RELEASE_PAGES} pages; "
+            "release list is incomplete."
+        )
+    return releases
 
 
 def describe_upstream(status: dict) -> tuple[str, bool]:
     pinned, newer = status["pinned"], status["newer"]
     line = f"OpenCode V{release_key(pinned)[0]}"
+    kind = "compatible" if status.get("newer_architecture") else "stable"
     if newer:
         message = (
-            f"OpenCode {pinned} is pinned, but {newer[-1]} is the newest stable {line} release "
+            f"OpenCode {pinned} is pinned, but {newer[-1]} is the newest {kind} {line} release "
             f"({len(newer)} newer: {', '.join(newer)}). Upgrade desktop/upstream.json first, "
             "in its own pull request."
         )
     else:
-        message = f"OpenCode {pinned} is pinned and is the newest stable {line} release."
+        message = f"OpenCode {pinned} is pinned and is the newest {kind} {line} release."
+    if status.get("newer_architecture"):
+        ceiling = ".".join(str(part) for part in OPENCODE_COMPATIBLE_CEILING)
+        message += (
+            f" {status['newer_architecture']} is on the Rust/Rune desktop line (v{ceiling}+); "
+            "moving from Electron is a separate architectural migration."
+        )
     if status["newer_major"]:
         message += (
             f" {status['newer_major']} starts a newer major line; moving is a separate decision."
@@ -282,7 +371,7 @@ def describe_upstream(status: dict) -> tuple[str, bool]:
     return message, not newer
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -293,9 +382,9 @@ def main() -> None:
     parser.add_argument(
         "--upstream",
         action="store_true",
-        help="Also check that the pin is the newest stable OpenCode release in its major line.",
+        help="Also check that the pin is the newest compatible stable OpenCode release in its line.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.set:
         try:
             set_version(ROOT, args.set)
@@ -311,7 +400,7 @@ def main() -> None:
         pinned = json.loads(read(ROOT, "desktop/upstream.json"))["tag"]
         try:
             message, current = describe_upstream(upstream_status(pinned, fetch_releases()))
-        except OSError as error:
+        except (OSError, ValueError) as error:
             sys.exit(f"Could not read OpenCode releases: {error}")
         print(message, file=sys.stdout if current else sys.stderr)
     if problems or not current:
