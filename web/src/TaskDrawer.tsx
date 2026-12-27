@@ -14,7 +14,7 @@ import {
   Square,
   Upload,
 } from 'lucide-react'
-import { api, bytes, fullDate, personName, post } from './api'
+import { api, bytes, formatCommentLines, fullDate, personName, post } from './api'
 import {
   Avatar,
   Badge,
@@ -149,6 +149,17 @@ export function TaskDrawer({
                     : ''}
                 </Badge>
               )}
+              {(() => {
+                const sourceComment = task.manifest?.source_comment ?? task.source_comment
+                if (!sourceComment) return null
+                const range = formatCommentLines(sourceComment)
+                return (
+                  <Badge tone="blue">
+                    From comment · {sourceComment.path}
+                    {range ? ` (${range})` : ''}
+                  </Badge>
+                )
+              })()}
               <span className="mono">TASK / {task.id.slice(0, 8)}</span>
             </div>
             <h2 className="task-title">{task.title}</h2>
@@ -198,6 +209,40 @@ export function TaskDrawer({
               <span className="eyebrow">THE WORK REQUEST</span>
               <Markdown>{task.goal}</Markdown>
             </div>
+            {(() => {
+              const sourceComment = task.manifest?.source_comment ?? task.source_comment
+              if (!sourceComment) return null
+              const range = formatCommentLines(sourceComment)
+              return (
+                <section
+                  className="task-source-comment"
+                  aria-label="Promoted from artifact comment"
+                >
+                  <h3>Promoted from artifact comment</h3>
+                  <div className="task-inputs">
+                    <button type="button" onClick={() => onArtifact(sourceComment.artifact_id)}>
+                      <FileText size={15} />
+                      <span>
+                        {sourceComment.path}
+                        {range ? ` · ${range}` : ''}
+                      </span>
+                      <code>{sourceComment.sha256.slice(0, 8)}</code>
+                      <ArrowRight size={13} />
+                    </button>
+                  </div>
+                  {sourceComment.quote && (
+                    <blockquote className="artifact-comment-quote">
+                      <pre>{sourceComment.quote}</pre>
+                    </blockquote>
+                  )}
+                  <p className="muted text-small">
+                    Comment by {personName(sourceComment.author_id, project?.members ?? [])} ·{' '}
+                    <code>{sourceComment.id.slice(0, 8)}</code> · frozen in this task’s manifest at
+                    handoff.
+                  </p>
+                </section>
+              )
+            })()}
             {task.fleet_id && (
               <section className="task-fleet-context">
                 <h3>Fleet delegation and frozen context</h3>

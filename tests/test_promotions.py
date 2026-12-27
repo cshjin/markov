@@ -1559,14 +1559,14 @@ def test_cli_human_table_rendering_and_hub_workspace_status(
     assert hub_ws_id in status_hub.output
 
 
-def test_migration_0018_upgrade_and_downgrade(tmp_path):
-    db = Database(f"sqlite:///{tmp_path / 'mig18.db'}")
+def test_migration_0020_upgrade_and_downgrade(tmp_path):
+    db = Database(f"sqlite:///{tmp_path / 'mig20.db'}")
     try:
         cfg = migration_config()
         with db.engine.begin() as conn:
             cfg.attributes["connection"] = conn
-            command.upgrade(cfg, "0017")
-            command.upgrade(cfg, "0018")
+            command.upgrade(cfg, "0019")
+            command.upgrade(cfg, "0020")
             tables = {
                 row[0]
                 for row in conn.exec_driver_sql(
@@ -1631,7 +1631,7 @@ def test_migration_0018_upgrade_and_downgrade(tmp_path):
                 "'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'completed', '{}', 1.0)"
             )
 
-            command.downgrade(cfg, "0017")
+            command.downgrade(cfg, "0019")
             tables_after_down = {
                 row[0]
                 for row in conn.exec_driver_sql(
@@ -1642,7 +1642,7 @@ def test_migration_0018_upgrade_and_downgrade(tmp_path):
             assert "promotion_receipts" not in tables_after_down
             assert conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
 
-            command.upgrade(cfg, "0018")
+            command.upgrade(cfg, "0020")
             assert conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
     finally:
         db.close()

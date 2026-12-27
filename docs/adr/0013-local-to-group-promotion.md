@@ -194,7 +194,7 @@ access and archive-status revalidation on the locked row) → `event_seq` at com
 
 - Teams can encourage solo local exploration without sacrificing auditability, secret
   hygiene, or human-acceptance semantics when work graduates to a shared project.
-- `evidence.task_id` and `evidence.attempt_id` become nullable in migration `0018` so
+- `evidence.task_id` and `evidence.attempt_id` become nullable in migration `0020` so
   promoted evidence stands on its own provenance without synthetic hub tasks.
 - Cross-hub bidirectional sync and automatic background mirroring remain deliberately out
   of scope; every transfer stays an explicit human publication.

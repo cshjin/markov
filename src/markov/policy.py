@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from markov.errors import Problem, conflict, not_found
 from markov.models import (
     Agent,
+    ArtifactComment,
+    ArtifactVersion,
     Campaign,
     CapabilityVersion,
     FacilityJob,
@@ -269,6 +271,65 @@ def workspace_access(
     return workspace
 
 
+def artifact_access(
+    db: Session, user_id: str, artifact_id: str
+) -> tuple[ArtifactVersion, Workspace]:
+    """Authorize reading or annotating an immutable artifact under its exploration's audience."""
+    artifact = db.get(ArtifactVersion, artifact_id)
+    if not artifact:
+        raise not_found()
+    workspace = workspace_access(db, user_id, artifact.workspace_id)
+    if (artifact.project_id, artifact.tenant_id) != (workspace.project_id, workspace.tenant_id):
+        raise not_found()
+    return artifact, workspace
+
+
+def artifact_comment_access(
+    db: Session,
+    user_id: str,
+    comment_id: str,
+    *,
+    resolve: bool = False,
+    lock: bool = False,
+) -> tuple[ArtifactComment, ArtifactVersion, Workspace]:
+    """Authorize reading, resolving, or promoting an anchored artifact comment."""
+    query = (
+        select(ArtifactComment)
+        .where(ArtifactComment.id == comment_id)
+        .execution_options(populate_existing=True)
+    )
+    comment = db.scalar(query.with_for_update() if lock else query)
+    if not comment:
+        raise not_found()
+    workspace = workspace_access(db, user_id, comment.workspace_id)
+    if (comment.project_id, comment.tenant_id) != (workspace.project_id, workspace.tenant_id):
+        raise not_found()
+    artifact = db.get(ArtifactVersion, comment.artifact_id)
+    if (
+        not artifact
+        or artifact.workspace_id != workspace.id
+        or (artifact.project_id, artifact.tenant_id) != (workspace.project_id, workspace.tenant_id)
+    ):
+        raise not_found()
+    if resolve and comment.author_id != user_id and workspace.owner_id != user_id:
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "Only the comment author or the exploration owner can resolve this comment.",
+        )
+    return comment, artifact, workspace
+
+
+def require_comment_mutation_client(client_header: str | None) -> None:
+    """MCP clients may read artifact comments, never create, resolve, or promote them."""
+    if (client_header or "").strip().casefold() == "mcp":
+        raise Problem(
+            403,
+            "FORBIDDEN",
+            "MCP clients can read artifact comments, not create, resolve, or promote them.",
+        )
+
+
 def result_reviewers(db: Session, task: Any, workspace: Workspace) -> set[str]:
     """Who may review a task's result or dispute how its objections were handled."""
     agent = db.get(Agent, task.agent_id)
@@ -322,11 +383,36 @@ def visible_workspaces(db: Session, user_id: str, project_id: str) -> list[Works
     ]
 
 
+def active_project_member_ids(db: Session, project: Project) -> set[str]:
+    """Users with active account, team membership, and project membership in `project`."""
+    return set(
+        db.scalars(
+            select(ProjectMember.user_id)
+            .join(
+                Membership,
+                (Membership.tenant_id == ProjectMember.tenant_id)
+                & (Membership.user_id == ProjectMember.user_id),
+            )
+            .join(User, User.id == ProjectMember.user_id)
+            .where(
+                ProjectMember.project_id == project.id,
+                ProjectMember.tenant_id == project.tenant_id,
+                ProjectMember.active.is_(True),
+                Membership.active.is_(True),
+                User.active.is_(True),
+            )
+        )
+    )
+
+
 def agent_access(db: Session, user_id: str, agent_id: str, *, owner: bool = False) -> Agent:
     agent = db.get(Agent, agent_id)
     if not agent:
         raise not_found()
     project_access(db, user_id, agent.project_id)
+    owner_user = db.get(User, agent.owner_id)
+    if not owner_user or not owner_user.active:
+        raise not_found()
     project_access(db, agent.owner_id, agent.project_id)
     if owner and agent.owner_id != user_id:
         raise Problem(403, "FORBIDDEN", "Only this agent's owner can authorize or manage it.")

@@ -37,6 +37,11 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `GET /v1/me` | Current person, teams, model and instance limits |
 | `GET /v1/projects` | Accessible projects |
 | `GET /v1/projects/{id}` | Authorized project overview |
+| `GET /v1/projects/{id}/onboarding` | Caller's setup progress and `onboarding_hidden` flag |
+| `PUT /v1/projects/{id}/onboarding/visibility` | Persist hiding or showing the setup card (`{"hidden": bool}`) |
+| `GET /v1/projects/{id}/outcomes` | Outcomes ledger, failure classes, and honest usage over visible explorations |
+| `GET /v1/agents/{id}/audit` | Authorized per-agent audit timeline across visible explorations |
+| `GET /v1/inbox/digest` | Grouped "Today" digest (`needs_approval`, `needs_decision`, `awaiting_review`, `fyi`) |
 | `GET /v1/projects/{id}/capabilities` | Member-visible built-in and registered capability catalog |
 | `POST /v1/projects/{id}/capabilities` | Owner publishes a new immutable application descriptor version |
 | `GET /v1/capabilities/{id}` | Read an exact descriptor under current project membership |
@@ -47,6 +52,12 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/workspaces/{id}/checkpoint-drafts` | Author-only preview |
 | `POST /v1/checkpoint-drafts/{id}/publish` | Publish exact manifest hash |
 | `GET /v1/artifacts/{id}` | Authorized immutable contents and hash |
+| `GET /v1/artifacts/{id}/comments` | List anchored comments on an artifact version (`?status=open\|resolved&limit=50&offset=0`) |
+| `POST /v1/artifacts/{id}/comments` | Post an anchored comment (browser/CLI/API only; never starts work) |
+| `GET /v1/workspaces/{id}/comments` | List artifact comments across an exploration (`?checkpoint_id=&artifact_id=&status=&limit=50&offset=0`) |
+| `GET /v1/artifact-comments/{id}` | Read one anchored artifact comment and its promoted request IDs |
+| `POST /v1/artifact-comments/{id}/resolve` | Resolve a comment (author or exploration owner; browser/CLI/API only) |
+| `POST /v1/artifact-comments/{id}/promote` | Explicitly turn a comment into a bounded work request (browser/CLI/API only) |
 | `GET /v1/checkpoints/{id}/download.zip` | Stream a version-bound archive of metadata and selected files |
 | `POST /v1/workspaces/{id}/messages` | Message; mentions only notify |
 | `POST /v1/workspaces/{id}/request-draft` | Suggest a handoff from the visible discussion; creates nothing |
@@ -75,6 +86,31 @@ clients cannot supply a different `actor_id` or `tenant_id` on work requests.
 | `POST /v1/projects/{id}/promotions` | Execute or resume a previewed local promotion (`Idempotency-Key` + `preview_sha256`) |
 | `GET /v1/projects/{id}/promotions` | List accessible local-to-group promotion links in a project |
 | `GET /v1/workspaces/{id}/promotion` | Inspect an exploration's promotion link and checkpoint `local_origin` provenance |
+
+## Anchored artifact comments
+
+Comments attach to one immutable `ArtifactVersion` (optionally anchored to a 1-based line
+range `line_start`–`line_end`) and never start work or create a task. Every route checks
+current exploration access (`404` for outsiders, removed members, or narrowed audiences).
+Mutations require a human credential (runners get `403`), reject archived explorations
+(`409`), and refuse MCP clients (`X-Markov-Client: mcp`, `403`).
+
+- `POST /v1/artifacts/{id}/comments` requires `Idempotency-Key` (8–100 chars), validates
+  `line_start >= 1`, `line_end >= line_start`, and the artifact's actual line count
+  (`422 INVALID_LINE_RANGE`), redacts secrets in both `body` and the server-captured
+  `quote` (at most 500 characters), restricts `@mentions` to the exploration audience
+  (notifying only, never starting work), and emits `artifact.commented`.
+- `POST /v1/artifact-comments/{id}/resolve` is allowed only for the comment author or the
+  exploration owner (`403` for other members, `404` for outsiders) and emits
+  `artifact.comment_resolved`.
+- `POST /v1/artifact-comments/{id}/promote` requires `Idempotency-Key`, builds an ordinary
+  work request anchored to the comment's checkpoint with `source_comment_id`, and calls the
+  standard request path (recipient authorization, approval rules for manual/experiment/ACP
+  tasks, idempotency). For agent tasks, `task.manifest.source_comment` freezes
+  `{id, artifact_id, path, sha256, line_start, line_end, quote, author_id}` and delivers it
+  in agent context. Returns `{request, task, comment}` with `promoted_request_ids` on the
+  comment view. Exploration exports include `artifact_comments`, and exploration briefs
+  report `totals.open_comments`.
 
 ## Drafting a handoff from a discussion
 
@@ -120,7 +156,7 @@ activity first). With a `since` window, the model is told the window (`after`, `
 `counts`) and leads with what changed in it. It returns `{label, text, citations, rejected_citations, cursor,
 since, omitted, model}`, where `omitted` counts what was left out of the model's
 input. Citations are written into `text` as
-`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]`, `[message:ID]` or `[standing:ID]`;
+`[checkpoint:ID]`, `[decision:ID]`, `[request:ID]`, `[task:ID]`, `[message:ID]`, `[standing:ID]` or `[comment:ID]`;
 every other way a model writes a reference is checked too: other capitalisation or
 spacing, several references or extra words in one bracket, and a bare `kind:ID` in
 prose or parentheses. Kept ones are rewritten canonically. Each kept one names a record in this exploration and has a
@@ -648,6 +684,50 @@ Exploration exports include a `fleets` array with current authorized metadata an
 member records for referenced fleets. A departed owner's now-inaccessible metadata
 is omitted. This snapshot is distinct from a task's frozen historical policy and
 does not include unrelated explorations or fleet task histories.
+
+## Workbench insights: onboarding visibility, inbox digest, agent audit, and project outcomes
+
+- **Persistent onboarding card visibility.** `GET /v1/projects/{id}/onboarding` includes
+  `onboarding_hidden` (`bool`) for the signed-in project member (`project_access`, `404`
+  otherwise). `PUT /v1/projects/{id}/onboarding/visibility` with `{"hidden": true | false}`
+  stores the preference in `users.preferences` so hiding or restoring the setup card persists
+  across browsers and desktop restarts instead of relying on local storage.
+- **Grouped "Today" inbox digest.** `GET /v1/inbox` stays unchanged for backwards compatibility.
+  `GET /v1/inbox/digest` (optional `project_id`, `bucket`, `offset` >= 0, `limit` 1–100,
+  default 25) groups open, unresolved items into four buckets—`needs_approval` (`approval`),
+  `needs_decision` (`human_request`, `blocked`), `awaiting_review` (`result_review`, or
+  `result` for a succeeded unreviewed task), and `fyi` (everything else)—each returning
+  `{count, offset, items, truncated, has_more, next_offset}`, plus `totals: {open, actionable,
+  unread}`. Passing `bucket` and `offset` paginates through all open items in one bucket without
+  an upper item cap. Every item is re-checked against current project membership and visible
+  explorations. Reviewing a task resolves its open `result`/`result_review` inbox notices.
+- **Per-agent audit timeline.** `GET /v1/agents/{id}/audit?limit=50&cursor=…` (`limit`
+  capped at 200) requires `agent_access` (`404` for outsiders or removed members). Project-level
+  lifecycle events (agent creation, delegation/policy/pause updates, runner enrollment and
+  revocation, skill bindings, fleet membership) are visible to active project members; every
+  exploration-scoped task, approval, standing-request firing, and event is strictly filtered
+  through the caller's visible explorations before counting or paging so restricted explorations
+  contribute neither entries nor counters. Global event sequence numbers remain internal behind
+  an opaque authorized `next_cursor` (invalid or unauthorized cursors return `422 INVALID_CURSOR`).
+  Entries carry `{id, kind, at, summary, workspace_id, workspace_title, task_id, runner_id,
+  actor_kind, actor_id, details}` with sanitized metadata; runner credentials and agent
+  instructions are never included.
+- **Per-project outcomes ledger.** `GET /v1/projects/{id}/outcomes?days=30&workspace_id=…`
+  requires `project_access` (and `workspace_access` when `workspace_id` is supplied, `404`
+  otherwise) and aggregates tasks created in the last `days` days strictly over visible
+  explorations. It reports outcomes before volume: `tasks` (`total`, `succeeded`, `accepted`,
+  `changes_requested`, `awaiting_review`, `failed`, `cancelled`, `reconciling`, `active`),
+  `attempts_per_task` (average attempts per finished task, `null` when 0),
+  `median_time_to_decision_seconds` (median seconds from task completion to the first committed
+  `result.reviewed` event, `null` when none reviewed), `failure_classes` across 11 canonical
+  classes (`model_budget`, `model_error`, `incomplete_ledger`, `acp_policy_violation`,
+  `acp_unsafe_inputs`, `acp_inputs_too_large`, `acp_auth_required`, `lease_reconciled`,
+  `cancelled`, `validation_failed`, `other`), `usage` (`input_tokens`, `output_tokens`,
+  `cost_usd`, `incomplete_usage`, `unreported_tasks`), and `by_agent` (each with `can_audit`
+  derived from current agent-owner membership). When any succeeded or failed task lacks valid
+  reported token counts or cost, `incomplete_usage` is `true` (rendered with a downward-floored
+  `≥` lower bound), and missing cost or tokens are returned as `null` rather than invented as
+  zero.
 
 ## History and interpretation
 

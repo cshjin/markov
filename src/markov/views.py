@@ -63,7 +63,7 @@ def message_view(db: Session, message: Message) -> dict[str, Any]:
 
 
 def user_view(user: User) -> dict[str, Any]:
-    return record(user, exclude={"password_hash"})
+    return record(user, exclude={"password_hash", "preferences"})
 
 
 def artifact_view(artifact: ArtifactVersion, *, content: bool = False) -> dict[str, Any]:
@@ -173,6 +173,7 @@ def task_view(
         # List views carry no manifest, so the collaboration pattern travels separately.
         "collaboration": collaboration_view(task.manifest or {}),
         "standing_request": (task.manifest or {}).get("standing_request"),
+        "source_comment": (task.manifest or {}).get("source_comment"),
     }
     if detail:
         actor = (
