@@ -1,6 +1,7 @@
 """Human and connector entry points for the same collaboration API."""
 
 import asyncio
+import difflib
 import json
 import math
 import os
@@ -1417,6 +1418,11 @@ def task_preview_edit(
             f"/tasks/{quote(task_id, safe='')}/proposed-edit/preview-draft",
             body,
         )
+        ws_state = (
+            client.get(f"/workspaces/{quote(result['draft']['workspace_id'], safe='')}")
+            if not as_json
+            else None
+        )
     if as_json:
         output(result)
         return
@@ -1428,14 +1434,42 @@ def task_preview_edit(
         else f"L{diff['line_start']}–L{diff['line_end']}"
     )
     console.print(f"[green]Draft checkpoint created:[/green] {draft['id']}")
+    if ws_state and isinstance(ws_state.get("workspace"), dict):
+        ws = ws_state["workspace"]
+        console.print(
+            f"  Exploration: {ws.get('title', draft['workspace_id'])} · audience: {ws.get('visibility', 'unknown')}",
+            markup=False,
+        )
     console.print(f"  File: {diff['path']} ({span})", markup=False)
     if diff.get("rationale"):
         console.print(f"  Rationale: {diff['rationale']}", markup=False)
     console.print(f"  Manifest SHA-256: {draft['manifest_sha256']}", markup=False)
+    diff_lines = list(
+        difflib.unified_diff(
+            diff["before"].splitlines(),
+            diff["after"].splitlines(),
+            fromfile=f"a/{diff['path']}",
+            tofile=f"b/{diff['path']}",
+            lineterm="",
+            n=3,
+        )
+    )
+    max_diff_lines = 120
+    if diff_lines:
+        console.print("\n--- Proposed diff (not yet published) ---", markup=False)
+        for line in diff_lines[:max_diff_lines]:
+            console.print(line, markup=False)
+        if len(diff_lines) > max_diff_lines:
+            console.print(
+                f"... and {len(diff_lines) - max_diff_lines} more diff line(s); rerun with --json for full before/after text.",
+                markup=False,
+            )
+    else:
+        console.print("  Diff: no text changes.", markup=False)
     for warning in result.get("warnings") or []:
         console.print(f"  Warning: {warning}", style="yellow", markup=False)
     console.print(
-        "Review the diff, then publish explicitly with:\n"
+        "\nPublish explicitly after reviewing the diff above:\n"
         f"  markov checkpoint publish --draft {draft['id']} --sha256 {draft['manifest_sha256']}",
         markup=False,
     )
@@ -1494,9 +1528,20 @@ def checkpoint_publish(
     acknowledge_warnings: bool = False,
 ) -> None:
     """Preview the audience, then explicitly publish an immutable checkpoint."""
+    if draft and workspace:
+        raise ClientError("Use either --draft DRAFT_ID or --workspace ID, not both.")
+    if draft and yes and not manifest_sha256:
+        raise ClientError("Supply --sha256 MANIFEST_SHA256 when using --yes with --draft.")
     with MarkovClient() as client:
         if draft:
             data = client.get(f"/checkpoint-drafts/{quote(draft, safe='')}")
+            ws_state = client.get(f"/workspaces/{quote(data['draft']['workspace_id'], safe='')}")
+            ws = ws_state["workspace"]
+            console.print(f"Exploration: {ws['title']}", markup=False)
+            console.print(
+                f"Audience: {ws['visibility']}; {len(data['manifest'].get('files', []))} selected file(s).",
+                markup=False,
+            )
             expected_hash = manifest_sha256 or data["draft"]["manifest_sha256"]
             output(
                 {

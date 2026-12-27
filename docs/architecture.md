@@ -372,18 +372,25 @@ clients; MCP exposes only read-only `list_artifact_comments`.
 
 ## Section-level proposed edits
 
-An analysis request may optionally freeze a `section_target` (`{artifact_id, path, sha256,
-line_start, line_end, heading, base_excerpt}`) pointing to a validated line span in one
-artifact of the request's frozen checkpoint. The model may optionally attach a validated,
-secret-redacted `proposed_edit` (`{path, base_sha256, line_start, line_end, replacement,
-rationale}`) to the immutable task result. A `proposed_edit` is strictly a suggestion: it
-never auto-publishes a checkpoint or raises evidence trust, and malformed real-model edits
-are dropped visibly into `unknowns`. Publishing a proposed edit always goes through an
-explicit human diff-first draft preview (`POST /v1/tasks/{id}/proposed-edit/preview-draft`),
-which checks the exploration's current checkpoint against `base_sha256` (refusing stale or
-deleted targets with `409 STALE_BASE_ARTIFACT`), builds an author-only `CheckpointDraft`
-retaining all other current checkpoint files via `create_draft`, and requires explicit
-manifest confirmation on `POST /v1/checkpoint-drafts/{draft_id}/publish`.
+An analysis request (including an explicitly promoted artifact comment) may optionally
+freeze a `section_target` (`{artifact_id, path, sha256, line_start, line_end, heading,
+base_excerpt}`) pointing to a validated line span in one artifact of the request's frozen
+checkpoint. Hosted models, OpenAI connectors, and `acp_read` ACP sessions may optionally
+attach a validated, secret-redacted `proposed_edit` (`{path, base_sha256, line_start,
+line_end, replacement, rationale}`) staying strictly within the frozen `section_target`
+line range. Secret redaction runs both during model normalization (before connector
+outboxes or peer-review contexts ever see the draft) and authoritatively at result
+publication. A `proposed_edit` is strictly a suggestion: it never auto-publishes a
+checkpoint or raises evidence trust, and malformed real-model edits are dropped visibly at
+the front of `unknowns`. Publishing a proposed edit always goes through an explicit human
+diff-first draft preview (`POST /v1/tasks/{id}/proposed-edit/preview-draft`), which
+verifies complete current-checkpoint integrity (`409 INPUT_INTEGRITY_ERROR` on corruption)
+and `base_sha256` (`409 STALE_BASE_ARTIFACT` on newer edits or deletions), applies exact
+span-preserving line replacement without rewriting untouched line endings, builds an
+author-only `CheckpointDraft` preserving all current checkpoint files and metadata
+(`deleted_paths`, `coverage`, `repository`, `base_commit`, file modes/kinds) via
+`create_draft`, and requires explicit manifest confirmation on
+`POST /v1/checkpoint-drafts/{draft_id}/publish`.
 
 ## Drafting work from a discussion
 

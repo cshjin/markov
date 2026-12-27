@@ -3,16 +3,18 @@
 A proposed edit is strictly a suggestion carried on an immutable task result: it never
 auto-publishes a checkpoint or raises evidence trust. Turning a proposed edit into a
 checkpoint always requires an explicit human draft preview (checked against the current
-checkpoint's exact artifact SHA-256) followed by two-phase manifest publication.
+checkpoint's exact artifact SHA-256 and complete manifest integrity) followed by two-phase
+manifest publication.
 """
 
-import re
+from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from markov.archives import verify_checkpoint_integrity
 from markov.config import Settings
 from markov.errors import Problem, conflict, not_found
 from markov.models import ArtifactVersion, Checkpoint, Task, Workspace
@@ -28,6 +30,7 @@ from markov.schemas import (
 )
 from markov.security import sha256
 from markov.snapshots import (
+    LINE_BREAK,
     create_draft,
     prepare_snapshot,
     redact_secrets,
@@ -38,7 +41,8 @@ from markov.snapshots import (
 from markov.views import record
 
 MAX_SECTION_EXCERPT_CHARS = 2000
-_TRAILING_LINE_BREAK = re.compile(r"(?:\r\n|\r|\n)\Z")
+MAX_PRIOR_REPLACEMENT_EXCERPT_CHARS = 500
+MAX_PRIOR_RATIONALE_CHARS = 300
 
 PROPOSED_EDIT_CONTRACT = (
     'You may optionally include "proposed_edit": '
@@ -46,9 +50,18 @@ PROPOSED_EDIT_CONTRACT = (
     '"line_start": <1-based int>, "line_end": <int >= line_start>, '
     '"replacement": "<proposed UTF-8 replacement text for that exact line range>", '
     '"rationale": "<concise explanation>"}. '
-    "Use the exact section_target path and sha256. A proposed_edit is only a suggestion "
-    "for human diff review; it is never auto-published."
+    "Use the exact section_target path and sha256, and keep line_start..line_end within "
+    "section_target.line_start..section_target.line_end. A proposed_edit is only a "
+    "suggestion for human diff review; it is never auto-published."
 )
+
+
+@dataclass(frozen=True)
+class _LineSpan:
+    text_start: int
+    text_end: int
+    eol: str
+    full_end: int
 
 
 def _artifact_kind(value: str) -> Literal["document", "code", "log", "data"]:
@@ -61,24 +74,61 @@ def _artifact_kind(value: str) -> Literal["document", "code", "log", "data"]:
     return "document"
 
 
+def _artifact_mode(value: str) -> Literal["100644", "100755"]:
+    return "100755" if value == "100755" else "100644"
+
+
+def _checkpoint_coverage(value: Any) -> Literal["selected_files", "document_only"]:
+    if value == "selected_files":
+        return "selected_files"
+    if value == "document_only":
+        return "document_only"
+    raise Problem(
+        409,
+        "INPUT_INTEGRITY_ERROR",
+        "The checkpoint manifest has an invalid coverage value.",
+    )
+
+
 def format_line_range(line_start: int, line_end: int) -> str:
     if line_end == line_start:
         return f"L{line_start}"
     return f"L{line_start}–L{line_end}"
 
 
-def _base_line_ending(content: str) -> str:
-    if "\r\n" in content:
-        return "\r\n"
-    if "\r" in content and "\n" not in content:
-        return "\r"
-    return "\n"
+def _scan_line_spans(content: str) -> list[_LineSpan]:
+    """Scan exact character spans and original CR/LF/CRLF terminators matching split_artifact_lines."""
+    if not content:
+        return []
+    spans: list[_LineSpan] = []
+    cursor = 0
+    total_len = len(content)
+    for match in LINE_BREAK.finditer(content):
+        spans.append(
+            _LineSpan(
+                text_start=cursor,
+                text_end=match.start(),
+                eol=match.group(0),
+                full_end=match.end(),
+            )
+        )
+        cursor = match.end()
+    if cursor < total_len:
+        spans.append(
+            _LineSpan(
+                text_start=cursor,
+                text_end=total_len,
+                eol="",
+                full_end=total_len,
+            )
+        )
+    return spans
 
 
 def apply_line_replacement(content: str, line_start: int, line_end: int, replacement: str) -> str:
-    """Replace 1-based inclusive line_start..line_end while preserving base newline semantics."""
-    lines = split_artifact_lines(content)
-    total_lines = len(lines)
+    """Replace 1-based inclusive line_start..line_end without modifying untouched prefix/suffix bytes."""
+    spans = _scan_line_spans(content)
+    total_lines = len(spans)
     if total_lines == 0 or line_start < 1 or line_end < line_start or line_end > total_lines:
         raise Problem(
             422,
@@ -86,14 +136,59 @@ def apply_line_replacement(content: str, line_start: int, line_end: int, replace
             f"Line range {format_line_range(line_start, line_end)} is outside this artifact's "
             f"{total_lines} line(s).",
         )
+    first = spans[line_start - 1]
+    last = spans[line_end - 1]
+    prefix = content[: first.text_start]
+    suffix = content[last.full_end :]
     replacement_lines = split_artifact_lines(replacement)
-    merged = [*lines[: line_start - 1], *replacement_lines, *lines[line_end:]]
-    if not merged:
-        return ""
-    eol = _base_line_ending(content)
-    trailing_match = _TRAILING_LINE_BREAK.search(content)
-    trailing = trailing_match.group(0) if trailing_match else ""
-    return eol.join(merged) + trailing
+    if not replacement_lines:
+        return prefix + suffix
+    local_eol = next(
+        (span.eol for span in spans[line_start - 1 : line_end] if span.eol),
+        spans[line_start - 2].eol if line_start > 1 and spans[line_start - 2].eol else "\n",
+    )
+    middle = local_eol.join(replacement_lines) + last.eol
+    return prefix + middle + suffix
+
+
+def sanitize_proposed_edit(edit: ProposedEdit) -> tuple[ProposedEdit | None, str | None]:
+    """Redact secrets from `replacement` and `rationale` and re-check size bounds."""
+    redacted_replacement = redact_secrets_preserving_lines(edit.replacement)
+    if len(redacted_replacement) > PROPOSED_EDIT_MAX_REPLACEMENT_CHARS:
+        return (
+            None,
+            f"Proposed edit replacement exceeds the {PROPOSED_EDIT_MAX_REPLACEMENT_CHARS}-character limit after redaction.",
+        )
+    redacted_rationale = redact_secrets(edit.rationale)[:PROPOSED_EDIT_MAX_RATIONALE_CHARS]
+    return (
+        edit.model_copy(
+            update={"replacement": redacted_replacement, "rationale": redacted_rationale}
+        ),
+        None,
+    )
+
+
+def prior_proposed_edit_summary(result: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Bounded, redacted metadata of a prior task's proposed_edit for follow-up manifests."""
+    edit = (result or {}).get("proposed_edit")
+    if not isinstance(edit, dict) or not edit.get("path"):
+        return None
+    replacement = redact_secrets_preserving_lines(str(edit.get("replacement") or ""))
+    truncated = len(replacement) > MAX_PRIOR_REPLACEMENT_EXCERPT_CHARS
+    excerpt = (
+        replacement[: MAX_PRIOR_REPLACEMENT_EXCERPT_CHARS - 1].rstrip() + "…"
+        if truncated
+        else replacement
+    )
+    return {
+        "path": str(edit["path"]),
+        "base_sha256": str(edit.get("base_sha256") or ""),
+        "line_start": edit.get("line_start"),
+        "line_end": edit.get("line_end"),
+        "rationale": redact_secrets(str(edit.get("rationale") or ""))[:MAX_PRIOR_RATIONALE_CHARS],
+        "replacement_excerpt": excerpt,
+        "replacement_truncated": truncated,
+    }
 
 
 def freeze_section_target(
@@ -181,14 +276,31 @@ def verify_frozen_section_target(db: Session, task: Task) -> None:
         )
 
 
-def mock_proposed_edit(section_target: dict[str, Any], goal: str) -> ProposedEdit:
-    """Deterministic, valid ProposedEdit for the mock adapter when `section_target` is frozen."""
+def mock_proposed_edit(
+    section_target: dict[str, Any],
+    goal: str,
+    *,
+    full_content: str | None = None,
+) -> ProposedEdit:
+    """Deterministic, valid ProposedEdit for the mock adapter when `section_target` is frozen.
+
+    Prefers the complete, redacted target lines from `full_content` when available so large
+    sections (>2,000 chars) are never replaced with a truncated `base_excerpt` ending in `…`.
+    """
     path = str(section_target["path"])
     line_start = int(section_target["line_start"])
     line_end = int(section_target["line_end"])
     heading = section_target.get("heading")
     label = f" ({heading})" if heading else ""
-    base_lines = split_artifact_lines(str(section_target.get("base_excerpt") or ""))
+    if full_content is not None:
+        all_redacted = split_artifact_lines(redact_secrets_preserving_lines(full_content))
+        base_lines = (
+            all_redacted[line_start - 1 : line_end]
+            if 1 <= line_start <= line_end <= len(all_redacted)
+            else split_artifact_lines(str(section_target.get("base_excerpt") or ""))
+        )
+    else:
+        base_lines = split_artifact_lines(str(section_target.get("base_excerpt") or ""))
     goal_line = redact_secrets(" ".join(goal.split()))[:120]
     if path.endswith((".py", ".sh", ".toml", ".yaml", ".yml")):
         note = f"# Revised section {format_line_range(line_start, line_end)}{label}: {goal_line}"
@@ -215,7 +327,7 @@ def mock_proposed_edit(section_target: dict[str, Any], goal: str) -> ProposedEdi
 def normalize_model_proposed_edit(
     raw: Any, package: dict[str, Any]
 ) -> tuple[ProposedEdit | None, str | None]:
-    """Validate a real model's optional `proposed_edit`; drop visibly with a note if invalid."""
+    """Validate and redact a model's optional `proposed_edit`; drop visibly with a note if invalid."""
     if raw is None:
         return None, None
     try:
@@ -224,18 +336,27 @@ def normalize_model_proposed_edit(
         return None, "The model returned a malformed proposed_edit, which was dropped."
     manifest = package.get("manifest") or {}
     section_target = manifest.get("section_target")
-    if (
-        isinstance(section_target, dict)
-        and section_target.get("path")
-        and (
-            edit.path != section_target.get("path")
-            or edit.base_sha256 != section_target.get("sha256")
-        )
-    ):
-        return (
-            None,
-            "The model returned a proposed_edit that did not match the frozen section target, so it was dropped.",
-        )
+    if isinstance(section_target, dict) and section_target.get("path"):
+        if edit.path != section_target.get("path") or edit.base_sha256 != section_target.get(
+            "sha256"
+        ):
+            return (
+                None,
+                "The model returned a proposed_edit that did not match the frozen section target, so it was dropped.",
+            )
+        target_start = section_target.get("line_start")
+        target_end = section_target.get("line_end")
+        if (
+            type(target_start) is int
+            and type(target_end) is int
+            and (edit.line_start < target_start or edit.line_end > target_end)
+        ):
+            return (
+                None,
+                f"The model returned a proposed_edit outside the frozen section target line range "
+                f"({format_line_range(edit.line_start, edit.line_end)} vs "
+                f"{format_line_range(target_start, target_end)}), so it was dropped.",
+            )
     checkpoint_inputs = [
         item for item in manifest.get("inputs", []) if not item.get("source_task_id")
     ]
@@ -277,7 +398,10 @@ def normalize_model_proposed_edit(
             f"({format_line_range(edit.line_start, edit.line_end)} for {total_lines} line(s)), "
             "which was dropped.",
         )
-    return edit, None
+    sanitized, sanitize_error = sanitize_proposed_edit(edit)
+    if sanitized is None:
+        return None, f"{sanitize_error} The proposed_edit was dropped."
+    return sanitized, None
 
 
 def validate_and_redact_proposed_edit(
@@ -302,19 +426,29 @@ def validate_and_redact_proposed_edit(
         )
     manifest = task.manifest or {}
     section_target = manifest.get("section_target")
-    if (
-        isinstance(section_target, dict)
-        and section_target.get("path")
-        and (
-            edit.path != section_target.get("path")
-            or edit.base_sha256 != section_target.get("sha256")
-        )
-    ):
-        raise Problem(
-            422,
-            "INVALID_PROPOSED_EDIT",
-            "Proposed edit path and base_sha256 must match the task's frozen section target.",
-        )
+    if isinstance(section_target, dict) and section_target.get("path"):
+        if edit.path != section_target.get("path") or edit.base_sha256 != section_target.get(
+            "sha256"
+        ):
+            raise Problem(
+                422,
+                "INVALID_PROPOSED_EDIT",
+                "Proposed edit path and base_sha256 must match the task's frozen section target.",
+            )
+        target_start = section_target.get("line_start")
+        target_end = section_target.get("line_end")
+        if (
+            type(target_start) is int
+            and type(target_end) is int
+            and (edit.line_start < target_start or edit.line_end > target_end)
+        ):
+            raise Problem(
+                422,
+                "INVALID_PROPOSED_EDIT",
+                f"Proposed edit line range {format_line_range(edit.line_start, edit.line_end)} "
+                f"must stay within the frozen section target "
+                f"{format_line_range(target_start, target_end)}.",
+            )
     matched_ref = next(
         (
             item
@@ -354,21 +488,20 @@ def validate_and_redact_proposed_edit(
             f"Proposed edit line range {format_line_range(edit.line_start, edit.line_end)} "
             f"is outside {edit.path}'s {total_lines} line(s).",
         )
-    redacted_replacement = redact_secrets_preserving_lines(edit.replacement)
-    if len(redacted_replacement) > PROPOSED_EDIT_MAX_REPLACEMENT_CHARS:
+    sanitized, sanitize_error = sanitize_proposed_edit(edit)
+    if sanitized is None:
         raise Problem(
             422,
             "INVALID_PROPOSED_EDIT",
-            f"Proposed edit replacement exceeds the {PROPOSED_EDIT_MAX_REPLACEMENT_CHARS}-character limit.",
+            sanitize_error or "Proposed edit exceeds size bounds after redaction.",
         )
-    redacted_rationale = redact_secrets(edit.rationale)[:PROPOSED_EDIT_MAX_RATIONALE_CHARS]
     return {
         "path": canonical_path,
-        "base_sha256": edit.base_sha256,
-        "line_start": edit.line_start,
-        "line_end": edit.line_end,
-        "replacement": redacted_replacement,
-        "rationale": redacted_rationale,
+        "base_sha256": sanitized.base_sha256,
+        "line_start": sanitized.line_start,
+        "line_end": sanitized.line_end,
+        "replacement": sanitized.replacement,
+        "rationale": sanitized.rationale,
     }
 
 
@@ -420,6 +553,9 @@ def preview_proposed_edit_draft(
             .order_by(ArtifactVersion.path)
         )
     )
+    _, _, verified_deleted_paths = verify_checkpoint_integrity(
+        current_checkpoint, current_artifacts
+    )
     target_artifact = next((a for a in current_artifacts if a.path == edit.path), None)
     if target_artifact is None:
         raise Problem(
@@ -427,12 +563,6 @@ def preview_proposed_edit_draft(
             "STALE_BASE_ARTIFACT",
             f"{edit.path} is no longer present in the current checkpoint "
             f"(c{current_checkpoint.sequence}). Create a new request against c{current_checkpoint.sequence}.",
-        )
-    if sha256(target_artifact.content) != target_artifact.sha256:
-        raise Problem(
-            409,
-            "INPUT_INTEGRITY_ERROR",
-            f"{edit.path} failed its stored integrity check.",
         )
     if target_artifact.sha256 != edit.base_sha256:
         raise Problem(
@@ -466,25 +596,24 @@ def preview_proposed_edit_draft(
     )[:16000]
     summary = data.summary if data and data.summary else default_summary
     base_manifest = current_checkpoint.manifest or {}
-    snapshot_files: list[SnapshotFile] = []
-    for artifact in current_artifacts:
-        mode: Literal["100644", "100755"] = "100755" if artifact.mode == "100755" else "100644"
-        snapshot_files.append(
-            SnapshotFile(
-                path=artifact.path,
-                content=after_content if artifact.path == edit.path else artifact.content,
-                mode=mode,
-                kind=_artifact_kind(artifact.kind),
-            )
+    coverage = _checkpoint_coverage(base_manifest.get("coverage", "selected_files"))
+    snapshot_files: list[SnapshotFile] = [
+        SnapshotFile(
+            path=artifact.path,
+            content=after_content if artifact.path == edit.path else artifact.content,
+            mode=_artifact_mode(artifact.mode),
+            kind=_artifact_kind(artifact.kind),
         )
+        for artifact in current_artifacts
+    ]
     snapshot = Snapshot(
         title=title,
         summary=summary,
         files=snapshot_files,
-        deleted_paths=[],
+        deleted_paths=list(verified_deleted_paths),
         repository=str(base_manifest.get("repository") or "")[:500],
         base_commit=str(base_manifest.get("base_commit") or ""),
-        coverage="selected_files",
+        coverage=coverage,
         findings=[str(item) for item in (base_manifest.get("findings") or [])][:20],
         risks=[str(item) for item in (base_manifest.get("risks") or [])][:20],
         source_task_id=task.id,

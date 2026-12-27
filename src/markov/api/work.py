@@ -35,6 +35,7 @@ from markov.schemas import (
     LeaseRenewal,
     ObjectionDispute,
     ProposedEditPreviewDraft,
+    ProposedEditPreviewResponse,
     Reconcile,
     RunnerHeartbeat,
     TaskReview,
@@ -91,7 +92,11 @@ def reconcile(task_id: str, data: Reconcile, user: Human, db: DB) -> dict:
     return task_view(db, reconcile_task(db, user.id, task_id, data.outcome, data.note))
 
 
-@router.post("/tasks/{task_id}/proposed-edit/preview-draft", status_code=201)
+@router.post(
+    "/tasks/{task_id}/proposed-edit/preview-draft",
+    status_code=201,
+    response_model=ProposedEditPreviewResponse,
+)
 def preview_proposed_edit(
     task_id: str,
     user: Human,
@@ -99,15 +104,17 @@ def preview_proposed_edit(
     config: Config,
     http_request: Request,
     data: ProposedEditPreviewDraft | None = Body(default=None),
-) -> dict:
+) -> ProposedEditPreviewResponse:
     """Create an author-only checkpoint draft from a task result's proposed section edit."""
-    return preview_proposed_edit_draft(
-        db,
-        user.id,
-        task_id,
-        data,
-        config,
-        http_request.headers.get("x-markov-client"),
+    return ProposedEditPreviewResponse.model_validate(
+        preview_proposed_edit_draft(
+            db,
+            user.id,
+            task_id,
+            data,
+            config,
+            http_request.headers.get("x-markov-client"),
+        )
     )
 
 

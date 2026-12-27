@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,7 +18,15 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { api, bytes, formatCommentLines, idempotency, post, splitArtifactLines } from './api'
+import {
+  api,
+  bytes,
+  downloadTextFile,
+  formatCommentLines,
+  idempotency,
+  post,
+  splitArtifactLines,
+} from './api'
 import { Badge, Button, CopyButton, Dialog, Field, Form, Loading, Markdown } from './components'
 import { DiffViewer } from './DiffViewer'
 import { useAction, useToast } from './hooks'
@@ -365,9 +373,23 @@ export function NewRequestModal({
   const [cpId, setCpId] = useState(
     sourceComment?.checkpoint_id ?? checkpoint?.id ?? state.workspace.current_checkpoint_id ?? '',
   )
-  const [sectionArtifactId, setSectionArtifactId] = useState('')
-  const [sectionLineStart, setSectionLineStart] = useState('')
-  const [sectionLineEnd, setSectionLineEnd] = useState('')
+  const initialSectionFromComment =
+    initialKind === 'analysis' && sourceComment && sourceComment.line_start != null
+      ? sourceComment
+      : undefined
+  const [sectionArtifactId, setSectionArtifactId] = useState(
+    initialSectionFromComment?.artifact_id ?? '',
+  )
+  const [sectionLineStart, setSectionLineStart] = useState(
+    initialSectionFromComment?.line_start != null
+      ? String(initialSectionFromComment.line_start)
+      : '',
+  )
+  const [sectionLineEnd, setSectionLineEnd] = useState(
+    initialSectionFromComment?.line_start != null
+      ? String(initialSectionFromComment.line_end ?? initialSectionFromComment.line_start)
+      : '',
+  )
   const [sectionHeading, setSectionHeading] = useState('')
   const selectedCheckpoint = state.checkpoints.find((cp) => cp.id === cpId)
   const checkpointArtifacts = selectedCheckpoint?.artifacts ?? []
@@ -1156,6 +1178,7 @@ export function NewCheckpointModal({
   const [baseCommit, setBaseCommit] = useState(
     initialSnapshot?.base_commit ?? startingCheckpoint?.manifest.base_commit ?? '',
   )
+  const [deletedPaths] = useState<string[]>(initialSnapshot?.deleted_paths ?? [])
   const [files, setFiles] = useState<SnapshotFile[]>(initialSnapshot?.files ?? [])
   const [loading, setLoading] = useState(!initialSnapshot && !!startingCheckpoint?.artifacts.length)
   const [loadError, setLoadError] = useState('')
@@ -1164,6 +1187,12 @@ export function NewCheckpointModal({
   const fileInput = useRef<HTMLInputElement>(null)
   const toast = useToast()
   const navigate = useNavigate()
+  const workspaceMismatchTarget =
+    initialPreview && initialPreview.draft.workspace_id !== state.workspace.id
+      ? initialPreview.draft.workspace_id
+      : sourceTask && sourceTask.workspace_id !== state.workspace.id
+        ? sourceTask.workspace_id
+        : null
   useEffect(() => {
     let active = true
     if (!initialSnapshot && startingCheckpoint?.artifacts.length) {
@@ -1194,22 +1223,39 @@ export function NewCheckpointModal({
       active = false
     }
   }, [initialSnapshot, startingCheckpoint])
-  const snapshot = (): Snapshot & { base_checkpoint_id?: string } => ({
-    title,
-    summary,
-    files,
-    findings: findings.split('\n').filter(Boolean),
-    risks: risks.split('\n').filter(Boolean),
-    repository: project?.project.repository ?? '',
-    base_commit: baseCommit,
-    coverage: files.length ? 'selected_files' : 'document_only',
-    deleted_paths: [],
-    ...(sourceTask ? { source_task_id: sourceTask.id } : {}),
-    ...(startingCheckpoint ? { base_checkpoint_id: startingCheckpoint.id } : {}),
-  })
+  const preservedRepository = initialSnapshot
+    ? initialSnapshot.repository
+    : (project?.project.repository ?? '')
+  const preservedBaseCheckpointId =
+    initialSnapshot?.base_checkpoint_id ?? startingCheckpoint?.id ?? undefined
+  const preservedSourceTaskId = initialSnapshot?.source_task_id ?? sourceTask?.id ?? undefined
+  const snapshot = (): Snapshot & { base_checkpoint_id?: string } => {
+    const activeDeletedPaths = deletedPaths.filter(
+      (path) => !files.some((file) => file.path === path),
+    )
+    const coverage = files.length
+      ? 'selected_files'
+      : (initialSnapshot?.coverage ?? 'document_only')
+    return {
+      title,
+      summary,
+      files,
+      findings: findings.split('\n').filter(Boolean),
+      risks: risks.split('\n').filter(Boolean),
+      repository: preservedRepository,
+      base_commit: baseCommit,
+      coverage,
+      deleted_paths: activeDeletedPaths,
+      ...(preservedSourceTaskId ? { source_task_id: preservedSourceTaskId } : {}),
+      ...(preservedBaseCheckpointId ? { base_checkpoint_id: preservedBaseCheckpointId } : {}),
+    }
+  }
   const createPreview = useAction(
     () => post<DraftPreview>(`/workspaces/${state.workspace.id}/checkpoint-drafts`, snapshot()),
-    setPreview,
+    (next) => {
+      setAcknowledge(false)
+      setPreview(next)
+    },
   )
   const publish = useAction(
     () =>
@@ -1260,7 +1306,29 @@ export function NewCheckpointModal({
       onClose={onClose}
       wide
     >
-      {preview ? (
+      {workspaceMismatchTarget ? (
+        <div className="form-stack">
+          <div className="inline-error" role="alert">
+            <strong>This checkpoint draft belongs to a different exploration</strong>
+            <p>
+              Open the draft in its own exploration so the displayed audience matches the checkpoint
+              being published.
+            </p>
+          </div>
+          <div className="dialog-actions">
+            <Button variant="secondary" type="button" onClick={onClose}>
+              Close
+            </Button>
+            <Link
+              className="button button-primary"
+              to={`/explorations/${workspaceMismatchTarget}${sourceTask ? `?task=${sourceTask.id}` : ''}`}
+              onClick={onClose}
+            >
+              Open target exploration <ArrowRight size={15} />
+            </Link>
+          </div>
+        </div>
+      ) : preview ? (
         <div className="form-stack">
           <div className="publish-preview-head">
             <span className="checkpoint-icon">
@@ -1299,21 +1367,49 @@ export function NewCheckpointModal({
               </strong>
             </div>
           </div>
-          {initialPreview?.diff && preview.draft.id === initialPreview.draft.id && (
-            <div className="preview-diff" aria-label="Draft section diff">
-              <div className="proposed-edit-meta">
-                <code>{initialPreview.diff.path}</code>
-                <Badge tone="blue">{formatCommentLines(initialPreview.diff)}</Badge>
-                <Badge tone="amber">Draft preview — not yet published</Badge>
-              </div>
-              <DiffViewer
-                oldText={initialPreview.diff.before}
-                newText={initialPreview.diff.after}
-                oldTitle={`c${preview.draft.base_sequence} · ${initialPreview.diff.path}`}
-                newTitle={`c${preview.draft.base_sequence + 1} · draft`}
-              />
-            </div>
-          )}
+          {initialPreview?.diff &&
+            (() => {
+              const targetFile = preview.draft.snapshot.files.find(
+                (file) => file.path === initialPreview.diff.path,
+              )
+              const baseFilename = initialPreview.diff.path.split('/').pop() || 'artifact.txt'
+              return (
+                <div className="preview-diff" aria-label="Draft section diff">
+                  <div className="proposed-edit-meta">
+                    <code>{initialPreview.diff.path}</code>
+                    <Badge tone="blue">{formatCommentLines(initialPreview.diff)}</Badge>
+                    <Badge tone="amber">Draft preview — not yet published</Badge>
+                  </div>
+                  {targetFile ? (
+                    <DiffViewer
+                      oldText={initialPreview.diff.before}
+                      newText={targetFile.content}
+                      oldTitle={`c${preview.draft.base_sequence} · ${initialPreview.diff.path}`}
+                      newTitle={`c${preview.draft.base_sequence + 1} · draft`}
+                      downloads={{
+                        oldLabel: `Download c${preview.draft.base_sequence} base`,
+                        newLabel: `Download c${preview.draft.base_sequence + 1} draft`,
+                        onDownloadOld: () =>
+                          downloadTextFile(
+                            `c${preview.draft.base_sequence}-${baseFilename}`,
+                            initialPreview.diff.before,
+                          ),
+                        onDownloadNew: () =>
+                          downloadTextFile(
+                            `c${preview.draft.base_sequence + 1}-draft-${baseFilename}`,
+                            targetFile.content,
+                          ),
+                      }}
+                    />
+                  ) : (
+                    <div className="info-callout" role="status">
+                      Target file <code>{initialPreview.diff.path}</code> was removed from this
+                      draft while editing.
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
           <div className="preview-files">
             {preview.draft.snapshot.files.map((file) => (
               <details key={file.path}>

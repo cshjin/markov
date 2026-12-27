@@ -164,23 +164,32 @@ without changing the frozen-input, human-acceptance model.
 - **Section-level proposed edits with diff-first checkpoint draft review**
   ([#93](https://github.com/cshjin/markov/issues/93), refs
   [#55](https://github.com/cshjin/markov/issues/55), no schema migration): analysis
-  requests accept an optional `section_target` (`{artifact_id, line_start, line_end,
-  heading?}` with `StrictInt` bounds), validated against the frozen checkpoint and line
-  count and frozen into `task.manifest.section_target` with a secret-redacted, bounded
-  `base_excerpt` (≤ 2,000 chars). `ResultPayload` adds optional `proposed_edit` (omitted
-  when unset so existing result hashes stay unchanged), validated against exact frozen
-  checkpoint inputs and line counts and redacted before storage; malformed real-model edits
-  are dropped visibly into `unknowns` while invalid runner submissions return
-  `422 INVALID_PROPOSED_EDIT`. A proposed edit never auto-publishes or raises trust.
-  `POST /v1/tasks/{id}/proposed-edit/preview-draft` (human-only; refuses outsiders `404`,
-  archived explorations `409`, and MCP/runners `403`) checks the current checkpoint's exact
-  file hash (`409 STALE_BASE_ARTIFACT` when changed or deleted), applies the line-range
-  replacement preserving newline semantics and size limits, and creates an author-only
-  `CheckpointDraft` carrying all current checkpoint files for explicit two-phase publication
-  via `/checkpoint-drafts/{draft_id}/publish`. Includes `--section` on `markov ask` /
-  `markov request`, `markov task preview-edit`, `markov checkpoint publish --draft`, the
-  Target section picker in `NewRequestModal`, and the inline Unified/Split `DiffViewer`
-  review panel in `TaskDrawer`.
+  requests (and `POST /v1/artifact-comments/{id}/promote`) accept an optional
+  `section_target` (`{artifact_id, line_start, line_end, heading?}` with `StrictInt`
+  bounds), validated against the frozen checkpoint and line count and frozen into
+  `task.manifest.section_target` with a secret-redacted, bounded `base_excerpt` (≤ 2,000
+  chars). `ResultPayload` adds optional `proposed_edit` (omitted when unset so existing
+  result hashes stay unchanged), validated against exact frozen checkpoint inputs, strict
+  `section_target` line bounds, and artifact line counts and secret-redacted both during
+  model normalization (hosted, OpenAI connector, and `acp_read` ACP sessions, before
+  outboxes or peer-review contexts see drafts) and authoritatively at publication;
+  malformed real-model edits are dropped visibly at the front of `unknowns` while invalid
+  runner submissions return `422 VALIDATION_ERROR` or `422 INVALID_PROPOSED_EDIT`. A
+  proposed edit never auto-publishes or raises trust; explicit follow-ups carry a bounded,
+  redacted `proposed_edit` summary in `prior_results`.
+  `POST /v1/tasks/{id}/proposed-edit/preview-draft` (typed `ProposedEditPreviewResponse`,
+  human-only; refuses outsiders `404`, archived explorations `409`, and MCP/runners `403`)
+  verifies full current-checkpoint integrity (`409 INPUT_INTEGRITY_ERROR`) and target hash
+  (`409 STALE_BASE_ARTIFACT` when changed or deleted), applies exact span-preserving line
+  replacement without rewriting untouched line endings, and creates an author-only
+  `CheckpointDraft` preserving all current checkpoint files and metadata (`deleted_paths`,
+  `coverage`, `repository`, `base_commit`, file modes/kinds) for explicit two-phase
+  publication via `/checkpoint-drafts/{draft_id}/publish`. Includes `--section` on
+  `markov ask` / `markov request`, diff-first `markov task preview-edit`,
+  `markov checkpoint publish --draft`, the Target section picker in `NewRequestModal`,
+  cross-exploration audience guards and full metadata preservation across Back-to-editing
+  in `NewCheckpointModal`, and the inline Unified/Split `DiffViewer` review panel with
+  base/proposed source downloads in `TaskDrawer`.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)

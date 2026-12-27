@@ -19,6 +19,7 @@ import {
   api,
   applySectionReplacement,
   bytes,
+  downloadTextFile,
   formatCommentLines,
   fullDate,
   personName,
@@ -60,6 +61,7 @@ function isResultSummaryInput(input: { path: string; source_task_id?: string | n
 
 export function TaskDrawer({
   taskId,
+  workspaceId,
   onClose,
   onPublish,
   onPreviewDraft,
@@ -68,6 +70,7 @@ export function TaskDrawer({
   onArtifact,
 }: {
   taskId: string
+  workspaceId?: string
   onClose: () => void
   onPublish: (task: Task) => void
   onPreviewDraft?: (preview: ProposedEditDraftPreview, task: Task) => void
@@ -145,6 +148,7 @@ export function TaskDrawer({
     }
   }
   const canManage = isOwner || task?.requester_id === me.user.id
+  const foreignWorkspace = Boolean(workspaceId && task && task.workspace_id !== workspaceId)
   const failureDiagnostic =
     task?.status === 'failed'
       ? task.evidence?.find((item) => item.kind === 'failure_diagnostic')
@@ -194,6 +198,20 @@ export function TaskDrawer({
               <span className="mono">TASK / {task.id.slice(0, 8)}</span>
             </div>
             <h2 className="task-title">{task.title}</h2>
+            {foreignWorkspace && (
+              <div className="warning-callout" role="status">
+                <p>
+                  This task belongs to a different exploration. Open it in its own exploration
+                  before creating or publishing checkpoints so the audience shown matches the draft.
+                </p>
+                <Link
+                  className="text-link"
+                  to={`/explorations/${task.workspace_id}?task=${task.id}`}
+                >
+                  Open in its own exploration <ArrowRight size={13} />
+                </Link>
+              </div>
+            )}
             <div className="task-identity">
               <Avatar name={personName(task.agent_id, project?.agents ?? [])} agent />
               <div>
@@ -776,6 +794,7 @@ export function TaskDrawer({
                   <ProposedEditPanel
                     task={task}
                     proposedEdit={task.result.proposed_edit}
+                    foreignWorkspace={foreignWorkspace}
                     onArtifact={onArtifact}
                     onPreviewDraft={onPreviewDraft}
                   />
@@ -851,9 +870,11 @@ export function TaskDrawer({
                   </details>
                 )}
                 {canManage && <ResultReviewForm key={`${task.id}:${task.version}`} task={task} />}
-                <Button className="full-width" icon={Upload} onClick={() => onPublish(task)}>
-                  Use in a new checkpoint
-                </Button>
+                {!foreignWorkspace && (
+                  <Button className="full-width" icon={Upload} onClick={() => onPublish(task)}>
+                    Use in a new checkpoint
+                  </Button>
+                )}
                 <UseInSession
                   item={{
                     workspace: task.workspace_id,
@@ -1067,11 +1088,13 @@ export function TaskDrawer({
 function ProposedEditPanel({
   task,
   proposedEdit,
+  foreignWorkspace,
   onArtifact,
   onPreviewDraft,
 }: {
   task: Task
   proposedEdit: ProposedEdit
+  foreignWorkspace: boolean
   onArtifact: (id: string) => void
   onPreviewDraft?: (preview: ProposedEditDraftPreview, task: Task) => void
 }) {
@@ -1113,6 +1136,7 @@ function ProposedEditPanel({
           proposedEdit.replacement,
         )
       : undefined
+  const baseFilename = proposedEdit.path.split('/').pop() || 'artifact.txt'
   const isStaleError =
     previewError instanceof ApiError && previewError.code === 'STALE_BASE_ARTIFACT'
   return (
@@ -1152,6 +1176,13 @@ function ProposedEditPanel({
           newText={proposedContent}
           oldTitle={`c${task.checkpoint_sequence} · ${proposedEdit.path}`}
           newTitle="Proposed edit"
+          downloads={{
+            oldLabel: `Download c${task.checkpoint_sequence} base`,
+            newLabel: 'Download proposed text',
+            onDownloadOld: () =>
+              downloadTextFile(`c${task.checkpoint_sequence}-${baseFilename}`, baseContent),
+            onDownloadNew: () => downloadTextFile(`proposed-${baseFilename}`, proposedContent),
+          }}
         />
       ) : null}
       {previewError && (
@@ -1165,16 +1196,26 @@ function ProposedEditPanel({
         </div>
       )}
       <div className="proposed-edit-actions">
-        <Button
-          icon={GitCommitHorizontal}
-          loading={previewDraft.isPending}
-          onClick={() => previewDraft.mutate()}
-        >
-          Create draft checkpoint &amp; review…
-        </Button>
-        <span className="muted text-small">
-          Creates an author-only draft for diff inspection; nothing is published until you confirm.
-        </span>
+        {foreignWorkspace ? (
+          <Link className="text-link" to={`/explorations/${task.workspace_id}?task=${task.id}`}>
+            Open this task in its own exploration to create a draft checkpoint{' '}
+            <ArrowRight size={13} />
+          </Link>
+        ) : (
+          <>
+            <Button
+              icon={GitCommitHorizontal}
+              loading={previewDraft.isPending}
+              onClick={() => previewDraft.mutate()}
+            >
+              Create draft checkpoint &amp; review…
+            </Button>
+            <span className="muted text-small">
+              Creates an author-only draft for diff inspection; nothing is published until you
+              confirm.
+            </span>
+          </>
+        )}
       </div>
     </section>
   )

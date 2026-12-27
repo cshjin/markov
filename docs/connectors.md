@@ -145,11 +145,16 @@ markov checkpoint publish --draft DRAFT_ID --sha256 MANIFEST_SHA256
 ```
 
 `--section ARTIFACT_ID:START-END` (available on `markov ask` and `markov request --kind analysis`)
-freezes that exact checkpoint artifact and line range into the task manifest so the agent
-can optionally return a `proposed_edit` suggestion. `markov task preview-edit` creates an
-author-only checkpoint draft checked against the exploration's current checkpoint (refusing
-`409 STALE_BASE_ARTIFACT` if the file changed since freezing) and prints the draft ID and
-exact manifest hash for explicit publication via `markov checkpoint publish --draft`. See
+freezes that exact checkpoint artifact and line range into the task manifest so hosted
+models, OpenAI connectors, and `acp_read` ACP coding agents can optionally return a
+validated, secret-redacted `proposed_edit` suggestion (native OpenCode stateless generation
+focuses on prose analysis and does not currently emit `proposed_edit`).
+`markov task preview-edit` creates an author-only checkpoint draft checked against the
+exploration's current checkpoint (refusing `409 STALE_BASE_ARTIFACT` if the file changed
+since freezing), prints a bounded unified diff alongside the exploration's audience, and
+prints the draft ID and exact manifest hash for explicit publication via
+`markov checkpoint publish --draft DRAFT_ID --sha256 MANIFEST_SHA256` (`--draft` cannot be
+combined with `--workspace`, and `--yes` requires an explicit `--sha256`). See
 [Section-level proposed edits](api.md#section-level-proposed-edits).
 
 ## Standing requests

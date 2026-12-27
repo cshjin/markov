@@ -323,27 +323,6 @@ class ArtifactCommentCreate(Input):
     line_end: StrictInt | None = None
 
 
-class CommentPromote(AcceptanceCriteriaInput):
-    title: Title
-    body: Body | None = None
-    target_kind: Literal["human", "agent"]
-    target_id: str
-    kind: Literal["analysis", "experiment", "clarification", "review", "decision"] = "analysis"
-    checkpoint_id: str | None = None
-    runner_id: str | None = None
-    recipe_id: str | None = None
-    acp_profile: AcpProfileName | None = None
-    peer_agent_id: str | None = None
-    gap_finder_agent_id: str | None = None
-    roundtable_agent_ids: list[str] = Field(default_factory=list, max_length=3)
-    source_task_id: str | None = None
-    research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
-    source_annotation_id: str | None = None
-    skill_ids: list[Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]] = Field(
-        default_factory=list, max_length=10
-    )
-
-
 class SectionTarget(Input):
     artifact_id: str = Field(min_length=1, max_length=64)
     line_start: StrictInt = Field(ge=1)
@@ -373,6 +352,28 @@ class SectionTarget(Input):
         if self.line_end < self.line_start:
             raise ValueError("line_end must be greater than or equal to line_start.")
         return self
+
+
+class CommentPromote(AcceptanceCriteriaInput):
+    title: Title
+    body: Body | None = None
+    target_kind: Literal["human", "agent"]
+    target_id: str
+    kind: Literal["analysis", "experiment", "clarification", "review", "decision"] = "analysis"
+    checkpoint_id: str | None = None
+    runner_id: str | None = None
+    recipe_id: str | None = None
+    acp_profile: AcpProfileName | None = None
+    peer_agent_id: str | None = None
+    gap_finder_agent_id: str | None = None
+    roundtable_agent_ids: list[str] = Field(default_factory=list, max_length=3)
+    source_task_id: str | None = None
+    research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
+    source_annotation_id: str | None = None
+    section_target: SectionTarget | None = None
+    skill_ids: list[Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]] = Field(
+        default_factory=list, max_length=10
+    )
 
 
 class RequestCreate(AcceptanceCriteriaInput):
@@ -752,6 +753,36 @@ class ProposedEdit(Input):
 class ProposedEditPreviewDraft(Input):
     title: Title | None = None
     summary: Body | None = None
+
+
+class ProposedEditDiff(BaseModel):
+    path: str
+    base_sha256: str
+    before: str
+    after: str
+    line_start: int
+    line_end: int
+    rationale: str
+
+
+class CheckpointDraftRecord(BaseModel):
+    id: str
+    tenant_id: str
+    project_id: str
+    workspace_id: str
+    author_id: str
+    snapshot: dict[str, Any]
+    manifest_sha256: str
+    base_sequence: int
+    published_id: str | None = None
+    created_at: float
+
+
+class ProposedEditPreviewResponse(BaseModel):
+    draft: CheckpointDraftRecord
+    manifest: dict[str, Any]
+    warnings: list[str]
+    diff: ProposedEditDiff
 
 
 class ResultPayload(Input):

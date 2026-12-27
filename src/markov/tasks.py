@@ -70,6 +70,7 @@ from markov.reviews import latest_review
 from markov.schemas import RequestCreate, ResultPayload
 from markov.section_edits import (
     freeze_section_target,
+    prior_proposed_edit_summary,
     validate_and_redact_proposed_edit,
     verify_frozen_section_target,
 )
@@ -545,6 +546,11 @@ def make_task(
                 else None,
                 "review_status": source.review_status,
                 "review": latest_review(db, source),
+                **(
+                    {"proposed_edit": prior_edit}
+                    if (prior_edit := prior_proposed_edit_summary(source.result))
+                    else {}
+                ),
             }
             for source in db.scalars(
                 select(Task)

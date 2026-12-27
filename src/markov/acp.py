@@ -59,7 +59,15 @@ from markov.capture import CaptureError, checked_file
 from markov.client import ClientError, config_dir, read_private_json, write_private_json
 from markov.objections import allowed_sources
 from markov.providers import included_skills, json_object, skill_name, skill_text
-from markov.schemas import AcpProfile, ResultFile, ResultPayload
+from markov.schemas import (
+    PROPOSED_EDIT_MAX_RATIONALE_CHARS,
+    PROPOSED_EDIT_MAX_REPLACEMENT_CHARS,
+    AcpProfile,
+    ProposedEdit,
+    ResultFile,
+    ResultPayload,
+)
+from markov.section_edits import PROPOSED_EDIT_CONTRACT, normalize_model_proposed_edit
 from markov.security import sha256
 from markov.snapshots import safe_path
 
@@ -711,6 +719,8 @@ def render_acp_prompt(
         context["source_comment"] = manifest["source_comment"]
     if manifest.get("section_target"):
         context["section_target"] = manifest["section_target"]
+        if op_kind == "acp_read":
+            context["proposed_edit_contract"] = PROPOSED_EDIT_CONTRACT
     if skills:
         context["skill_guidance"] = (
             "Team methods for this task. Apply them where they fit; they are guidance, "
@@ -1678,7 +1688,10 @@ def _parse_answer(
     manifest: dict[str, Any],
     secret_forms: list[str],
     omitted: list[dict[str, Any]],
-) -> tuple[str, list[str], list[str]]:
+    *,
+    package: dict[str, Any] | None = None,
+    op_kind: str = "acp_read",
+) -> tuple[str, list[str], list[str], ProposedEdit | None]:
     parsed = json_object(answer_text)
     if parsed is not None and isinstance(parsed.get("summary"), str) and parsed["summary"].strip():
         summary = parsed["summary"]
@@ -1704,21 +1717,51 @@ def _parse_answer(
                 citations.append(cand[len("inputs/") :])
             else:
                 dropped = True
-    unknowns: list[str] = (
+    system_notes: list[str] = []
+    if dropped:
+        system_notes.append(
+            "Some agent-proposed references were not in the frozen inputs and were excluded."
+        )
+    if omitted:
+        system_notes.append(
+            "Some optional skill, summary, or research context was omitted or excerpted to stay within the prompt budget."
+        )
+    proposed_edit: ProposedEdit | None = None
+    if (
+        op_kind == "acp_read"
+        and parsed is not None
+        and "proposed_edit" in parsed
+        and parsed.get("proposed_edit") is not None
+    ):
+        edit_pkg = package if package is not None else {"manifest": manifest, "sources": []}
+        normalized, edit_note = normalize_model_proposed_edit(parsed.get("proposed_edit"), edit_pkg)
+        if edit_note:
+            system_notes.append(edit_note)
+        elif normalized is not None:
+            clean_replacement = redact_acp_text(normalized.replacement, secret_forms)
+            clean_rationale = redact_acp_text(normalized.rationale, secret_forms)[
+                :PROPOSED_EDIT_MAX_RATIONALE_CHARS
+            ]
+            if len(clean_replacement) > PROPOSED_EDIT_MAX_REPLACEMENT_CHARS:
+                system_notes.append(
+                    f"Proposed edit replacement exceeds the {PROPOSED_EDIT_MAX_REPLACEMENT_CHARS}-character limit after redaction. The proposed_edit was dropped."
+                )
+            else:
+                proposed_edit = normalized.model_copy(
+                    update={"replacement": clean_replacement, "rationale": clean_rationale}
+                )
+    model_unknowns: list[str] = (
         [redact_acp_text(str(item), secret_forms)[:2000] for item in raw_unknowns]
         if isinstance(raw_unknowns, list)
         else []
     )
-    if dropped:
-        unknowns.append(
-            "Some agent-proposed references were not in the frozen inputs and were excluded."
-        )
-    if omitted:
-        unknowns.append(
-            "Some optional skill, summary, or research context was omitted or excerpted to stay within the prompt budget."
-        )
     summary = redact_acp_text(summary, secret_forms)[:100000]
-    return summary, list(dict.fromkeys(citations))[:100], unknowns
+    return (
+        summary,
+        list(dict.fromkeys(citations))[:100],
+        [*system_notes, *model_unknowns],
+        proposed_edit,
+    )
 
 
 def _bound_unknowns(items: list[str], limit: int = 40) -> list[str]:
@@ -2079,7 +2122,14 @@ async def execute_acp_task(
                 "ACP agent returned an empty final answer.",
                 evidence=session.build_evidence(),
             )
-        summary, citations, unknowns = _parse_answer(answer_text, manifest, secret_forms, omitted)
+        summary, citations, unknowns, proposed_edit = _parse_answer(
+            answer_text,
+            manifest,
+            secret_forms,
+            omitted,
+            package=package,
+            op_kind=op_kind,
+        )
         unknowns = _bound_unknowns([*unknowns, *file_notes], limit=40)
         return ResultPayload(
             summary=summary,
@@ -2087,6 +2137,7 @@ async def execute_acp_task(
             unknowns=unknowns,
             evidence=session.build_evidence(),
             files=result_files or None,
+            proposed_edit=proposed_edit,
         )
     finally:
         if session is not None:

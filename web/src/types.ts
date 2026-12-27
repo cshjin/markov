@@ -324,7 +324,8 @@ export interface Snapshot {
   base_commit: string
   coverage: 'selected_files' | 'document_only'
   deleted_paths: string[]
-  source_task_id?: string
+  source_task_id?: string | null
+  base_checkpoint_id?: string | null
 }
 export interface LocalOrigin {
   schema_version?: string
@@ -393,7 +394,13 @@ export interface ProposedEdit {
   rationale: string
 }
 export interface DraftPreview {
-  draft: { id: string; manifest_sha256: string; base_sequence: number; snapshot: Snapshot }
+  draft: {
+    id: string
+    workspace_id: string
+    manifest_sha256: string
+    base_sequence: number
+    snapshot: Snapshot
+  }
   manifest: Checkpoint['manifest']
   warnings: string[]
 }

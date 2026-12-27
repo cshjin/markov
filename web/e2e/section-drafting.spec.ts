@@ -1,6 +1,7 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { applySectionReplacement } from '../src/api'
 
 async function expectAccessible(page: Page, selector: string) {
   const result = await new AxeBuilder({ page })
@@ -14,7 +15,15 @@ async function expectAccessible(page: Page, selector: string) {
   ).toEqual([])
 }
 
-test('section-targeted edit renders inline DiffViewer in TaskDrawer, publishes via draft review, enforces stale guard, and passes Axe WCAG 2.1 AA', async ({
+test('applySectionReplacement preserves untouched line endings and adjacent blank lines verbatim (H4)', () => {
+  expect(applySectionReplacement('x\ny\r\nz\n', 3, 3, 'z')).toBe('x\ny\r\nz\n')
+  expect(applySectionReplacement('a\r\nb\nc\nd', 2, 2, 'B')).toBe('a\r\nB\nc\nd')
+  expect(applySectionReplacement('a\n\nb', 3, 3, '')).toBe('a\n\n')
+  expect(applySectionReplacement('\nb', 2, 2, '')).toBe('\n')
+  expect(applySectionReplacement('a\nb\nc\n', 2, 2, 'X\nY\n')).toBe('a\nX\nY\nc\n')
+})
+
+test('section-targeted edit renders inline DiffViewer in TaskDrawer, preserves metadata across Back to editing, guards cross-exploration audience, enforces stale guard, and passes Axe WCAG 2.1 AA', async ({
   page,
 }) => {
   const errors: string[] = []
@@ -57,6 +66,18 @@ test('section-targeted edit renders inline DiffViewer in TaskDrawer, publishes v
   expect(wsResp.ok()).toBeTruthy()
   const workspace = await wsResp.json()
 
+  // Second restricted exploration in the same project to verify H1 cross-exploration audience guard.
+  const otherWsResp = await page.request.post(`/v1/projects/${project.id}/workspaces`, {
+    headers,
+    data: {
+      title: 'Private exploration',
+      goal: 'Restricted audience exploration.',
+      visibility: 'restricted',
+    },
+  })
+  expect(otherWsResp.ok()).toBeTruthy()
+  const otherWorkspace = await otherWsResp.json()
+
   const originalDesign = [
     '# Scheduler recovery',
     'Line 2: lease duration defaults to 30 seconds.',
@@ -72,6 +93,8 @@ test('section-targeted edit renders inline DiffViewer in TaskDrawer, publishes v
     data: {
       title: 'Initial recovery draft',
       summary: 'Two files ready for section-level editing.',
+      base_commit: 'abcdef1234',
+      deleted_paths: ['retired.md'],
       files: [
         { path: 'design.md', content: originalDesign, kind: 'document' },
         { path: 'notes.txt', content: untouchedNotes, kind: 'document' },
@@ -124,10 +147,12 @@ test('section-targeted edit renders inline DiffViewer in TaskDrawer, publishes v
   await expect(proposedPanel).toContainText('L2–L4')
   await expect(proposedPanel).toContainText('Lease invariants')
 
-  // Verify inline DiffViewer renders Unified and Split views inside TaskDrawer.
+  // Verify inline DiffViewer + source download buttons (M6) render inside TaskDrawer.
   const diffRegion = proposedPanel.getByRole('region', { name: 'Code diff viewer' })
   await expect(diffRegion).toBeVisible()
   await expect(diffRegion).toContainText('Revised section (L2–L4 (Lease invariants))')
+  await expect(proposedPanel.getByRole('button', { name: 'Download c1 base' })).toBeVisible()
+  await expect(proposedPanel.getByRole('button', { name: 'Download proposed text' })).toBeVisible()
   await proposedPanel.getByRole('button', { name: 'Split', exact: true }).click()
   await expect(proposedPanel.getByRole('button', { name: 'Split', exact: true })).toHaveAttribute(
     'aria-pressed',
@@ -139,8 +164,34 @@ test('section-targeted edit renders inline DiffViewer in TaskDrawer, publishes v
   const taskId = new URL(page.url()).searchParams.get('task')
   expect(taskId).toBeTruthy()
 
-  // Click "Create draft checkpoint & review…" -> lands directly on Checkpoint Publish confirmation with diff.
-  await proposedPanel.getByRole('button', { name: 'Create draft checkpoint & review…' }).click()
+  // H1: Opening this task from a different exploration keeps the diff read-only and blocks cross-workspace publish!
+  await page.goto(`/explorations/${otherWorkspace.id}?task=${taskId}`)
+  const foreignDrawer = page.getByRole('dialog')
+  await expect(foreignDrawer).toBeVisible()
+  await expect(foreignDrawer).toContainText('This task belongs to a different exploration.')
+  const foreignPanel = foreignDrawer.getByRole('region', { name: 'Proposed section edit' })
+  await expect(foreignPanel).toBeVisible()
+  await expect(
+    foreignPanel.getByRole('button', { name: 'Create draft checkpoint & review…' }),
+  ).toHaveCount(0)
+  await expect(
+    foreignPanel.getByRole('link', {
+      name: /Open this task in its own exploration to create a draft checkpoint/,
+    }),
+  ).toBeVisible()
+  await expectAccessible(page, 'dialog[open]')
+
+  // Follow the link back to the task's own exploration and proceed with draft preview + Back to editing (H2)!
+  await foreignPanel
+    .getByRole('link', {
+      name: /Open this task in its own exploration to create a draft checkpoint/,
+    })
+    .click()
+  const ownDrawer = page.getByRole('dialog')
+  const ownPanel = ownDrawer.getByRole('region', { name: 'Proposed section edit' })
+  await expect(ownPanel).toBeVisible()
+  await ownPanel.getByRole('button', { name: 'Create draft checkpoint & review…' }).click()
+
   const publishModal = page.getByRole('dialog')
   await expect(
     publishModal.getByRole('heading', { name: 'A checkpoint, ready to share.' }),
@@ -148,17 +199,31 @@ test('section-targeted edit renders inline DiffViewer in TaskDrawer, publishes v
   await expect(publishModal).toContainText('Draft preview — not yet published')
   await expect(publishModal).toContainText('IMMUTABLE MANIFEST · SHA-256')
   await expect(publishModal.getByRole('region', { name: 'Code diff viewer' })).toBeVisible()
+  await expect(publishModal.getByRole('button', { name: 'Download c1 base' })).toBeVisible()
+  await expect(publishModal.getByRole('button', { name: 'Download c2 draft' })).toBeVisible()
   await expectAccessible(page, 'dialog[open]')
+
+  // H2: Click "Back to editing", refine checkpoint title, click "Review checkpoint" -> diff stays live & metadata preserved!
+  await publishModal.getByRole('button', { name: 'Back to editing' }).click()
+  await publishModal.getByLabel('Checkpoint title').fill('Adopt refined lease reconciliation copy')
+  await publishModal.getByRole('button', { name: 'Review checkpoint' }).click()
+  await expect(
+    publishModal.getByRole('heading', { name: 'A checkpoint, ready to share.' }),
+  ).toBeVisible()
+  await expect(publishModal.getByRole('region', { name: 'Code diff viewer' })).toBeVisible()
 
   // Confirm and publish the new immutable checkpoint c2!
   await publishModal.getByRole('button', { name: 'Publish checkpoint' }).click()
   await expect(publishModal).toHaveCount(0)
 
-  // Verify c2 is published with ONLY the targeted lines changed and notes.txt preserved intact!
+  // Verify c2 is published preserving deleted_paths, base_commit, source_task_id, and untouched notes.txt!
   const afterState = await (await page.request.get(`/v1/workspaces/${workspace.id}`)).json()
   expect(afterState.workspace.checkpoint_seq).toBe(2)
   const c2 = afterState.checkpoints.find((cp: { sequence: number }) => cp.sequence === 2)
   expect(c2).toBeTruthy()
+  expect(c2.title).toBe('Adopt refined lease reconciliation copy')
+  expect(c2.manifest.deleted_paths).toEqual(['retired.md'])
+  expect(c2.manifest.base_commit).toBe('abcdef1234')
   const c2DesignMeta = c2.artifacts.find((a: { path: string }) => a.path === 'design.md')
   const c2NotesMeta = c2.artifacts.find((a: { path: string }) => a.path === 'notes.txt')
   const c2Design = await (await page.request.get(`/v1/artifacts/${c2DesignMeta.id}`)).json()

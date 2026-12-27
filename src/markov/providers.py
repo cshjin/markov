@@ -340,8 +340,22 @@ async def analyze(
         if extra.get("dispositions"):
             summary += f"\n\n{MOCK_REVISION}"
         section_target = manifest.get("section_target")
+        full_target_content: str | None = None
+        if isinstance(section_target, dict) and section_target.get("artifact_id"):
+            matched_source = next(
+                (
+                    src
+                    for src in package.get("sources", [])
+                    if src.get("artifact_id") == section_target["artifact_id"]
+                    and not src.get("truncated")
+                    and isinstance(src.get("content"), str)
+                ),
+                None,
+            )
+            if matched_source is not None:
+                full_target_content = matched_source["content"]
         proposed_edit = (
-            mock_proposed_edit(section_target, manifest["goal"])
+            mock_proposed_edit(section_target, manifest["goal"], full_content=full_target_content)
             if isinstance(section_target, dict)
             and section_target.get("path")
             and stage not in {"review", "dispositions"}
@@ -451,14 +465,16 @@ async def analyze(
     structured = json_object(content) or {}
     citations = parsed.get("citations", [])
     citations = [p for p in citations if isinstance(p, str)] if isinstance(citations, list) else []
-    unknowns = parsed.get("unknowns", [])
-    unknowns = [str(u)[:2000] for u in unknowns[:37]] if isinstance(unknowns, list) else []
+    raw_unknowns = parsed.get("unknowns", [])
+    # Structural validation warnings come first so model-emitted unknowns and later
+    # critique-ledger notes cannot silently push them past the 40-item ResultPayload limit.
+    system_notes: list[str] = []
     if set(citations) - allowed:
-        unknowns.append(
+        system_notes.append(
             "Some model-proposed references were not in the frozen inputs and were excluded."
         )
     if context["omitted"]:
-        unknowns.append(
+        system_notes.append(
             "Some source material was omitted or excerpted to stay within the context budget."
         )
     proposed_edit = None
@@ -467,11 +483,16 @@ async def analyze(
             parsed.get("proposed_edit"), package
         )
         if edit_note:
-            unknowns.append(edit_note)
+            system_notes.append(edit_note)
+    model_unknowns = (
+        [str(u)[:2000] for u in raw_unknowns[: max(0, 40 - len(system_notes))]]
+        if isinstance(raw_unknowns, list)
+        else []
+    )
     result = ResultPayload(
         summary=str(parsed["summary"])[:100000],
         citations=list(dict.fromkeys(p for p in citations if p in allowed))[:100],
-        unknowns=unknowns[:40],
+        unknowns=[*system_notes, *model_unknowns][:40],
         proposed_edit=proposed_edit,
     )
     usage = body.get("usage") or {}

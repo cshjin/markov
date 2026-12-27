@@ -1052,15 +1052,30 @@ export function WorkspacePage() {
         <TaskDrawer
           key={params.get('task')!}
           taskId={params.get('task')!}
+          workspaceId={workspace.id}
           onClose={() => selectParam('task')}
           onArtifact={openArtifact}
           onPublish={(task) => {
+            if (task.workspace_id !== state.workspace.id) {
+              toast('Open this task in its own exploration before publishing a checkpoint.', true)
+              return
+            }
             selectParam('task')
             setSourceTask(task)
             setDraftPreview(undefined)
             setNewCheckpoint(true)
           }}
           onPreviewDraft={(preview, task) => {
+            if (
+              task.workspace_id !== state.workspace.id ||
+              preview.draft.workspace_id !== state.workspace.id
+            ) {
+              toast(
+                'This draft belongs to a different exploration. Open it there so the audience shown matches.',
+                true,
+              )
+              return
+            }
             selectParam('task')
             setSourceTask(task)
             setDraftPreview(preview)

@@ -421,6 +421,12 @@ class HostedWorker:
                         "model_profile": answer.metadata.get("model_profile"),
                     },
                 )
+            section_note = (
+                " Because this task targets a specific section, explicitly retain, revise, or omit "
+                "any proposed_edit in your final JSON response."
+                if manifest.get("section_target")
+                else ""
+            )
             final = await analyze(
                 self.settings,
                 package,
@@ -430,7 +436,7 @@ class HostedWorker:
                         "Synthesize the lead draft and the independent roundtable answers. "
                         "Preserve disagreements explicitly; do not average them away. Note "
                         "where answers converge, where they diverge, and what remains unknown. "
-                        "Peer agreement is not independent verification."
+                        "Peer agreement is not independent verification." + section_note
                     ),
                     "draft": primary.result.model_dump(exclude={"evidence"}),
                     "roundtable": [
@@ -511,12 +517,22 @@ class HostedWorker:
                     "model_profile": review.metadata.get("model_profile"),
                 },
             )
+            section_note = (
+                " Because this task targets a specific section, explicitly retain, revise, or omit "
+                "any proposed_edit in your final JSON response."
+                if manifest.get("section_target")
+                else ""
+            )
             final = await analyze(
                 self.settings,
                 package,
                 collaboration={
                     "mode": "synthesize",
-                    "instruction": "Revise the draft in light of the peer review. Explicitly retain disagreements and uncertainties; peer agreement is not independent execution verification.",
+                    "instruction": (
+                        "Revise the draft in light of the peer review. Explicitly retain "
+                        "disagreements and uncertainties; peer agreement is not independent "
+                        "execution verification." + section_note
+                    ),
                     "draft": primary.result.model_dump(exclude={"evidence"}),
                     "peer_review": review.result.model_dump(exclude={"evidence"}),
                 },
@@ -638,6 +654,12 @@ class HostedWorker:
                     "review": review.result.model_dump(exclude={"evidence", "ledger"}),
                 }
             )
+        section_note = (
+            " Because this task targets a specific section, explicitly retain, revise, or omit "
+            "any proposed_edit in your final JSON response."
+            if manifest.get("section_target")
+            else ""
+        )
         final = await analyze(
             self.settings,
             package,
@@ -647,7 +669,7 @@ class HostedWorker:
                     "Revise the draft in light of the critiques. Answer every objection by "
                     "its id: address it in the revised text, reject it with a reason, or "
                     "leave it open. Keep disagreements and uncertainties explicit; peer "
-                    "agreement is not independent verification."
+                    "agreement is not independent verification." + section_note
                 ),
                 "draft": shown,
                 "critiques": critiques,
