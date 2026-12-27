@@ -14,7 +14,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api, ApiError, bytes, fullDate, idempotency, patch, personName, post } from '../api'
-import { hasAvailableModelProfile } from '../agents'
+import { hasAvailableModelProfile, isTaskApprovalExpired } from '../agents'
 import { HANDLE_PATTERN } from '../patterns'
 import {
   Avatar,
@@ -791,7 +791,11 @@ function FleetWork({ fleet, owned }: { fleet: Fleet; owned: boolean }) {
                       {task.checkpoint_sequence} · {fullDate(task.created_at)}
                     </small>
                   </div>
-                  <Status value={task.status} />
+                  {isTaskApprovalExpired(task) ? (
+                    <Badge tone="amber">Approval expired</Badge>
+                  ) : (
+                    <Status value={task.status} />
+                  )}
                   <ArrowRight size={15} />
                 </Link>
               ))}
@@ -1065,7 +1069,11 @@ function FleetDelegationModal({
                     {task.title} · c{task.checkpoint_sequence}
                   </small>
                 </div>
-                <Status value={task.status} />
+                {isTaskApprovalExpired(task) ? (
+                  <Badge tone="amber">Approval expired</Badge>
+                ) : (
+                  <Status value={task.status} />
+                )}
                 <ArrowRight size={15} />
               </Link>
             ))}

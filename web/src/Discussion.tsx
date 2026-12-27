@@ -28,6 +28,7 @@ import {
   deriveRequestTitle,
   findMentionedAgents,
   findPostedMessageAgents,
+  isTaskApprovalExpired,
   resolveAgentRequestRoute,
 } from './agents'
 import { Avatar, Badge, Button, Empty, Markdown, Status } from './components'
@@ -1216,27 +1217,39 @@ export function MessageCard({
             )}
           </div>
         )}
-        {taskStatus && (
-          <button type="button" className="inline-task" onClick={() => onTask(task.id)}>
-            <Bot size={17} />
-            <div>
-              <strong>{task.title}</strong>
-              <small>
-                {task.status === 'queued'
-                  ? 'Waiting for an available execution endpoint'
-                  : task.status === 'running'
-                    ? 'Working from the frozen shared checkpoint'
-                    : task.status === 'approval_required'
-                      ? 'Waiting for the agent owner’s approval'
-                      : task.status === 'failed'
-                        ? task.error
-                        : 'Open the work item for its outcome and evidence'}
-              </small>
-            </div>
-            <Status value={task.status} />
-            <ArrowRight size={15} />
-          </button>
-        )}
+        {taskStatus &&
+          (() => {
+            const approvalExpired = isTaskApprovalExpired(task)
+            return (
+              <button type="button" className="inline-task" onClick={() => onTask(task.id)}>
+                <Bot size={17} />
+                <div>
+                  <strong>{task.title}</strong>
+                  <small>
+                    {task.status === 'queued'
+                      ? 'Waiting for an available execution endpoint'
+                      : task.status === 'running'
+                        ? 'Working from the frozen shared checkpoint'
+                        : task.status === 'approval_required'
+                          ? approvalExpired
+                            ? isArchived
+                              ? 'Approval expired — reopen this exploration to create a fresh request'
+                              : 'Approval expired — open to create a fresh request'
+                            : 'Waiting for the agent owner’s approval'
+                          : task.status === 'failed'
+                            ? task.error
+                            : 'Open the work item for its outcome and evidence'}
+                  </small>
+                </div>
+                {approvalExpired ? (
+                  <Badge tone="amber">Approval expired</Badge>
+                ) : (
+                  <Status value={task.status} />
+                )}
+                <ArrowRight size={15} />
+              </button>
+            )
+          })()}
         {onReply && !isArchived && (
           <div className="message-actions">
             <button

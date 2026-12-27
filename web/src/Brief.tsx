@@ -11,6 +11,7 @@ import {
   TriangleAlert,
 } from 'lucide-react'
 import { api, fullDate, personName, post, timeAgo } from './api'
+import { isTaskApprovalExpired } from './agents'
 import { Badge, Button, Empty, ErrorState, Loading, SectionHeading, Status } from './components'
 import { useToast } from './hooks'
 import { EventList } from './pages/Dashboard'
@@ -273,7 +274,12 @@ export function BriefView({ workspaceId, open }: { workspaceId: string; open: Br
                       >
                         {item.title}
                       </button>{' '}
-                      <Status value={item.status} /> {isNew(task ?? item.request_id)}
+                      {isTaskApprovalExpired(item) ? (
+                        <Badge tone="amber">Approval expired</Badge>
+                      ) : (
+                        <Status value={item.status} />
+                      )}{' '}
+                      {isNew(task ?? item.request_id)}
                       <small className="brief-reason">{item.readiness.summary}</small>
                     </li>
                   )
