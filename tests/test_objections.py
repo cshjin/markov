@@ -942,12 +942,32 @@ def test_dispute_idempotency_replay_conflict_scoping_and_client(
     assert diff_note.status_code == 409
     assert diff_note.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
 
-    # Same key + different objection returns 409 IDEMPOTENCY_CONFLICT.
+    # Same key + different objection on the SAME task returns 409 IDEMPOTENCY_CONFLICT.
     diff_obj = client.post(
         f"{route}/obj-3/disputes", headers=bob_headers, json={"note": "Disagree."}
     )
     assert diff_obj.status_code == 409
     assert diff_obj.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+
+    # Idempotency is scoped to (actor, task): reusing the key on a DIFFERENT task succeeds.
+    other_created = create_request(
+        client,
+        team,
+        title="Second reviewed task",
+        acceptance_criteria=CRITERIA,
+        peer_agent_id=detail["manifest"]["peer"]["id"],
+        gap_finder_agent_id=detail["manifest"]["gap_finder"]["id"],
+    )
+    assert other_created.status_code == 201, other_created.text
+    other_id = other_created.json()["task"]["id"]
+    run(database, config, other_id)
+    other_dispute = client.post(
+        f"/v1/tasks/{other_id}/objections/obj-2/disputes",
+        headers=bob_headers,
+        json={"note": "Disagree on second task."},
+    )
+    assert other_dispute.status_code == 201, other_dispute.text
+    assert other_dispute.json()["id"] != first.json()["id"]
 
     # A different person may use the same key independently.
     alice = client.post(
@@ -1031,3 +1051,198 @@ def test_carried_open_objections_record_omissions_without_false_drift(
     assert drifted["input_drift"]["material"] is True
     assert drifted["input_drift"]["counts"] == {"objection_disputed": 1}
     assert drifted["input_drift"]["items"][0]["objection_id"] == "obj-2"
+
+
+def test_incomplete_ledger_handles_malformed_metadata_and_stays_off_evidence_tab(
+    client, team, database, config, monkeypatch
+):
+    from markov.objections import MAX_DIAGNOSTIC_MODEL_CHARS
+
+    # Attach a project skill so hosted metadata includes skills_included for SkillReceipt.
+    skill = client.post(
+        f"/v1/projects/{team['project']['id']}/skills",
+        headers=team["alice"]["headers"],
+        json={
+            "handle": "units-diag",
+            "title": "Units for diagnostics",
+            "content": "# Units\nReport seconds.",
+        },
+    )
+    assert skill.status_code == 201, skill.text
+    skill_id = skill.json()["id"]
+    hosted(database, team)
+    challenger, gap_finder = critics(client, team, "diag-challenger", "diag-gaps")
+
+    # Case 1: 100k-char model string is bounded to MAX_DIAGNOSTIC_MODEL_CHARS.
+    def huge_model(reply, collaboration):
+        if collaboration.get("disposition_contract"):
+            reply.extra["dispositions"] = []
+        if collaboration.get("mode") == "synthesize":
+            reply.metadata["model"] = "m" * 100_000
+
+    patch_analyze(monkeypatch, huge_model)
+    created1 = create_request(
+        client,
+        team,
+        title="Huge model metadata failure",
+        acceptance_criteria=CRITERIA,
+        peer_agent_id=challenger["id"],
+        gap_finder_agent_id=gap_finder["id"],
+        skill_ids=[skill_id],
+    )
+    assert created1.status_code == 201, created1.text
+    task1_id = created1.json()["task"]["id"]
+    run(database, config, task1_id)
+    detail1 = client.get(f"/v1/tasks/{task1_id}", headers=team["bob"]["headers"]).json()
+    assert detail1["status"] == "failed" and detail1["result"] is None
+    assert len(detail1["evidence"]) == 1
+    details1 = detail1["evidence"][0]["details"]
+    assert len(details1["model"]) == MAX_DIAGNOSTIC_MODEL_CHARS
+    assert any(item.get("handle") == "units-diag" for item in details1.get("skills_included", []))
+
+    # Workspace Evidence tab excludes failure_diagnostic; exploration export keeps it.
+    ws_view = client.get(
+        f"/v1/workspaces/{team['workspace']['id']}", headers=team["bob"]["headers"]
+    ).json()
+    assert all(item["kind"] != "failure_diagnostic" for item in ws_view["evidence"])
+    exported = client.get(
+        f"/v1/workspaces/{team['workspace']['id']}/export", headers=team["bob"]["headers"]
+    ).json()
+    assert any(
+        item["task_id"] == task1_id and item["kind"] == "failure_diagnostic"
+        for item in exported["evidence"]
+    )
+
+    # Case 2: dict-valued model + NaN/Inf floats still fail cleanly with valid diagnostic JSON.
+    def nonfinite_metadata(reply, collaboration):
+        if collaboration.get("disposition_contract"):
+            reply.extra["dispositions"] = []
+        reply.metadata["model"] = {"nested": "bad"}
+        reply.metadata["provider"] = ["not-a-string"]
+        reply.metadata["cost_usd"] = float("nan")
+        reply.metadata["duration_seconds"] = float("inf")
+        reply.metadata["input_tokens"] = -5
+
+    patch_analyze(monkeypatch, nonfinite_metadata)
+    created2 = create_request(
+        client,
+        team,
+        title="Nonfinite metadata failure",
+        acceptance_criteria=CRITERIA,
+        peer_agent_id=challenger["id"],
+        gap_finder_agent_id=gap_finder["id"],
+    )
+    assert created2.status_code == 201, created2.text
+    task2_id = created2.json()["task"]["id"]
+    run(database, config, task2_id)
+    detail2 = client.get(f"/v1/tasks/{task2_id}", headers=team["bob"]["headers"]).json()
+    assert detail2["status"] == "failed" and detail2["result"] is None
+    assert detail2["attempts"][0]["status"] == "failed"
+    assert len(detail2["evidence"]) == 1
+    details2 = detail2["evidence"][0]["details"]
+    assert details2["model"] is None
+    assert details2["provider"] is None
+    assert details2["cost_usd"] is None
+    assert details2["duration_seconds"] is None
+    assert details2["input_tokens"] is None
+    assert details2["published"] is False
+
+
+def test_incomplete_ledger_redacts_pem_bodies_auth_headers_and_unknown_status(
+    client, team, database, config, monkeypatch
+):
+    pem_block = (
+        "-----BEGIN PRIVATE KEY-----\n"
+        "PLACEHOLDER_BODY_LINE\n"
+        "SECOND_KEY_BODY_LINE\n"
+        "-----END PRIVATE KEY-----"
+    )
+    aws_key = "AKIAIOSFODNN7EXAMPLE"
+
+    def leaky(reply, collaboration):
+        if collaboration.get("mode") == "synthesize":
+            reply.result.summary = (
+                f"Intro {pem_block}\n"
+                "Authorization: Bearer supersecretvalue12345\n"
+                "api_key=my_secret_api_key_value\n"
+                "\x1b[31mSafe trailing note.\x00"
+            )
+            reply.extra["dispositions"] = [
+                {"objection_id": "obj-1", "status": aws_key},
+            ]
+        if collaboration.get("mode") == "dispositions":
+            reply.extra["dispositions"] = []
+
+    patch_analyze(monkeypatch, leaky)
+    detail, _, _ = reviewed_task(client, team, database, config)
+    assert detail["status"] == "failed" and detail["result"] is None
+    blob = detail["error"] + " " + str(detail["evidence"])
+    for forbidden in (
+        "PLACEHOLDER_BODY_LINE",
+        "SECOND_KEY_BODY_LINE",
+        "supersecretvalue12345",
+        "my_secret_api_key_value",
+        aws_key,
+        aws_key.lower(),
+        "\x00",
+        "\x1b",
+    ):
+        assert forbidden not in blob
+    preview = detail["evidence"][0]["details"]["discarded_summary_preview"]
+    assert "Safe trailing note." in preview
+    assert "[REDACTED CREDENTIAL]" in preview
+
+
+def test_repair_preserves_initial_problems_and_ignores_already_answered_objections(
+    client, team, database, config, monkeypatch
+):
+    phase = {"step": 1}
+
+    def scripted(reply, collaboration):
+        if phase["step"] == 1:
+            # Case 1: Empty repair (with a mangled repeat of already-answered obj-3) keeps
+            # obj-1's original problem and never blames obj-3.
+            if collaboration.get("mode") == "synthesize":
+                reply.extra["dispositions"] = [
+                    {"objection_id": "obj-1", "status": "addressed"},  # missing passage
+                    {"objection_id": "obj-3", "status": "open", "rationale": "Needs test."},
+                ]
+            if collaboration.get("mode") == "dispositions":
+                reply.extra["dispositions"] = [
+                    {"objection_id": "obj-3", "status": "addressed"},  # mangled already-answered
+                ]
+        else:
+            # Case 2: Repair mangles already-answered obj-1 while validly answering missing obj-3.
+            if collaboration.get("mode") == "synthesize":
+                reply.extra["dispositions"].pop(2)  # only obj-3 missing
+            if collaboration.get("mode") == "dispositions":
+                reply.extra["dispositions"] = [
+                    {"objection_id": "obj-1", "status": "addressed"},  # mangled repeat, ignored
+                    {"objection_id": "obj-3", "status": "open", "rationale": "Needs human check."},
+                ]
+
+    patch_analyze(monkeypatch, scripted)
+    detail1, challenger, gap_finder = reviewed_task(client, team, database, config)
+    assert detail1["status"] == "failed" and detail1["result"] is None
+    details1 = detail1["evidence"][0]["details"]
+    assert details1["missing_objection_ids"] == ["obj-1", "obj-2"]
+    assert details1["problems"] == ["obj-1: addressed without the revised passage"]
+    assert "obj-3" not in " ".join(details1["problems"])
+
+    phase["step"] = 2
+    created2 = create_request(
+        client,
+        team,
+        title="Repair ignores mangled repeat",
+        acceptance_criteria=CRITERIA,
+        peer_agent_id=challenger["id"],
+        gap_finder_agent_id=gap_finder["id"],
+    )
+    assert created2.status_code == 201, created2.text
+    task2_id = created2.json()["task"]["id"]
+    run(database, config, task2_id)
+    detail2 = client.get(f"/v1/tasks/{task2_id}", headers=team["bob"]["headers"]).json()
+    assert detail2["status"] == "succeeded", detail2["error"]
+    statuses = {d["objection_id"]: d["status"] for d in detail2["result"]["ledger"]["dispositions"]}
+    assert statuses == {"obj-1": "addressed", "obj-2": "rejected", "obj-3": "open"}
+    assert "no seat raised" not in " ".join(detail2["result"]["unknowns"])

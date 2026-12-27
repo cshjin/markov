@@ -16,15 +16,16 @@ const STATUS = {
 const SEVERITY_TONE = { blocker: 'red', major: 'amber', minor: 'neutral' } as const
 
 function target(objection: Objection, task: Task, lookupCriteria = true) {
+  if (!objection.target) return <span>the draft</span>
   const { kind, quote, path, criterion_id: criterion } = objection.target
-  if (kind === 'claim') return <q>{quote}</q>
-  if (kind === 'input') return <code>{path}</code>
+  if (kind === 'claim') return <q>{quote ?? ''}</q>
+  if (kind === 'input') return <code>{path ?? ''}</code>
   const description = lookupCriteria
     ? task.manifest?.acceptance_criteria?.find((item) => item.id === criterion)?.description
     : undefined
   return (
     <span>
-      acceptance condition {criterion}
+      acceptance condition {criterion ?? 'unknown'}
       {description ? <>: “{description}”</> : null}
     </span>
   )
@@ -53,33 +54,43 @@ export function CarriedObjections({ task }: { task: Task }) {
       )}
       {!!carried.length && (
         <ol className="objection-list">
-          {carried.map((objection) => {
+          {carried.map((objection, itemIndex) => {
             const status = objection.disposition?.status
             const statusMeta = status ? STATUS[status] : null
-            const totalDisputes = objection.dispute_count ?? objection.disputes.length
+            const disputeNotes = Array.isArray(objection.disputes) ? objection.disputes : []
+            const citations = Array.isArray(objection.citations) ? objection.citations : []
+            const totalDisputes = objection.dispute_count ?? disputeNotes.length
+            const sourceTaskId =
+              typeof objection.source_task_id === 'string' ? objection.source_task_id : ''
+            const kindLabel =
+              typeof objection.kind === 'string' ? objection.kind.replaceAll('_', ' ') : 'objection'
+            const seatLabel = SEATS[objection.seat] ?? objection.seat ?? 'Critique seat'
+            const severityTone = SEVERITY_TONE[objection.severity] ?? 'neutral'
             return (
               <li
-                key={`${objection.source_task_id}:${objection.id}`}
+                key={`${sourceTaskId || 'prior'}:${objection.id ?? itemIndex}`}
                 className={objection.severity === 'blocker' ? 'objection blocker' : 'objection'}
               >
                 <div className="objection-header">
                   <b>{objection.id}</b>
-                  <Badge tone={SEVERITY_TONE[objection.severity]}>{objection.severity}</Badge>
-                  <span>{objection.kind.replaceAll('_', ' ')}</span>
+                  <Badge tone={severityTone}>{objection.severity ?? 'minor'}</Badge>
+                  <span>{kindLabel}</span>
                   <small>
-                    {SEATS[objection.seat]} · {personName(objection.agent_id, people)}
+                    {seatLabel} · {personName(objection.agent_id, people)}
                   </small>
-                  <Link
-                    className="text-link carried-source-link"
-                    to={`/explorations/${task.workspace_id}?task=${objection.source_task_id}`}
-                  >
-                    From task {objection.source_task_id.slice(0, 8)}
-                  </Link>
+                  {sourceTaskId && (
+                    <Link
+                      className="text-link carried-source-link"
+                      to={`/explorations/${task.workspace_id}?task=${sourceTaskId}`}
+                    >
+                      From task {sourceTaskId.slice(0, 8)}
+                    </Link>
+                  )}
                 </div>
                 <p className="objection-target">On {target(objection, task, false)}</p>
                 <p>{objection.rationale}</p>
-                {!!objection.citations.length && (
-                  <small className="muted">Cites {objection.citations.join(', ')}</small>
+                {!!citations.length && (
+                  <small className="muted">Cites {citations.join(', ')}</small>
                 )}
                 {statusMeta && (
                   <div className="disposition">
@@ -91,17 +102,17 @@ export function CarriedObjections({ task }: { task: Task }) {
                     )}
                   </div>
                 )}
-                {objection.disputes.map((note, index) => (
+                {disputeNotes.map((note, index) => (
                   <blockquote
-                    key={`${objection.source_task_id}:${objection.id}:dispute:${index}`}
+                    key={`${sourceTaskId || 'prior'}:${objection.id ?? itemIndex}:dispute:${index}`}
                     className="objection-dispute"
                   >
                     <b>Disputed:</b> {note}
                   </blockquote>
                 ))}
-                {totalDisputes > objection.disputes.length && (
+                {totalDisputes > disputeNotes.length && (
                   <small className="muted">
-                    Showing the latest {objection.disputes.length} of {totalDisputes} disagreements
+                    Showing the latest {disputeNotes.length} of {totalDisputes} disagreements
                     carried into this task.
                   </small>
                 )}

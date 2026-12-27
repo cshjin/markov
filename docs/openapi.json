@@ -3560,7 +3560,7 @@
           "delegated work"
         ],
         "summary": "Dispute Disposition",
-        "description": "Record a person's disagreement with how the synthesis disposed of an objection.\n\nAppend-only: it never changes the published result or its ledger. When an\n`Idempotency-Key` header is supplied, retries with the same payload return the\nexisting disagreement without recording a duplicate event.",
+        "description": "Record a person's disagreement with how the synthesis disposed of an objection.\n\nAppend-only: it never changes the published result or its ledger. When an\n`Idempotency-Key` header is supplied (scoped to the actor and task), retries with\nthe same payload return the existing disagreement without recording a duplicate event.",
         "operationId": "dispute_disposition_v1_tasks__task_id__objections__objection_id__disputes_post",
         "parameters": [
           {

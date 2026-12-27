@@ -605,16 +605,18 @@ repair still leaves any objection without a usable disposition, the task fails w
 `failure_reason: "incomplete_ledger"` and `result: null`, while preserving a bounded,
 redacted `failure_diagnostic` evidence record (`error_code: "INCOMPLETE_LEDGER"`,
 `published: false`, raised/usable counts, `missing_objection_ids`, disposition problems
-and a clipped preview of the discarded synthesis) without publishing a result or
+and a clipped preview of the discarded synthesis) in task detail and exploration
+exports without publishing a result, listing it in the workspace Evidence tab, or
 raising trust.
 
 `POST /v1/tasks/{id}/objections/{objection_id}/disputes` with `{"note": "…"}` records
 a person's disagreement with a disposition as an `objection.disputed` event. The
 requester, the exploration owner and the agent owner can do this; it never changes the
-result. Supplying an optional `Idempotency-Key` header (8–100 characters) makes retries
-safe: an identical retry by the same person returns the existing dispute without
-creating a duplicate event, while reusing the key for a different note, objection or
-task returns `409 IDEMPOTENCY_CONFLICT`. Omitting the header remains supported. Task
+result. Supplying an optional `Idempotency-Key` header (8–100 characters), scoped to
+the actor and task, makes retries safe: an identical retry by the same person on the
+same task and objection returns the existing dispute without creating a duplicate
+event, while reusing the key on the same task with a different objection or note
+returns `409 IDEMPOTENCY_CONFLICT`. Omitting the header remains supported. Task
 detail lists recorded disagreements as `objection_disputes`. A request with
 `source_task_id` freezes that result's open or disputed objections into its manifest
 as `open_objections` (at most 20, each with its latest three dispute notes clipped to

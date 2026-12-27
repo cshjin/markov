@@ -171,6 +171,17 @@ test('critique seats raise objections, the synthesis answers each, and people ca
       .map((violation) => ({ rule: violation.id, targets: violation.nodes.map((n) => n.target) })),
   ).toEqual([])
 
+  // Switching directly to the source task via the carried-objection link remounts TaskDrawer cleanly.
+  await carried
+    .getByRole('link', { name: /From task/ })
+    .first()
+    .click()
+  const sourceDrawer = page.getByRole('dialog')
+  await expect(
+    sourceDrawer.getByRole('region', { name: 'Objections and how the synthesis answered them' }),
+  ).toBeVisible()
+  await expect(sourceDrawer.getByRole('button', { name: 'Disagree with obj-2' })).toBeVisible()
+
   await page.goto(`/explorations/${workspace.id}?tab=brief`)
   await expect(
     page.getByRole('heading', { name: /Objections still open or disputed/ }),

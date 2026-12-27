@@ -346,50 +346,75 @@ export function TaskDrawer({
                       : 'Execution note'}
                 </strong>
                 <p>{task.error}</p>
-                {failureDiagnostic && (
-                  <details className="raw-details failure-diagnostic">
-                    <summary>
-                      Inspect unpublished synthesis diagnostic (
-                      {failureDiagnostic.details.raised_objections ?? 0} raised,{' '}
-                      {failureDiagnostic.details.missing_objection_ids?.length ?? 0} unanswered)
-                    </summary>
-                    <p className="muted text-small">
-                      Not published as a result and never carried as evidence. Shown only to
-                      diagnose why the objection ledger failed.
-                    </p>
-                    {!!failureDiagnostic.details.missing_objection_ids?.length && (
-                      <p>
-                        Missing dispositions:{' '}
-                        {failureDiagnostic.details.missing_objection_ids.map((id, index) => (
-                          <span key={id}>
-                            {index > 0 && ', '}
-                            <code>{id}</code>
-                          </span>
-                        ))}
-                      </p>
-                    )}
-                    {!!failureDiagnostic.details.problems?.length && (
-                      <ul>
-                        {failureDiagnostic.details.problems.map((problem) => (
-                          <li key={problem}>{problem}</li>
-                        ))}
-                      </ul>
-                    )}
-                    {failureDiagnostic.details.discarded_summary_preview && (
-                      <>
-                        <pre className="diagnostic-preview">
-                          {failureDiagnostic.details.discarded_summary_preview}
-                        </pre>
-                        {failureDiagnostic.details.discarded_summary_truncated && (
-                          <small className="muted">
-                            Preview clipped from {failureDiagnostic.details.discarded_summary_chars}{' '}
-                            characters.
-                          </small>
+                {failureDiagnostic &&
+                  (() => {
+                    const missingIds = Array.isArray(
+                      failureDiagnostic.details.missing_objection_ids,
+                    )
+                      ? failureDiagnostic.details.missing_objection_ids.filter(
+                          (item): item is string => typeof item === 'string' && !!item,
+                        )
+                      : []
+                    const problems = Array.isArray(failureDiagnostic.details.problems)
+                      ? failureDiagnostic.details.problems.filter(
+                          (item): item is string => typeof item === 'string' && !!item,
+                        )
+                      : []
+                    const raisedCount =
+                      typeof failureDiagnostic.details.raised_objections === 'number' &&
+                      Number.isFinite(failureDiagnostic.details.raised_objections)
+                        ? failureDiagnostic.details.raised_objections
+                        : 0
+                    const previewText =
+                      typeof failureDiagnostic.details.discarded_summary_preview === 'string'
+                        ? failureDiagnostic.details.discarded_summary_preview
+                        : ''
+                    const previewChars =
+                      typeof failureDiagnostic.details.discarded_summary_chars === 'number' &&
+                      Number.isFinite(failureDiagnostic.details.discarded_summary_chars)
+                        ? failureDiagnostic.details.discarded_summary_chars
+                        : previewText.length
+                    return (
+                      <details className="raw-details failure-diagnostic">
+                        <summary>
+                          Inspect unpublished synthesis diagnostic ({raisedCount} raised,{' '}
+                          {missingIds.length} unanswered)
+                        </summary>
+                        <p className="muted text-small">
+                          Not published as a result and never carried as evidence. Shown only to
+                          diagnose why the objection ledger failed.
+                        </p>
+                        {!!missingIds.length && (
+                          <p>
+                            Missing dispositions:{' '}
+                            {missingIds.map((id, index) => (
+                              <span key={`${index}:${id}`}>
+                                {index > 0 && ', '}
+                                <code>{id}</code>
+                              </span>
+                            ))}
+                          </p>
                         )}
-                      </>
-                    )}
-                  </details>
-                )}
+                        {!!problems.length && (
+                          <ul>
+                            {problems.map((problem, index) => (
+                              <li key={`${index}:${problem}`}>{problem}</li>
+                            ))}
+                          </ul>
+                        )}
+                        {previewText && (
+                          <>
+                            <pre className="diagnostic-preview">{previewText}</pre>
+                            {failureDiagnostic.details.discarded_summary_truncated && (
+                              <small className="muted">
+                                Preview clipped from {previewChars} characters.
+                              </small>
+                            )}
+                          </>
+                        )}
+                      </details>
+                    )
+                  })()}
               </div>
             )}
             {task.result && (
@@ -528,7 +553,7 @@ export function TaskDrawer({
                       )}
                       <dt>Origin</dt>
                       <dd>{evidence.trust.replaceAll('_', ' ')}</dd>
-                      {evidence.details.model && (
+                      {typeof evidence.details.model === 'string' && evidence.details.model && (
                         <>
                           <dt>Model</dt>
                           <dd>{evidence.details.model}</dd>
@@ -536,27 +561,38 @@ export function TaskDrawer({
                       )}
                       <dt>Runtime</dt>
                       <dd>
-                        {evidence.details.duration_seconds != null
+                        {typeof evidence.details.duration_seconds === 'number' &&
+                        Number.isFinite(evidence.details.duration_seconds)
                           ? `${evidence.details.duration_seconds.toFixed(1)}s`
                           : 'Not reported'}
                       </dd>
                       <dt>Token usage</dt>
                       <dd>
-                        {evidence.details.input_tokens ?? '—'} in /{' '}
-                        {evidence.details.output_tokens ?? '—'} out
+                        {typeof evidence.details.input_tokens === 'number' &&
+                        Number.isFinite(evidence.details.input_tokens)
+                          ? evidence.details.input_tokens
+                          : '—'}{' '}
+                        in /{' '}
+                        {typeof evidence.details.output_tokens === 'number' &&
+                        Number.isFinite(evidence.details.output_tokens)
+                          ? evidence.details.output_tokens
+                          : '—'}{' '}
+                        out
                       </dd>
                       <dt>Reported cost</dt>
                       <dd>
-                        {evidence.details.cost_usd != null
+                        {typeof evidence.details.cost_usd === 'number' &&
+                        Number.isFinite(evidence.details.cost_usd)
                           ? `$${evidence.details.cost_usd.toFixed(4)}`
                           : 'Unknown'}
                       </dd>
-                      {evidence.details.exit_code != null && (
-                        <>
-                          <dt>Exit code</dt>
-                          <dd>{evidence.details.exit_code}</dd>
-                        </>
-                      )}
+                      {typeof evidence.details.exit_code === 'number' &&
+                        Number.isFinite(evidence.details.exit_code) && (
+                          <>
+                            <dt>Exit code</dt>
+                            <dd>{evidence.details.exit_code}</dd>
+                          </>
+                        )}
                     </dl>
                     <details className="raw-details">
                       <summary>

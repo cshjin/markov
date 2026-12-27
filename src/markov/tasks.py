@@ -1,6 +1,5 @@
 """Frozen delegation, atomic claims, lease fencing, and explicit reconciliation."""
 
-import json
 import time
 from typing import Any
 
@@ -31,15 +30,14 @@ from markov.models import (
     new_id,
 )
 from markov.objections import (
-    MAX_DIAGNOSTIC_PREVIEW,
-    MAX_DIAGNOSTIC_PROBLEM_CHARS,
-    MAX_DIAGNOSTIC_PROBLEMS,
     allowed_sources,
     carry_objections,
     critique_agent_ids,
     dispute_events_for,
     dispute_view,
+    inherited_source_tasks,
     redacted,
+    sanitize_failure_diagnostic,
     validate_ledger,
 )
 from markov.policy import (
@@ -327,26 +325,36 @@ def make_task(
             "optional or pin a smaller version, or raise MARKOV_CONTEXT_MAX_CHARS.",
         )
     watched_sources = set(source_task_ids)
+    ledger_ancestors: list[Task] = []
     if previous_task:
         watched_sources.add(previous_task.id)
+        ledger_ancestors = inherited_source_tasks(db, previous_task)
+        watched_sources.update(ancestor.id for ancestor in ledger_ancestors)
         if not (previous_task.result or {}).get("ledger"):
             watched_sources.update(
                 str(item["source_task_id"])
                 for item in (previous_task.manifest or {}).get("open_objections", [])
                 if item.get("source_task_id")
             )
+    # Only committed (seq > 0) disputes enter open_objections and dispute_cursor so a
+    # same-transaction pending dispute can never diverge between freezing and drift.
     dispute_events = (
-        dispute_events_for(db, workspace.id, sorted(watched_sources)) if watched_sources else []
+        dispute_events_for(db, workspace.id, sorted(watched_sources), committed_only=True)
+        if watched_sources
+        else []
     )
-    dispute_cursor = max((event.seq for event in dispute_events if event.seq > 0), default=0)
+    dispute_cursor = max((event.seq for event in dispute_events), default=0)
     if previous_task:
-        previous_disputes = [
-            dispute_view(event)
-            for event in dispute_events
-            if event.refs.get("task_id") == previous_task.id
-        ]
+        disputes_by_task: dict[str, list[dict[str, Any]]] = {}
+        for event in dispute_events:
+            disputes_by_task.setdefault(str(event.refs.get("task_id")), []).append(
+                dispute_view(event)
+            )
         open_objections, open_objections_omitted = carry_objections(
-            db, previous_task, found=previous_disputes
+            db,
+            previous_task,
+            found_by_task=disputes_by_task,
+            ancestors=ledger_ancestors,
         )
     else:
         open_objections, open_objections_omitted = [], 0
@@ -1136,18 +1144,17 @@ def fail_attempt(
     elif reason and not cancelled:
         refs["reason"] = reason
     if diagnostic and not cancelled:
-        details = dict(diagnostic)
-        if isinstance(details.get("discarded_summary_preview"), str):
-            details["discarded_summary_preview"] = redact_secrets(
-                details["discarded_summary_preview"]
-            )[:MAX_DIAGNOSTIC_PREVIEW]
-        if isinstance(details.get("problems"), list):
-            details["problems"] = [
-                redact_secrets(str(item))[:MAX_DIAGNOSTIC_PROBLEM_CHARS]
-                for item in details["problems"][:MAX_DIAGNOSTIC_PROBLEMS]
-            ]
-        # Reject NaN/Infinity before storing, matching ResultPayload validation.
-        json.dumps(details, allow_nan=False, ensure_ascii=False)
+        try:
+            details = sanitize_failure_diagnostic(diagnostic)
+        except Exception:  # noqa: BLE001 - malformed metadata must never stall task failure
+            details = {
+                "reason": str(reason or "incomplete_ledger")[:60],
+                "error_code": (
+                    "INCOMPLETE_LEDGER" if reason == "incomplete_ledger" else "TASK_FAILED"
+                ),
+                "published": False,
+                "diagnostic_unavailable": True,
+            }
         trust = (
             "synthetic"
             if details.get("provider") == "mock"
@@ -1172,7 +1179,9 @@ def fail_attempt(
         if "raised_objections" in details:
             refs["raised_objections"] = details["raised_objections"]
     task.status = "cancelled" if cancelled else "failed"
-    task.error = redact_secrets(error)[:2000]
+    from markov.snapshots import redact_diagnostic_text
+
+    task.error = redact_diagnostic_text(error)[:2000]
     task.finished_at = time.time()
     task.version += 1
     attempt.status = "cancelled" if cancelled else "failed"

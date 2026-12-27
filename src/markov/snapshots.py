@@ -19,11 +19,24 @@ from markov.security import canonical_hash, sha256
 
 SECRET_PATTERNS = [
     re.compile(r"\bmk_[A-Za-z0-9_-]{40,}\b"),
-    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    re.compile(
+        r"-----BEGIN [^-]*PRIVATE KEY-----.*?(?:-----END [^-]*PRIVATE KEY-----|$)",
+        re.DOTALL | re.IGNORECASE,
+    ),
     re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{32,}\b"),
     re.compile(r"\bAKIA[A-Z0-9]{16}\b"),
 ]
+_DIAGNOSTIC_EXTRA_SECRETS = [
+    re.compile(r"\bakia[a-z0-9]{16}\b", re.IGNORECASE),
+]
+_AUTH_ASSIGNMENT = re.compile(
+    r"""(?i)(\b(?:authorization|proxy-authorization|x-api-key|api[-_]?key|access[-_]?token)["']?\s*[:=]\s*)(?:\[REDACTED(?: CREDENTIAL)?\]|"[^"]*"|'[^']*'|(?:bearer|basic)\s+[^\s,;<>\]}]+|[^\s,"';<>\]}]+)"""
+)
+_AUTH_SCHEME = re.compile(r"(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_SINGLE_LINE_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def safe_path(path: str) -> str:
@@ -59,6 +72,22 @@ def redact_secrets(content: str) -> str:
     for pattern in SECRET_PATTERNS:
         content = pattern.sub("[REDACTED CREDENTIAL]", content)
     return content
+
+
+def redact_diagnostic_text(content: str, *, single_line: bool = False) -> str:
+    """Strip PEM blocks, auth/API-key headers, known tokens, ANSI escapes and control chars."""
+    text = redact_secrets(content)
+    for pattern in _DIAGNOSTIC_EXTRA_SECRETS:
+        text = pattern.sub("[REDACTED CREDENTIAL]", text)
+    text = _AUTH_ASSIGNMENT.sub(r"\1[REDACTED]", text)
+    text = _AUTH_SCHEME.sub("[REDACTED AUTHORIZATION]", text)
+    text = _ANSI_ESCAPE.sub("", text)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if single_line:
+        text = _SINGLE_LINE_CONTROL.sub(" ", text)
+        return " ".join(text.encode("utf-8", errors="replace").decode().split())
+    text = _CONTROL_CHARS.sub(" ", text)
+    return text.encode("utf-8", errors="replace").decode().strip()
 
 
 def prepare_snapshot(

@@ -7,6 +7,8 @@ ledger records who objected to what and what the lead said it did about it. It n
 raises trust, and agreement between models is not verification.
 """
 
+import json
+import math
 import re
 from typing import Any
 
@@ -16,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from markov.errors import Problem
 from markov.models import Event, Task
-from markov.schemas import Disposition, Objection, ObjectionLedger
+from markov.schemas import Disposition, Objection, ObjectionLedger, ResultPayload, SeatOutcome
 
 PROTOCOL = "1.0"
 CRITIQUE_ROLES = ("challenger", "gap_finder")
@@ -237,7 +239,8 @@ def normalize_dispositions(
             problems.append("an answer that was not an object")
             continue
         identifier = str(item.get("objection_id") or "").strip().lower()
-        status = str(item.get("status") or "").strip().lower()
+        raw_status = str(item.get("status") or "").strip()
+        status = raw_status.lower()
         if identifier not in known:
             notes.append(
                 f"The synthesis answered {identifier or 'an unnamed objection'}, "
@@ -252,12 +255,15 @@ def normalize_dispositions(
                 rationale=_text(item.get("rationale")),
             ).model_dump()
         except ValidationError:
+            from markov.snapshots import redact_diagnostic_text
+
+            safe_status = redact_diagnostic_text(raw_status, single_line=True)[:40]
             reason = (
                 "addressed without the revised passage"
                 if status == "addressed"
                 else "rejected without a rationale"
                 if status == "rejected"
-                else f"an unknown status {status!r}"
+                else f"an unknown status {safe_status!r}"
             )
             problems.append(f"{identifier}: {reason}")
             continue
@@ -432,21 +438,40 @@ def dispute_view(event: Event) -> dict[str, Any]:
     }
 
 
-def dispute_events_for(db: Session, workspace_id: str, task_ids: list[str]) -> list[Event]:
-    """Dispute events for several tasks of one exploration, in commit order."""
+MAX_DISPUTE_EVENTS = 2000
+MAX_PLAIN_HOPS = 20
+
+
+def dispute_events_for(
+    db: Session,
+    workspace_id: str,
+    task_ids: list[str],
+    *,
+    committed_only: bool = False,
+) -> list[Event]:
+    """Bounded dispute events for several tasks of one exploration, in commit order.
+
+    Reads the newest events up to `MAX_DISPUTE_EVENTS` and reverses them so commit order,
+    the latest dispute notes and the highest committed sequence are preserved safely.
+    """
     if not task_ids:
         return []
-    return list(
+    query = select(Event).where(
+        Event.workspace_id == workspace_id,
+        Event.kind == "objection.disputed",
+        Event.refs["task_id"].as_string().in_(task_ids),
+    )
+    if committed_only:
+        query = query.where(Event.seq > 0)
+    rows = list(
         db.scalars(
-            select(Event)
-            .where(
-                Event.workspace_id == workspace_id,
-                Event.kind == "objection.disputed",
-                Event.refs["task_id"].as_string().in_(task_ids),
+            query.order_by(Event.seq.desc(), Event.created_at.desc(), Event.id.desc()).limit(
+                MAX_DISPUTE_EVENTS
             )
-            .order_by(Event.seq, Event.created_at, Event.id)
         )
     )
+    rows.reverse()
+    return rows
 
 
 def disputes_for(
@@ -459,6 +484,44 @@ def disputes_for(
     return found
 
 
+def inherited_source_tasks(db: Session, task: Task) -> list[Task]:
+    """Ledger-bearing source task(s) whose unresolved objections `task` carries forward.
+
+    A task with its own critique ledger never passes on earlier inherited objections.
+    Otherwise walk back through plain follow-ups to the nearest ledger ancestor and also
+    include any ledger-bearing task explicitly named in `task.manifest["open_objections"]`.
+    """
+    if (task.result or {}).get("ledger"):
+        return [task]
+    sources: list[Task] = []
+    seen: set[str] = {task.id}
+    current: Task | None = task
+    for _ in range(MAX_PLAIN_HOPS):
+        parent_id = (current.manifest or {}).get("source_task_id") if current else None
+        if not parent_id or parent_id in seen:
+            break
+        seen.add(parent_id)
+        parent = db.get(Task, parent_id)
+        if not parent or parent.workspace_id != task.workspace_id:
+            break
+        if (parent.result or {}).get("ledger"):
+            sources.append(parent)
+            break
+        current = parent
+    for item in (task.manifest or {}).get("open_objections", []):
+        source_id = item.get("source_task_id")
+        if source_id and source_id not in seen:
+            seen.add(source_id)
+            ancestor = db.get(Task, source_id)
+            if (
+                ancestor
+                and ancestor.workspace_id == task.workspace_id
+                and (ancestor.result or {}).get("ledger")
+            ):
+                sources.append(ancestor)
+    return sources
+
+
 # What a follow-up carries is bounded: it is mandatory context for the next agent.
 MAX_CARRIED = 20
 NOTES_PER_OBJECTION = 3
@@ -466,52 +529,108 @@ NOTE_CHARS = 1000
 MAX_DIAGNOSTIC_PREVIEW = 1500
 MAX_DIAGNOSTIC_PROBLEMS = 20
 MAX_DIAGNOSTIC_PROBLEM_CHARS = 300
+MAX_DIAGNOSTIC_MODEL_CHARS = 200
+MAX_DIAGNOSTIC_PROVIDER_CHARS = 100
+
+
+def _clip_notes(notes: list[str]) -> list[str]:
+    return [
+        note if len(note) <= NOTE_CHARS else note[: NOTE_CHARS - 1] + "…"
+        for note in notes[-NOTES_PER_OBJECTION:]
+    ]
+
+
+def _unresolved_from_ledger(task: Task, found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ledger = (task.result or {}).get("ledger")
+    if not ledger:
+        return []
+    statuses = {item["objection_id"]: item for item in ledger["dispositions"]}
+    notes: dict[str, list[str]] = {}
+    for dispute in found:
+        notes.setdefault(dispute["objection_id"], []).append(dispute["note"] or "")
+    carried: list[dict[str, Any]] = []
+    for objection in ledger["objections"]:
+        disposition = statuses.get(objection["id"], {})
+        if disposition.get("status") != "open" and objection["id"] not in notes:
+            continue
+        latest = notes.get(objection["id"], [])
+        carried.append(
+            {
+                **objection,
+                "source_task_id": task.id,
+                "disposition": disposition,
+                "disputes": _clip_notes(latest),
+                "dispute_count": len(latest),
+            }
+        )
+    return carried
 
 
 def carry_objections(
-    db: Session, task: Task, found: list[dict[str, Any]] | None = None
+    db: Session,
+    task: Task,
+    found: list[dict[str, Any]] | None = None,
+    *,
+    found_by_task: dict[str, list[dict[str, Any]]] | None = None,
+    ancestors: list[Task] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Objections a follow-up must carry (bounded) and how many were omitted.
 
-    A source without a ledger passes on what it inherited, so a plain follow-up in the
-    middle of a chain does not lose them. Notes are clipped and counted.
+    A source without a ledger refreshes what it inherited from the nearest ledger-bearing
+    ancestor(s) using the current dispute snapshot, so disputes recorded between plain
+    follow-up hops are carried rather than lost. Notes are clipped and counted.
     """
     carried: list[dict[str, Any]] = []
     omitted = 0
     ledger = (task.result or {}).get("ledger")
     if ledger:
-        statuses = {item["objection_id"]: item for item in ledger["dispositions"]}
-        notes: dict[str, list[str]] = {}
-        for dispute in disputes(db, task) if found is None else found:
-            notes.setdefault(dispute["objection_id"], []).append(dispute["note"] or "")
-        for objection in ledger["objections"]:
-            disposition = statuses.get(objection["id"], {})
-            if disposition.get("status") != "open" and objection["id"] not in notes:
-                continue
-            latest = notes.get(objection["id"], [])
-            carried.append(
-                {
-                    **objection,
-                    "source_task_id": task.id,
-                    "disposition": disposition,
-                    "disputes": [
-                        note if len(note) <= NOTE_CHARS else note[: NOTE_CHARS - 1] + "…"
-                        for note in latest[-NOTES_PER_OBJECTION:]
-                    ],
-                    "dispute_count": len(latest),
-                }
+        task_disputes = (
+            found_by_task.get(task.id, [])
+            if found_by_task is not None
+            else (disputes(db, task) if found is None else found)
+        )
+        carried.extend(_unresolved_from_ledger(task, task_disputes))
+    else:
+        # No critique round looked at what this source inherited, so refresh from its
+        # ledger-bearing ancestor(s) using the same dispute snapshot used for drift.
+        sources = inherited_source_tasks(db, task) if ancestors is None else ancestors
+        seen: set[tuple[Any, Any]] = set()
+        if sources:
+            by_task = (
+                found_by_task
+                if found_by_task is not None
+                else disputes_for(db, task.workspace_id, [src.id for src in sources])
             )
-    if not ledger:
-        # No critique round looked at what this source inherited, so it is passed on. A
-        # source with its own round does not: its seats received the inherited objections
-        # with their context and raised again whatever its draft still left unanswered.
-        seen = {(item["source_task_id"], item["id"]) for item in carried}
-        for inherited in (task.manifest or {}).get("open_objections", []):
-            key = (inherited.get("source_task_id"), inherited.get("id"))
-            if key not in seen:
+            for source in sources:
+                for item in _unresolved_from_ledger(source, by_task.get(source.id, [])):
+                    key = (item["source_task_id"], item["id"])
+                    if key not in seen:
+                        seen.add(key)
+                        carried.append(item)
+        else:
+            # Fallback for synthetic/legacy manifests whose carried items have no ledger row.
+            for inherited in (task.manifest or {}).get("open_objections", []):
+                key = (inherited.get("source_task_id"), inherited.get("id"))
+                if key in seen:
+                    continue
                 seen.add(key)
+                source_id = inherited.get("source_task_id")
+                if found_by_task is not None and source_id in found_by_task:
+                    latest = [
+                        d["note"] or ""
+                        for d in found_by_task[source_id]
+                        if d.get("objection_id") == inherited.get("id")
+                    ]
+                    if len(latest) >= int(
+                        inherited.get("dispute_count", len(inherited.get("disputes", [])))
+                    ):
+                        inherited = {
+                            **inherited,
+                            "disputes": _clip_notes(latest),
+                            "dispute_count": len(latest),
+                        }
                 carried.append(inherited)
-        omitted += int((task.manifest or {}).get("open_objections_omitted") or 0)
+            omitted += int((task.manifest or {}).get("open_objections_omitted") or 0)
     omitted += max(0, len(carried) - MAX_CARRIED)
     return carried[:MAX_CARRIED], omitted
 
@@ -522,6 +641,142 @@ def unresolved(
     """Objections a follow-up must carry: still open, or disputed by a person."""
     carried, _ = carry_objections(db, task, found=found)
     return carried
+
+
+def _bounded_str(value: Any, limit: int, *, single_line: bool = True) -> str | None:
+    if not isinstance(value, str):
+        return None
+    from markov.snapshots import redact_diagnostic_text
+
+    cleaned = redact_diagnostic_text(value, single_line=single_line)
+    if not cleaned:
+        return None
+    return cleaned[:limit]
+
+
+def _finite_nonneg_number(value: Any) -> int | float | None:
+    if type(value) in {int, float} and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
+def _nonneg_int(value: Any) -> int | None:
+    if type(value) is int and value >= 0:
+        return value
+    return None
+
+
+def _sanitize_receipt_list(
+    value: Any, *, max_items: int, allowed_keys: set[str]
+) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    output: list[dict[str, Any]] = []
+    for item in value[:max_items]:
+        if not isinstance(item, dict):
+            continue
+        cleaned: dict[str, Any] = {}
+        for key in allowed_keys:
+            if key not in item:
+                continue
+            raw = item[key]
+            if raw is None or isinstance(raw, bool) or type(raw) is int and raw >= 0:
+                cleaned[key] = raw
+            elif isinstance(raw, str):
+                cleaned[key] = _bounded_str(raw, 250) or ""
+        if cleaned:
+            output.append(cleaned)
+    return output
+
+
+def _sanitize_seats(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    for item in value[:2]:
+        try:
+            cleaned.append(SeatOutcome.model_validate(item).model_dump())
+        except ValidationError:
+            continue
+    return cleaned
+
+
+def sanitize_failure_diagnostic(diagnostic: dict[str, Any]) -> dict[str, Any]:
+    """Strictly validate, redact, and bound failure diagnostic metadata before persistence."""
+    from markov.snapshots import redact_diagnostic_text
+
+    details: dict[str, Any] = {
+        "reason": _bounded_str(diagnostic.get("reason"), 60) or "incomplete_ledger",
+        "error_code": _bounded_str(diagnostic.get("error_code"), 60) or "INCOMPLETE_LEDGER",
+        "published": False,
+        "raised_objections": _nonneg_int(diagnostic.get("raised_objections")) or 0,
+        "usable_dispositions": _nonneg_int(diagnostic.get("usable_dispositions")) or 0,
+    }
+    if "provider" in diagnostic:
+        details["provider"] = _bounded_str(
+            diagnostic.get("provider"), MAX_DIAGNOSTIC_PROVIDER_CHARS
+        )
+    if "model" in diagnostic:
+        details["model"] = _bounded_str(diagnostic.get("model"), MAX_DIAGNOSTIC_MODEL_CHARS)
+    for key in ("rounds", "input_tokens", "output_tokens"):
+        if key in diagnostic:
+            details[key] = _nonneg_int(diagnostic.get(key))
+    for key in ("cost_usd", "duration_seconds"):
+        if key in diagnostic:
+            details[key] = _finite_nonneg_number(diagnostic.get(key))
+    if "skills_included" in diagnostic:
+        details["skills_included"] = _sanitize_receipt_list(
+            diagnostic.get("skills_included"),
+            max_items=20,
+            allowed_keys={
+                "skill_id",
+                "version_id",
+                "handle",
+                "sequence",
+                "sha256",
+                "trust",
+                "required",
+            },
+        )
+    if "omitted" in diagnostic:
+        details["omitted"] = _sanitize_receipt_list(
+            diagnostic.get("omitted"),
+            max_items=50,
+            allowed_keys={"path", "reason", "sha256"},
+        )
+    raw_missing = diagnostic.get("missing_objection_ids")
+    details["missing_objection_ids"] = [
+        cleaned
+        for item in (raw_missing if isinstance(raw_missing, list) else [])[:30]
+        if (cleaned := _bounded_str(str(item), 40)) is not None
+    ]
+    raw_problems = diagnostic.get("problems")
+    details["problems"] = [
+        cleaned
+        for item in (raw_problems if isinstance(raw_problems, list) else [])[
+            :MAX_DIAGNOSTIC_PROBLEMS
+        ]
+        if (cleaned := _bounded_str(str(item), MAX_DIAGNOSTIC_PROBLEM_CHARS)) is not None
+    ]
+    details["seats"] = _sanitize_seats(diagnostic.get("seats"))
+    raw_preview = diagnostic.get("discarded_summary_preview")
+    # Redact before clipping so a secret straddling the boundary cannot leak.
+    cleaned_preview = redact_diagnostic_text(raw_preview) if isinstance(raw_preview, str) else ""
+    truncated = bool(diagnostic.get("discarded_summary_truncated")) or (
+        len(cleaned_preview) > MAX_DIAGNOSTIC_PREVIEW
+    )
+    preview = (
+        cleaned_preview[: MAX_DIAGNOSTIC_PREVIEW - 1].rstrip() + "…"
+        if len(cleaned_preview) > MAX_DIAGNOSTIC_PREVIEW
+        else cleaned_preview
+    )
+    raw_chars = _nonneg_int(diagnostic.get("discarded_summary_chars"))
+    details["discarded_summary_preview"] = preview
+    details["discarded_summary_truncated"] = truncated
+    details["discarded_summary_chars"] = max(len(cleaned_preview), raw_chars or 0)
+    ResultPayload.finite_json_evidence(details)
+    json.dumps(details, allow_nan=False, ensure_ascii=False)
+    return details
 
 
 def incomplete_ledger_diagnostic(
@@ -539,17 +794,12 @@ def incomplete_ledger_diagnostic(
     Preserved only as failure provenance so a human reviewer can see what was produced
     and which dispositions were missing; never published as a result or evidence of work.
     """
-    from markov.snapshots import redact_secrets
+    from markov.snapshots import redact_diagnostic_text
 
     # Redact before slicing so a credential split across the truncation boundary cannot leak.
-    cleaned = redact_secrets(summary or "").strip()
+    cleaned = redact_diagnostic_text(summary if isinstance(summary, str) else "")
     truncated = len(cleaned) > MAX_DIAGNOSTIC_PREVIEW
     preview = cleaned[: MAX_DIAGNOSTIC_PREVIEW - 1].rstrip() + "…" if truncated else cleaned
-    cleaned_problems = [
-        redact_secrets(item).strip()[:MAX_DIAGNOSTIC_PROBLEM_CHARS]
-        for item in problems[:MAX_DIAGNOSTIC_PROBLEMS]
-        if str(item).strip()
-    ]
     metrics = {
         key: metadata.get(key)
         for key in (
@@ -560,20 +810,24 @@ def incomplete_ledger_diagnostic(
             "output_tokens",
             "cost_usd",
             "duration_seconds",
+            "skills_included",
+            "omitted",
         )
         if metadata and key in metadata
     }
-    return {
-        **metrics,
-        "reason": "incomplete_ledger",
-        "error_code": "INCOMPLETE_LEDGER",
-        "published": False,
-        "raised_objections": len(objections),
-        "usable_dispositions": len(dispositions),
-        "missing_objection_ids": list(missing)[:30],
-        "problems": cleaned_problems,
-        "seats": seats[:2],
-        "discarded_summary_preview": preview,
-        "discarded_summary_truncated": truncated,
-        "discarded_summary_chars": len(cleaned),
-    }
+    return sanitize_failure_diagnostic(
+        {
+            **metrics,
+            "reason": "incomplete_ledger",
+            "error_code": "INCOMPLETE_LEDGER",
+            "published": False,
+            "raised_objections": len(objections),
+            "usable_dispositions": len(dispositions),
+            "missing_objection_ids": list(missing)[:30],
+            "problems": list(problems)[:MAX_DIAGNOSTIC_PROBLEMS],
+            "seats": seats[:2],
+            "discarded_summary_preview": preview,
+            "discarded_summary_truncated": truncated,
+            "discarded_summary_chars": len(cleaned),
+        }
+    )

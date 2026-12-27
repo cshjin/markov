@@ -30,6 +30,7 @@ from markov.objections import MAX_CARRIED
 SCHEMA_VERSION = "1.0"
 MAX_ITEMS = 50
 MAX_PATHS = 20
+MAX_DISPUTE_SCAN = 2000
 # Only these events can change any task's drift.
 RELEVANT_EVENTS = (
     "checkpoint.published",
@@ -143,6 +144,19 @@ def _objection_sort_key(identifier: str) -> tuple[int, str]:
     return (int(suffix), identifier) if suffix.isdigit() else (10**9, identifier)
 
 
+def _watched_source_ids(task: Task) -> set[str]:
+    manifest = task.manifest or {}
+    ids = {
+        str(prior["task_id"]) for prior in manifest.get("prior_results", []) if prior.get("task_id")
+    }
+    if manifest.get("source_task_id"):
+        ids.add(str(manifest["source_task_id"]))
+    for item in manifest.get("open_objections", []):
+        if item.get("source_task_id"):
+            ids.add(str(item["source_task_id"]))
+    return ids
+
+
 class _Exploration:
     """The current published state of one exploration, loaded once for many tasks."""
 
@@ -230,18 +244,13 @@ class _Exploration:
             .order_by(WorkRequest.created_at, WorkRequest.id)
         ):
             self.responses_on[response.checkpoint_id].append(response)
-        source_ids = {
-            prior["task_id"]
-            for task in tasks
-            for prior in task.manifest.get("prior_results", [])
-            if prior.get("task_id")
-        }
+        source_ids: set[str] = set()
+        cursors: list[int | None] = []
         for task in tasks:
-            if task.manifest.get("source_task_id"):
-                source_ids.add(str(task.manifest["source_task_id"]))
-            for item in task.manifest.get("open_objections", []):
-                if item.get("source_task_id"):
-                    source_ids.add(str(item["source_task_id"]))
+            watched = _watched_source_ids(task)
+            if watched:
+                source_ids.update(watched)
+                cursors.append(task.manifest.get("dispute_cursor"))
         self.sources = (
             {
                 row.id: row
@@ -256,16 +265,34 @@ class _Exploration:
         )
         self.disputes_on: dict[str, list[Any]] = defaultdict(list)
         if source_ids:
+            # Push the lowest frozen dispute_cursor into SQL when every watching task has
+            # one; legacy tasks without a cursor still scan only committed (seq > 0) rows.
+            min_cursor = (
+                min(int(cursor) for cursor in cursors if cursor is not None)
+                if cursors and all(cursor is not None for cursor in cursors)
+                else 0
+            )
             for row in db.execute(
-                select(Event.id, Event.seq, Event.created_at, Event.refs)
+                select(
+                    Event.id,
+                    Event.seq,
+                    Event.created_at,
+                    Event.refs["task_id"].as_string().label("task_id"),
+                    Event.refs["objection_id"].as_string().label("objection_id"),
+                    Event.refs["status"].as_string().label("status"),
+                    Event.refs["severity"].as_string().label("severity"),
+                )
                 .where(
                     Event.workspace_id == workspace_id,
                     Event.kind == "objection.disputed",
+                    Event.seq > min_cursor,
                     Event.refs["task_id"].as_string().in_(source_ids),
                 )
                 .order_by(Event.seq, Event.created_at, Event.id)
+                .limit(MAX_DISPUTE_SCAN)
             ):
-                self.disputes_on[str((row.refs or {}).get("task_id"))].append(row)
+                if row.task_id:
+                    self.disputes_on[str(row.task_id)].append(row)
 
     def frozen_heads(self, tasks: list[Task]) -> dict[str, tuple[str, int]]:
         """The exploration's current checkpoint when each task was frozen."""
@@ -561,7 +588,7 @@ class _Exploration:
                 continue
             by_objection: dict[str, list[Any]] = defaultdict(list)
             for row in events:
-                oid = str((row.refs or {}).get("objection_id") or "")
+                oid = str(row.objection_id or "")
                 if not oid:
                     continue
                 if source_id not in direct and oid not in inherited[source_id]:
@@ -572,18 +599,18 @@ class _Exploration:
             for oid in sorted(by_objection, key=_objection_sort_key):
                 group = by_objection[oid]
                 if cursor is not None:
+                    added = [row for row in group if row.seq > int(cursor)]
+                elif source_id in direct and (source_id, oid) in frozen_counts:
+                    # Legacy direct follow-up without dispute_cursor: skip already-frozen disputes.
+                    added = group[frozen_counts[(source_id, oid)] :]
+                elif source_id not in direct and (source_id, oid) in frozen_counts:
+                    # Legacy inherited item without dispute_cursor: respect this task's own
+                    # freeze boundary so disputes recorded before it was created are not drift.
                     added = [
                         row
-                        for row in group
-                        if (
-                            row.seq > int(cursor)
-                            if row.seq > 0
-                            else row.created_at > task.created_at
-                        )
+                        for row in group[frozen_counts[(source_id, oid)] :]
+                        if row.created_at > task.created_at
                     ]
-                elif (source_id, oid) in frozen_counts:
-                    # Legacy manifest without dispute_cursor: skip already-frozen disputes.
-                    added = group[frozen_counts[(source_id, oid)] :]
                 elif (
                     carried is not None
                     and source_id == manifest.get("source_task_id")
@@ -599,7 +626,6 @@ class _Exploration:
                 if not added:
                     continue
                 latest = added[-1]
-                refs = latest.refs or {}
                 count = len(added)
                 label = title or source_id[:8]
                 items.append(
@@ -609,8 +635,8 @@ class _Exploration:
                         "task_id": source_id,
                         "title": title,
                         "objection_id": oid,
-                        "status": refs.get("status"),
-                        "severity": refs.get("severity"),
+                        "status": latest.status,
+                        "severity": latest.severity,
                         "disputes": count,
                         "event_id": latest.id,
                         "summary": (

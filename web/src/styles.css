@@ -8129,7 +8129,7 @@ body {
 .dispute-form {
   margin-top: 8px;
 }
-.carried-objections .warning-callout {
+#root .carried-objections .warning-callout {
   margin: 8px 0;
   color: #6b4e12;
 }
@@ -8139,15 +8139,18 @@ body {
   color: #315c40;
   text-decoration: underline;
 }
-.failure-diagnostic {
+#root .inline-error {
+  color: #7a3f1d;
+}
+#root .failure-diagnostic {
   margin-top: 10px;
   color: #3f4a44;
 }
-.failure-diagnostic summary {
+#root .failure-diagnostic summary {
   color: #5c3822;
   font-weight: 600;
 }
-.failure-diagnostic .diagnostic-preview {
+#root .failure-diagnostic .diagnostic-preview {
   margin-top: 8px;
   padding: 10px;
   background: #fff;

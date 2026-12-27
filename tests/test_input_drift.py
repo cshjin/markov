@@ -1032,3 +1032,92 @@ def test_objection_disputed_drift_across_hops_and_legacy_manifests(client, team,
         "obj-1",
         "obj-3",
     ]
+
+
+def test_plain_followup_chain_refreshes_intervening_disputes_and_ignores_pending_seq(
+    client, team, database, config
+):
+    from test_objections import reviewed_task, run
+
+    from markov.events import emit
+    from markov.objections import dispute_events_for
+
+    source, _, _ = reviewed_task(client, team, database, config)
+    source_id = source["id"]
+
+    # Plain follow-up B freezes A's initial open objection (obj-3, 0 disputes).
+    hop_b = create_request(client, team, title="Plain B", source_task_id=source_id).json()["task"]
+    assert [(o["id"], o["dispute_count"]) for o in hop_b["manifest"]["open_objections"]] == [
+        ("obj-3", 0)
+    ]
+    run(database, config, hop_b["id"])
+
+    # Between B and C, people dispute both obj-3 (open) and obj-1 (previously addressed).
+    client.post(
+        f"/v1/tasks/{source_id}/objections/obj-3/disputes",
+        headers=team["bob"]["headers"],
+        json={"note": "Still missing lease expiry."},
+    ).raise_for_status()
+    client.post(
+        f"/v1/tasks/{source_id}/objections/obj-1/disputes",
+        headers=team["alice"]["headers"],
+        json={"note": "The quoted revision omits fencing."},
+    ).raise_for_status()
+
+    # Plain follow-up C (source_task_id=B) refreshes from A's ledger + current disputes!
+    hop_c = create_request(client, team, title="Plain C", source_task_id=hop_b["id"]).json()["task"]
+    carried_c = hop_c["manifest"]["open_objections"]
+    assert [(o["id"], o["dispute_count"]) for o in carried_c] == [("obj-1", 1), ("obj-3", 1)]
+    assert carried_c[0]["disputes"] == ["The quoted revision omits fencing."]
+    assert carried_c[1]["disputes"] == ["Still missing lease expiry."]
+    # Nothing changed after C froze its inputs -> no false drift on C, while B does drift.
+    assert hop_c["input_drift"]["items"] == [] and hop_c["input_drift"]["material"] is False
+    assert [i["objection_id"] for i in drift_of(client, team, hop_b["id"])["items"]] == [
+        "obj-1",
+        "obj-3",
+    ]
+
+    # Legacy inherited manifest without dispute_cursor must NOT report pre-C disputes as drift.
+    legacy_c = create_request(
+        client, team, title="Legacy Plain C", source_task_id=hop_b["id"]
+    ).json()["task"]
+    with database.session(write=True) as db:
+        row = db.get(Task, legacy_c["id"])
+        assert row is not None
+        del row.manifest["dispute_cursor"]
+        # Simulate pre-fix stale inherited count (0) from B.
+        for item in row.manifest["open_objections"]:
+            item["disputes"] = []
+            item["dispute_count"] = 0
+        flag_modified(row, "manifest")
+    assert drift_of(client, team, legacy_c["id"])["items"] == []
+
+    # A later dispute AFTER C was created DOES trigger material drift on C (and legacy_c).
+    time.sleep(0.01)
+    client.post(
+        f"/v1/tasks/{source_id}/objections/obj-3/disputes",
+        headers=team["alice"]["headers"],
+        json={"note": "Post-C disagreement on obj-3."},
+    ).raise_for_status()
+    drift_c = drift_of(client, team, hop_c["id"])
+    assert drift_c["material"] is True
+    assert [(i["objection_id"], i["disputes"]) for i in drift_c["items"]] == [("obj-3", 1)]
+    assert [i["objection_id"] for i in drift_of(client, team, legacy_c["id"])["items"]] == ["obj-3"]
+
+    # Low #7: uncommitted negative-seq disputes are consistently excluded when committed_only=True.
+    with database.session(write=True) as db:
+        ws = db.get(Workspace, team["workspace"]["id"])
+        assert ws is not None
+        before_count = len(dispute_events_for(db, ws.id, [source_id], committed_only=True))
+        pending = emit(
+            db,
+            ws,
+            "objection.disputed",
+            "Pending same-tx dispute",
+            team["bob"]["user"]["id"],
+            refs={"task_id": source_id, "objection_id": "obj-2", "note": "Uncommitted"},
+        )
+        assert pending.seq < 0
+        after_count = len(dispute_events_for(db, ws.id, [source_id], committed_only=True))
+        assert after_count == before_count
+        db.rollback()

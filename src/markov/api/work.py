@@ -162,8 +162,8 @@ def dispute_disposition(
     """Record a person's disagreement with how the synthesis disposed of an objection.
 
     Append-only: it never changes the published result or its ledger. When an
-    `Idempotency-Key` header is supplied, retries with the same payload return the
-    existing disagreement without recording a duplicate event.
+    `Idempotency-Key` header is supplied (scoped to the actor and task), retries with
+    the same payload return the existing disagreement without recording a duplicate event.
     """
     task = db.scalar(select(Task).where(Task.id == task_id).with_for_update())
     if not task:
@@ -187,19 +187,23 @@ def dispute_disposition(
     digest = canonical_hash({"task_id": task.id, "objection_id": objection_id, "note": data.note})
     if key is not None:
         existing = db.scalar(
-            select(Event).where(
-                Event.workspace_id == workspace.id,
+            select(Event)
+            .where(
+                Event.workspace_id == task.workspace_id,
                 Event.kind == "objection.disputed",
                 Event.actor_id == user.id,
+                Event.refs["task_id"].as_string() == task.id,
                 Event.refs["idempotency_key"].as_string() == key,
             )
+            .order_by(Event.seq, Event.created_at, Event.id)
+            .limit(1)
         )
         if existing:
             if existing.refs.get("payload_sha256") != digest:
                 raise Problem(
                     409,
                     "IDEMPOTENCY_CONFLICT",
-                    "An idempotency key cannot be reused for a different disagreement.",
+                    "An idempotency key cannot be reused for a different disagreement on this task.",
                 )
             return dispute_view(existing)
     refs: dict[str, object] = {

@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import logging
+import math
 import platform
 import time
 from typing import Any
@@ -65,25 +66,49 @@ def _aggregate_metadata(primary: ModelReply, calls: list[dict[str, Any]]) -> dic
     metadata["rounds"] = len(calls)
     metadata["input_tokens"] = (
         sum(c["input_tokens"] for c in calls)
-        if all(isinstance(c.get("input_tokens"), int) for c in calls)
+        if all(type(c.get("input_tokens")) is int and c["input_tokens"] >= 0 for c in calls)
         else None
     )
     metadata["output_tokens"] = (
         sum(c["output_tokens"] for c in calls)
-        if all(isinstance(c.get("output_tokens"), int) for c in calls)
+        if all(type(c.get("output_tokens")) is int and c["output_tokens"] >= 0 for c in calls)
         else None
     )
     metadata["cost_usd"] = (
         sum(c["cost_usd"] for c in calls)
-        if all(c.get("cost_usd") is not None for c in calls)
+        if all(
+            type(c.get("cost_usd")) in {int, float}
+            and math.isfinite(c["cost_usd"])
+            and c["cost_usd"] >= 0
+            for c in calls
+        )
         else None
     )
     metadata["duration_seconds"] = (
         sum(c["duration_seconds"] for c in calls)
-        if all(type(c.get("duration_seconds")) in {int, float} for c in calls)
+        if all(
+            type(c.get("duration_seconds")) in {int, float}
+            and math.isfinite(c["duration_seconds"])
+            and c["duration_seconds"] >= 0
+            for c in calls
+        )
         else None
     )
     return metadata
+
+
+def _relevant_problems(
+    initial: list[str], repaired_problems: list[str], missing: list[str]
+) -> list[str]:
+    """Keep and deduplicate problems relevant to objections that are still missing."""
+    missing_set = set(missing)
+    kept: list[str] = []
+    for item in [*initial, *repaired_problems]:
+        prefix, sep, _ = item.partition(":")
+        if sep and prefix.startswith("obj-") and prefix not in missing_set:
+            continue
+        kept.append(item)
+    return list(dict.fromkeys(kept))
 
 
 def package_peer_ids(task: Task) -> list[str]:
@@ -497,11 +522,12 @@ class HostedWorker:
         )
         calls.append(final.metadata)
         identifiers = [item["id"] for item in objections]
-        dispositions, problems, answered = normalize_dispositions(
+        dispositions, initial_problems, answered = normalize_dispositions(
             final.extra.get("dispositions"), identifiers
         )
         notes.extend(answered)
         missing = [i for i in identifiers if i not in {d["objection_id"] for d in dispositions}]
+        problems = list(initial_problems)
         if missing:
             # One bounded repair within the same round: answers only, the text stays final.
             repair = await analyze(
@@ -520,13 +546,27 @@ class HostedWorker:
                 },
             )
             calls.append(repair.metadata)
-            repaired, problems, answered = normalize_dispositions(
-                repair.extra.get("dispositions"), identifiers
+            already_answered = set(identifiers) - set(missing)
+            raw_repair = repair.extra.get("dispositions")
+            # A repair often repeats every answer; ignore already-satisfied objections so
+            # repeating them adds neither false notes nor false problems.
+            filtered_repair = (
+                [
+                    item
+                    for item in raw_repair
+                    if not (
+                        isinstance(item, dict)
+                        and str(item.get("objection_id") or "").strip().lower() in already_answered
+                    )
+                ]
+                if isinstance(raw_repair, list)
+                else raw_repair
             )
+            repaired, repair_problems, answered = normalize_dispositions(filtered_repair, missing)
             notes.extend(answered)
-            # A repair often repeats every answer; only the missing ones are taken from it.
-            dispositions.extend(item for item in repaired if item["objection_id"] in missing)
+            dispositions.extend(repaired)
             missing = [i for i in missing if i not in {d["objection_id"] for d in repaired}]
+            problems = _relevant_problems(initial_problems, repair_problems, missing)
         if missing:
             metadata = _aggregate_metadata(final, calls)
             diagnostic = incomplete_ledger_diagnostic(
