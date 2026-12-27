@@ -10,6 +10,7 @@ from markov.errors import Problem, conflict, not_found
 from markov.events import emit
 from markov.models import Agent, Message, Task, WorkRequest
 from markov.policy import can_see_workspace, recipient_access, workspace_access
+from markov.providers import ModelError
 from markov.readiness import task_readiness
 from markov.schemas import (
     ApprovalResolve,
@@ -156,12 +157,21 @@ def claim(runner_id: str, endpoint: Endpoint, db: DB, config: Config) -> dict:
     task, attempt, package = claimed
     from markov.opencode_runtime import native_prompt
 
+    native = {}
+    if endpoint.adapter == "opencode":
+        try:
+            native = {"native_runtime": native_prompt(package)}
+        except ModelError as error:
+            # The server builds this prompt, so it fails the task visibly here rather
+            # than returning an error that would leave the task first in the queue.
+            fail_attempt(db, endpoint, task.id, attempt.id, attempt.epoch, str(error))
+            return {"task": None}
     return {
         "task": runner_task_view(db, task),
         "attempt": record(attempt),
         "context": package,
         "lease_seconds": config.lease_seconds,
-        **({"native_runtime": native_prompt(package)} if endpoint.adapter == "opencode" else {}),
+        **native,
     }
 
 

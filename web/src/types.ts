@@ -75,6 +75,69 @@ export interface Agent extends RecordBase {
   model?: string
   model_provider?: string
   stats?: AgentStats
+  skills?: SkillBinding[]
+}
+export type SkillProvenance =
+  | { kind: 'authored' }
+  | { kind: 'imported'; source_url: string; commit?: string | null; sha256: string }
+  | {
+      kind: 'checkpoint'
+      artifact_id: string
+      path: string
+      sha256: string
+      checkpoint_id: string
+      workspace_id: string
+    }
+  | {
+      kind: 'review'
+      task_id: string
+      review_status: string
+      reviewed_by: string | null
+      workspace_id: string
+    }
+export interface SkillVersion extends RecordBase {
+  skill_id: string
+  sequence: number
+  author_id: string
+  supersedes_id: string | null
+  sha256: string
+  size: number
+  provenance: SkillProvenance
+  /** Imported text is somebody else's words: shown, never executed or trusted. */
+  trust: 'authored' | 'untrusted_text'
+  content?: string
+  files: { path: string; sha256: string; content?: string; size?: number }[]
+}
+export interface Skill extends RecordBase {
+  project_id: string
+  owner_id: string
+  handle: string
+  title: string
+  description: string
+  latest: SkillVersion | null
+  versions?: SkillVersion[]
+}
+export interface SkillBinding {
+  skill_id: string
+  handle: string
+  title: string
+  version_id: string | null
+  sequence: number | null
+  tracks_latest: boolean
+  required: boolean
+}
+export interface FrozenSkill {
+  skill_id: string
+  handle: string
+  title: string
+  version_id: string
+  sequence: number
+  sha256: string
+  size?: number
+  provenance: SkillProvenance
+  binding: 'agent' | 'request'
+  pinned: boolean
+  required: boolean
 }
 export type ArtifactKind = 'document' | 'code' | 'log' | 'data'
 export interface FleetPoolPolicy {
@@ -413,6 +476,7 @@ export interface Task extends RecordBase {
     agent: { id: string; name: string }
     roundtable?: { id: string; name?: string; handle?: string }[]
     collaboration_mode?: 'solo' | 'peer_review' | 'roundtable'
+    skills?: FrozenSkill[]
   }
   attempts?: Attempt[]
   evidence?: Evidence[]

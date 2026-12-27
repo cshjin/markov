@@ -85,6 +85,14 @@ One execution of a task by a particular runner.
 An observation of what changed in an exploration after a task's inputs were frozen; it never changes those inputs or the result.
 _Avoid_: Stale, conflict
 
+**Skill**:
+A project's named, reusable method that its agents receive as text with each task; it is guidance, never evidence, code or permission.
+_Avoid_: Memory, prompt
+
+**Skill version**:
+One immutable publication of a skill's SKILL.md text and supporting files, frozen into a task by ID and hash.
+_Avoid_: Memory, prompt
+
 **Experiment contract**:
 The agreed input, output, execution, parsing, and validation rules for a scientific computation.
 

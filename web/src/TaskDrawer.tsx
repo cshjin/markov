@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useWait } from './useWait'
 import {
   ArrowRight,
+  BookOpen,
   Check,
   FileText,
   GitCommitHorizontal,
@@ -30,6 +31,7 @@ import { useAction } from './hooks'
 import { UseInSession } from './DesktopActions'
 import { useApp } from './context'
 import { DriftPanel } from './InputDrift'
+import { SaveReviewAsSkill, SkillReceipt } from './pages/Skills'
 import type { CriterionAssessment, Task, WorkRequest, WorkspaceState } from './types'
 
 export function TaskDrawer({
@@ -48,6 +50,7 @@ export function TaskDrawer({
   onArtifact: (id: string) => void
 }) {
   const { project, me } = useApp()
+  const [savingSkill, setSavingSkill] = useState(false)
   const taskQuery = useQuery({
     queryKey: ['task', taskId],
     queryFn: () => api<Task>(`/tasks/${taskId}`),
@@ -384,6 +387,21 @@ export function TaskDrawer({
                   <Status value={task.review_status} />
                   <span>Human review is separate from execution evidence.</span>
                 </div>
+                {task.latest_review && task.latest_review.reviewed_by === me.user.id && (
+                  <Button variant="ghost" icon={BookOpen} onClick={() => setSavingSkill(true)}>
+                    Save your review as a skill
+                  </Button>
+                )}
+                {savingSkill && task.latest_review && (
+                  <SaveReviewAsSkill
+                    task={task}
+                    restricted={
+                      project?.workspaces.find((w) => w.id === task.workspace_id)?.visibility ===
+                      'restricted'
+                    }
+                    onClose={() => setSavingSkill(false)}
+                  />
+                )}
                 {task.latest_review && (
                   <details className="raw-details">
                     <summary>Last human assessment</summary>
@@ -417,6 +435,7 @@ export function TaskDrawer({
                 />
               </section>
             )}
+            <SkillReceipt task={task} />
             <section className="task-inputs">
               <h3>Frozen inputs</h3>
               {task.manifest?.inputs.map((input) => (

@@ -185,6 +185,8 @@ def submit_request(
         payload.pop("research_publication_ids")
     if not data.source_annotation_id:
         payload.pop("source_annotation_id")
+    if not data.skill_ids:
+        payload.pop("skill_ids")
     digest = canonical_hash({"workspace_id": workspace_id, **payload})
     previous = db.scalar(
         select(WorkRequest).where(
@@ -215,6 +217,7 @@ def submit_request(
     if data.target_kind == "human" and (
         data.kind in {"analysis", "experiment"}
         or data.peer_agent_id
+        or data.skill_ids
         or roundtable
         or data.recipe_id
         or data.runner_id
@@ -405,6 +408,12 @@ def resolve_request(
                     acceptance_criteria=[
                         criterion["description"]
                         for criterion in prior.manifest.get("acceptance_criteria", [])
+                    ],
+                    # Skills the requester added; the agent's own bindings apply anyway.
+                    skill_ids=[
+                        skill["skill_id"]
+                        for skill in prior.manifest.get("skills", [])
+                        if skill.get("binding") == "request"
                     ],
                 ),
                 f"human-reply:{request.id}",

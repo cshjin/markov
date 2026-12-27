@@ -286,6 +286,10 @@ class RequestCreate(AcceptanceCriteriaInput):
     source_task_id: str | None = None
     research_publication_ids: list[str] = Field(default_factory=list, max_length=20)
     source_annotation_id: str | None = None
+    # Project skills for this request only, frozen at their latest versions.
+    skill_ids: list[Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{32}$")]] = Field(
+        default_factory=list, max_length=10
+    )
 
 
 class RequestResolve(Input):
@@ -401,6 +405,13 @@ class ResultPayload(Input):
             or not all(isinstance(arg, str) for arg in value["argv"])
         ):
             raise ValueError("argv must be an array of strings")
+        for key in ("omitted", "skills_included"):
+            # What reached the model is shown to reviewers; it must keep its shape.
+            if key in value and (
+                not isinstance(value[key], list)
+                or not all(isinstance(item, dict) for item in value[key])
+            ):
+                raise ValueError(f"{key} must be an array of objects")
         return value
 
 

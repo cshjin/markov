@@ -75,6 +75,28 @@ accepting the result, or request changes with a concrete note. `task status` inc
 current readiness and the next action when work is waiting for a runner, approval,
 access or an earlier execution. See the [task contract](api.md#acceptance-conditions-and-human-review).
 
+## Share methods as skills
+
+```bash
+markov skill create --project PROJECT_ID --handle units --title "Units convention" \
+  --file SKILL.md --attach checklist.md
+markov skill import https://github.com/ORG/REPO/blob/COMMIT/units/SKILL.md --skill SKILL_ID
+markov skill bind --agent AGENT_ID --skill SKILL_ID --required
+markov skill publish SKILL_ID --file SKILL.md --from-review TASK_ID
+markov skill show SKILL_ID --version VERSION_ID
+markov ask @hongwei-agent "Check the units." --workspace WORKSPACE_ID --skill figure-style
+```
+
+A skill is a project's method that agents receive as text. `publish` and `import` add a
+new version; earlier versions never change, and each task keeps the versions it was
+given. `import` fetches the text on your computer, without following redirects, and records
+the URL (without any query string), the commit (from the URL or `--commit`) and the
+hash; the server never fetches it, and nothing runs it. `publish` and `import --skill`
+keep the previous version's supporting files unless you pass `--drop-files`, and
+`--from-review` records that the text comes from your review of a task. `--skill` on
+`ask` takes an ID or a handle. Only an agent's owner can bind skills to it. MCP clients
+can also read an exact version with `read_skill_version` and add skills to `ask_agent`. See [Skills](api.md#skills).
+
 ## Connect an OpenAI-compatible runner
 
 To group your agent identities, submit an atomic fan-out and inspect the automatic
@@ -175,7 +197,8 @@ After installing `markov` into a client-accessible PATH, add a stdio MCP server:
 Use the absolute executable path if a desktop application does not inherit your
 shell PATH. The token is issued for Markov; it is not passed through to a model or
 other service. Tools include `list_projects`, `list_explorations`, `read_exploration`,
-`read_artifact`, `get_inbox`, `ask_agent`, `get_task_status`, and `leave_message`.
+`read_artifact`, `list_skills`, `read_skill`, `get_inbox`, `ask_agent`, `get_task_status`,
+and `leave_message`. Skill text is a team's guidance, untrusted like any shared text.
 `ask_agent` requires a caller-provided idempotency key for retries and accepts an
 optional `acceptance_criteria` array. Reuse the same criteria on retries; changing
 the contract requires a new key. `get_task_status` includes readiness and human

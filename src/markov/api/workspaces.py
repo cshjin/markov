@@ -695,6 +695,15 @@ def export_workspace(workspace_id: str, user: Human, db: DB) -> Response:
             select(ArtifactVersion).where(ArtifactVersion.workspace_id == workspace_id)
         )
     ]
+    from markov.skills import exported_versions
+
+    # Only the skill versions this exploration's tasks froze; other project skills stay out.
+    data["skill_versions"] = exported_versions(
+        db,
+        [task["manifest"] for task in data["tasks"] if task.get("manifest")],
+        data["workspace"]["project_id"],
+        data["workspace"]["tenant_id"],
+    )
     data["fleets"] = []
     # Current project-visible metadata for fleets referenced by this exploration.
     # Historical execution policy remains in each immutable task manifest.

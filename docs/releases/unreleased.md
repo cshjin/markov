@@ -29,6 +29,14 @@ without changing the frozen-input, human-acceptance model.
   observed at publication and reviews keep the drift in front of the reviewer. The
   browser shows it in the task drawer and pre-fills a re-run on the current checkpoint
   without submitting it.
+- **Project skills** ([#58](https://github.com/cshjin/markov/issues/58)): reusable
+  methods with immutable versions (`SKILL.md` text, supporting files, provenance).
+  Agent owners bind them, pinned or latest and required or optional; requests can add
+  more. Tasks freeze exact versions, context assembly includes them within the budget
+  and declares omissions, and a required skill that does not fit stops the task. Skills
+  can be imported from a URL (fetched by the client, hash recorded) or saved from a
+  review. `markov skill`, MCP `list_skills`/`read_skill`, a Skills page, skills on agent
+  cards and a receipt in the task drawer. Skill text is never executed.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -38,12 +46,17 @@ without changing the frozen-input, human-acceptance model.
 - Preference/learning profiles derived from review history (needs a privacy review
   and a retention policy first).
 - Streaming token output to the browser (task results remain all-at-once and hashed).
+- Default skills for a whole fleet ([#58](https://github.com/cshjin/markov/issues/58)
+  proposes them); bind skills to each agent for now.
 
 ## Upgrade notes
 
 - Migration `0013` adds `events.seq` (backfilled by insertion order), an
   `event_seq` singleton counter, `agents.tagline`/`agents.capabilities`, and the
   `message_attachments` table. Back up before upgrading; `markov backup` covers it.
+- Migration `0014` adds `skills`, `skill_versions` and `agent_skills`. Task manifests
+  gain `skills` (empty for agents without skills); runners on an older release ignore
+  the skill texts in the context package.
 - Set `MARKOV_WAIT_POLL_INTERVAL_SECONDS` only if multiple processes share one
   SQLite file; single-process installs wake on commit.
 - Event sequence numbers are now assigned when a transaction commits, not when the

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import tempfile
 import uuid
 from pathlib import Path
@@ -132,6 +133,7 @@ class MarkovClient:
         acceptance_criteria: list[str] | None = None,
         research_publication_ids: list[str] | None = None,
         source_annotation_id: str | None = None,
+        skill_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         workspace = self.get(f"/workspaces/{workspace_id}")
         target = next(
@@ -161,6 +163,25 @@ class MarkovClient:
             data["research_publication_ids"] = research_publication_ids
         if source_annotation_id:
             data["source_annotation_id"] = source_annotation_id
+        if skill_ids:
+            # Accept a skill's handle as well as its ID.
+            handles: dict[str, str] = {}
+            if any(not re.fullmatch(r"[a-f0-9]{32}", item) for item in skill_ids):
+                handles = {
+                    skill["handle"]: skill["id"]
+                    for skill in self.get(
+                        f"/projects/{workspace['workspace']['project_id']}/skills"
+                    )
+                }
+            resolved = []
+            for item in skill_ids:
+                if re.fullmatch(r"[a-f0-9]{32}", item):
+                    resolved.append(item)
+                elif item.lstrip("@") in handles:
+                    resolved.append(handles[item.lstrip("@")])
+                else:
+                    raise ClientError(f"{item} is not a skill in this project.")
+            data["skill_ids"] = resolved
 
         def resolve_agent(name: str) -> dict[str, Any]:
             match = next(

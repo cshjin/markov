@@ -59,7 +59,9 @@ trade for not mistaking a confident answer for a verified one.
 - SharedNet's wake/delivery receipt model is more robust for long-lived external
   agents than our outbound runner heartbeat; worth revisiting if Markov ever hosts
   always-on agents.
-- Octo's org-wide skill propagation has no equivalent here; fleets share context
-  pools, not skills.
+- Octo's org-wide skill propagation now has a project-scoped counterpart: immutable
+  skill versions that agent owners bind and tasks freeze by hash
+  ([#58](https://github.com/cshjin/markov/issues/58)). Sharing across teams and
+  public skill marketplaces stay out of scope.
 - None of the three solve provenance of model output inside a reply; we treat the
   whole model call as unverified, which is honest but coarse.

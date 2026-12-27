@@ -6857,6 +6857,349 @@
         }
       }
     },
+    "/v1/projects/{project_id}/skills": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "List Skills",
+        "operationId": "list_skills_v1_projects__project_id__skills_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response List Skills V1 Projects  Project Id  Skills Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Create",
+        "operationId": "create_v1_projects__project_id__skills_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create V1 Projects  Project Id  Skills Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/skills/{skill_id}": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Detail",
+        "operationId": "detail_v1_skills__skill_id__get",
+        "parameters": [
+          {
+            "name": "skill_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Skill Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Detail V1 Skills  Skill Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/skills/{skill_id}/versions": {
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Publish",
+        "operationId": "publish_v1_skills__skill_id__versions_post",
+        "parameters": [
+          {
+            "name": "skill_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Skill Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillVersionCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Publish V1 Skills  Skill Id  Versions Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/skill-versions/{version_id}": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Version",
+        "operationId": "version_v1_skill_versions__version_id__get",
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Version V1 Skill Versions  Version Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/{agent_id}/skills": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Bound",
+        "operationId": "bound_v1_agents__agent_id__skills_get",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Bound V1 Agents  Agent Id  Skills Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Bind",
+        "operationId": "bind_v1_agents__agent_id__skills_put",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentSkillsUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "title": "Response Bind V1 Agents  Agent Id  Skills Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -7032,6 +7375,21 @@
           "epoch"
         ],
         "title": "AgentDelegationCreate"
+      },
+      "AgentSkillsUpdate": {
+        "properties": {
+          "bindings": {
+            "items": {
+              "$ref": "#/components/schemas/SkillBinding"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Bindings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AgentSkillsUpdate"
       },
       "AgentUpdate": {
         "properties": {
@@ -7291,6 +7649,19 @@
           "result"
         ],
         "title": "AttemptResult"
+      },
+      "Authored": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "authored",
+            "title": "Kind",
+            "default": "authored"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "Authored"
       },
       "Body_upload_attachment_v1_workspaces__workspace_id__attachments_post": {
         "properties": {
@@ -8467,6 +8838,50 @@
         "type": "object",
         "title": "FleetUpdate"
       },
+      "FromCheckpoint": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "checkpoint",
+            "title": "Kind"
+          },
+          "artifact_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Artifact Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "artifact_id"
+        ],
+        "title": "FromCheckpoint",
+        "description": "Published from a shared checkpoint artifact, whose content becomes SKILL.md."
+      },
+      "FromReview": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "review",
+            "title": "Kind"
+          },
+          "task_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Task Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "task_id"
+        ],
+        "title": "FromReview",
+        "description": "Saved from a person's review of a task's result, under that person's name."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -8479,6 +8894,46 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "Imported": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "imported",
+            "title": "Kind"
+          },
+          "source_url": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Source Url"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{7,40}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "source_url",
+          "sha256"
+        ],
+        "title": "Imported",
+        "description": "Fetched by the client. The server records the source and checks the hash; it never fetches."
       },
       "InviteAccept": {
         "properties": {
@@ -9363,6 +9818,15 @@
               }
             ],
             "title": "Source Annotation Id"
+          },
+          "skill_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Skill Ids"
           }
         },
         "additionalProperties": false,
@@ -9993,6 +10457,197 @@
           "platform"
         ],
         "title": "RunnerEnroll"
+      },
+      "SkillBinding": {
+        "properties": {
+          "skill_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Skill Id"
+          },
+          "version_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version Id"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "skill_id"
+        ],
+        "title": "SkillBinding"
+      },
+      "SkillCreate": {
+        "properties": {
+          "content": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 65536,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/SkillFile"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Files"
+          },
+          "provenance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Authored"
+              },
+              {
+                "$ref": "#/components/schemas/Imported"
+              },
+              {
+                "$ref": "#/components/schemas/FromCheckpoint"
+              },
+              {
+                "$ref": "#/components/schemas/FromReview"
+              }
+            ],
+            "title": "Provenance",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "authored": "#/components/schemas/Authored",
+                "checkpoint": "#/components/schemas/FromCheckpoint",
+                "imported": "#/components/schemas/Imported",
+                "review": "#/components/schemas/FromReview"
+              }
+            }
+          },
+          "handle": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,39}$",
+            "title": "Handle"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 180,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Description",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "handle",
+          "title"
+        ],
+        "title": "SkillCreate"
+      },
+      "SkillFile": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 65536,
+            "title": "Content"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "content"
+        ],
+        "title": "SkillFile"
+      },
+      "SkillVersionCreate": {
+        "properties": {
+          "content": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 65536,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/SkillFile"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Files"
+          },
+          "provenance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Authored"
+              },
+              {
+                "$ref": "#/components/schemas/Imported"
+              },
+              {
+                "$ref": "#/components/schemas/FromCheckpoint"
+              },
+              {
+                "$ref": "#/components/schemas/FromReview"
+              }
+            ],
+            "title": "Provenance",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "authored": "#/components/schemas/Authored",
+                "checkpoint": "#/components/schemas/FromCheckpoint",
+                "imported": "#/components/schemas/Imported",
+                "review": "#/components/schemas/FromReview"
+              }
+            }
+          },
+          "supersedes_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Supersedes Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "supersedes_id"
+        ],
+        "title": "SkillVersionCreate"
       },
       "Snapshot": {
         "properties": {

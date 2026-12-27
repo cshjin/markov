@@ -109,11 +109,14 @@ def agent_view(
         db.scalars(select(Runner).where(Runner.agent_id == agent.id).order_by(Runner.created_at))
     )
     public = record(agent, exclude=set() if agent.owner_id == user_id else {"instructions"})
+    from markov.skills import agent_skills
+
     view = {
         **public,
         "runners": [runner_view(r, settings) for r in runners],
         "model": settings.model_name if agent.execution_mode == "hosted" else None,
         "model_provider": settings.model_provider if agent.execution_mode == "hosted" else None,
+        "skills": agent_skills(db, agent),
     }
     if stats:
         totals = db.execute(

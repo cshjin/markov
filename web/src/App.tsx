@@ -15,6 +15,7 @@ import {
   Activity,
   ArrowRight,
   Blocks,
+  BookOpen,
   ChartScatter,
   Check,
   ChevronDown,
@@ -77,6 +78,7 @@ const CapabilitiesPage = lazy(() =>
 const GetStartedPage = lazy(() =>
   import('./pages/Start').then((m) => ({ default: m.GetStartedPage })),
 )
+const SkillsPage = lazy(() => import('./pages/Skills').then((m) => ({ default: m.SkillsPage })))
 
 export function App() {
   const me = useQuery({ queryKey: ['me'], queryFn: () => api<Me>('/me'), retry: false })
@@ -377,6 +379,7 @@ function Shell({ me }: { me: Me }) {
     '/team': 'People & agents',
     '/fleets': 'Agent fleets',
     '/capabilities': 'Capabilities',
+    '/skills': 'Skills',
     '/activity': 'Activity',
     '/settings': 'Settings',
     '/start': 'Get started',
@@ -477,6 +480,10 @@ function Shell({ me }: { me: Me }) {
               <Blocks size={18} />
               Capabilities
             </NavLink>
+            <NavLink to="/skills">
+              <BookOpen size={18} />
+              Skills
+            </NavLink>
             <NavLink to="/activity">
               <Activity size={18} />
               Activity
@@ -570,6 +577,7 @@ function Shell({ me }: { me: Me }) {
                   <Route path="/fleets" element={<FleetsPage />} />
                   <Route path="/fleets/:fleetId" element={<FleetsPage />} />
                   <Route path="/capabilities" element={<CapabilitiesPage />} />
+                  <Route path="/skills" element={<SkillsPage />} />
                   <Route path="/activity" element={<ActivityPage />} />
                   <Route path="/settings" element={<SettingsPage />} />
                   <Route path="/start" element={<GetStartedPage />} />
