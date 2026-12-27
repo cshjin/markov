@@ -19,7 +19,11 @@ from markov.models import ArtifactVersion, Task
 from markov.providers import analyze, prompt_context
 from markov.runner import OutboundRunner
 from markov.schemas import ResultPayload
-from markov.section_edits import PROPOSED_EDIT_CONTRACT, apply_line_replacement
+from markov.section_edits import (
+    PROPOSED_EDIT_CONTRACT,
+    apply_line_replacement,
+    mock_proposed_edit,
+)
 from markov.security import canonical_hash
 from markov.worker import HostedWorker
 
@@ -1670,3 +1674,273 @@ def test_m1_comment_promote_m2_strict_bounds_m3_mcp_m4_acp_m5_followup_and_low3_
     )
     assert bad_acp_edit is None
     assert "outside the frozen section target line range" in bad_acp_unknowns[0]
+
+
+def test_h3_fallback_summary_redaction_m5_40_stray_dispositions_m6_crlf_cli_and_low3_truncated_mock(
+    client, team, database, config, tmp_path
+):
+    ws_id = team["workspace"]["id"]
+    alice = team["alice"]["headers"]
+    artifact = team["checkpoint"]["artifacts"][0]
+    secret_token = "sk-" + "Q" * 40
+
+    # 1. H3: _parse_content fallback (JSON with proposed_edit & secret, missing string summary)
+    # MUST redact summary BEFORE returning ResultPayload from analyze()!
+    real_settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite:///{tmp_path / 'unused3.db'}",
+        data_dir=tmp_path,
+        model_provider="openai",
+        model_base_url="http://127.0.0.1:19999/v1",
+        model_name="test-model",
+        model_api_key="test-key",
+    )
+    req = client.post(
+        f"/v1/workspaces/{ws_id}/requests",
+        headers={**alice, "Idempotency-Key": str(uuid.uuid4())},
+        json={
+            "title": "Fallback redaction check",
+            "body": "Analyze proposal.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": team["agent"]["id"],
+            "kind": "analysis",
+            "section_target": {"artifact_id": artifact["id"], "line_start": 1, "line_end": 2},
+        },
+    )
+    assert req.status_code == 201
+    runner_id, runner_headers = _enroll_connector_runner(client, team["agent"]["id"], alice)
+    claim = client.post(f"/v1/runners/{runner_id}/claim", headers=runner_headers).json()
+    package = claim["context"]
+
+    raw_fallback_json = json.dumps(
+        {
+            "proposed_edit": {
+                "path": "proposal.md",
+                "base_sha256": artifact["sha256"],
+                "line_start": 2,
+                "line_end": 2,
+                "replacement": f"Leaked {secret_token} in replacement",
+                "rationale": f"Leaked {secret_token} in rationale",
+            }
+        }
+    )
+    fallback_response = httpx.Response(
+        200,
+        json={
+            "id": "resp-fallback",
+            "model": "test-model",
+            "choices": [
+                {"message": {"content": raw_fallback_json}, "finish_reason": "stop"},
+            ],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 10},
+        },
+    )
+    with patch(
+        "markov.providers.httpx.AsyncClient.post", new=AsyncMock(return_value=fallback_response)
+    ):
+        reply = asyncio.run(analyze(real_settings, package))
+    assert secret_token not in reply.result.summary
+    assert "[REDACTED CREDENTIAL]" in reply.result.summary
+
+    # 2. M5: 40 stray unrecognized disposition IDs in critique synthesis NEVER evict malformed proposed_edit warning!
+    lead = _create_hosted_agent(client, team["project"]["id"], alice, handle="m5-lead")
+    peer = _create_hosted_agent(client, team["project"]["id"], alice, handle="m5-peer")
+    stray_req = client.post(
+        f"/v1/workspaces/{ws_id}/requests",
+        headers={**alice, "Idempotency-Key": str(uuid.uuid4())},
+        json={
+            "title": "40 stray dispositions check",
+            "body": "Refine proposal line 2.",
+            "checkpoint_id": team["checkpoint"]["id"],
+            "target_kind": "agent",
+            "target_id": lead["id"],
+            "peer_agent_id": peer["id"],
+            "kind": "analysis",
+            "section_target": {"artifact_id": artifact["id"], "line_start": 2, "line_end": 2},
+        },
+    )
+    assert stray_req.status_code == 201
+    stray_task_id = stray_req.json()["task"]["id"]
+    with database.session(write=True) as db:
+        row = db.get(Task, stray_task_id)
+        assert row is not None
+        updated = json.loads(json.dumps(row.manifest))
+        updated["agent"]["model_name"] = "test-model"
+        updated["peer"]["model_name"] = "test-model"
+        row.manifest = updated
+        row.manifest_sha256 = canonical_hash(updated)
+
+    call_idx = 0
+
+    async def stray_post(_self, _url, *, headers=None, json=None):
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 1:
+            body = {"summary": "Draft.", "citations": ["proposal.md"], "unknowns": []}
+        elif call_idx == 2:
+            body = {
+                "summary": "Critique.",
+                "citations": ["proposal.md"],
+                "unknowns": [],
+                "objections": [
+                    {
+                        "kind": "unsupported_claim",
+                        "severity": "major",
+                        "target": {"kind": "claim", "quote": "Draft."},
+                        "rationale": "Cite source.",
+                        "citations": ["proposal.md"],
+                    }
+                ],
+            }
+        else:
+            body = {
+                "summary": "Revised draft.",
+                "citations": ["proposal.md"],
+                "unknowns": [],
+                "dispositions": [
+                    {
+                        "objection_id": "obj-1",
+                        "status": "addressed",
+                        "passage": "Revised draft.",
+                    },
+                    *[
+                        {
+                            "objection_id": f"obj-{900 + i}",
+                            "status": "open",
+                            "rationale": "Stray ID",
+                        }
+                        for i in range(40)
+                    ],
+                ],
+                "proposed_edit": {
+                    "path": "proposal.md",
+                    "base_sha256": artifact["sha256"],
+                    "line_start": True,
+                    "line_end": 2,
+                    "replacement": "bad",
+                    "rationale": "malformed",
+                },
+            }
+        return httpx.Response(
+            200,
+            json={
+                "id": f"stray-{call_idx}",
+                "model": "test-model",
+                "choices": [
+                    {
+                        "message": {"content": __import__("json").dumps(body)},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 10},
+            },
+        )
+
+    real_worker_cfg = config.model_copy(
+        update={
+            "model_provider": "openai",
+            "model_base_url": "http://127.0.0.1:19999/v1",
+            "model_name": "test-model",
+            "model_api_key": "test-key",
+        }
+    )
+    with patch("markov.providers.httpx.AsyncClient.post", new=stray_post):
+        assert _run_hosted_once(database, real_worker_cfg) == 1
+
+    stray_detail = client.get(f"/v1/tasks/{stray_task_id}", headers=alice).json()
+    assert stray_detail["status"] == "succeeded"
+    unknowns = stray_detail["result"]["unknowns"]
+    assert len(unknowns) == 40
+    assert "malformed proposed_edit" in unknowns[0]
+    assert any("more objection-ledger note(s)" in item for item in unknowns)
+
+    # 3. M6: CLI preview-edit distinguishes line-ending-only diffs (LF vs CRLF) from no text changes
+    fake_preview = {
+        "draft": {
+            "id": "draft123",
+            "workspace_id": ws_id,
+            "manifest_sha256": "a" * 64,
+        },
+        "manifest": {"files": []},
+        "warnings": [],
+        "diff": {
+            "path": "proposal.md",
+            "base_sha256": artifact["sha256"],
+            "before": "line1\nline2\n",
+            "after": "line1\r\nline2\r\n",
+            "line_start": 1,
+            "line_end": 2,
+            "rationale": "EOL only",
+        },
+    }
+    fake_ws = {"workspace": {"id": ws_id, "title": "Scheduler", "visibility": "project"}}
+
+    class _FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+        def post(self, _path, _body):
+            return fake_preview
+
+        def get(self, _path):
+            return fake_ws
+
+    cli_runner = CliRunner()
+    with patch("markov.cli.MarkovClient", return_value=_FakeClient()):
+        crlf_res = cli_runner.invoke(cli_app, ["task", "preview-edit", "task123"])
+    assert crlf_res.exit_code == 0, crlf_res.output
+    assert "line-ending changes only (LF/CRLF)" in crlf_res.output
+    assert "no text changes" not in crlf_res.output
+
+    # 4. Low #3: >50k truncated source -> mock adapter omits proposed_edit instead of emitting truncated text
+    huge_content = "\n".join(f"line {i:04d} " + ("x" * 100) for i in range(600)) + "\n"
+    assert len(huge_content) > 50_000
+    c_huge = _publish_checkpoint(
+        client,
+        ws_id,
+        alice,
+        title="Huge >50k file",
+        summary="Exceeds default context_max_chars.",
+        files=[{"path": "huge.md", "content": huge_content}],
+    )
+    huge_art = c_huge["artifacts"][0]
+    huge_req = client.post(
+        f"/v1/workspaces/{ws_id}/requests",
+        headers={**alice, "Idempotency-Key": str(uuid.uuid4())},
+        json={
+            "title": "Edit huge truncated source",
+            "body": "Target lines 1-30 of huge.md.",
+            "checkpoint_id": c_huge["id"],
+            "target_kind": "agent",
+            "target_id": lead["id"],
+            "kind": "analysis",
+            "section_target": {"artifact_id": huge_art["id"], "line_start": 1, "line_end": 30},
+        },
+    )
+    assert huge_req.status_code == 201, huge_req.text
+    huge_task_id = huge_req.json()["task"]["id"]
+    assert _run_hosted_once(database, config) == 1
+    huge_detail = client.get(f"/v1/tasks/{huge_task_id}", headers=alice).json()
+    assert huge_detail["status"] == "succeeded"
+    assert huge_detail["result"].get("proposed_edit") is None
+
+    # Also verify mock_proposed_edit returns None when replacement would exceed 131_072 chars
+    oversized_content = ("y" * 140_000) + "\n"
+    assert (
+        mock_proposed_edit(
+            {
+                "path": "huge.md",
+                "sha256": huge_art["sha256"],
+                "line_start": 1,
+                "line_end": 1,
+                "base_excerpt": "y" * 1999 + "…",
+            },
+            "Edit huge line",
+            full_content=oversized_content,
+        )
+        is None
+    )

@@ -16,7 +16,7 @@ from markov.section_edits import (
     mock_proposed_edit,
     normalize_model_proposed_edit,
 )
-from markov.snapshots import redact_secrets
+from markov.snapshots import redact_secrets, redact_secrets_preserving_lines
 
 SYSTEM = """You are a named personal agent participating in Markov, a human–agent collaboration workspace.
 You are responding ONLY from an explicitly shared, immutable checkpoint. You have NO filesystem, shell,
@@ -341,21 +341,28 @@ async def analyze(
             summary += f"\n\n{MOCK_REVISION}"
         section_target = manifest.get("section_target")
         full_target_content: str | None = None
+        target_truncated = False
         if isinstance(section_target, dict) and section_target.get("artifact_id"):
             matched_source = next(
                 (
                     src
                     for src in package.get("sources", [])
                     if src.get("artifact_id") == section_target["artifact_id"]
-                    and not src.get("truncated")
                     and isinstance(src.get("content"), str)
                 ),
                 None,
             )
-            if matched_source is not None:
+            if matched_source is None or matched_source.get("truncated"):
+                target_truncated = True
+            else:
                 full_target_content = matched_source["content"]
         proposed_edit = (
-            mock_proposed_edit(section_target, manifest["goal"], full_content=full_target_content)
+            mock_proposed_edit(
+                section_target,
+                manifest["goal"],
+                full_content=full_target_content,
+                source_truncated=target_truncated,
+            )
             if isinstance(section_target, dict)
             and section_target.get("path")
             and stage not in {"review", "dispositions"}
@@ -485,12 +492,15 @@ async def analyze(
         if edit_note:
             system_notes.append(edit_note)
     model_unknowns = (
-        [str(u)[:2000] for u in raw_unknowns[: max(0, 40 - len(system_notes))]]
+        [redact_secrets(str(u))[:2000] for u in raw_unknowns[: max(0, 40 - len(system_notes))]]
         if isinstance(raw_unknowns, list)
         else []
     )
+    # Redact summary before clipping so fallback raw responses (e.g., JSON lacking a string
+    # summary) never carry unredacted credentials into runner outboxes or peer-review context.
+    safe_summary = redact_secrets_preserving_lines(str(parsed["summary"]))[:100000]
     result = ResultPayload(
-        summary=str(parsed["summary"])[:100000],
+        summary=safe_summary,
         citations=list(dict.fromkeys(p for p in citations if p in allowed))[:100],
         unknowns=[*system_notes, *model_unknowns][:40],
         proposed_edit=proposed_edit,
@@ -535,11 +545,16 @@ async def analyze(
         "skills_included": included_skills(context, package),
     }
     question = parsed.get("human_question")
+    extra_fields: dict[str, Any] = {
+        key: structured[key] for key in ("objections", "dispositions") if key in structured
+    }
+    if system_notes:
+        extra_fields["system_notes"] = system_notes
     return ModelReply(
         result,
         metadata,
-        question[:4000] if isinstance(question, str) and question.strip() else None,
-        {key: structured[key] for key in ("objections", "dispositions") if key in structured},
+        redact_secrets(question)[:4000] if isinstance(question, str) and question.strip() else None,
+        extra_fields,
     )
 
 

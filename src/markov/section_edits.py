@@ -281,12 +281,16 @@ def mock_proposed_edit(
     goal: str,
     *,
     full_content: str | None = None,
-) -> ProposedEdit:
+    source_truncated: bool = False,
+) -> ProposedEdit | None:
     """Deterministic, valid ProposedEdit for the mock adapter when `section_target` is frozen.
 
-    Prefers the complete, redacted target lines from `full_content` when available so large
-    sections (>2,000 chars) are never replaced with a truncated `base_excerpt` ending in `…`.
+    Returns `None` (omits `proposed_edit`) if the target source was truncated in the context
+    package or the complete replacement would exceed `PROPOSED_EDIT_MAX_REPLACEMENT_CHARS`,
+    so the mock adapter never emits a silently truncated replacement.
     """
+    if source_truncated:
+        return None
     path = str(section_target["path"])
     line_start = int(section_target["line_start"])
     line_end = int(section_target["line_end"])
@@ -294,13 +298,14 @@ def mock_proposed_edit(
     label = f" ({heading})" if heading else ""
     if full_content is not None:
         all_redacted = split_artifact_lines(redact_secrets_preserving_lines(full_content))
-        base_lines = (
-            all_redacted[line_start - 1 : line_end]
-            if 1 <= line_start <= line_end <= len(all_redacted)
-            else split_artifact_lines(str(section_target.get("base_excerpt") or ""))
-        )
+        if not (1 <= line_start <= line_end <= len(all_redacted)):
+            return None
+        base_lines = all_redacted[line_start - 1 : line_end]
     else:
-        base_lines = split_artifact_lines(str(section_target.get("base_excerpt") or ""))
+        raw_excerpt = str(section_target.get("base_excerpt") or "")
+        if len(raw_excerpt) >= MAX_SECTION_EXCERPT_CHARS and raw_excerpt.endswith("…"):
+            return None
+        base_lines = split_artifact_lines(raw_excerpt)
     goal_line = redact_secrets(" ".join(goal.split()))[:120]
     if path.endswith((".py", ".sh", ".toml", ".yaml", ".yml")):
         note = f"# Revised section {format_line_range(line_start, line_end)}{label}: {goal_line}"
@@ -309,7 +314,9 @@ def mock_proposed_edit(
     else:
         note = f"Revised section ({format_line_range(line_start, line_end)}{label}): {goal_line}"
     replacement_lines = [base_lines[0], note, *base_lines[1:]] if base_lines else [note]
-    replacement = "\n".join(replacement_lines)[:PROPOSED_EDIT_MAX_REPLACEMENT_CHARS]
+    replacement = "\n".join(replacement_lines)
+    if len(replacement) > PROPOSED_EDIT_MAX_REPLACEMENT_CHARS:
+        return None
     rationale = (
         f"Deterministic mock proposal for {path} "
         f"({format_line_range(line_start, line_end)}{label}); requires human diff review before publishing."

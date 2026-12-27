@@ -163,8 +163,12 @@ a source task's `proposed_edit` in `prior_results`.
 
 MCP clients (`X-Markov-Client: mcp`) may submit ordinary shared-context analysis requests
 through `POST /v1/workspaces/{id}/requests` (including with `section_target`, except when
-paired with `source_comment_id`, which remains human-only), while human draft-preview and
-publication routes stay human-only.
+paired with `source_comment_id`, which remains human-only).
+`POST /v1/tasks/{id}/proposed-edit/preview-draft` refuses MCP clients (`403`) after
+verifying current exploration read access, while
+`POST /v1/checkpoint-drafts/{draft_id}/publish` follows the standard checkpoint draft
+publication rules (author-only draft ownership, exact manifest hash, and current base
+sequence).
 
 `POST /v1/tasks/{id}/proposed-edit/preview-draft` (optional body `{title?, summary?}`,
 response schema `ProposedEditPreviewResponse`) requires a human credential and current

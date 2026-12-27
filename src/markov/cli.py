@@ -1464,6 +1464,8 @@ def task_preview_edit(
                 f"... and {len(diff_lines) - max_diff_lines} more diff line(s); rerun with --json for full before/after text.",
                 markup=False,
             )
+    elif diff["before"] != diff["after"]:
+        console.print("  Diff: line-ending changes only (LF/CRLF).", markup=False)
     else:
         console.print("  Diff: no text changes.", markup=False)
     for warning in result.get("warnings") or []:

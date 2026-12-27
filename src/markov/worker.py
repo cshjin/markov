@@ -752,8 +752,25 @@ class HostedWorker:
                 reason="incomplete_ledger",
                 diagnostic=diagnostic,
             )
-        # What was dropped or recorded comes first, so the 40-item limit never hides it.
-        final.result.unknowns = [*dict.fromkeys(notes), *final.result.unknowns][:40]
+        # Structural validation warnings (e.g. dropped proposed_edit) always stay first so
+        # even many unrecognized-disposition ledger notes cannot evict them past 40 items.
+        structural = list(dict.fromkeys(final.extra.get("system_notes") or []))
+        ledger_notes = [item for item in dict.fromkeys(notes) if item not in structural]
+        model_unknowns = [
+            item
+            for item in final.result.unknowns
+            if item not in structural and item not in ledger_notes
+        ]
+        room_for_ledger = max(0, 40 - len(structural))
+        if len(ledger_notes) > room_for_ledger and room_for_ledger > 0:
+            omitted_ledger = len(ledger_notes) - (room_for_ledger - 1)
+            kept_ledger = [
+                *ledger_notes[: room_for_ledger - 1],
+                f"... and {omitted_ledger} more objection-ledger note(s).",
+            ]
+        else:
+            kept_ledger = ledger_notes[:room_for_ledger]
+        final.result.unknowns = [*structural, *kept_ledger, *model_unknowns][:40]
         final.result.ledger = ObjectionLedger.model_validate(
             {"seats": outcomes, "objections": objections, "dispositions": dispositions}
         )

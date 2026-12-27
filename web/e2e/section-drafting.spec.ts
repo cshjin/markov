@@ -94,6 +94,9 @@ test('section-targeted edit renders inline DiffViewer in TaskDrawer, preserves m
       title: 'Initial recovery draft',
       summary: 'Two files ready for section-level editing.',
       base_commit: 'abcdef1234',
+      coverage: 'document_only',
+      findings: ['Finding alpha\ncontinued'],
+      risks: ['Risk beta\nwith detail'],
       deleted_paths: ['retired.md'],
       files: [
         { path: 'design.md', content: originalDesign, kind: 'document' },
@@ -224,6 +227,9 @@ test('section-targeted edit renders inline DiffViewer in TaskDrawer, preserves m
   expect(c2.title).toBe('Adopt refined lease reconciliation copy')
   expect(c2.manifest.deleted_paths).toEqual(['retired.md'])
   expect(c2.manifest.base_commit).toBe('abcdef1234')
+  expect(c2.manifest.coverage).toBe('document_only')
+  expect(c2.manifest.findings).toEqual(['Finding alpha\ncontinued'])
+  expect(c2.manifest.risks).toEqual(['Risk beta\nwith detail'])
   const c2DesignMeta = c2.artifacts.find((a: { path: string }) => a.path === 'design.md')
   const c2NotesMeta = c2.artifacts.find((a: { path: string }) => a.path === 'notes.txt')
   const c2Design = await (await page.request.get(`/v1/artifacts/${c2DesignMeta.id}`)).json()

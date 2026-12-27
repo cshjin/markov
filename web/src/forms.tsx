@@ -1306,14 +1306,17 @@ export function NewCheckpointModal({
     initialSnapshot?.summary ?? sourceTask?.result?.summary ?? '',
   )
   const [findings, setFindings] = useState(initialSnapshot?.findings?.join('\n') ?? '')
+  const [findingsDirty, setFindingsDirty] = useState(false)
   const [risks, setRisks] = useState(
     initialSnapshot?.risks?.join('\n') ?? sourceTask?.result?.unknowns.join('\n') ?? '',
   )
+  const [risksDirty, setRisksDirty] = useState(false)
   const [baseCommit, setBaseCommit] = useState(
     initialSnapshot?.base_commit ?? startingCheckpoint?.manifest.base_commit ?? '',
   )
   const [deletedPaths] = useState<string[]>(initialSnapshot?.deleted_paths ?? [])
   const [files, setFiles] = useState<SnapshotFile[]>(initialSnapshot?.files ?? [])
+  const [filesDirty, setFilesDirty] = useState(false)
   const [loading, setLoading] = useState(!initialSnapshot && !!startingCheckpoint?.artifacts.length)
   const [loadError, setLoadError] = useState('')
   const [preview, setPreview] = useState<DraftPreview | null>(initialPreview ?? null)
@@ -1367,15 +1370,22 @@ export function NewCheckpointModal({
     const activeDeletedPaths = deletedPaths.filter(
       (path) => !files.some((file) => file.path === path),
     )
-    const coverage = files.length
-      ? 'selected_files'
-      : (initialSnapshot?.coverage ?? 'document_only')
+    const coverage =
+      initialSnapshot && !filesDirty
+        ? initialSnapshot.coverage
+        : files.length
+          ? 'selected_files'
+          : 'document_only'
     return {
       title,
       summary,
       files,
-      findings: findings.split('\n').filter(Boolean),
-      risks: risks.split('\n').filter(Boolean),
+      findings:
+        initialSnapshot && !findingsDirty
+          ? initialSnapshot.findings
+          : findings.split('\n').filter(Boolean),
+      risks:
+        initialSnapshot && !risksDirty ? initialSnapshot.risks : risks.split('\n').filter(Boolean),
       repository: preservedRepository,
       base_commit: baseCommit,
       coverage,
@@ -1424,6 +1434,7 @@ export function NewCheckpointModal({
         ...current.filter((f) => !added.some((a) => a.path === f.path)),
         ...added,
       ])
+      if (added.length) setFilesDirty(true)
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Unable to read this file.', true)
     }
@@ -1629,7 +1640,10 @@ export function NewCheckpointModal({
               <textarea
                 rows={3}
                 value={findings}
-                onChange={(e) => setFindings(e.target.value)}
+                onChange={(e) => {
+                  setFindings(e.target.value)
+                  setFindingsDirty(true)
+                }}
                 placeholder="What do your sources support?"
               />
             </Field>
@@ -1637,7 +1651,10 @@ export function NewCheckpointModal({
               <textarea
                 rows={3}
                 value={risks}
-                onChange={(e) => setRisks(e.target.value)}
+                onChange={(e) => {
+                  setRisks(e.target.value)
+                  setRisksDirty(true)
+                }}
                 placeholder="What is still unverified?"
               />
             </Field>
@@ -1661,9 +1678,10 @@ export function NewCheckpointModal({
                     <button
                       type="button"
                       aria-label={`Remove ${file.path}`}
-                      onClick={() =>
+                      onClick={() => {
                         setFiles((current) => current.filter((_, index) => index !== i))
-                      }
+                        setFilesDirty(true)
+                      }}
                     >
                       <X size={15} />
                     </button>
