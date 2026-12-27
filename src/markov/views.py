@@ -268,13 +268,23 @@ def fleet_view(db: Session, fleet: Fleet, user_id: str, settings: Settings) -> d
     }
 
 
+_UNSET: Any = object()
+
+
 def task_view(
-    db: Session, task: Task, *, detail: bool = False, drift: dict[str, Any] | None = None
+    db: Session,
+    task: Task,
+    *,
+    detail: bool = False,
+    drift: dict[str, Any] | None = None,
+    workspace: Workspace | None = None,
+    approval: Approval | None = _UNSET,
 ) -> dict[str, Any]:
     """Callers must already be authorized to read the task's exploration."""
     checkpoint = db.get(Checkpoint, task.checkpoint_id)
-    workspace = db.get(Workspace, task.workspace_id)
-    approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
+    workspace = workspace if workspace is not None else db.get(Workspace, task.workspace_id)
+    if approval is _UNSET:
+        approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
     result = {
         **record(task, exclude=set() if detail else {"manifest"}),
         "checkpoint_sequence": checkpoint.sequence if checkpoint else None,

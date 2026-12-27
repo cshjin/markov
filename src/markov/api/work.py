@@ -16,7 +16,16 @@ from markov.db import persist
 from markov.drift import changed_since, drift_summary, event_cursor, task_drift
 from markov.errors import Problem, conflict, not_found
 from markov.events import emit
-from markov.models import Agent, Event, InboxItem, Message, SessionBridge, Task, WorkRequest
+from markov.models import (
+    Agent,
+    Approval,
+    Event,
+    InboxItem,
+    Message,
+    SessionBridge,
+    Task,
+    WorkRequest,
+)
 from markov.objections import dispute_view
 from markov.policy import (
     can_see_workspace,
@@ -69,9 +78,11 @@ def task_detail(task_id: str, user: Human, db: DB, config: Config) -> dict:
     task = db.get(Task, task_id)
     if not task:
         raise not_found()
-    readiness = task_readiness(db, task, user.id, config)
+    workspace = workspace_access(db, user.id, task.workspace_id)
+    approval = db.scalar(select(Approval).where(Approval.task_id == task.id))
+    readiness = task_readiness(db, task, user.id, config, workspace=workspace, approval=approval)
     return {
-        **task_view(db, task, detail=True),
+        **task_view(db, task, detail=True, workspace=workspace, approval=approval),
         "readiness": readiness,
     }
 
