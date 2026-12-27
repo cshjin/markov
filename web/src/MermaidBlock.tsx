@@ -7,6 +7,7 @@ import {
   Maximize2,
   Minus,
   Plus,
+  RefreshCw,
   RotateCcw,
 } from 'lucide-react'
 import { downloadTextFile } from './api'
@@ -19,9 +20,15 @@ import {
 
 type MermaidInstance = typeof import('mermaid').default
 
-const MIN_ZOOM = 50
-const MAX_ZOOM = 250
-const ZOOM_STEP = 25
+const ZOOM_LEVELS = [50, 75, 100, 125, 150, 200] as const
+const DEFAULT_ZOOM_INDEX = ZOOM_LEVELS.indexOf(100)
+
+class MermaidLoadError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'MermaidLoadError'
+  }
+}
 
 let mermaidLoaderPromise: Promise<MermaidInstance> | null = null
 let mermaidRenderQueue: Promise<void> = Promise.resolve()
@@ -29,52 +36,58 @@ let mermaidRenderSeq = 0
 
 function loadMermaid(): Promise<MermaidInstance> {
   if (!mermaidLoaderPromise) {
-    mermaidLoaderPromise = import('mermaid').then((mod) => {
-      const mermaid = mod.default
-      mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: 'strict',
-        theme: 'base',
-        maxTextSize: MERMAID_MAX_CHARS,
-        imageLabels: false,
-        suppressErrorRendering: true,
-        fontFamily: "'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-        themeVariables: {
-          background: '#ffffff',
-          primaryColor: '#eef4f0',
-          primaryTextColor: '#1e2421',
-          primaryBorderColor: '#2b4c3d',
-          lineColor: '#2b4c3d',
-          secondaryColor: '#f7f6f1',
-          secondaryTextColor: '#1e2421',
-          secondaryBorderColor: '#5e6a64',
-          tertiaryColor: '#ffffff',
-          tertiaryTextColor: '#1e2421',
-          tertiaryBorderColor: '#d9d6cc',
-          mainBkg: '#eef4f0',
-          nodeBorder: '#2b4c3d',
-          nodeTextColor: '#1e2421',
-          clusterBkg: '#f7f6f1',
-          clusterBorder: '#d9d6cc',
-          titleColor: '#1e2421',
-          edgeLabelBackground: '#ffffff',
-          flowchartEdgeLabelColor: '#1e2421',
-          actorBkg: '#eef4f0',
-          actorBorder: '#2b4c3d',
-          actorTextColor: '#1e2421',
-          actorLineColor: '#5e6a64',
-          signalColor: '#1e2421',
-          signalTextColor: '#1e2421',
-          labelBoxBkgColor: '#f7f6f1',
-          labelBoxBorderColor: '#d9d6cc',
-          labelTextColor: '#1e2421',
-          noteBkgColor: '#f7f6f1',
-          noteBorderColor: '#d9d6cc',
-          noteTextColor: '#1e2421',
-        },
+    mermaidLoaderPromise = import('mermaid')
+      .then((mod) => {
+        const mermaid = mod.default
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: 'base',
+          maxTextSize: MERMAID_MAX_CHARS,
+          imageLabels: false,
+          suppressErrorRendering: true,
+          fontFamily: "'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+          themeVariables: {
+            background: '#ffffff',
+            primaryColor: '#eef4f0',
+            primaryTextColor: '#1e2421',
+            primaryBorderColor: '#2b4c3d',
+            lineColor: '#2b4c3d',
+            secondaryColor: '#f7f6f1',
+            secondaryTextColor: '#1e2421',
+            secondaryBorderColor: '#5e6a64',
+            tertiaryColor: '#ffffff',
+            tertiaryTextColor: '#1e2421',
+            tertiaryBorderColor: '#d9d6cc',
+            mainBkg: '#eef4f0',
+            nodeBorder: '#2b4c3d',
+            nodeTextColor: '#1e2421',
+            clusterBkg: '#f7f6f1',
+            clusterBorder: '#d9d6cc',
+            titleColor: '#1e2421',
+            edgeLabelBackground: '#ffffff',
+            flowchartEdgeLabelColor: '#1e2421',
+            actorBkg: '#eef4f0',
+            actorBorder: '#2b4c3d',
+            actorTextColor: '#1e2421',
+            actorLineColor: '#5e6a64',
+            signalColor: '#1e2421',
+            signalTextColor: '#1e2421',
+            labelBoxBkgColor: '#f7f6f1',
+            labelBoxBorderColor: '#d9d6cc',
+            labelTextColor: '#1e2421',
+            noteBkgColor: '#f7f6f1',
+            noteBorderColor: '#d9d6cc',
+            noteTextColor: '#1e2421',
+          },
+        })
+        return mermaid
       })
-      return mermaid
-    })
+      .catch((err) => {
+        // Clear rejected promise so subsequent renders or Retry clicks can reload Mermaid.
+        mermaidLoaderPromise = null
+        throw new MermaidLoadError(formatSingleLineError(err))
+      })
   }
   return mermaidLoaderPromise
 }
@@ -128,13 +141,35 @@ function extractViewBoxWidth(svgEl: SVGElement): number {
 function SanitizedSvgCanvas({
   svg,
   zoom,
+  fitMode = false,
   className,
 }: {
   svg: string
   zoom?: number
+  fitMode?: boolean
   className: string
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
+  const [stageInnerWidth, setStageInnerWidth] = useState<number | null>(null)
+
+  // Measure modal stage width once open (and on resize) so Fit & % zoom share ONE consistent baseline.
+  useEffect(() => {
+    if (zoom === undefined) return
+    const host = hostRef.current
+    if (!host) return
+    const measure = () => {
+      const style = window.getComputedStyle(host)
+      const padX =
+        (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0)
+      const inner = Math.max(160, Math.floor(host.clientWidth - padX))
+      if (inner > 0) setStageInnerWidth((prev) => (prev === inner ? prev : inner))
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(host)
+    return () => observer.disconnect()
+  }, [zoom])
 
   useEffect(() => {
     const host = hostRef.current
@@ -146,22 +181,29 @@ function SanitizedSvgCanvas({
       return
     }
     const imported = document.importNode(root, true) as unknown as SVGElement
-    if (zoom !== undefined) {
-      const naturalWidth = extractViewBoxWidth(imported)
-      if (zoom === 100) {
-        imported.style.width = `${Math.round(naturalWidth)}px`
-        imported.style.maxWidth = '100%'
-      } else {
-        imported.style.width = `${Math.round((naturalWidth * zoom) / 100)}px`
-        imported.style.maxWidth = 'none'
-      }
+    const naturalWidth = extractViewBoxWidth(imported)
+
+    if (zoom === undefined) {
+      // Inline preview: preserve natural diagram dimensions without blowing up compact graphs.
+      imported.style.width = '100%'
+      imported.style.maxWidth = `min(100%, ${Math.round(naturalWidth)}px)`
+      imported.style.height = 'auto'
+    } else {
+      // Modal zoom: compute every zoom level against the single Fit baseline so `−` always shrinks
+      // and `+` always grows, regardless of whether the diagram is narrower or wider than the modal.
+      const fitBaseline =
+        stageInnerWidth !== null ? Math.min(naturalWidth, stageInnerWidth) : naturalWidth
+      const scaledWidth = Math.max(80, Math.round((fitBaseline * zoom) / 100))
+      imported.style.width = `${scaledWidth}px`
+      imported.style.maxWidth = fitMode ? '100%' : 'none'
       imported.style.height = 'auto'
     }
+
     host.replaceChildren(imported)
     return () => {
       host.replaceChildren()
     }
-  }, [svg, zoom])
+  }, [svg, zoom, fitMode, stageInnerWidth])
 
   return <div ref={hostRef} className={className} tabIndex={0} />
 }
@@ -170,19 +212,24 @@ interface RenderState {
   status: 'loading' | 'ready' | 'error'
   svg: string | null
   error: string | null
+  errorKind: 'load' | 'syntax' | null
   diagramLabel: string | null
 }
 
 export default function MermaidBlock({ code }: { code: string }) {
   const trimmedCode = code.trim()
   const detectedLabel = detectMermaidDiagramLabel(trimmedCode)
+  const expandBtnRef = useRef<HTMLButtonElement>(null)
   const [view, setView] = useState<'diagram' | 'source'>('diagram')
   const [expanded, setExpanded] = useState(false)
-  const [zoom, setZoom] = useState(100)
+  const [zoomIndex, setZoomIndex] = useState(DEFAULT_ZOOM_INDEX)
+  const [fitMode, setFitMode] = useState(true)
+  const [retrySeq, setRetrySeq] = useState(0)
   const [state, setState] = useState<RenderState>(() => ({
     status: 'loading',
     svg: null,
     error: null,
+    errorKind: null,
     diagramLabel: detectedLabel,
   }))
 
@@ -194,6 +241,7 @@ export default function MermaidBlock({ code }: { code: string }) {
         status: 'error',
         svg: null,
         error: 'Mermaid diagram block is empty.',
+        errorKind: 'syntax',
         diagramLabel: null,
       })
       return
@@ -204,6 +252,7 @@ export default function MermaidBlock({ code }: { code: string }) {
         status: 'error',
         svg: null,
         error: `Diagram exceeds the ${MERMAID_MAX_CHARS.toLocaleString()}-character safety limit.`,
+        errorKind: 'syntax',
         diagramLabel: detectMermaidDiagramLabel(trimmedCode),
       })
       return
@@ -213,6 +262,7 @@ export default function MermaidBlock({ code }: { code: string }) {
       status: 'loading',
       svg: null,
       error: null,
+      errorKind: null,
       diagramLabel: detectMermaidDiagramLabel(trimmedCode),
     })
 
@@ -232,6 +282,7 @@ export default function MermaidBlock({ code }: { code: string }) {
             status: 'ready',
             svg: cleanSvg,
             error: null,
+            errorKind: null,
             diagramLabel: label,
           })
         }
@@ -241,6 +292,7 @@ export default function MermaidBlock({ code }: { code: string }) {
             status: 'error',
             svg: null,
             error: formatSingleLineError(err),
+            errorKind: err instanceof MermaidLoadError ? 'load' : 'syntax',
             diagramLabel: detectMermaidDiagramLabel(trimmedCode),
           })
         }
@@ -253,13 +305,26 @@ export default function MermaidBlock({ code }: { code: string }) {
       cancelled = true
       cleanupStrayMermaidNodes(renderId)
     }
-  }, [code, trimmedCode])
+  }, [code, trimmedCode, retrySeq])
 
   const hasSvg = state.status === 'ready' && Boolean(state.svg)
   const showingSource = view === 'source' || state.status === 'error'
+  const currentZoom = ZOOM_LEVELS[zoomIndex]
+
   const handleDownloadSvg = () => {
     if (!state.svg) return
     downloadTextFile('diagram.svg', state.svg, 'image/svg+xml')
+  }
+
+  const handleOpenExpanded = () => {
+    setZoomIndex(DEFAULT_ZOOM_INDEX)
+    setFitMode(true)
+    setExpanded(true)
+  }
+
+  const handleCloseExpanded = () => {
+    setExpanded(false)
+    window.setTimeout(() => expandBtnRef.current?.focus(), 0)
   }
 
   return (
@@ -291,13 +356,11 @@ export default function MermaidBlock({ code }: { code: string }) {
             </button>
           </div>
           <button
+            ref={expandBtnRef}
             type="button"
             className="mermaid-action-btn"
             disabled={!hasSvg}
-            onClick={() => {
-              setZoom(100)
-              setExpanded(true)
-            }}
+            onClick={handleOpenExpanded}
           >
             <Maximize2 size={13} aria-hidden="true" />
             Expand
@@ -319,9 +382,23 @@ export default function MermaidBlock({ code }: { code: string }) {
         <div className="mermaid-warning" role="status">
           <AlertTriangle size={15} aria-hidden="true" />
           <div>
-            <strong>Could not render Mermaid diagram — showing source</strong>
+            <strong>
+              {state.errorKind === 'load'
+                ? 'Could not load Mermaid renderer — showing source'
+                : 'Could not render Mermaid diagram — showing source'}
+            </strong>
             {state.error && <span className="mermaid-warning-reason">{state.error}</span>}
           </div>
+          {state.errorKind === 'load' && (
+            <button
+              type="button"
+              className="mermaid-action-btn mermaid-retry-btn"
+              onClick={() => setRetrySeq((n) => n + 1)}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              Retry
+            </button>
+          )}
         </div>
       )}
 
@@ -335,11 +412,17 @@ export default function MermaidBlock({ code }: { code: string }) {
           <span>Rendering Mermaid diagram…</span>
         </div>
       ) : state.svg ? (
-        <SanitizedSvgCanvas svg={state.svg} className="mermaid-canvas" />
+        expanded ? (
+          <div className="mermaid-expanded-placeholder" role="status">
+            Viewing diagram in expanded modal…
+          </div>
+        ) : (
+          <SanitizedSvgCanvas svg={state.svg} className="mermaid-canvas" />
+        )
       ) : null}
 
       {expanded && state.svg && (
-        <Dialog wide title="Mermaid diagram" onClose={() => setExpanded(false)}>
+        <Dialog wide title="Mermaid diagram" onClose={handleCloseExpanded}>
           <div className="mermaid-modal">
             <div className="mermaid-modal-bar">
               <div
@@ -352,32 +435,41 @@ export default function MermaidBlock({ code }: { code: string }) {
                   className="mermaid-action-btn"
                   aria-label="Zoom out"
                   title="Zoom out"
-                  disabled={zoom <= MIN_ZOOM}
-                  onClick={() => setZoom((z) => Math.max(MIN_ZOOM, z - ZOOM_STEP))}
+                  disabled={zoomIndex <= 0}
+                  onClick={() => {
+                    setFitMode(false)
+                    setZoomIndex((idx) => Math.max(0, idx - 1))
+                  }}
                 >
                   <Minus size={14} aria-hidden="true" />
                 </button>
                 <span className="mermaid-zoom-value" aria-live="polite">
-                  {zoom}%
+                  {fitMode ? 'Fit (100%)' : `${currentZoom}%`}
                 </span>
                 <button
                   type="button"
                   className="mermaid-action-btn"
                   aria-label="Zoom in"
                   title="Zoom in"
-                  disabled={zoom >= MAX_ZOOM}
-                  onClick={() => setZoom((z) => Math.min(MAX_ZOOM, z + ZOOM_STEP))}
+                  disabled={zoomIndex >= ZOOM_LEVELS.length - 1}
+                  onClick={() => {
+                    setFitMode(false)
+                    setZoomIndex((idx) => Math.min(ZOOM_LEVELS.length - 1, idx + 1))
+                  }}
                 >
                   <Plus size={14} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
                   className="mermaid-action-btn"
-                  disabled={zoom === 100}
-                  onClick={() => setZoom(100)}
+                  disabled={fitMode && zoomIndex === DEFAULT_ZOOM_INDEX}
+                  onClick={() => {
+                    setZoomIndex(DEFAULT_ZOOM_INDEX)
+                    setFitMode(true)
+                  }}
                 >
                   <RotateCcw size={13} aria-hidden="true" />
-                  Reset
+                  Fit
                 </button>
               </div>
               <div className="mermaid-modal-actions">
@@ -388,7 +480,12 @@ export default function MermaidBlock({ code }: { code: string }) {
                 </button>
               </div>
             </div>
-            <SanitizedSvgCanvas svg={state.svg} zoom={zoom} className="mermaid-modal-stage" />
+            <SanitizedSvgCanvas
+              svg={state.svg}
+              zoom={currentZoom}
+              fitMode={fitMode}
+              className="mermaid-modal-stage"
+            />
           </div>
         </Dialog>
       )}

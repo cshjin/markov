@@ -1,644 +1,635 @@
 /**
- * Pure helpers for scientific & engineering Markdown rendering:
- * - Code-aware LaTeX delimiter normalization (`\(...\)`, `\[...\]`, single-line `$$...$$`)
- * - Pandoc-style currency dollar protection so `$5 to $10` stays plain text while `$E = mc^2$` renders
- * - Defense-in-depth SVG sanitization for Mermaid diagrams (`DOMParser` + `XMLSerializer`)
+ * Pure helpers & CommonMark-native remark plugin for scientific & engineering Markdown:
+ * - `remarkScientificMath`: micromark syntax extension that tokenizes `\(...\)`, `\[...\]`,
+ *   `$$...$$` (block & container-safe inline display), and Pandoc/currency-safe `$...$`
+ *   directly inside CommonMark's own parser — automatically respecting 4-space indented code,
+ *   list/blockquote fenced code blocks, inline code spans, link destinations, blockquotes,
+ *   lists, and GFM tables without ever mutating raw Markdown strings or splitting containers.
+ * - `sanitizeMermaidSvg`: defense-in-depth SVG sanitizer (`DOMParser` + `XMLSerializer`).
+ * - `detectMermaidDiagramLabel`: diagram-type badge detector.
  */
 
 export const MERMAID_MAX_CHARS = 50_000
 
-interface FenceState {
-  char: '`' | '~'
-  length: number
+type Code = number | null
+type State = (code: Code) => State | undefined
+
+interface MicromarkToken {
+  type: string
 }
 
-interface LinePrefixInfo {
-  blockquotePrefix: string
-  afterPrefixIndex: number
+interface MicromarkEffects {
+  enter(type: string, fields?: Record<string, unknown>): MicromarkToken
+  exit(type: string): MicromarkToken
+  consume(code: Code): void
+  attempt(construct: MicromarkConstruct, ok: State, nok: State): State
+  check(construct: MicromarkConstruct, ok: State, nok: State): State
 }
 
-function readLineEnd(text: string, from: number): number {
-  let idx = from
-  while (idx < text.length && text[idx] !== '\n' && text[idx] !== '\r') {
-    idx += 1
-  }
-  return idx
+interface MicromarkTokenizeContext {
+  previous: Code
+  interrupt?: boolean
+  events: Array<[string, MicromarkToken, MicromarkTokenizeContext]>
+  parser: { lazy: Record<number, boolean> }
+  now(): { line: number; column: number; offset: number }
+  sliceSerialize(token: MicromarkToken, expandTabs?: boolean): string
 }
 
-function readAfterNewline(text: string, lineEnd: number): number {
-  if (lineEnd >= text.length) return lineEnd
-  if (text[lineEnd] === '\r' && text[lineEnd + 1] === '\n') return lineEnd + 2
-  return lineEnd + 1
+interface MicromarkConstruct {
+  name?: string
+  concrete?: boolean
+  partial?: boolean
+  previous?: (this: MicromarkTokenizeContext, code: Code) => boolean
+  tokenize: (
+    this: MicromarkTokenizeContext,
+    effects: MicromarkEffects,
+    ok: State,
+    nok: State,
+  ) => State
 }
 
-function parseBlockquotePrefix(text: string, lineStart: number): LinePrefixInfo {
-  let cursor = lineStart
-  while (cursor < text.length) {
-    let spaces = 0
-    let probe = cursor
-    while (probe < text.length && text[probe] === ' ' && spaces < 3) {
-      spaces += 1
-      probe += 1
+interface FromMarkdownContext {
+  stack: Array<{
+    type: string
+    value?: string
+    data?: {
+      hName?: string
+      hProperties?: Record<string, unknown>
+      hChildren?: Array<{ type: string; value: string }>
     }
-    if (probe < text.length && text[probe] === '>') {
-      probe += 1
-      if (probe < text.length && text[probe] === ' ') probe += 1
-      cursor = probe
-    } else {
-      break
+  }>
+  config: {
+    enter: { data: (this: FromMarkdownContext, token: MicromarkToken) => void }
+    exit: { data: (this: FromMarkdownContext, token: MicromarkToken) => void }
+  }
+  enter(node: Record<string, unknown>, token: MicromarkToken): void
+  exit(token: MicromarkToken): void
+  buffer(): void
+  resume(): string
+}
+
+interface UnifiedProcessorLike {
+  data(): object
+}
+
+const isEol = (code: Code): boolean => code === -5 || code === -4 || code === -3
+const isSpace = (code: Code): boolean => code === 32 || code === 9 || code === -2 || code === -1
+const isDigit = (code: Code): boolean => code !== null && code >= 48 && code <= 57
+const isAsciiWord = (code: Code): boolean =>
+  code !== null && ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95)
+
+function isInsideBareUrl(
+  events: Array<[string, MicromarkToken, MicromarkTokenizeContext]>,
+  context: MicromarkTokenizeContext,
+): boolean {
+  let recent = ''
+  for (let idx = events.length - 1; idx >= 0 && recent.length < 256; idx -= 1) {
+    const [kind, token] = events[idx]
+    if (kind !== 'exit') continue
+    if (token.type === 'lineEnding') break
+    if (token.type === 'data') {
+      recent = context.sliceSerialize(token) + recent
     }
   }
+  return /https?:\/\/[^\s<>()"'`]*$/i.test(recent)
+}
+
+function makeDisplayFlowConstruct(openKind: 'dollar' | 'bracket'): MicromarkConstruct {
+  const isDollar = openKind === 'dollar'
+
+  const nonLazyContinuation: MicromarkConstruct = {
+    partial: true,
+    tokenize(effects, ok, nok) {
+      return (code) => {
+        if (code === null) return nok(code)
+        effects.enter('lineEnding')
+        effects.consume(code)
+        effects.exit('lineEnding')
+        return (nextCode) => (this.parser.lazy[this.now().line] ? nok(nextCode) : ok(nextCode))
+      }
+    },
+  }
+
   return {
-    blockquotePrefix: text.slice(lineStart, cursor),
-    afterPrefixIndex: cursor,
-  }
-}
+    name: isDollar ? 'sciMathFlowDollar' : 'sciMathFlowBracket',
+    concrete: true,
+    tokenize(effects, ok, nok) {
+      const isInterrupt = Boolean(this.interrupt)
+      const tail = this.events[this.events.length - 1]
+      const initialSize =
+        tail && tail[1].type === 'linePrefix' ? tail[2].sliceSerialize(tail[1], true).length : 0
+      let sizeOpen = 0
+      let hasNonSpace = false
 
-function matchFenceOpen(text: string, lineStart: number, lineEnd: number): FenceState | null {
-  const { afterPrefixIndex } = parseBlockquotePrefix(text, lineStart)
-  let idx = afterPrefixIndex
-  let spaces = 0
-  while (idx < lineEnd && text[idx] === ' ' && spaces < 3) {
-    spaces += 1
-    idx += 1
-  }
-  if (idx >= lineEnd) return null
-  const ch = text[idx]
-  if (ch !== '`' && ch !== '~') return null
-  let count = 0
-  while (idx < lineEnd && text[idx] === ch) {
-    count += 1
-    idx += 1
-  }
-  if (count < 3) return null
-  if (ch === '`') {
-    // CommonMark: backtick fence info strings cannot contain backticks.
-    for (let j = idx; j < lineEnd; j += 1) {
-      if (text[j] === '`') return null
-    }
-  }
-  return { char: ch, length: count }
-}
+      const closeConstruct: MicromarkConstruct = {
+        partial: true,
+        tokenize(eff, ok2, nok2) {
+          let spaces = 0
+          let closed = 0
+          return leadSpace
 
-function matchFenceClose(
-  text: string,
-  lineStart: number,
-  lineEnd: number,
-  fence: FenceState,
-): boolean {
-  const { afterPrefixIndex } = parseBlockquotePrefix(text, lineStart)
-  let idx = afterPrefixIndex
-  let spaces = 0
-  while (idx < lineEnd && text[idx] === ' ' && spaces < 3) {
-    spaces += 1
-    idx += 1
-  }
-  let count = 0
-  while (idx < lineEnd && text[idx] === fence.char) {
-    count += 1
-    idx += 1
-  }
-  if (count < fence.length) return false
-  while (idx < lineEnd) {
-    if (text[idx] !== ' ' && text[idx] !== '\t') return false
-    idx += 1
-  }
-  return true
-}
-
-function matchDisplayMathFenceOpen(
-  text: string,
-  lineStart: number,
-  lineEnd: number,
-): number | null {
-  const { afterPrefixIndex } = parseBlockquotePrefix(text, lineStart)
-  let idx = afterPrefixIndex
-  let spaces = 0
-  while (idx < lineEnd && text[idx] === ' ' && spaces < 3) {
-    spaces += 1
-    idx += 1
-  }
-  let count = 0
-  while (idx < lineEnd && text[idx] === '$') {
-    count += 1
-    idx += 1
-  }
-  if (count < 2) return null
-  // Only treat as a multiline flow fence when the opening line has no other `$` and ends at EOL.
-  while (idx < lineEnd) {
-    if (text[idx] !== ' ' && text[idx] !== '\t') return null
-    idx += 1
-  }
-  return count
-}
-
-function matchDisplayMathFenceClose(
-  text: string,
-  lineStart: number,
-  lineEnd: number,
-  minLength: number,
-): boolean {
-  const { afterPrefixIndex } = parseBlockquotePrefix(text, lineStart)
-  let idx = afterPrefixIndex
-  let spaces = 0
-  while (idx < lineEnd && text[idx] === ' ' && spaces < 3) {
-    spaces += 1
-    idx += 1
-  }
-  let count = 0
-  while (idx < lineEnd && text[idx] === '$') {
-    count += 1
-    idx += 1
-  }
-  if (count < minLength) return false
-  while (idx < lineEnd) {
-    if (text[idx] !== ' ' && text[idx] !== '\t') return false
-    idx += 1
-  }
-  return true
-}
-
-function isBlankLineAt(text: string, pos: number): boolean {
-  if (pos >= text.length) return false
-  let idx = pos
-  if (text[idx] === '\r' && text[idx + 1] === '\n') idx += 2
-  else if (text[idx] === '\n') idx += 1
-  else return false
-
-  while (idx < text.length && (text[idx] === ' ' || text[idx] === '\t')) {
-    idx += 1
-  }
-  return idx < text.length && (text[idx] === '\n' || text[idx] === '\r')
-}
-
-function findInlineCodeSpanEnd(text: string, openIndex: number): number {
-  let runLen = 0
-  while (openIndex + runLen < text.length && text[openIndex + runLen] === '`') {
-    runLen += 1
-  }
-  let idx = openIndex + runLen
-  while (idx < text.length) {
-    if (text[idx] === '\n' || text[idx] === '\r') {
-      if (isBlankLineAt(text, idx)) return -1
-      idx = readAfterNewline(text, idx)
-      continue
-    }
-    if (text[idx] === '`') {
-      let closeLen = 0
-      while (idx + closeLen < text.length && text[idx + closeLen] === '`') {
-        closeLen += 1
-      }
-      if (closeLen === runLen) return idx + closeLen
-      idx += closeLen
-      continue
-    }
-    idx += 1
-  }
-  return -1
-}
-
-function findDelimitedClose(
-  text: string,
-  contentStart: number,
-  closeToken: string,
-  allowBlankLines: boolean,
-): number {
-  let idx = contentStart
-  while (idx < text.length) {
-    const ch = text[idx]
-    if (ch === '\n' || ch === '\r') {
-      if (!allowBlankLines && isBlankLineAt(text, idx)) return -1
-      const nextLineStart = readAfterNewline(text, idx)
-      const nextLineEnd = readLineEnd(text, nextLineStart)
-      if (matchFenceOpen(text, nextLineStart, nextLineEnd)) return -1
-      idx = nextLineStart
-      continue
-    }
-    // Consume escaped backslashes (and LaTeX row breaks `\\` such as `\\[4pt]`) as a unit.
-    if (ch === '\\' && idx + 1 < text.length) {
-      if (closeToken === '\\]' && text[idx + 1] === ']') return idx
-      if (closeToken === '\\)' && text[idx + 1] === ')') return idx
-      if (text[idx + 1] === '\\' || text[idx + 1] === '$') {
-        idx += 2
-        continue
-      }
-    }
-    if (closeToken === '$$' && ch === '$' && text[idx + 1] === '$') {
-      // Avoid matching inside a 3+ dollar run like `$$$`.
-      if (text[idx + 2] === '$') {
-        while (idx < text.length && text[idx] === '$') idx += 1
-        continue
-      }
-      return idx
-    }
-    idx += 1
-  }
-  return -1
-}
-
-function hasUnescapedDollar(inner: string): boolean {
-  for (let i = 0; i < inner.length; i += 1) {
-    if (inner[i] === '\\' && i + 1 < inner.length) {
-      i += 1
-      continue
-    }
-    if (inner[i] === '$') return true
-  }
-  return false
-}
-
-function formatDisplayBlock(rawInner: string, blockquotePrefix: string): string {
-  const lines = rawInner.split(/\r?\n/)
-  const cleanedLines = blockquotePrefix
-    ? lines.map((line) => {
-        const trimmed = line.replace(/^(?:[ ]{0,3}>[ ]?)+/, '')
-        return trimmed
-      })
-    : lines
-  const trimmed = cleanedLines.join('\n').trim()
-  if (!trimmed) return ''
-  if (!blockquotePrefix) {
-    return `\n$$\n${trimmed}\n$$\n`
-  }
-  const prefixedBody = trimmed
-    .split('\n')
-    .map((line) => `${blockquotePrefix}${line}`)
-    .join('\n')
-  return `\n${blockquotePrefix}$$\n${prefixedBody}\n${blockquotePrefix}$$\n`
-}
-
-/**
- * Normalizes LLM-style LaTeX math delimiters outside fenced code blocks, inline code spans,
- * and escaped backslashes (`\\(` / `\\[`), without corrupting ordinary currency prose:
- * - `\[ ... \]` (single-line or multi-line) -> `\n$$\n...\n$$\n`
- * - Single-line `$$ ... $$` -> `\n$$\n...\n$$\n` (so `remark-math` emits true display math)
- * - `\( ... \)` (single-paragraph inline math) -> `$...$` (trimmed)
- */
-export function normalizeLatexDelimiters(markdown: string): string {
-  if (!markdown) return markdown
-
-  const out: string[] = []
-  let i = 0
-  let atLineStart = true
-  let currentLineStart = 0
-  let openFence: FenceState | null = null
-  let openDisplayMathFenceLen: number | null = null
-
-  while (i < markdown.length) {
-    if (atLineStart) {
-      currentLineStart = i
-      const lineEnd = readLineEnd(markdown, i)
-      const nextLine = readAfterNewline(markdown, lineEnd)
-
-      if (openFence) {
-        out.push(markdown.slice(i, nextLine))
-        if (matchFenceClose(markdown, i, lineEnd, openFence)) {
-          openFence = null
-        }
-        i = nextLine
-        atLineStart = true
-        continue
-      }
-
-      if (openDisplayMathFenceLen !== null) {
-        out.push(markdown.slice(i, nextLine))
-        if (matchDisplayMathFenceClose(markdown, i, lineEnd, openDisplayMathFenceLen)) {
-          openDisplayMathFenceLen = null
-        }
-        i = nextLine
-        atLineStart = true
-        continue
-      }
-
-      const fence = matchFenceOpen(markdown, i, lineEnd)
-      if (fence) {
-        openFence = fence
-        out.push(markdown.slice(i, nextLine))
-        i = nextLine
-        atLineStart = true
-        continue
-      }
-
-      const displayFence = matchDisplayMathFenceOpen(markdown, i, lineEnd)
-      if (displayFence !== null) {
-        openDisplayMathFenceLen = displayFence
-        out.push(markdown.slice(i, nextLine))
-        i = nextLine
-        atLineStart = true
-        continue
-      }
-
-      atLineStart = false
-    }
-
-    const ch = markdown[i]
-
-    if (ch === '\n' || ch === '\r') {
-      const nextLine = readAfterNewline(markdown, i)
-      out.push(markdown.slice(i, nextLine))
-      i = nextLine
-      atLineStart = true
-      continue
-    }
-
-    // Preserve inline code spans verbatim (matching exact backtick run length).
-    if (ch === '`') {
-      const closeEnd = findInlineCodeSpanEnd(markdown, i)
-      if (closeEnd !== -1) {
-        out.push(markdown.slice(i, closeEnd))
-        i = closeEnd
-        continue
-      }
-      let runEnd = i
-      while (runEnd < markdown.length && markdown[runEnd] === '`') runEnd += 1
-      out.push(markdown.slice(i, runEnd))
-      i = runEnd
-      continue
-    }
-
-    // Backslash escapes and `\(...\)` / `\[...\]` delimiters.
-    if (ch === '\\' && i + 1 < markdown.length) {
-      const next = markdown[i + 1]
-      if (next === '\\' || next === '`' || next === '$') {
-        out.push(markdown.slice(i, i + 2))
-        i += 2
-        continue
-      }
-
-      if (next === '[') {
-        const closeIdx = findDelimitedClose(markdown, i + 2, '\\]', true)
-        if (closeIdx !== -1) {
-          const { blockquotePrefix } = parseBlockquotePrefix(markdown, currentLineStart)
-          const formatted = formatDisplayBlock(markdown.slice(i + 2, closeIdx), blockquotePrefix)
-          if (formatted) {
-            out.push(formatted)
-            i = closeIdx + 2
-            continue
+          function leadSpace(code: Code): State | undefined {
+            if (spaces < 3 && isSpace(code)) {
+              spaces += 1
+              eff.consume(code)
+              return leadSpace
+            }
+            if (isDollar) {
+              if (code !== 36) return nok2(code)
+              eff.enter('sciFlowFence')
+              return closeDollar(code)
+            }
+            if (code !== 92) return nok2(code)
+            eff.enter('sciFlowFence')
+            eff.consume(code)
+            return closeBracket
           }
-        }
-        out.push('\\[')
-        i += 2
-        continue
-      }
 
-      if (next === '(') {
-        const closeIdx = findDelimitedClose(markdown, i + 2, '\\)', false)
-        if (closeIdx !== -1) {
-          const inner = markdown
-            .slice(i + 2, closeIdx)
-            .replace(/\r?\n[ \t]*/g, ' ')
-            .trim()
-          if (inner && !hasUnescapedDollar(inner)) {
-            out.push(`$${inner}$`)
-            i = closeIdx + 2
-            continue
+          function closeDollar(code: Code): State | undefined {
+            if (code === 36) {
+              closed += 1
+              eff.consume(code)
+              return closeDollar
+            }
+            if (closed < sizeOpen) return nok2(code)
+            return closeTrailingSpace(code)
           }
+
+          function closeBracket(code: Code): State | undefined {
+            if (code !== 93) return nok2(code)
+            eff.consume(code)
+            return closeTrailingSpace
+          }
+
+          function closeTrailingSpace(code: Code): State | undefined {
+            if (isSpace(code)) {
+              eff.consume(code)
+              return closeTrailingSpace
+            }
+            if (code === null || isEol(code)) {
+              eff.exit('sciFlowFence')
+              return ok2(code)
+            }
+            return nok2(code)
+          }
+        },
+      }
+
+      return start
+
+      function start(code: Code): State | undefined {
+        // Never interrupt a paragraph with an unverified block fence; inline text constructs
+        // handle `$$\n...\n$$` and `\[\n...\n\]` inside paragraphs cleanly without splitting text.
+        if (isInterrupt) return nok(code)
+        if (isDollar ? code !== 36 : code !== 92) return nok(code)
+        effects.enter('sciDisplayFlow')
+        effects.enter('sciFlowFence')
+        if (isDollar) return openDollar(code)
+        effects.consume(code)
+        return openBracket
+      }
+
+      function openDollar(code: Code): State | undefined {
+        if (code === 36) {
+          effects.consume(code)
+          sizeOpen += 1
+          return openDollar
         }
-        out.push('\\(')
-        i += 2
-        continue
+        if (sizeOpen < 2) return nok(code)
+        return openTrailingSpace(code)
+      }
+
+      function openBracket(code: Code): State | undefined {
+        if (code !== 91) return nok(code)
+        effects.consume(code)
+        return openTrailingSpace
+      }
+
+      function openTrailingSpace(code: Code): State | undefined {
+        if (isSpace(code)) {
+          effects.consume(code)
+          return openTrailingSpace
+        }
+        if (isEol(code)) {
+          effects.exit('sciFlowFence')
+          return effects.attempt(nonLazyContinuation, beforeLine, nok)(code)
+        }
+        return nok(code)
+      }
+
+      function beforeLine(code: Code): State | undefined {
+        return effects.attempt(closeConstruct, finishClosed, contentStart)(code)
+      }
+
+      function contentStart(code: Code): State | undefined {
+        if (code === null) return nok(code)
+        if (isEol(code)) {
+          return effects.attempt(nonLazyContinuation, beforeLine, nok)(code)
+        }
+        let skipped = 0
+        const skipIndent: State = (c) => {
+          if (skipped < initialSize && isSpace(c)) {
+            skipped += 1
+            effects.consume(c)
+            return skipIndent
+          }
+          return beforeChunk(c)
+        }
+        return skipIndent(code)
+      }
+
+      function beforeChunk(code: Code): State | undefined {
+        if (code === null) return nok(code)
+        if (isEol(code)) {
+          return effects.attempt(nonLazyContinuation, beforeLine, nok)(code)
+        }
+        effects.enter('sciMathData')
+        return chunk(code)
+      }
+
+      function chunk(code: Code): State | undefined {
+        if (code === null) return nok(code)
+        if (isEol(code)) {
+          effects.exit('sciMathData')
+          return beforeChunk(code)
+        }
+        if (!isSpace(code)) hasNonSpace = true
+        effects.consume(code)
+        return chunk
+      }
+
+      function finishClosed(code: Code): State | undefined {
+        if (!hasNonSpace) return nok(code)
+        effects.exit('sciDisplayFlow')
+        return ok(code)
+      }
+    },
+  }
+}
+
+const latexTextConstruct: MicromarkConstruct = {
+  name: 'sciLatexText',
+  tokenize(effects, ok, nok) {
+    const inBareUrl = isInsideBareUrl(this.events, this)
+    let isDisplay = false
+    let closeChar = 0
+    let hasNonSpace = false
+    let inData = false
+
+    const checkClose: MicromarkConstruct = {
+      partial: true,
+      tokenize(eff, ok2, nok2) {
+        return (code) => {
+          if (code !== 92) return nok2(code)
+          eff.consume(code)
+          return (nextCode) =>
+            nextCode === closeChar ? (eff.consume(nextCode), ok2) : nok2(nextCode)
+        }
+      },
+    }
+
+    return start
+
+    function start(code: Code): State | undefined {
+      if (code !== 92 || inBareUrl) return nok(code)
+      effects.enter('sciMathSeq')
+      effects.consume(code)
+      return afterSlash
+    }
+
+    function afterSlash(code: Code): State | undefined {
+      if (code !== 40 && code !== 91) return nok(code)
+      isDisplay = code === 91
+      closeChar = isDisplay ? 93 : 41
+      effects.consume(code)
+      effects.exit('sciMathSeq')
+      effects.enter(isDisplay ? 'sciDisplayInline' : 'sciInlineMath')
+      return between
+    }
+
+    function ensureData() {
+      if (!inData) {
+        effects.enter('sciMathData')
+        inData = true
       }
     }
 
-    // Single-line `$$ ... $$` -> multiline display block so remark-math renders `.katex-display`.
-    if (ch === '$' && markdown[i + 1] === '$') {
-      if (markdown[i + 2] === '$') {
-        let runEnd = i
-        while (runEnd < markdown.length && markdown[runEnd] === '$') runEnd += 1
-        out.push(markdown.slice(i, runEnd))
-        i = runEnd
-        continue
+    function closeData() {
+      if (inData) {
+        effects.exit('sciMathData')
+        inData = false
       }
-      const closeIdx = findDelimitedClose(markdown, i + 2, '$$', false)
-      if (closeIdx !== -1) {
-        const { blockquotePrefix } = parseBlockquotePrefix(markdown, currentLineStart)
-        const formatted = formatDisplayBlock(markdown.slice(i + 2, closeIdx), blockquotePrefix)
-        if (formatted) {
-          out.push(formatted)
-          i = closeIdx + 2
-          continue
+    }
+
+    function between(code: Code): State | undefined {
+      if (code === null) return nok(code)
+      if (isEol(code)) {
+        closeData()
+        effects.enter('lineEnding')
+        effects.consume(code)
+        effects.exit('lineEnding')
+        return between
+      }
+      if (code === 92) {
+        return effects.check(checkClose, closeSeq, innerSlash)(code)
+      }
+      if (!isSpace(code)) hasNonSpace = true
+      ensureData()
+      effects.consume(code)
+      return between
+    }
+
+    function innerSlash(code: Code): State | undefined {
+      hasNonSpace = true
+      ensureData()
+      effects.consume(code)
+      return (nextCode) => {
+        if (nextCode === null) return nok(nextCode)
+        // Consume `\\` (LaTeX row separator such as `\\[4pt]`) as a 2-char unit.
+        if (nextCode === 92) {
+          effects.consume(nextCode)
+          return between
+        }
+        return between(nextCode)
+      }
+    }
+
+    function closeSeq(code: Code): State | undefined {
+      if (!hasNonSpace) return nok(code)
+      closeData()
+      effects.exit(isDisplay ? 'sciDisplayInline' : 'sciInlineMath')
+      effects.enter('sciMathSeq')
+      effects.consume(code)
+      return (nextCode) => {
+        effects.consume(nextCode)
+        effects.exit('sciMathSeq')
+        return ok
+      }
+    }
+  },
+}
+
+const checkDoubleDollarClose: MicromarkConstruct = {
+  partial: true,
+  tokenize(effects, ok, nok) {
+    return (code) => {
+      if (code !== 36) return nok(code)
+      effects.consume(code)
+      return (nextCode) => {
+        if (nextCode !== 36) return nok(nextCode)
+        effects.consume(nextCode)
+        return (afterCode) => (afterCode === 36 ? nok(afterCode) : ok(afterCode))
+      }
+    }
+  },
+}
+
+const dollarTextConstruct: MicromarkConstruct = {
+  name: 'sciDollarText',
+  previous(code) {
+    if (code === 36) {
+      const tail = this.events[this.events.length - 1]
+      return Boolean(tail && tail[1].type === 'characterEscape')
+    }
+    return true
+  },
+  tokenize(effects, ok, nok) {
+    const precededByDigit = isDigit(this.previous)
+    const inBareUrl = isInsideBareUrl(this.events, this)
+
+    let sizeOpen = 0
+    let inData = false
+    let innerText = ''
+    let lastCode: Code = null
+
+    return start
+
+    function start(code: Code): State | undefined {
+      if (code !== 36 || inBareUrl) return nok(code)
+      effects.enter('sciMathSeq')
+      return openSeq(code)
+    }
+
+    function openSeq(code: Code): State | undefined {
+      if (code === 36) {
+        effects.consume(code)
+        sizeOpen += 1
+        return openSeq
+      }
+      effects.exit('sciMathSeq')
+      if (sizeOpen > 2) return nok(code)
+      if (sizeOpen === 1) {
+        // Guard European trailing currency (`10$–20$`) and Pandoc rule 1 (no leading whitespace).
+        if (precededByDigit) return nok(code)
+        if (code === null || isSpace(code) || isEol(code)) return nok(code)
+        effects.enter('sciInlineMath')
+        return singleBody(code)
+      }
+      effects.enter('sciDisplayInline')
+      return doubleBody(code)
+    }
+
+    function ensureData() {
+      if (!inData) {
+        effects.enter('sciMathData')
+        inData = true
+      }
+    }
+
+    function closeData() {
+      if (inData) {
+        effects.exit('sciMathData')
+        inData = false
+      }
+    }
+
+    function doubleBody(code: Code): State | undefined {
+      if (code === null) return nok(code)
+      if (isEol(code)) {
+        closeData()
+        effects.enter('lineEnding')
+        effects.consume(code)
+        effects.exit('lineEnding')
+        innerText += '\n'
+        return doubleBody
+      }
+      if (code === 92) {
+        ensureData()
+        effects.consume(code)
+        innerText += '\\'
+        return (nextCode) => {
+          if (nextCode === null) return nok(nextCode)
+          if (nextCode === 92 || nextCode === 36) {
+            effects.consume(nextCode)
+            innerText += String.fromCharCode(nextCode)
+            return doubleBody
+          }
+          return doubleBody(nextCode)
         }
       }
-      out.push('$$')
-      i += 2
-      continue
+      if (code === 36) {
+        return effects.check(checkDoubleDollarClose, closeDouble, (c) => {
+          ensureData()
+          effects.consume(c)
+          innerText += '$'
+          return doubleBody
+        })(code)
+      }
+      ensureData()
+      effects.consume(code)
+      innerText += String.fromCharCode(code)
+      return doubleBody
     }
 
-    out.push(ch)
-    i += 1
-  }
+    function closeDouble(code: Code): State | undefined {
+      if (!innerText.trim()) return nok(code)
+      closeData()
+      effects.exit('sciDisplayInline')
+      effects.enter('sciMathSeq')
+      effects.consume(code)
+      return (nextCode) => {
+        effects.consume(nextCode)
+        effects.exit('sciMathSeq')
+        return ok
+      }
+    }
 
-  return out.join('')
+    function singleBody(code: Code): State | undefined {
+      if (code === null) return nok(code)
+      // Backtick inline code spans cannot sit inside single-dollar math (`Pay $5, then run \`echo $HOME\`.`).
+      if (code === 96) return nok(code)
+      if (isEol(code)) {
+        closeData()
+        effects.enter('lineEnding')
+        effects.consume(code)
+        effects.exit('lineEnding')
+        innerText += '\n'
+        lastCode = code
+        return singleBody
+      }
+      if (code === 92) {
+        ensureData()
+        effects.consume(code)
+        innerText += '\\'
+        lastCode = code
+        return (nextCode) => {
+          if (nextCode === null) return nok(nextCode)
+          // Preserve escaped `\\` and `\$` inside math (`$\text{Cost: \$5}$`).
+          if (nextCode === 92 || nextCode === 36) {
+            effects.consume(nextCode)
+            innerText += String.fromCharCode(nextCode)
+            lastCode = nextCode
+            return singleBody
+          }
+          return singleBody(nextCode)
+        }
+      }
+      if (code === 36) {
+        // Validate against the VERY FIRST unescaped `$` — never skip past `$` to pair later.
+        if (!innerText.length) return nok(code)
+        // Pandoc rule 2: closing `$` cannot immediately follow whitespace.
+        if (lastCode === null || isSpace(lastCode) || isEol(lastCode)) return nok(code)
+        // Guard currency followed by emphasis/parenthesized/quoted math (`Price $5 **$x$**`, `Costs $500 ($x$)`).
+        if (/\s(?:[([{"'\u201c\u2018]|[*_~]{1,2})$/.test(innerText)) return nok(code)
+        // Guard currency paired with `$` inside URLs or Markdown link destinations (`Price $2, see [data](...)`).
+        if (/https?:\/\/|mailto:|\]\([^)]*$/i.test(innerText)) return nok(code)
+        closeData()
+        effects.exit('sciInlineMath')
+        effects.enter('sciMathSeq')
+        effects.consume(code)
+        effects.exit('sciMathSeq')
+        return afterSingleClose
+      }
+      ensureData()
+      effects.consume(code)
+      innerText += String.fromCharCode(code)
+      lastCode = code
+      return singleBody
+    }
+
+    function afterSingleClose(code: Code): State | undefined {
+      // Closing `$` cannot precede `$`, ASCII digit (`$5-$10`, `$5 to $10`), `{` (`$HOME/${FOO}`),
+      // or an identifier after path separator (`$HOME/$FOO`).
+      if (code === 36 || isDigit(code) || code === 123) return nok(code)
+      if ((lastCode === 47 || lastCode === 92) && isAsciiWord(code)) return nok(code)
+      return ok(code)
+    }
+  },
 }
 
-function matchBareUrlEnd(text: string, index: number): number {
-  if (!text.startsWith('http://', index) && !text.startsWith('https://', index)) {
-    return -1
+const dollarFlowConstruct = makeDisplayFlowConstruct('dollar')
+const bracketFlowConstruct = makeDisplayFlowConstruct('bracket')
+
+function enterMathNode(display: boolean) {
+  return function (this: FromMarkdownContext, token: MicromarkToken) {
+    this.enter(
+      {
+        type: display ? 'math' : 'inlineMath',
+        value: '',
+        data: {
+          hName: display ? 'span' : 'code',
+          hProperties: {
+            className: ['language-math', display ? 'math-display' : 'math-inline'],
+          },
+          hChildren: [],
+        },
+      },
+      token,
+    )
+    this.buffer()
   }
-  let end = index
-  while (end < text.length && !/[\s<>()"'`]/.test(text[end])) {
-    end += 1
-  }
-  return end > index ? end : -1
 }
 
-function findNextSingleDollar(text: string, from: number): number {
-  let idx = from
-  while (idx < text.length) {
-    const ch = text[idx]
-    if (ch === '\n' || ch === '\r') {
-      if (isBlankLineAt(text, idx)) return -1
-      const nextLineStart = readAfterNewline(text, idx)
-      const nextLineEnd = readLineEnd(text, nextLineStart)
-      if (
-        matchFenceOpen(text, nextLineStart, nextLineEnd) ||
-        matchDisplayMathFenceOpen(text, nextLineStart, nextLineEnd) !== null
-      ) {
-        return -1
-      }
-      idx = nextLineStart
-      continue
-    }
-    if (ch === '`') {
-      const spanEnd = findInlineCodeSpanEnd(text, idx)
-      if (spanEnd !== -1) {
-        idx = spanEnd
-        continue
-      }
-      while (idx < text.length && text[idx] === '`') idx += 1
-      continue
-    }
-    if (ch === '\\' && idx + 1 < text.length) {
-      idx += 2
-      continue
-    }
-    if (ch === '$') {
-      if (text[idx + 1] === '$') {
-        // Multi-dollar sequence cannot close a single-dollar inline math span.
-        while (idx < text.length && text[idx] === '$') idx += 1
-        continue
-      }
-      return idx
-    }
-    idx += 1
-  }
-  return -1
+function exitMathNode(this: FromMarkdownContext, token: MicromarkToken) {
+  const value = this.resume().trim()
+  const node = this.stack[this.stack.length - 1]
+  this.exit(token)
+  node.value = value
+  node.data?.hChildren?.push({ type: 'text', value })
 }
 
-function isValidInlineMathSpan(text: string, openIdx: number, closeIdx: number): boolean {
-  if (closeIdx <= openIdx + 1) return false
-  // Pandoc rule 1: opening `$` cannot be followed immediately by whitespace.
-  if (/\s/.test(text[openIdx + 1])) return false
-  // Pandoc rule 2: closing `$` cannot be preceded immediately by whitespace.
-  if (/\s/.test(text[closeIdx - 1])) return false
-  // Guard European trailing currency (`10$–20$`): opening `$` cannot follow an ASCII digit.
-  if (openIdx > 0 && /[0-9]/.test(text[openIdx - 1])) return false
-  // Pandoc rule 3: closing `$` cannot be followed immediately by an ASCII digit (`$5-$10`, `$5 to $10`).
-  if (closeIdx + 1 < text.length && /[0-9]/.test(text[closeIdx + 1])) return false
-  // Guard currency followed by parenthesized/quoted inline math (`costs $500 ($x + y$)`).
-  const inner = text.slice(openIdx + 1, closeIdx)
-  if (/\s[([{"'\u201c\u2018]$/.test(inner)) return false
-  return true
+function exitMathData(this: FromMarkdownContext, token: MicromarkToken) {
+  this.config.enter.data.call(this, token)
+  this.config.exit.data.call(this, token)
 }
 
 /**
- * Escapes non-math currency/prose `$` delimiters as `\$` (outside fenced code blocks,
- * inline code spans, display math blocks, and bare URLs) so `remark-math` never mangles
- * prose like `"costs $5 and saves $10"` while keeping genuine math like `$E = mc^2$`,
- * `$\alpha + \beta$`, `$O(n \log n)$`, and `$x_i \in \mathbb{R}^d$` intact.
+ * CommonMark-native remark plugin supporting `$...$`, `$$...$$`, `\(...\)`, and `\[...\]`
+ * with full Pandoc/currency safety and zero string-level pre-parse mutation.
  */
-export function escapeCurrencyDollars(markdown: string): string {
-  if (!markdown || !markdown.includes('$')) return markdown
+export function remarkScientificMath(this: UnifiedProcessorLike): void {
+  const data = this.data() as Record<string, unknown>
+  const micromarkExtensions =
+    (data.micromarkExtensions as Array<Record<string, unknown>> | undefined) ??
+    (data.micromarkExtensions = [] as Array<Record<string, unknown>>)
+  const fromMarkdownExtensions =
+    (data.fromMarkdownExtensions as Array<Record<string, unknown>> | undefined) ??
+    (data.fromMarkdownExtensions = [] as Array<Record<string, unknown>>)
 
-  const out: string[] = []
-  let i = 0
-  let atLineStart = true
-  let openFence: FenceState | null = null
-  let openDisplayMathFenceLen: number | null = null
+  micromarkExtensions.push({
+    flow: {
+      36: dollarFlowConstruct,
+      92: bracketFlowConstruct,
+    },
+    text: {
+      36: dollarTextConstruct,
+      92: latexTextConstruct,
+    },
+  })
 
-  while (i < markdown.length) {
-    if (atLineStart) {
-      const lineEnd = readLineEnd(markdown, i)
-      const nextLine = readAfterNewline(markdown, lineEnd)
-
-      if (openFence) {
-        out.push(markdown.slice(i, nextLine))
-        if (matchFenceClose(markdown, i, lineEnd, openFence)) {
-          openFence = null
-        }
-        i = nextLine
-        atLineStart = true
-        continue
-      }
-
-      if (openDisplayMathFenceLen !== null) {
-        out.push(markdown.slice(i, nextLine))
-        if (matchDisplayMathFenceClose(markdown, i, lineEnd, openDisplayMathFenceLen)) {
-          openDisplayMathFenceLen = null
-        }
-        i = nextLine
-        atLineStart = true
-        continue
-      }
-
-      const fence = matchFenceOpen(markdown, i, lineEnd)
-      if (fence) {
-        openFence = fence
-        out.push(markdown.slice(i, nextLine))
-        i = nextLine
-        atLineStart = true
-        continue
-      }
-
-      const displayFence = matchDisplayMathFenceOpen(markdown, i, lineEnd)
-      if (displayFence !== null) {
-        openDisplayMathFenceLen = displayFence
-        out.push(markdown.slice(i, nextLine))
-        i = nextLine
-        atLineStart = true
-        continue
-      }
-
-      atLineStart = false
-    }
-
-    const ch = markdown[i]
-
-    if (ch === '\n' || ch === '\r') {
-      const nextLine = readAfterNewline(markdown, i)
-      out.push(markdown.slice(i, nextLine))
-      i = nextLine
-      atLineStart = true
-      continue
-    }
-
-    if (ch === '`') {
-      const closeEnd = findInlineCodeSpanEnd(markdown, i)
-      if (closeEnd !== -1) {
-        out.push(markdown.slice(i, closeEnd))
-        i = closeEnd
-        continue
-      }
-      let runEnd = i
-      while (runEnd < markdown.length && markdown[runEnd] === '`') runEnd += 1
-      out.push(markdown.slice(i, runEnd))
-      i = runEnd
-      continue
-    }
-
-    if (ch === '\\' && i + 1 < markdown.length) {
-      out.push(markdown.slice(i, i + 2))
-      i += 2
-      continue
-    }
-
-    if (ch === 'h') {
-      const urlEnd = matchBareUrlEnd(markdown, i)
-      if (urlEnd !== -1) {
-        out.push(markdown.slice(i, urlEnd))
-        i = urlEnd
-        continue
-      }
-    }
-
-    if (ch === '$') {
-      if (markdown[i + 1] === '$') {
-        let runEnd = i
-        while (runEnd < markdown.length && markdown[runEnd] === '$') runEnd += 1
-        out.push(markdown.slice(i, runEnd))
-        i = runEnd
-        continue
-      }
-      const closeIdx = findNextSingleDollar(markdown, i + 1)
-      if (closeIdx === -1) {
-        // Lone `$` in paragraph cannot form math; keep unchanged.
-        out.push('$')
-        i += 1
-        continue
-      }
-      if (isValidInlineMathSpan(markdown, i, closeIdx)) {
-        out.push(markdown.slice(i, closeIdx + 1))
-        i = closeIdx + 1
-        continue
-      }
-      out.push('\\$')
-      i += 1
-      continue
-    }
-
-    out.push(ch)
-    i += 1
-  }
-
-  return out.join('')
-}
-
-/**
- * Full scientific Markdown preprocessing pipeline run before `<ReactMarkdown>`:
- * normalizes LaTeX delimiters and protects ordinary currency prose from `remark-math`.
- */
-export function prepareScientificMarkdown(markdown: string): string {
-  return escapeCurrencyDollars(normalizeLatexDelimiters(markdown))
+  fromMarkdownExtensions.push({
+    enter: {
+      sciDisplayFlow: enterMathNode(true),
+      sciDisplayInline: enterMathNode(true),
+      sciInlineMath: enterMathNode(false),
+    },
+    exit: {
+      sciDisplayFlow: exitMathNode,
+      sciDisplayInline: exitMathNode,
+      sciInlineMath: exitMathNode,
+      sciMathData: exitMathData,
+    },
+  })
 }
 
 const MERMAID_TYPE_LABELS: ReadonlyArray<readonly [RegExp, string]> = [

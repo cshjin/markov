@@ -7,6 +7,7 @@ import type { Plugin } from "@opencode/plugin/gui/main"
 import { DesktopRequest, PersistentState, Studio, WorkspaceState } from "./contract.ts"
 import { HubError } from "./http.ts"
 import { applyImport, ImportRequestSchema, scanImports } from "./importing.ts"
+import { allowEmbeddedPermission } from "./permissions.ts"
 import { createWorkbench } from "./workbench.ts"
 
 const DESKTOP = "markovstudio:desktop"
@@ -94,7 +95,9 @@ const setup: Plugin.MainSetup = (ctx) => {
       if (item.window === windowId) item.close()
     })
     const partition = session.fromPartition(`markovstudio-${connection}`, { cache: true })
-    partition.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+    partition.setPermissionRequestHandler((contents, permission, callback, details) => {
+      callback(allowEmbeddedPermission(permission, details?.requestingUrl, contents.getURL(), client.origin))
+    })
     partition.webRequest.onBeforeSendHeaders((details, callback) => {
       const headers = (() => {
         try {

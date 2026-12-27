@@ -1,39 +1,15 @@
-import { isValidElement, useMemo } from 'react'
+import { isValidElement, useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import 'katex/dist/katex.min.css'
 import type { Components, Options } from 'react-markdown'
 import ReactMarkdown from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
 import { CopyButton } from './components'
 import MermaidBlock from './MermaidBlock'
-import { prepareScientificMarkdown } from './scientificMarkdown'
+import { remarkScientificMath } from './scientificMarkdown'
 
-const remarkPlugins: NonNullable<Options['remarkPlugins']> = [remarkGfm, remarkMath]
-
-interface HastNode {
-  type?: string
-  properties?: Record<string, unknown>
-  children?: HastNode[]
-}
-
-function rehypeFocusableDisplayMath() {
-  const walk = (node: HastNode) => {
-    if (node.type === 'element' && node.properties) {
-      const classes = node.properties.className
-      if (Array.isArray(classes) && classes.includes('katex-display')) {
-        node.properties.tabIndex = 0
-      }
-    }
-    if (Array.isArray(node.children)) {
-      for (const child of node.children) walk(child)
-    }
-  }
-  return (tree: HastNode) => {
-    walk(tree)
-  }
-}
+const remarkPlugins: NonNullable<Options['remarkPlugins']> = [remarkGfm, remarkScientificMath]
 
 const rehypePlugins: NonNullable<Options['rehypePlugins']> = [
   [
@@ -47,7 +23,6 @@ const rehypePlugins: NonNullable<Options['rehypePlugins']> = [
       errorColor: '#9e2a18',
     },
   ],
-  rehypeFocusableDisplayMath,
 ]
 
 function extractText(node: ReactNode): string {
@@ -113,16 +88,41 @@ export default function Markdown({
   children: string
   compact?: boolean
 }) {
-  const normalized = useMemo(() => prepareScientificMarkdown(children), [children])
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  // Make genuinely overflowing KaTeX display and inline equations keyboard-focusable
+  // (WCAG 2.1.1 scrollable-region-focusable) without adding Tab stops to short formulas.
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const syncScrollableTabIndex = () => {
+      const candidates = root.querySelectorAll<HTMLElement>(
+        '.katex-display, :not(.katex-display) > .katex',
+      )
+      for (const el of candidates) {
+        if (el.scrollWidth > el.clientWidth + 1) {
+          if (el.getAttribute('tabindex') !== '0') el.setAttribute('tabindex', '0')
+        } else if (el.hasAttribute('tabindex')) {
+          el.removeAttribute('tabindex')
+        }
+      }
+    }
+    syncScrollableTabIndex()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(syncScrollableTabIndex)
+    observer.observe(root)
+    return () => observer.disconnect()
+  }, [children])
+
   return (
-    <div className={`markdown ${compact ? 'markdown-compact' : ''}`}>
+    <div ref={rootRef} className={`markdown ${compact ? 'markdown-compact' : ''}`}>
       <ReactMarkdown
         skipHtml
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
         components={markdownComponents}
       >
-        {normalized}
+        {children}
       </ReactMarkdown>
     </div>
   )
