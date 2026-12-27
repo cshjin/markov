@@ -46,6 +46,7 @@ from markov.models import (
 )
 from markov.policy import (
     active_workspace_member,
+    agent_auto_accepts,
     fleet_access,
     skill_access,
     standing_agents_access,
@@ -323,6 +324,7 @@ def _validate_template(
     workspace: Workspace,
     template: StandingTemplate,
     *,
+    settings: Settings | None = None,
     require_unpaused_target: bool = False,
 ) -> dict[str, Any]:
     raw = template.model_dump()
@@ -354,7 +356,7 @@ def _validate_template(
         if (
             target.execution_mode != "hosted"
             or peer.execution_mode != "hosted"
-            or peer.policy != "auto"
+            or not agent_auto_accepts(peer, creator_id)
             or peer.paused
         ):
             raise Problem(
@@ -371,7 +373,7 @@ def _validate_template(
         if (
             target.execution_mode != "hosted"
             or gap.execution_mode != "hosted"
-            or gap.policy != "auto"
+            or not agent_auto_accepts(gap, creator_id)
             or gap.paused
         ):
             raise Problem(
@@ -386,7 +388,7 @@ def _validate_template(
         if (
             target.execution_mode != "hosted"
             or member.execution_mode != "hosted"
-            or member.policy != "auto"
+            or not agent_auto_accepts(member, creator_id)
             or member.paused
         ):
             raise Problem(
@@ -394,6 +396,19 @@ def _validate_template(
                 "CAPABILITY_UNAVAILABLE",
                 "Roundtable peers need available hosted agents with shared-analysis delegation enabled.",
             )
+    if settings is not None and template.kind == "analysis":
+        for seat_agent in agents.values():
+            if (
+                seat_agent.execution_mode == "hosted"
+                and seat_agent.model_profile is not None
+                and seat_agent.model_profile not in settings.model_profiles
+            ):
+                raise Problem(
+                    422,
+                    "MODEL_PROFILE_UNAVAILABLE",
+                    f"Model profile '{seat_agent.model_profile}' configured for @{seat_agent.handle} "
+                    "is not available on this server.",
+                )
     for skill_id in dict.fromkeys(template.skill_ids):
         skill = skill_access(db, creator_id, skill_id)
         if skill.project_id != workspace.project_id:
@@ -711,7 +726,7 @@ def create_standing_request(
     cursor_seq = exploration_cursor(db, workspace.id)
     trigger_config = _trigger_config(data.trigger)
     _validate_trigger_open(db, workspace, data.trigger.kind, trigger_config, closed_status=422)
-    template_dict = _validate_template(db, user_id, workspace, data.template)
+    template_dict = _validate_template(db, user_id, workspace, data.template, settings=settings)
 
     rule = persist(
         db,
@@ -805,7 +820,9 @@ def update_standing_request(
         if data.template is not None
         else StandingTemplate.model_validate(current.template)
     )
-    template_dict = _validate_template(db, user_id, workspace, effective_template)
+    template_dict = _validate_template(
+        db, user_id, workspace, effective_template, settings=settings
+    )
     new_version: StandingRequestVersion | None = None
     if data.template is not None:
         latest = db.scalar(
@@ -910,7 +927,7 @@ def resume_standing_request(
     verified_version(current)
     try:
         template = StandingTemplate.model_validate(current.template)
-        _validate_template(db, user_id, workspace, template)
+        _validate_template(db, user_id, workspace, template, settings=settings)
     except ValidationError as error:
         raise Problem(409, "INVALID_TEMPLATE", str(error)) from error
     except Problem as error:
@@ -1687,7 +1704,12 @@ def _evaluate_rule_step(
                         )
 
                     _validate_template(
-                        db, rule.creator_id, workspace, template, require_unpaused_target=True
+                        db,
+                        rule.creator_id,
+                        workspace,
+                        template,
+                        settings=settings,
+                        require_unpaused_target=True,
                     )
                     if in_fleet and barrier_parent and barrier_parent.fleet_id:
                         # Fleet row is already locked above; enforce policy/budget without fallback.

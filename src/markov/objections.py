@@ -74,13 +74,23 @@ def seats(manifest: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def critique_agent_ids(task: Task) -> list[str]:
-    """Every agent besides the lead that must be available for this task to run."""
+    """Every critique seat agent besides the lead that must be available for this task to run."""
     manifest = task.manifest or {}
     ids = [task.peer_agent_id] if task.peer_agent_id else []
     gap_finder = manifest.get("gap_finder") or {}
     if gap_finder.get("id"):
         ids.append(gap_finder["id"])
     return ids
+
+
+def secondary_agent_ids(task: Task) -> list[str]:
+    """Every non-lead collaboration seat (challenger, gap-finder, roundtable) for this task."""
+    manifest = task.manifest or {}
+    ids = critique_agent_ids(task)
+    for member in manifest.get("roundtable") or []:
+        if isinstance(member, dict) and isinstance(member.get("id"), str) and member["id"]:
+            ids.append(member["id"])
+    return list(dict.fromkeys(ids))
 
 
 def allowed_sources(manifest: dict[str, Any]) -> set[str]:
@@ -705,6 +715,13 @@ def sanitize_failure_diagnostic(diagnostic: dict[str, Any]) -> dict[str, Any]:
         details["provider"] = _bounded_str(
             diagnostic.get("provider"), MAX_DIAGNOSTIC_PROVIDER_CHARS
         )
+    if "providers" in diagnostic:
+        raw_providers = diagnostic.get("providers")
+        details["providers"] = [
+            cleaned
+            for item in (raw_providers if isinstance(raw_providers, list) else [])[:10]
+            if (cleaned := _bounded_str(item, MAX_DIAGNOSTIC_PROVIDER_CHARS)) is not None
+        ]
     if "model" in diagnostic:
         details["model"] = _bounded_str(diagnostic.get("model"), MAX_DIAGNOSTIC_MODEL_CHARS)
     for key in ("rounds", "input_tokens", "output_tokens"):
@@ -793,6 +810,7 @@ def incomplete_ledger_diagnostic(
         key: metadata.get(key)
         for key in (
             "provider",
+            "providers",
             "model",
             "rounds",
             "input_tokens",
@@ -804,6 +822,16 @@ def incomplete_ledger_diagnostic(
         )
         if metadata and key in metadata
     }
+    if metadata and "providers" not in metrics and isinstance(metadata.get("calls"), list):
+        call_providers = list(
+            dict.fromkeys(
+                c["provider"]
+                for c in metadata["calls"]
+                if isinstance(c, dict) and isinstance(c.get("provider"), str) and c["provider"]
+            )
+        )
+        if call_providers:
+            metrics["providers"] = call_providers
     return sanitize_failure_diagnostic(
         {
             **metrics,

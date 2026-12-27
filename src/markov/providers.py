@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import httpx
 
-from markov.config import Settings
+from markov.config import Settings, UnknownModelProfileError
 from markov.schemas import ResultPayload
 from markov.snapshots import redact_secrets
 
@@ -261,6 +261,41 @@ def _parse_content(content: str) -> dict[str, Any]:
     }
 
 
+def _call_role(collaboration: dict[str, Any] | None) -> str:
+    if not collaboration:
+        return "lead"
+    role = collaboration.get("role")
+    if isinstance(role, str) and role:
+        return role
+    mode = collaboration.get("mode")
+    if mode == "independent":
+        return "independent"
+    if mode == "review":
+        return "challenger"
+    return "lead"
+
+
+def resolve_seat_settings(settings: Settings, seat: dict[str, Any]) -> Settings:
+    """Resolve effective Settings for one frozen hosted seat; never silently substitutes."""
+    profile_key = seat.get("model_profile")
+    try:
+        effective = settings.resolve_model_profile(profile_key)
+    except UnknownModelProfileError as error:
+        raise ModelError(
+            f"Frozen model profile '{profile_key}' for @{seat.get('handle', 'agent')} "
+            "is no longer configured on this server. No substitute model was called."
+        ) from error
+    frozen_model = seat.get("model_name")
+    if isinstance(frozen_model, str) and frozen_model and effective.model_name != frozen_model:
+        label = f"profile '{profile_key}'" if profile_key is not None else "instance default"
+        raise ModelError(
+            f"Frozen model '{frozen_model}' for {label} on "
+            f"@{seat.get('handle', 'agent')} no longer matches configured model "
+            f"'{effective.model_name}'. No substitute model was called."
+        )
+    return effective
+
+
 async def analyze(
     settings: Settings,
     package: dict[str, Any],
@@ -271,6 +306,10 @@ async def analyze(
     started = time.monotonic()
     manifest = package["manifest"]
     agent = persona or manifest["agent"]
+    effective = resolve_seat_settings(settings, agent)
+    profile_key = agent.get("model_profile")
+    role = _call_role(collaboration)
+    stage = (collaboration or {}).get("mode") or "draft"
     system = (
         SYSTEM
         + f"\nYour shared role: {agent['name']} (@{agent['handle']}).\nWorking instructions: {agent.get('instructions', '')}"
@@ -285,7 +324,7 @@ async def analyze(
     allowed |= {f"annotation:{r['id']}" for r in manifest.get("research_annotations", [])}
     if manifest.get("source_comment") and manifest["source_comment"].get("id"):
         allowed.add(f"comment:{manifest['source_comment']['id']}")
-    if settings.model_provider == "mock":
+    if effective.model_provider == "mock":
         paths = [source["path"] for source in context["sources"]]
         summary = f"## Deterministic test response\n\n**{agent['name']}** received this request against **c{manifest['checkpoint']['sequence']}**:\n\n> {manifest['goal']}\n\nThe shared checkpoint contains {len(paths)} selected source file(s). This is a **mock adapter fixture**, not a real model analysis or a test execution.\n\n### Next step\nReview the referenced inputs and use the real model adapter for substantive analysis."
         extra = _mock_collaboration(collaboration, manifest, paths)
@@ -303,7 +342,15 @@ async def analyze(
             result,
             {
                 "provider": "mock",
-                "model": "deterministic-v1",
+                "model": f"deterministic-v1 ({effective.model_name})"
+                if profile_key
+                else "deterministic-v1",
+                "model_name": effective.model_name,
+                "model_profile": profile_key,
+                "agent_id": agent["id"],
+                "agent_handle": agent["handle"],
+                "role": role,
+                "stage": stage,
                 "duration_seconds": 0,
                 "input_tokens": 0,
                 "output_tokens": 0,
@@ -315,8 +362,16 @@ async def analyze(
             },
             extra=extra,
         )
+    frozen_max = agent.get("max_output_tokens")
+    if frozen_max is None:
+        frozen_max = manifest["limits"].get("max_output_tokens")
+    max_tokens = (
+        min(int(frozen_max), effective.model_max_tokens)
+        if frozen_max is not None
+        else effective.model_max_tokens
+    )
     payload = {
-        "model": settings.model_name,
+        "model": effective.model_name,
         "messages": [
             {
                 "role": "system",
@@ -327,25 +382,25 @@ async def analyze(
                 "content": json.dumps(context, ensure_ascii=False),
             },
         ],
-        "max_tokens": manifest["limits"]["max_output_tokens"],
+        "max_tokens": max_tokens,
         "temperature": 0.2,
     }
     headers = {"Content-Type": "application/json"}
-    if settings.model_api_key:
-        headers["Authorization"] = f"Bearer {settings.model_api_key}"
+    if effective.model_api_key:
+        headers["Authorization"] = f"Bearer {effective.model_api_key}"
     try:
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(settings.model_timeout_seconds, connect=10),
+            timeout=httpx.Timeout(effective.model_timeout_seconds, connect=10),
             trust_env=False,
             follow_redirects=False,
         ) as client:
             response = await client.post(
-                settings.model_base_url.rstrip("/") + "/chat/completions",
+                effective.model_base_url.rstrip("/") + "/chat/completions",
                 headers=headers,
                 json=payload,
             )
         if response.status_code >= 400:
-            error_detail = _upstream_error_detail(response, settings.model_api_key)
+            error_detail = _upstream_error_detail(response, effective.model_api_key)
             if error_detail:
                 message = f"Model endpoint returned HTTP {response.status_code}: {error_detail}"
             else:
@@ -400,16 +455,28 @@ async def analyze(
     if (
         isinstance(input_tokens, int)
         and isinstance(output_tokens, int)
-        and settings.model_input_price_per_million is not None
-        and settings.model_output_price_per_million is not None
+        and effective.model_input_price_per_million is not None
+        and effective.model_output_price_per_million is not None
     ):
         cost = (
-            input_tokens * settings.model_input_price_per_million
-            + output_tokens * settings.model_output_price_per_million
+            input_tokens * effective.model_input_price_per_million
+            + output_tokens * effective.model_output_price_per_million
         ) / 1_000_000
+    raw_model = body.get("model")
+    reported_model = (
+        raw_model.strip()[:200]
+        if isinstance(raw_model, str) and raw_model.strip()
+        else effective.model_name
+    )
     metadata = {
         "provider": "openai",
-        "model": body.get("model", settings.model_name),
+        "model": reported_model,
+        "model_name": effective.model_name,
+        "model_profile": profile_key,
+        "agent_id": agent["id"],
+        "agent_handle": agent["handle"],
+        "role": role,
+        "stage": stage,
         "response_id": body.get("id"),
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,

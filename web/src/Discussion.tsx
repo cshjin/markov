@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   ArrowDown,
   ArrowRight,
@@ -18,9 +19,11 @@ import {
   X,
 } from 'lucide-react'
 import { idempotency, post, timeAgo } from './api'
+import { hasAvailableModelProfile } from './agents'
 import { Avatar, Badge, Button, Empty, Markdown, Status } from './components'
+import { useApp } from './context'
 import { useAction } from './hooks'
-import type { Checkpoint, Message, Principal, WorkspaceState } from './types'
+import type { Checkpoint, Message, Principal, ProjectState, WorkspaceState } from './types'
 
 export function Discussion({
   state,
@@ -75,12 +78,23 @@ export function Discussion({
       setDrafting(false)
     }
   }
+  const { project: projectCtx } = useApp()
+  const queryClient = useQueryClient()
+  const cachedProjects = queryClient.getQueriesData<ProjectState>({ queryKey: ['project'] })
+  const project =
+    cachedProjects
+      .map(([, data]) => data)
+      .find((data) => data?.project.id === state.workspace.project_id) ?? projectCtx
+  const projectAgents = project?.agents ?? []
   const textarea = useRef<HTMLTextAreaElement>(null)
   const idempotencyKey = useRef(idempotency())
   const bottom = useRef<HTMLDivElement>(null)
-  const targets = state.principals.filter(
-    (p) => p.kind === (mode === 'agent' ? 'agent' : 'human') && !p.paused,
-  )
+  const targets = state.principals.filter((p) => {
+    if (p.kind !== (mode === 'agent' ? 'agent' : 'human') || p.paused) return false
+    if (mode !== 'agent') return true
+    const matched = projectAgents.find((agent) => agent.id === p.id)
+    return !matched || hasAvailableModelProfile(matched)
+  })
   const mentionOptions =
     mentionQuery === null
       ? []
@@ -520,6 +534,26 @@ export function MessageCard({
             </Badge>
           )}
           {message.intent.startsWith('roundtable_') && <Badge tone="blue">roundtable</Badge>}
+          {isAgent &&
+            (() => {
+              const modelProfile =
+                typeof message.provenance?.model_profile === 'string' &&
+                message.provenance.model_profile
+                  ? message.provenance.model_profile
+                  : ''
+              const modelName =
+                typeof message.provenance?.model === 'string' && message.provenance.model
+                  ? message.provenance.model
+                  : ''
+              if (!modelProfile && !modelName) return null
+              return (
+                <Badge>
+                  {modelProfile
+                    ? `${modelProfile}${modelName ? ` · ${modelName}` : ''}`
+                    : modelName}
+                </Badge>
+              )
+            })()}
         </div>
         {recipients.length > 0 && (
           <div className="message-to">

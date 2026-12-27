@@ -24,8 +24,14 @@ from markov.objections import (
     normalize_objections,
     seats,
 )
-from markov.policy import agent_access, lock_claim_identity, recipient_access, workspace_access
-from markov.providers import ModelError, ModelReply, analyze
+from markov.policy import (
+    agent_access,
+    agent_auto_accepts,
+    lock_claim_identity,
+    recipient_access,
+    workspace_access,
+)
+from markov.providers import ModelError, ModelReply, analyze, resolve_seat_settings
 from markov.schemas import ObjectionLedger
 from markov.security import canonical_hash
 from markov.snapshots import redact_secrets
@@ -61,9 +67,27 @@ class _DiagnosticFailure(Problem):
         self.diagnostic = diagnostic
 
 
+def _safe_provenance_str(value: Any, limit: int = 200) -> str | None:
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned:
+            return cleaned[:limit]
+    return None
+
+
 def _aggregate_metadata(primary: ModelReply, calls: list[dict[str, Any]]) -> dict[str, Any]:
     metadata = dict(primary.metadata)
     metadata["calls"] = calls
+    metadata["models"] = list(
+        dict.fromkeys(c["model"] for c in calls if isinstance(c.get("model"), str) and c["model"])
+    )
+    providers = list(
+        dict.fromkeys(
+            c["provider"] for c in calls if isinstance(c.get("provider"), str) and c["provider"]
+        )
+    )
+    if providers:
+        metadata["providers"] = providers
     metadata["rounds"] = len(calls)
     metadata["input_tokens"] = (
         sum(c["input_tokens"] for c in calls)
@@ -254,13 +278,25 @@ class HostedWorker:
                 )
             owner_id = recipient_access(db, workspace, "agent", actor["id"])
             recipient_access(db, workspace, "agent", recipient["id"])
-            agent = db.get(Agent, actor["id"])
-            is_secondary = agent is not None and agent.id != task.agent_id
-            if not agent or agent.paused or (is_secondary and agent.policy != "auto"):
-                raise Problem(
-                    409,
-                    "AGENT_PAUSED",
-                    "A peer's delegation changed before the collaboration could finish.",
+            for principal in (actor, recipient):
+                seat_agent = db.get(Agent, principal["id"], populate_existing=True)
+                is_secondary = seat_agent is not None and seat_agent.id != task.agent_id
+                if (
+                    not seat_agent
+                    or seat_agent.paused
+                    or (is_secondary and not agent_auto_accepts(seat_agent, task.requester_id))
+                ):
+                    raise Problem(
+                        409,
+                        "AGENT_PAUSED",
+                        "A peer's delegation changed before the collaboration could finish.",
+                    )
+            safe_provenance = dict(provenance or {})
+            if "model" in safe_provenance:
+                safe_provenance["model"] = _safe_provenance_str(safe_provenance["model"], 200)
+            if "model_profile" in safe_provenance:
+                safe_provenance["model_profile"] = _safe_provenance_str(
+                    safe_provenance["model_profile"], 64
                 )
             message = persist(
                 db,
@@ -279,7 +315,7 @@ class HostedWorker:
                         "mode": "shared_context",
                         "attempt_id": attempt_id,
                         "collaboration_mode": (task.manifest or {}).get("collaboration_mode"),
-                        **(provenance or {}),
+                        **safe_provenance,
                     },
                 ),
             )
@@ -299,14 +335,56 @@ class HostedWorker:
                 },
             )
 
+    def _check_secondary_seats(
+        self,
+        runner_id: str,
+        task_id: str,
+        attempt_id: str,
+        epoch: int,
+        seat_agents: list[dict[str, Any]],
+    ) -> None:
+        if not seat_agents:
+            return
+        with self.database.session() as db:
+            runner = db.get(Runner, runner_id)
+            assert runner is not None
+            task, _, workspace = check_lease(db, runner, task_id, attempt_id, epoch, lock=False)
+            for seat in seat_agents:
+                recipient_access(db, workspace, "agent", seat["id"])
+                agent = db.get(Agent, seat["id"], populate_existing=True)
+                if not agent or agent.paused or not agent_auto_accepts(agent, task.requester_id):
+                    raise Problem(
+                        409,
+                        "AGENT_PAUSED",
+                        "A peer's delegation changed before the collaboration could finish.",
+                    )
+
     async def _perform(
         self, runner_id: str, task_id: str, attempt_id: str, epoch: int, package: dict[str, Any]
     ) -> ModelReply:
+        manifest = package["manifest"]
+        # Validate every frozen hosted seat's model profile before spending any model call.
+        for seat in (
+            manifest.get("agent"),
+            manifest.get("peer"),
+            manifest.get("gap_finder"),
+            *(manifest.get("roundtable") or []),
+        ):
+            if isinstance(seat, dict):
+                resolve_seat_settings(self.settings, seat)
         primary = await analyze(self.settings, package)
         calls = [primary.metadata]
-        roundtable = package["manifest"].get("roundtable") or []
+        roundtable = manifest.get("roundtable") or []
         if roundtable:
-            actor = package["manifest"]["agent"]
+            await asyncio.to_thread(
+                self._check_secondary_seats,
+                runner_id,
+                task_id,
+                attempt_id,
+                epoch,
+                roundtable,
+            )
+            actor = manifest["agent"]
             answers = await asyncio.gather(
                 *(
                     analyze(
@@ -337,6 +415,11 @@ class HostedWorker:
                     actor,
                     answer.result.summary,
                     "roundtable_answer",
+                    {
+                        "role": "independent",
+                        "model": answer.metadata.get("model"),
+                        "model_profile": answer.metadata.get("model_profile"),
+                    },
                 )
             final = await analyze(
                 self.settings,
@@ -361,15 +444,23 @@ class HostedWorker:
             )
             calls.append(final.metadata)
             primary = final
-        critics = seats(package["manifest"])
-        peer = package["manifest"].get("peer")
+        critics = seats(manifest)
+        peer = manifest.get("peer")
         if critics:
             primary = await self._critique(
                 runner_id, task_id, attempt_id, epoch, package, primary, critics, calls
             )
         elif peer:
             # Manifests frozen before the objection ledger keep the prose review.
-            actor = package["manifest"]["agent"]
+            await asyncio.to_thread(
+                self._check_secondary_seats,
+                runner_id,
+                task_id,
+                attempt_id,
+                epoch,
+                [peer],
+            )
+            actor = manifest["agent"]
             await asyncio.to_thread(
                 self._collaboration_message,
                 runner_id,
@@ -381,6 +472,18 @@ class HostedWorker:
                 "Please review this draft against the shared checkpoint. Identify unsupported claims and missing evidence.\n\n"
                 + primary.result.summary,
                 "peer_review_requested",
+                {
+                    "model": primary.metadata.get("model"),
+                    "model_profile": primary.metadata.get("model_profile"),
+                },
+            )
+            await asyncio.to_thread(
+                self._check_secondary_seats,
+                runner_id,
+                task_id,
+                attempt_id,
+                epoch,
+                [peer],
             )
             review = await analyze(
                 self.settings,
@@ -403,6 +506,10 @@ class HostedWorker:
                 actor,
                 review.result.summary,
                 "peer_review_submitted",
+                {
+                    "model": review.metadata.get("model"),
+                    "model_profile": review.metadata.get("model_profile"),
+                },
             )
             final = await analyze(
                 self.settings,
@@ -434,6 +541,14 @@ class HostedWorker:
         manifest = package["manifest"]
         lead = manifest["agent"]
         shown = draft.result.model_dump(exclude={"evidence", "ledger"})
+        await asyncio.to_thread(
+            self._check_secondary_seats,
+            runner_id,
+            task_id,
+            attempt_id,
+            epoch,
+            [seat["agent"] for seat in critics],
+        )
         for seat in critics:
             await asyncio.to_thread(
                 self._collaboration_message,
@@ -446,8 +561,20 @@ class HostedWorker:
                 f"Please review this draft as the {SEAT_LABELS[seat['role']]}, against the "
                 "shared checkpoint only.\n\n" + draft.result.summary,
                 "peer_review_requested",
-                {"role": seat["role"]},
+                {
+                    "role": seat["role"],
+                    "model": draft.metadata.get("model"),
+                    "model_profile": draft.metadata.get("model_profile"),
+                },
             )
+        await asyncio.to_thread(
+            self._check_secondary_seats,
+            runner_id,
+            task_id,
+            attempt_id,
+            epoch,
+            [seat["agent"] for seat in critics],
+        )
         reviews = await asyncio.gather(
             *(
                 analyze(
@@ -500,6 +627,8 @@ class HostedWorker:
                     "role": seat["role"],
                     "objection_ids": [item["id"] for item in raised],
                     "structured": outcome["structured"],
+                    "model": review.metadata.get("model"),
+                    "model_profile": review.metadata.get("model_profile"),
                 },
             )
             critiques.append(

@@ -44,6 +44,7 @@ def public_config(config: Config) -> dict:
         "version": __version__,
         "model_name": config.model_name,
         "model_provider": config.model_provider,
+        "model_profiles": config.public_model_profiles(),
     }
 
 
@@ -120,7 +121,12 @@ def me(user: Human, db: DB, config: Config) -> dict:
     return {
         "user": user_view(user),
         "teams": [record(team) for team in teams],
-        "model": {"provider": config.model_provider, "name": config.model_name},
+        "model": {
+            "provider": config.model_provider,
+            "name": config.model_name,
+            "max_tokens": config.model_max_tokens,
+            "profiles": config.public_model_profiles(),
+        },
         "limits": {
             "max_file_bytes": config.max_file_bytes,
             "max_checkpoint_bytes": config.max_checkpoint_bytes,

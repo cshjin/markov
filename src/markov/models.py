@@ -146,6 +146,7 @@ class Agent(Record, ProjectScoped, Base):
     tagline: Mapped[str] = mapped_column(String(140), default="")
     capabilities: Mapped[list[str]] = mapped_column(JSON, default=list)
     execution_mode: Mapped[str] = mapped_column(String(20), default="hosted")
+    model_profile: Mapped[str | None] = mapped_column(String(64), default=None)
     policy: Mapped[str] = mapped_column(String(20), default="auto")
     paused: Mapped[bool] = mapped_column(Boolean, default=False)
 

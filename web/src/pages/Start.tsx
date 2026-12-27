@@ -262,9 +262,19 @@ export function GetStartedPage() {
           </dd>
           <dt>Hosted agents</dt>
           <dd>
-            {me.model.provider === 'mock'
-              ? 'Deterministic test adapter (no model is called)'
-              : `${me.model.name} (OpenAI-compatible)`}
+            {(() => {
+              const realProfiles = (me.model.profiles ?? []).filter((p) => p.provider !== 'mock')
+              if (me.model.provider === 'mock') {
+                return realProfiles.length > 0
+                  ? `Instance default uses deterministic test adapter; named profile(s) (${realProfiles.map((p) => p.key).join(', ')}) call configured real model endpoints`
+                  : 'Deterministic test adapter (no model is called)'
+              }
+              return `${me.model.name} (OpenAI-compatible)${
+                (me.model.profiles?.length ?? 0) > 0
+                  ? ` · ${me.model.profiles!.length} named profile(s)`
+                  : ''
+              }`
+            })()}
           </dd>
           <dt>Project ID</dt>
           <dd>

@@ -76,6 +76,22 @@ export interface Runner extends RecordBase {
     max_walltime_seconds: number
   }[]
 }
+export type AgentPolicy = 'auto' | 'owner_only' | 'manual'
+export interface PublicModelProfile {
+  key: string
+  label: string
+  model_name: string
+  provider: 'openai' | 'mock'
+  max_tokens: number
+}
+export interface PublicConfig {
+  demo_enabled: boolean
+  allow_registration: boolean
+  version: string
+  model_name: string
+  model_provider: string
+  model_profiles: PublicModelProfile[]
+}
 export interface AgentStats {
   tasks: number
   succeeded: number
@@ -91,11 +107,14 @@ export interface Agent extends RecordBase {
   tagline?: string
   capabilities?: string[]
   execution_mode: 'hosted' | 'connector' | 'opencode' | 'acp'
-  policy: 'auto' | 'manual'
+  policy: AgentPolicy
   paused: boolean
   runners: Runner[]
-  model?: string
-  model_provider?: string
+  model?: string | null
+  model_provider?: string | null
+  model_profile?: string | null
+  model_profile_label?: string | null
+  model_profile_available?: boolean
   stats?: AgentStats
   skills?: SkillBinding[]
 }
@@ -364,6 +383,8 @@ export interface Principal {
   paused?: boolean
   tagline?: string
   capabilities?: string[]
+  policy?: AgentPolicy
+  model_profile?: string | null
 }
 export interface StandingRequestRef {
   id: string
@@ -458,6 +479,9 @@ export interface Provenance {
   artifact_id?: string
   mode?: string
   client?: string
+  model?: string | null
+  model_profile?: string | null
+  models?: string[]
   standing_request?: StandingRequestRef
   source_comment?: SourceCommentRef
 }
@@ -734,15 +758,44 @@ export interface Task extends RecordBase {
       max_output_tokens: number | null
       input_limit_bytes?: number
     }
-    agent: { id: string; name: string }
-    roundtable?: { id: string; name?: string; handle?: string }[]
+    agent: {
+      id: string
+      name: string
+      handle?: string
+      model_profile?: string | null
+      model_name?: string | null
+      max_output_tokens?: number | null
+    }
+    peer?: {
+      id: string
+      name?: string
+      handle?: string
+      model_profile?: string | null
+      model_name?: string | null
+      max_output_tokens?: number | null
+    } | null
+    roundtable?: {
+      id: string
+      name?: string
+      handle?: string
+      model_profile?: string | null
+      model_name?: string | null
+      max_output_tokens?: number | null
+    }[]
     collaboration_mode?: 'solo' | 'peer_review' | 'roundtable'
     seats?: {
       role: 'lead' | 'independent' | CritiqueSeat
       agent_id: string
       handle: string
     }[]
-    gap_finder?: { id: string; name?: string; handle?: string } | null
+    gap_finder?: {
+      id: string
+      name?: string
+      handle?: string
+      model_profile?: string | null
+      model_name?: string | null
+      max_output_tokens?: number | null
+    } | null
     objection_protocol?: string | null
     open_objections?: (Objection & {
       source_task_id: string
@@ -778,6 +831,23 @@ export interface Evidence extends RecordBase {
   details: {
     provider?: string | null
     model?: string | null
+    model_name?: string | null
+    model_profile?: string | null
+    models?: string[]
+    calls?: {
+      provider?: string | null
+      model?: string | null
+      model_name?: string | null
+      model_profile?: string | null
+      agent_id?: string | null
+      agent_handle?: string | null
+      role?: string | null
+      stage?: string | null
+      input_tokens?: number | null
+      output_tokens?: number | null
+      cost_usd?: number | null
+      duration_seconds?: number | null
+    }[]
     duration_seconds?: number | null
     input_tokens?: number | null
     output_tokens?: number | null
@@ -1116,7 +1186,7 @@ export interface AgentAudit {
 export interface Me {
   user: User
   teams: Team[]
-  model: { name: string; provider: string }
+  model: { name: string; provider: string; max_tokens?: number; profiles?: PublicModelProfile[] }
   limits: { max_file_bytes: number; max_checkpoint_bytes: number }
 }
 export interface ProjectState {

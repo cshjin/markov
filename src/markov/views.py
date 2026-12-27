@@ -112,11 +112,30 @@ def agent_view(
     public = record(agent, exclude=set() if agent.owner_id == user_id else {"instructions"})
     from markov.skills import agent_skills
 
+    model: str | None = None
+    model_provider: str | None = None
+    model_profile_label: str | None = None
+    model_profile_available = True
+    if agent.execution_mode == "hosted":
+        if agent.model_profile is None:
+            model = settings.model_name
+            model_provider = settings.model_provider
+        else:
+            profile_cfg = settings.model_profiles.get(agent.model_profile)
+            if profile_cfg is not None:
+                effective = settings.resolve_model_profile(agent.model_profile)
+                model = effective.model_name
+                model_provider = effective.model_provider
+                model_profile_label = profile_cfg.label or effective.model_name
+            else:
+                model_profile_available = False
     view = {
         **public,
         "runners": [runner_view(r, settings) for r in runners],
-        "model": settings.model_name if agent.execution_mode == "hosted" else None,
-        "model_provider": settings.model_provider if agent.execution_mode == "hosted" else None,
+        "model": model,
+        "model_provider": model_provider,
+        "model_profile_label": model_profile_label,
+        "model_profile_available": model_profile_available,
         "skills": agent_skills(db, agent),
     }
     if stats:

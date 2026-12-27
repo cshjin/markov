@@ -23,7 +23,7 @@ import { Badge, Button, CopyButton, Dialog, Field, Form, Loading, Markdown } fro
 import { useAction, useToast } from './hooks'
 import { useQueryClient } from '@tanstack/react-query'
 import { useApp } from './context'
-import { canAnalyze } from './agents'
+import { autoAcceptsFor, canAnalyze, hasAvailableModelProfile } from './agents'
 import type {
   Artifact,
   ArtifactComment,
@@ -367,10 +367,14 @@ export function NewRequestModal({
   const selectedTarget = targetOptions.find((p) => p.id === target)
   const effectiveTarget = selectedTarget ? target : ''
   const agent = agents.find((a) => a.id === effectiveTarget)
-  // Peers must still be hosted, auto-delegating and active, and differ from the lead.
+  // Peers must be hosted, auto-accept for this requester, have an available profile, be active, and differ from the lead.
   const eligiblePeers = agents.filter(
     (a) =>
-      a.id !== effectiveTarget && a.execution_mode === 'hosted' && a.policy === 'auto' && !a.paused,
+      a.id !== effectiveTarget &&
+      a.execution_mode === 'hosted' &&
+      autoAcceptsFor(a, me.user.id) &&
+      hasAvailableModelProfile(a) &&
+      !a.paused,
   )
   const eligibleKey = eligiblePeers.map((a) => a.id).join(',')
   // Only judge eligibility once this exploration's own project and agents have loaded.
@@ -704,6 +708,7 @@ export function NewRequestModal({
                   {eligiblePeers.map((a) => (
                     <option key={a.id} value={a.id}>
                       @{a.handle}
+                      {a.model_profile ? ` [${a.model_profile}]` : ''}
                     </option>
                   ))}
                 </select>
@@ -728,6 +733,7 @@ export function NewRequestModal({
                         />
                         <span>
                           <b>@{a.handle}</b>
+                          {a.model_profile && <small>profile: {a.model_profile}</small>}
                           {a.tagline && <small>{a.tagline}</small>}
                         </span>
                       </label>
@@ -749,6 +755,7 @@ export function NewRequestModal({
                   {gapFinders.map((a) => (
                     <option key={a.id} value={a.id}>
                       Gap-finder: @{a.handle}
+                      {a.model_profile ? ` [${a.model_profile}]` : ''}
                     </option>
                   ))}
                 </select>
@@ -955,8 +962,16 @@ export function NewRequestModal({
                 : kind === 'experiment'
                   ? 'This task waits for its agent owner to approve the frozen action manifest.'
                   : isAcpAgent
-                    ? 'Frozen files are materialized in a fresh temporary directory on the owner’s runner. Read-only by policy and detection, not OS isolation.'
-                    : `The agent receives the selected checkpoint and relevant decisions. ${
+                    ? `${
+                        agent && !autoAcceptsFor(agent, me.user.id)
+                          ? 'This request will wait for the agent owner’s exact approval before running. '
+                          : ''
+                      }Frozen files are materialized in a fresh temporary directory on the owner’s runner. Read-only by policy and detection, not OS isolation.`
+                    : `${
+                        agent && !autoAcceptsFor(agent, me.user.id)
+                          ? 'This request will wait for the agent owner’s exact approval before running. '
+                          : ''
+                      }The agent receives the selected checkpoint and relevant decisions. ${
                         mode === 'peer'
                           ? `Draft → ${[peer && 'challenger', activeGapFinder && 'gap-finder'].filter(Boolean).join(' and ') || 'challenger'} objections → a synthesis that answers each one.`
                           : mode === 'roundtable'

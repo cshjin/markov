@@ -3,14 +3,31 @@
 import os
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 
-from markov.config import Settings
-from markov.db import Database
-from markov.main import create_app
-from markov.migration import upgrade_database
-from markov.seed import seed_demo
+FIXTURE_PROFILES: dict[str, dict[str, Any]] = {
+    "gemma": {
+        "label": "Gemma 4 31B (ALCF)",
+        "model_name": "google/gemma-4-31B-it",
+        "provider": "mock",
+        "max_tokens": 16384,
+    },
+    "qwen": {
+        "label": "Qwen3 235B (ALCF)",
+        "model_name": "Qwen/Qwen3-235B-A22B",
+        "provider": "mock",
+        "max_tokens": 12288,
+    },
+}
+
+
+def isolate_e2e_env() -> None:
+    """Clear operator model profile env and disable .env BEFORE importing markov.*."""
+    os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+    for key in [k for k in os.environ if k.casefold() == "markov_model_profiles"]:
+        os.environ.pop(key, None)
 
 
 def _e2e_port() -> int:
@@ -24,7 +41,19 @@ def _e2e_port() -> int:
 
 
 def main() -> None:
-    base = Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else None
+    isolate_e2e_env()
+    from markov.config import Settings
+    from markov.db import Database
+    from markov.main import create_app
+    from markov.migration import upgrade_database
+    from markov.seed import seed_demo
+
+    tmpdir = os.environ.get("TMPDIR", "").strip()
+    base = (
+        Path(tmpdir)
+        if tmpdir and Path(tmpdir).is_dir()
+        else (Path("/tmp/opencode") if Path("/tmp/opencode").is_dir() else None)
+    )
     port = _e2e_port()
     with tempfile.TemporaryDirectory(prefix="markov-e2e-", dir=base) as directory:
         settings = Settings(
@@ -33,6 +62,7 @@ def main() -> None:
             data_dir=Path(directory),
             demo_enabled=True,
             model_provider="mock",
+            model_profiles=FIXTURE_PROFILES,
             embedded_worker=True,
             worker_poll_seconds=0.2,
             app_url=f"http://127.0.0.1:{port}",

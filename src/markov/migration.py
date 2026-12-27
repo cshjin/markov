@@ -13,7 +13,7 @@ def migration_config() -> Config:
 
 def upgrade_database(engine: Engine) -> None:
     config = migration_config()
-    with engine.begin() as connection:
+    with engine.connect() as connection:
         config.attributes["connection"] = connection
         command.upgrade(config, "head")
         if connection.dialect.name == "sqlite":

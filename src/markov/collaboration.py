@@ -68,6 +68,8 @@ def principals(db: Session, workspace: Workspace) -> list[dict[str, Any]]:
                     "paused": agent.paused,
                     "tagline": agent.tagline,
                     "capabilities": agent.capabilities,
+                    "policy": agent.policy,
+                    "model_profile": agent.model_profile,
                 }
             )
     return result
@@ -681,37 +683,27 @@ def resolve_request_with_notice(
                         ],
                     )
 
-                if agent.execution_mode == "acp":
-                    try:
-                        with db.begin_nested():
-                            follow_up = submit_request(
-                                db,
-                                user_id,
-                                workspace.id,
-                                _build_continuation(),
-                                f"human-reply:{request.id}",
-                                settings,
-                                client_source=client_source,
-                                inherited_continuation=bool(prior_comment_id),
-                            )
-                    except (Problem, ValidationError) as error:
-                        follow_up = None
-                        detail = (
-                            error.message
-                            if isinstance(error, Problem)
-                            else "Invalid continuation request."
+                try:
+                    with db.begin_nested():
+                        follow_up = submit_request(
+                            db,
+                            user_id,
+                            workspace.id,
+                            _build_continuation(),
+                            f"human-reply:{request.id}",
+                            settings,
+                            client_source=client_source,
+                            inherited_continuation=bool(prior_comment_id),
                         )
-                        continuation_notice = f"Your answer was recorded, but no continuation task was filed: {detail}"
-                else:
-                    follow_up = submit_request(
-                        db,
-                        user_id,
-                        workspace.id,
-                        _build_continuation(),
-                        f"human-reply:{request.id}",
-                        settings,
-                        client_source=client_source,
-                        inherited_continuation=bool(prior_comment_id),
+                except (Problem, ValidationError) as error:
+                    follow_up = None
+                    detail = (
+                        error.message
+                        if isinstance(error, Problem)
+                        else "Invalid continuation request."
+                    )
+                    continuation_notice = (
+                        f"Your answer was recorded, but no continuation task was filed: {detail}"
                     )
                 if follow_up is not None:
                     emit(

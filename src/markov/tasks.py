@@ -20,7 +20,7 @@ from markov.acp_contract import (
     redact_recursive,
     validate_json_depth,
 )
-from markov.config import Settings
+from markov.config import Settings, UnknownModelProfileError
 from markov.db import persist
 from markov.drift import drift_snapshot, drift_summary, task_drift
 from markov.errors import Problem, conflict, not_found
@@ -47,17 +47,18 @@ from markov.models import (
 from markov.objections import (
     allowed_sources,
     carry_objections,
-    critique_agent_ids,
     dispute_events_for,
     dispute_view,
     inherited_source_tasks,
     redacted,
     sanitize_failure_diagnostic,
+    secondary_agent_ids,
     validate_ledger,
 )
 from markov.policy import (
     active_runner,
     agent_access,
+    agent_auto_accepts,
     can_see_workspace,
     fleet_member_access,
     fleet_workspace_access,
@@ -278,6 +279,38 @@ def standing_event_refs(task: Task) -> dict[str, Any]:
     }
 
 
+def _freeze_seat(
+    seat_agent: Agent, settings: Settings, *, hosted: bool
+) -> tuple[dict[str, Any], Settings | None]:
+    """Freeze one manifest seat; hosted analysis seats also freeze resolved model metadata."""
+    frozen: dict[str, Any] = {
+        "id": seat_agent.id,
+        "name": seat_agent.name,
+        "handle": seat_agent.handle,
+        "instructions": seat_agent.instructions,
+    }
+    if not hosted:
+        return frozen, None
+    try:
+        effective = settings.resolve_model_profile(seat_agent.model_profile)
+    except UnknownModelProfileError as error:
+        raise Problem(
+            422,
+            "MODEL_PROFILE_UNAVAILABLE",
+            f"Model profile '{seat_agent.model_profile}' configured for @{seat_agent.handle} "
+            "is not available on this server. Ask the agent owner to select an available "
+            "profile or reset to the instance default.",
+        ) from error
+    frozen.update(
+        {
+            "model_profile": seat_agent.model_profile,
+            "model_name": effective.model_name,
+            "max_output_tokens": effective.model_max_tokens,
+        }
+    )
+    return frozen, effective
+
+
 def make_task(
     db: Session,
     workspace: Workspace,
@@ -361,6 +394,12 @@ def make_task(
             "profile": "shared_only",
             "protocol": "v2.2.5-stateless-generation",
         }
+    elif operation["kind"] == "analyze" and agent.execution_mode == "hosted":
+        operation = {
+            "kind": "analyze",
+            "runtime": "hosted",
+            "profile": "shared_only",
+        }
     if data.peer_agent_id:
         peer = agent_access(db, request.requester_id, data.peer_agent_id)
         workspace_access(db, peer.owner_id, workspace.id)
@@ -370,7 +409,7 @@ def make_task(
             operation["kind"] != "analyze"
             or agent.execution_mode != "hosted"
             or peer.execution_mode != "hosted"
-            or peer.policy != "auto"
+            or not agent_auto_accepts(peer, request.requester_id)
             or peer.paused
         ):
             raise Problem(
@@ -394,7 +433,7 @@ def make_task(
             operation["kind"] != "analyze"
             or agent.execution_mode != "hosted"
             or gap_finder.execution_mode != "hosted"
-            or gap_finder.policy != "auto"
+            or not agent_auto_accepts(gap_finder, request.requester_id)
             or gap_finder.paused
         ):
             raise Problem(
@@ -412,7 +451,7 @@ def make_task(
             operation["kind"] != "analyze"
             or agent.execution_mode != "hosted"
             or member.execution_mode != "hosted"
-            or member.policy != "auto"
+            or not agent_auto_accepts(member, request.requester_id)
             or member.paused
         ):
             raise Problem(
@@ -423,6 +462,21 @@ def make_task(
         if peer and member.id == peer.id:
             raise Problem(422, "INVALID_PEER", "A roundtable peer cannot also be the reviewer.")
         roundtable.append(member)
+    hosted_analysis = operation["kind"] == "analyze" and agent.execution_mode == "hosted"
+    frozen_agent, lead_effective = _freeze_seat(agent, settings, hosted=hosted_analysis)
+    frozen_peer, peer_effective = (
+        _freeze_seat(peer, settings, hosted=True) if peer else (None, None)
+    )
+    frozen_gap_finder, gap_effective = (
+        _freeze_seat(gap_finder, settings, hosted=True) if gap_finder else (None, None)
+    )
+    frozen_roundtable: list[dict[str, Any]] = []
+    roundtable_effectives: list[Settings] = []
+    for member in roundtable:
+        frozen_member, member_effective = _freeze_seat(member, settings, hosted=True)
+        frozen_roundtable.append(frozen_member)
+        assert member_effective is not None
+        roundtable_effectives.append(member_effective)
     critics = [("challenger", peer), ("gap_finder", gap_finder)]
     seated = sum(1 for _, critic in critics if critic)
     # Model calls: the lead's draft; each independent seat and their synthesis; each
@@ -430,7 +484,20 @@ def make_task(
     # Runtime follows the sequential stages, since seats within a stage run together.
     rounds = 1 + (len(roundtable) + 1 if roundtable else 0) + (seated + 2 if seated else 0)
     stages = 1 + (2 if roundtable else 0) + (3 if seated else 0)
-    if roundtable or seated:
+    if hosted_analysis:
+        assert lead_effective is not None
+        lead_timeout = lead_effective.model_timeout_seconds
+        total_timeout = lead_timeout
+        if roundtable_effectives:
+            total_timeout += max(e.model_timeout_seconds for e in roundtable_effectives)
+            total_timeout += lead_timeout
+        if seated:
+            critic_timeouts = [
+                e.model_timeout_seconds for e in (peer_effective, gap_effective) if e is not None
+            ]
+            total_timeout += max(critic_timeouts) + 2 * lead_timeout
+        max_runtime = total_timeout + 30
+    elif roundtable or seated:
         max_runtime = stages * settings.model_timeout_seconds + 30
     files = list(
         db.scalars(
@@ -640,37 +707,10 @@ def make_task(
         "prior_results": prior_results,
         "research_refs": research_refs,
         "research_annotations": research_annotations,
-        "agent": {
-            "id": agent.id,
-            "name": agent.name,
-            "handle": agent.handle,
-            "instructions": agent.instructions,
-        },
-        "peer": {
-            "id": peer.id,
-            "name": peer.name,
-            "handle": peer.handle,
-            "instructions": peer.instructions,
-        }
-        if peer
-        else None,
-        "gap_finder": {
-            "id": gap_finder.id,
-            "name": gap_finder.name,
-            "handle": gap_finder.handle,
-            "instructions": gap_finder.instructions,
-        }
-        if gap_finder
-        else None,
-        "roundtable": [
-            {
-                "id": member.id,
-                "name": member.name,
-                "handle": member.handle,
-                "instructions": member.instructions,
-            }
-            for member in roundtable
-        ],
+        "agent": frozen_agent,
+        "peer": frozen_peer,
+        "gap_finder": frozen_gap_finder,
+        "roundtable": frozen_roundtable,
         "collaboration_mode": (
             "roundtable" if roundtable else "peer_review" if peer or gap_finder else "solo"
         ),
@@ -739,7 +779,11 @@ def make_task(
             "max_agent_rounds": rounds,
             "max_output_tokens": None
             if operation.get("runtime") == "opencode" or operation["kind"] in ACP_OPERATIONS
-            else settings.model_max_tokens,
+            else (
+                lead_effective.model_max_tokens
+                if lead_effective is not None
+                else settings.model_max_tokens
+            ),
             "output_token_policy": "native_provider_configuration"
             if operation.get("runtime") == "opencode" or operation["kind"] in ACP_OPERATIONS
             else "request_enforced",
@@ -752,7 +796,9 @@ def make_task(
             ),
         },
     }
-    needs_approval = operation["kind"] in EXECUTION_LOCK_OPERATIONS or agent.policy == "manual"
+    needs_approval = operation["kind"] in EXECUTION_LOCK_OPERATIONS or not agent_auto_accepts(
+        agent, request.requester_id
+    )
     if fleet_policy:
         needs_approval = needs_approval or requires_approval(fleet_policy, operation["kind"])
     task = persist(
@@ -802,6 +848,9 @@ def create_approval(db: Session, workspace: Workspace, task: Task, owner_id: str
         )
     task.status = "approval_required"
     task.version += 1
+    work_request = db.get(WorkRequest, task.request_id)
+    if work_request is not None:
+        work_request.status = "approval_required"
     emit(
         db,
         workspace,
@@ -1060,19 +1109,26 @@ def runner_matches_task(runner: Runner, task: Task) -> bool:
         return task.operation != "acp_execute" or profile.get("policy") == operation.get("policy")
     if runner.adapter == "acp":
         return False
-    native = task.manifest.get("operation", {}).get("runtime") == "opencode"
+    op = task.manifest.get("operation") or {}
+    runtime = op.get("runtime")
+    native = runtime == "opencode"
     if native != (runner.adapter == "opencode"):
         return False
-    return "analyze" in runner.capabilities and (
-        not critique_agent_ids(task) or runner.adapter == "hosted"
+    hosted_only = (
+        runtime == "hosted"
+        or bool(secondary_agent_ids(task))
+        or (task.manifest.get("agent") or {}).get("model_profile") is not None
     )
+    if hosted_only and runner.adapter != "hosted":
+        return False
+    return "analyze" in runner.capabilities
 
 
 def needs_current_approval(
     task: Task, agent: Agent, fleet: Fleet | None, settings: Settings
 ) -> bool:
     return (
-        agent.policy == "manual"
+        not agent_auto_accepts(agent, task.requester_id)
         or task.operation in EXECUTION_LOCK_OPERATIONS
         or bool(
             task.fleet_id
@@ -1149,13 +1205,13 @@ def claim_task(
         ):
             create_approval(db, workspace, task, agent.owner_id)
             continue
-        critics = [db.get(Agent, critic_id) for critic_id in critique_agent_ids(task)]
+        secondaries = [db.get(Agent, seat_id) for seat_id in secondary_agent_ids(task)]
         if any(
-            not critic
-            or critic.paused
-            or critic.policy != "auto"
-            or not can_see_workspace(db, critic.owner_id, workspace.id)
-            for critic in critics
+            not seat
+            or seat.paused
+            or not agent_auto_accepts(seat, task.requester_id)
+            or not can_see_workspace(db, seat.owner_id, workspace.id)
+            for seat in secondaries
         ):
             continue
         package = context_package(db, task, runner.owner_id)
@@ -1285,6 +1341,22 @@ def renew_lease(
     }
 
 
+def _analysis_trust(details: dict[str, Any], runner_adapter: str) -> str:
+    """Derive truthful evidence trust for analysis results and failure diagnostics."""
+    providers = details.get("providers")
+    has_mock = (
+        details.get("provider") == "mock"
+        or (isinstance(providers, list) and "mock" in providers)
+        or any(
+            isinstance(call, dict) and call.get("provider") == "mock"
+            for call in (details.get("calls") or [])
+        )
+    )
+    if has_mock:
+        return "synthetic"
+    return "shared_context" if runner_adapter == "hosted" else "self_reported"
+
+
 def submit_result(
     db: Session,
     runner: Runner,
@@ -1379,11 +1451,7 @@ def submit_result(
     else:
         payload["validation_status"] = "not_run"
         evidence_kind = "analysis"
-        trust = (
-            "synthetic"
-            if evidence_details.get("provider") == "mock"
-            else ("shared_context" if runner.adapter == "hosted" else "self_reported")
-        )
+        trust = _analysis_trust(evidence_details, runner.adapter)
     published_files: list[dict[str, Any]] = []
     if submitted_files:
         if len(submitted_files) > ACP_MAX_FILES:
@@ -1545,6 +1613,23 @@ def submit_result(
                 "evidence_id": evidence.id,
                 "artifact_id": artifact.id,
                 **(
+                    {"model": evidence_details["model"]}
+                    if isinstance(evidence_details.get("model"), str) and evidence_details["model"]
+                    else {}
+                ),
+                **(
+                    {"model_profile": evidence_details["model_profile"]}
+                    if isinstance(evidence_details.get("model_profile"), str)
+                    and evidence_details["model_profile"]
+                    else {}
+                ),
+                **(
+                    {"models": evidence_details["models"]}
+                    if isinstance(evidence_details.get("models"), list)
+                    and len(evidence_details["models"]) > 1
+                    else {}
+                ),
+                **(
                     {"standing_request": task.manifest["standing_request"]}
                     if (task.manifest or {}).get("standing_request")
                     else {}
@@ -1682,11 +1767,7 @@ def fail_attempt(
                 "published": False,
                 "diagnostic_unavailable": True,
             }
-        trust = (
-            "synthetic"
-            if details.get("provider") == "mock"
-            else ("shared_context" if runner.adapter == "hosted" else "self_reported")
-        )
+        trust = _analysis_trust(details, runner.adapter)
         diag_evidence = persist(
             db,
             Evidence(

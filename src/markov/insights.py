@@ -93,6 +93,7 @@ _SAFE_AUDIT_DETAIL_KEYS = frozenset(
         "manifest_sha256",
         "message_id",
         "missing_objection_ids",
+        "model_profile",
         "note",
         "notice",
         "objection_id",

@@ -14,6 +14,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { api, ApiError, bytes, fullDate, idempotency, patch, personName, post } from '../api'
+import { hasAvailableModelProfile } from '../agents'
 import { HANDLE_PATTERN } from '../patterns'
 import {
   Avatar,
@@ -310,7 +311,12 @@ function FleetMembers({
                     : agent.runners.some((runner) => runner.online)
                       ? 'recent runner heartbeat'
                       : 'no recent runner heartbeat'}{' '}
-                  · {agent.policy === 'manual' ? 'manual acceptance' : 'shared-analysis delegation'}
+                  ·{' '}
+                  {agent.policy === 'manual'
+                    ? 'manual acceptance'
+                    : agent.policy === 'owner_only'
+                      ? 'auto for owner, approval for teammates'
+                      : 'shared-analysis delegation'}
                 </small>
               </div>
               {owned && (
@@ -892,6 +898,7 @@ function FleetDelegationModal({
   const eligible = fleet.members.filter(
     (agent) =>
       !agent.paused &&
+      (kind !== 'analysis' || hasAvailableModelProfile(agent)) &&
       state.principals.some(
         (person) => person.kind === 'agent' && person.id === agent.id && !person.paused,
       ),
