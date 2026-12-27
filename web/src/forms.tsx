@@ -267,6 +267,7 @@ export function NewRequestModal({
   state,
   checkpoint,
   onClose,
+  initialTitle,
   initialBody = '',
   targetId,
   initialKind = 'analysis',
@@ -277,6 +278,7 @@ export function NewRequestModal({
   state: WorkspaceState
   checkpoint?: Checkpoint
   onClose: () => void
+  initialTitle?: string
   initialBody?: string
   targetId?: string
   initialKind?: string
@@ -337,9 +339,11 @@ export function NewRequestModal({
     rerunOf?.title ??
       (sourceComment
         ? commentDefaultTitle
-        : initialBody
-          ? initialBody.split('\n')[0].slice(0, 100)
-          : ''),
+        : initialTitle !== undefined
+          ? initialTitle
+          : initialBody
+            ? initialBody.split('\n')[0].slice(0, 100)
+            : ''),
   )
   const [body, setBody] = useState(sourceComment ? commentDefaultBody : initialBody)
   const [acceptance, setAcceptance] = useState(

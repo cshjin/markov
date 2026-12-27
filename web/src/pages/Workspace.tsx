@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useWait } from '../useWait'
 import { SLACK_CHANNEL_ID_PATTERN, SLACK_TEAM_ID_PATTERN } from '../patterns'
 import {
@@ -60,13 +60,17 @@ import { SessionLink, UseInSession } from '../DesktopActions'
 import { HumanRequestDialog, TaskDrawer } from '../TaskDrawer'
 import { StandingRequestsDialog, WaitingForBanner } from '../StandingRequests'
 import { EventList } from './Dashboard'
+import { canAnalyze, canRunExperiment, deriveRequestTitle } from '../agents'
 import { ArtifactComments } from '../ArtifactComments'
 import { DiffViewer } from '../DiffViewer'
+import { WorkspaceOrg } from '../WorkspaceOrg'
 import type {
   Artifact,
   ArtifactComment,
   Checkpoint,
   Message,
+  Principal,
+  ProjectState,
   ProposedEditDraftPreview,
   SlackChannelBinding,
   Task,
@@ -105,14 +109,17 @@ export function WorkspacePage() {
   const [standingRuleId, setStandingRuleId] = useState<string | undefined>()
   const [sourceTask, setSourceTask] = useState<Task | undefined>()
   const [draftPreview, setDraftPreview] = useState<ProposedEditDraftPreview | undefined>()
+  const [requestTitle, setRequestTitle] = useState<string | undefined>()
   const [requestBody, setRequestBody] = useState('')
   const [requestTarget, setRequestTarget] = useState<string | undefined>()
   const [requestKind, setRequestKind] = useState('analysis')
+  const [requestCheckpoint, setRequestCheckpoint] = useState<Checkpoint | undefined>()
   const [requestSource, setRequestSource] = useState<Task | undefined>()
   const [rerunTask, setRerunTask] = useState<Task | undefined>()
   const [requestComment, setRequestComment] = useState<ArtifactComment | undefined>()
   const [supersedes, setSupersedes] = useState<string | undefined>()
   const toast = useToast()
+  const queryClient = useQueryClient()
   const query = useQuery({
     queryKey: ['workspace', workspaceId],
     queryFn: () => api<WorkspaceState>(`/workspaces/${workspaceId}`),
@@ -158,10 +165,16 @@ export function WorkspacePage() {
   const selectParam = (key: string, value?: string) => selectParams({ [key]: value })
   const openTask = (id: string) => selectParam('task', id)
   const openArtifact = (id: string) => selectParam('artifact', id)
-  const askAgent = (agentId?: string, kind = 'analysis') => {
+  const askAgent = (
+    agentId?: string,
+    kind = 'analysis',
+    draft?: { title?: string; body?: string; checkpoint?: Checkpoint },
+  ) => {
     setRequestTarget(agentId)
     setRequestKind(kind)
-    setRequestBody('')
+    setRequestTitle(draft?.title)
+    setRequestBody(draft?.body ?? '')
+    setRequestCheckpoint(draft?.checkpoint)
     setRequestSource(undefined)
     setRerunTask(undefined)
     setRequestComment(undefined)
@@ -181,6 +194,21 @@ export function WorkspacePage() {
     ) ?? state.checkpoints[0]
   const current = state.checkpoints.find((cp) => cp.id === workspace.current_checkpoint_id)
   const accepted = state.checkpoints.find((cp) => cp.id === workspace.accepted_checkpoint_id)
+  const cachedProjects = queryClient.getQueriesData<ProjectState>({ queryKey: ['project'] })
+  const resolvedProject =
+    cachedProjects
+      .map(([, data]) => data)
+      .find((data) => data?.project.id === workspace.project_id) ??
+    (project?.project.id === workspace.project_id ? project : undefined)
+  const promoteMessageToRequest = (message: Message, agentPrincipal: Principal) => {
+    const full = resolvedProject?.agents.find((item) => item.id === agentPrincipal.id)
+    const kind = full && !canAnalyze(full) && canRunExperiment(full) ? 'experiment' : 'analysis'
+    askAgent(agentPrincipal.id, kind, {
+      title: deriveRequestTitle(message.body),
+      body: message.body,
+      checkpoint: current ?? checkpoint,
+    })
+  }
   const humanRequest = state.requests.find((request) => request.id === params.get('request'))
   const isOwner = me.user.id === workspace.owner_id
   const canManageSlack = isOwner || project?.project.owner_id === me.user.id
@@ -358,6 +386,13 @@ export function WorkspacePage() {
           )}
         </div>
       </div>
+      <WorkspaceOrg
+        state={state}
+        project={resolvedProject}
+        currentUserId={me.user.id}
+        checkpoint={checkpoint}
+        onAskAgent={(agentId, kind) => askAgent(agentId, kind)}
+      />
       <WaitingForBanner rules={activeStanding} onManage={openStanding} />
       {checkpoint && checkpoint.id !== workspace.current_checkpoint_id && (
         <div className="stale-banner">
@@ -622,6 +657,7 @@ export function WorkspacePage() {
                     state={state}
                     onTask={openTask}
                     onArtifact={openArtifact}
+                    onPromoteMessage={promoteMessageToRequest}
                   />
                 ))}
                 {!state.messages.length && (
@@ -726,7 +762,13 @@ export function WorkspacePage() {
             checkpoint={checkpoint}
             onTask={openTask}
             onArtifact={openArtifact}
-            onAdvanced={() => askAgent()}
+            onAdvanced={(draft) =>
+              askAgent(draft?.targetId, draft?.kind ?? 'analysis', {
+                title: draft?.title,
+                body: draft?.body,
+              })
+            }
+            onPromoteMessage={promoteMessageToRequest}
           />
         )}
         {tab === 'checkpoints' && (
@@ -1038,8 +1080,9 @@ export function WorkspacePage() {
               ? (state.checkpoints.find((c) => c.id === requestComment.checkpoint_id) ?? checkpoint)
               : rerunTask
                 ? current
-                : checkpoint
+                : (requestCheckpoint ?? checkpoint)
           }
+          initialTitle={requestTitle}
           initialBody={requestBody}
           targetId={requestTarget}
           initialKind={requestKind}
@@ -1048,6 +1091,9 @@ export function WorkspacePage() {
           sourceComment={requestComment}
           onClose={() => {
             setNewRequest(false)
+            setRequestTitle(undefined)
+            setRequestBody('')
+            setRequestCheckpoint(undefined)
             setRequestSource(undefined)
             setRerunTask(undefined)
             setRequestComment(undefined)
@@ -1120,7 +1166,9 @@ export function WorkspacePage() {
           }}
           onFollowup={(task) => {
             selectParam('task')
+            setRequestTitle(undefined)
             setRequestBody(task.goal)
+            setRequestCheckpoint(undefined)
             setRequestSource(task)
             setRequestTarget(task.agent_id)
             setRequestKind('analysis')
@@ -1131,7 +1179,9 @@ export function WorkspacePage() {
           onRerun={(task) => {
             const open = (source?: Task) => {
               selectParam('task')
+              setRequestTitle(undefined)
               setRequestBody(task.goal)
+              setRequestCheckpoint(undefined)
               // Keep the same upstream result, if any; the re-run task's own result is
               // not an input.
               setRequestSource(source?.status === 'succeeded' ? source : undefined)
@@ -1173,7 +1223,9 @@ export function WorkspacePage() {
             selectParam('artifact')
             setRequestTarget(undefined)
             setRequestKind('analysis')
+            setRequestTitle(undefined)
             setRequestBody('')
+            setRequestCheckpoint(undefined)
             setRequestSource(undefined)
             setRerunTask(undefined)
             setRequestComment(comment)
@@ -1190,6 +1242,10 @@ export function WorkspacePage() {
           onClose={() => selectParam('message')}
           onTask={openTask}
           onArtifact={openArtifact}
+          onPromoteMessage={(message, agentPrincipal) => {
+            selectParam('message')
+            promoteMessageToRequest(message, agentPrincipal)
+          }}
         />
       )}
     </div>
@@ -1202,12 +1258,14 @@ function SharedMessageDialog({
   onClose,
   onTask,
   onArtifact,
+  onPromoteMessage,
 }: {
   messageId: string
   state: WorkspaceState
   onClose: () => void
   onTask: (id: string) => void
   onArtifact: (id: string) => void
+  onPromoteMessage?: (message: Message, agent: Principal) => void
 }) {
   const message = useQuery({
     queryKey: ['message', messageId],
@@ -1234,6 +1292,7 @@ function SharedMessageDialog({
             state={state}
             onTask={onTask}
             onArtifact={onArtifact}
+            onPromoteMessage={onPromoteMessage}
           />
         )
       )}

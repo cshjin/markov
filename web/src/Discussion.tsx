@@ -19,7 +19,12 @@ import {
   X,
 } from 'lucide-react'
 import { idempotency, post, timeAgo } from './api'
-import { hasAvailableModelProfile } from './agents'
+import {
+  canAnalyze,
+  deriveRequestTitle,
+  findMentionedAgents,
+  hasAvailableModelProfile,
+} from './agents'
 import { Avatar, Badge, Button, Empty, Markdown, Status } from './components'
 import { useApp } from './context'
 import { useAction } from './hooks'
@@ -31,12 +36,14 @@ export function Discussion({
   onTask,
   onArtifact,
   onAdvanced,
+  onPromoteMessage,
 }: {
   state: WorkspaceState
   checkpoint?: Checkpoint
   onTask: (id: string) => void
   onArtifact: (id: string) => void
-  onAdvanced: () => void
+  onAdvanced: (draft?: { targetId?: string; title?: string; body?: string; kind?: string }) => void
+  onPromoteMessage?: (message: Message, agent: Principal) => void
 }) {
   const [mode, setMode] = useState<'message' | 'agent' | 'human'>('message')
   const [body, setBody] = useState('')
@@ -95,6 +102,10 @@ export function Discussion({
     const matched = projectAgents.find((agent) => agent.id === p.id)
     return !matched || hasAvailableModelProfile(matched)
   })
+  const mentionedAgents =
+    mode === 'message' && state.workspace.status !== 'archived'
+      ? findMentionedAgents(body, state.principals)
+      : []
   const mentionOptions =
     mentionQuery === null
       ? []
@@ -199,6 +210,7 @@ export function Discussion({
               state={state}
               onTask={onTask}
               onArtifact={onArtifact}
+              onPromoteMessage={onPromoteMessage}
             />
           ))
         ) : (
@@ -251,7 +263,17 @@ export function Discussion({
           <button
             className="composer-advanced"
             type="button"
-            onClick={onAdvanced}
+            onClick={() =>
+              onAdvanced(
+                body.trim()
+                  ? {
+                      body,
+                      title: deriveRequestTitle(body),
+                      targetId: mode === 'agent' ? effectiveTarget : undefined,
+                    }
+                  : undefined,
+              )
+            }
             title="Create a structured work request"
           >
             <Plus size={15} />
@@ -409,6 +431,61 @@ export function Discussion({
             </div>
           )}
         </div>
+        {mentionedAgents.length > 0 && (
+          <div className="composer-mention-assist" role="status">
+            <div className="composer-mention-assist-copy">
+              <Bot size={16} aria-hidden="true" />
+              <span>
+                @mentions stay discussion and do not start{' '}
+                {mentionedAgents.map((agent) => `@${agent.handle}`).join(', ')}.
+              </span>
+            </div>
+            <div className="composer-mention-actions">
+              {mentionedAgents.slice(0, 3).map((agent) => {
+                const matched = projectAgents.find((item) => item.id === agent.id)
+                const profileUnavailable = Boolean(
+                  matched &&
+                  matched.execution_mode === 'hosted' &&
+                  !hasAvailableModelProfile(matched),
+                )
+                const analyzable = !matched || canAnalyze(matched)
+                return (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    className="composer-mention-switch"
+                    disabled={!checkpoint || profileUnavailable}
+                    title={
+                      !checkpoint
+                        ? 'Publish a checkpoint before starting an agent work request.'
+                        : profileUnavailable
+                          ? 'This agent’s configured model profile is unavailable on this server.'
+                          : `Switch to Ask @${agent.handle} without losing your drafted text`
+                    }
+                    onClick={() => {
+                      if (analyzable) {
+                        setMode('agent')
+                        setTarget(agent.id)
+                        setMentionQuery(null)
+                        window.setTimeout(() => textarea.current?.focus(), 0)
+                      } else {
+                        onAdvanced({
+                          targetId: agent.id,
+                          title: deriveRequestTitle(body),
+                          body,
+                          kind: 'experiment',
+                        })
+                      }
+                    }}
+                  >
+                    Switch to Ask @{agent.handle}
+                    <ArrowRight size={14} aria-hidden="true" />
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
         {staged.length > 0 && (
           <ul className="staged-attachments" aria-label="Attached files">
             {staged.map((item) => (
@@ -467,11 +544,13 @@ export function MessageCard({
   state,
   onTask,
   onArtifact,
+  onPromoteMessage,
 }: {
   message: Message
   state: WorkspaceState
   onTask: (id: string) => void
   onArtifact: (id: string) => void
+  onPromoteMessage?: (message: Message, agent: Principal) => void
 }) {
   const navigate = useNavigate()
   const actor = state.principals.find((p) => p.id === message.actor_id)
@@ -485,6 +564,13 @@ export function MessageCard({
   const isResult = message.intent === 'result'
   const source = (path: string) => cp?.artifacts.find((a) => a.path === path)
   const taskStatus = task && !isResult && ['question', 'experiment'].includes(message.intent)
+  const isPlainHumanDiscussion =
+    message.actor_kind === 'human' && !message.request_id && !message.task_id && !isResult
+  const promotableAgents =
+    onPromoteMessage && isPlainHumanDiscussion && state.workspace.status !== 'archived'
+      ? findMentionedAgents(message.body, state.principals, message.recipients)
+      : []
+  const hasCheckpoint = state.checkpoints.length > 0
   return (
     <article
       className={`message ${isAgent ? 'message-agent' : ''} ${isResult ? 'message-result' : ''}`}
@@ -591,6 +677,28 @@ export function MessageCard({
               </li>
             ))}
           </ul>
+        )}
+        {promotableAgents.length > 0 && (
+          <div className="message-promote-actions">
+            {promotableAgents.slice(0, 3).map((agent) => (
+              <button
+                key={agent.id}
+                type="button"
+                className="message-promote-button"
+                disabled={!hasCheckpoint}
+                title={
+                  hasCheckpoint
+                    ? `Open a prefilled work request for @${agent.handle}`
+                    : 'Publish a checkpoint before handing off work to an agent.'
+                }
+                onClick={() => onPromoteMessage!(message, agent)}
+              >
+                <Bot size={14} aria-hidden="true" />
+                Ask @{agent.handle} to take this
+                <ArrowRight size={13} aria-hidden="true" />
+              </button>
+            ))}
+          </div>
         )}
         {isResult && (
           <div className="message-provenance">
