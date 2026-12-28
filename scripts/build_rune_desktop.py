@@ -10,6 +10,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -59,8 +60,8 @@ def build(source: Path, output: Path) -> Path:
     if pin.get("desktop_runtime") != "rune":
         raise RuntimeError("The Rune Windows package requires desktop/upstream.rune.json.")
     version = pin["sdk_version"]
-    studio_version = json.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    studio_version = studio_version["project"]["version"]
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    studio_version = project["project"]["version"]
     output.mkdir(parents=True, exist_ok=True)
     work = output / "build-work"
     work.mkdir()
