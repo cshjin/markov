@@ -266,3 +266,148 @@ def test_native_platform_selection_does_not_package_a_foreign_python_runtime(
     else:
         with pytest.raises(RuntimeError, match="Native desktop builds"):
             module.host_target()
+
+
+def test_rebrand_json_preserves_keys_skips_excluded_keys_and_pins_count(prepared_source):
+    module, source, _ = prepared_source
+    commit_upstream(
+        module,
+        source,
+        {
+            "locales/official/en.json": json.dumps(
+                {
+                    "OpenCode.key": "OpenCode workbench",
+                    "provider.name": "OpenCode Console",
+                    "settings.about.trademark": "OpenCode is a trademark.",
+                    "zh.greeting": "欢迎使用 OpenCode。",
+                    "nested": {"label": "OpenCode tools", "count": 3},
+                },
+                ensure_ascii=False,
+            ).encode("utf-8"),
+            "locales/locales.json": json.dumps({"en": "OpenCode English"}).encode("utf-8"),
+        },
+    )
+    rule = {
+        "name": "fixture json catalogs",
+        "glob": ["locales/*/*.json"],
+        "rebrand_json": {
+            "pattern": r"(?<![A-Za-z0-9])OpenCode(?![A-Za-z0-9])(?!\s+(?:Go|Console)\b)",
+            "replacement": "MarkovStudio",
+            "exclude_keys": r"^settings\.about\.",
+        },
+        "expected": 3,
+    }
+    overlay = module.ROOT / "desktop/overlay.json"
+    overlay.write_text(json.dumps([rule]), encoding="utf-8")
+    module.prepare(source)
+    updated = json.loads((source / "locales/official/en.json").read_text(encoding="utf-8"))
+    assert updated == {
+        "OpenCode.key": "MarkovStudio workbench",
+        "provider.name": "OpenCode Console",
+        "settings.about.trademark": "OpenCode is a trademark.",
+        "zh.greeting": "欢迎使用 MarkovStudio。",
+        "nested": {"label": "MarkovStudio tools", "count": 3},
+    }
+    # Index file outside `*/*.json` must remain untouched.
+    assert json.loads((source / "locales/locales.json").read_text(encoding="utf-8")) == {
+        "en": "OpenCode English"
+    }
+    overlay.write_text(json.dumps([{**rule, "expected": 4}]), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="rebrand count changed"):
+        module.prepare(source)
+    with pytest.raises(RuntimeError, match="Invalid JSON catalog"):
+        module.rebrand_json("{not-json", rule["rebrand_json"])
+
+
+def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_source):
+    module, source, _ = prepared_source
+    commit = commit_upstream(
+        module,
+        source,
+        {"packages/desktop/src/main.rs": b'const APP: &str = "OpenCode";\n'},
+    )
+    rune_overlay = module.ROOT / "desktop/overlay.rune.json"
+    rune_overlay.write_text(
+        json.dumps(
+            [
+                {
+                    "path": "packages/desktop/src/main.rs",
+                    "replacements": [['"OpenCode"', '"MarkovStudio"']],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    rune_owned = module.ROOT / "desktop/upstream-rune/packages/desktop/src/markov_home.rs"
+    rune_owned.parent.mkdir(parents=True, exist_ok=True)
+    rune_owned.write_text("pub fn home() {}\n", encoding="utf-8")
+    rune_lock = module.ROOT / "desktop/upstream.rune.lock.json"
+    rune_lock.write_text(
+        json.dumps({"packages/desktop/src/markov_home.rs": None}),
+        encoding="utf-8",
+    )
+    plugin_dir = module.ROOT / "desktop/rune-plugin"
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "plugin.toml").write_text('id = "markovstudio"\n', encoding="utf-8")
+    (plugin_dir / "init.js").write_text("module.exports = {};\n", encoding="utf-8")
+    rune_pin = module.ROOT / "desktop/upstream.rune.json"
+    rune_pin.write_text(
+        json.dumps(
+            {
+                "desktop_runtime": "rune",
+                "commit": commit,
+                "sdk_version": "2.6.7",
+                "overlay": "desktop/overlay.rune.json",
+                "upstream_dir": "desktop/upstream-rune",
+                "lockfile": "desktop/upstream.rune.lock.json",
+                "plugin_dir": "desktop/rune-plugin",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    first = module.prepare(source, pin_path=Path("desktop/upstream.rune.json"))
+    second = module.prepare(source, pin_path=Path("desktop/upstream.rune.json"))
+    assert first == second
+    assert first["version"] == "2.6.7"
+    assert (source / "packages/desktop/src/main.rs").read_text(encoding="utf-8") == (
+        'const APP: &str = "MarkovStudio";\n'
+    )
+    assert (source / "packages/desktop/src/markov_home.rs").read_text(encoding="utf-8") == (
+        "pub fn home() {}\n"
+    )
+    assert (source / "packages/desktop/plugins/markovstudio/plugin.toml").read_text(
+        encoding="utf-8"
+    ) == 'id = "markovstudio"\n'
+    assert not (source / "packages/gui-plugins/src/markovstudio").exists()
+    assert not (source / "packages/desktop/markov.config.ts").exists()
+
+
+def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
+    repo = Path(__file__).parents[1]
+    electron_pin = json.loads((repo / "desktop/upstream.json").read_text(encoding="utf-8"))
+    assert electron_pin["tag"] == "v2.5.1"
+    assert electron_pin["commit"] == "d98c6c183c72d0f9aa66108721b2a27c04936df2"
+
+    rune_pin = json.loads((repo / "desktop/upstream.rune.json").read_text(encoding="utf-8"))
+    assert rune_pin["desktop_runtime"] == "rune"
+    assert rune_pin["tag"] == "v2.6.7"
+    assert rune_pin["commit"] == "e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
+    assert rune_pin["cef_engine_revision"] == 76
+    assert rune_pin["plugin_contract"] == "1.23"
+
+    lock = json.loads((repo / rune_pin["lockfile"]).read_text(encoding="utf-8"))
+    upstream_dir = repo / rune_pin["upstream_dir"]
+    actual_files = {
+        p.relative_to(upstream_dir).as_posix() for p in upstream_dir.rglob("*") if p.is_file()
+    }
+    assert set(lock) == actual_files
+
+    overlay = json.loads((repo / rune_pin["overlay"]).read_text(encoding="utf-8"))
+    rebrand_entries = [entry for entry in overlay if "rebrand_json" in entry]
+    assert len(rebrand_entries) == 2
+    assert any(
+        entry.get("path") == "packages/desktop/Cargo.toml"
+        and any("features/markov-import" in after for _, after in entry["replacements"])
+        for entry in overlay
+    )

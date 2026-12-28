@@ -1,0 +1,1099 @@
+[
+  {
+    "path": "packages/desktop/Cargo.lock",
+    "replacements": [
+      [
+        " \"opencode-feature-history\",\n \"opencode-feature-inbox\",\n \"opencode-feature-mcp\",",
+        " \"opencode-feature-history\",\n \"opencode-feature-inbox\",\n \"opencode-feature-markov-import\",\n \"opencode-feature-mcp\","
+      ],
+      [
+        "[[package]]\nname = \"opencode-feature-mcp\"",
+        "[[package]]\nname = \"opencode-feature-markov-import\"\nversion = \"0.0.1\"\ndependencies = [\n \"opencode-i18n\",\n \"opencode-kernel\",\n \"opencode-ui\",\n \"rune\",\n \"rune-kit-core\",\n \"rusqlite\",\n \"serde\",\n \"serde_json\",\n \"url\",\n]\n\n[[package]]\nname = \"opencode-feature-mcp\""
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/Cargo.toml",
+    "replacements": [
+      [
+        "    \"features/inbox\",\n",
+        "    \"features/inbox\",\n    \"features/markov-import\",\n"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/Cargo.toml",
+    "replacements": [
+      [
+        "opencode-feature-inbox = { path = \"../../features/inbox\" }\n",
+        "opencode-feature-inbox = { path = \"../../features/inbox\" }\nopencode-feature-markov-import = { path = \"../../features/markov-import\" }\n"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/workspace/system/mod.rs",
+    "replacements": [
+      [
+        "pub mod dirs;\n",
+        "pub mod dirs;\n#[cfg(not(target_arch = \"wasm32\"))]\npub mod markov_home;\n"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/lib.rs",
+    "replacements": [
+      [
+        "    commit_pages_on_demand();\n",
+        "    commit_pages_on_demand();\n    workspace::system::markov_home::init();\n"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/workspace/system/dirs.rs",
+    "replacements": [
+      [
+        "/// Whether `RUNE_DIRS_ROOT` put every folder this app writes under one scratch root.\npub fn rooted() -> bool {\n    app().is_some_and(AppDirs::is_rooted)\n}\n\n/// The app's database (`opencode.sqlite`) and the files it imported from, retired beside it.\npub fn data() -> Option<PathBuf> {\n    Some(app()?.data().to_owned())\n}\n\n/// User configuration: `plugins-override/` (the same folder as `data` on macOS and Windows).\n#[cfg(not(target_arch = \"wasm32\"))]\npub fn config() -> Option<PathBuf> {\n    Some(app()?.config().to_owned())\n}\n\n/// Rebuildable caches; safe to delete.\npub fn cache() -> Option<PathBuf> {\n    Some(app()?.cache().to_owned())\n}\n\n/// The log folder: the motion log (and any historical `perf/` logs), what Export logs packs.\n/// macOS keeps the folder it always had on dev (and under `RUNE_DIRS_ROOT`); each other channel's\n/// app id (`stable`, `beta`, `pr-<N>`, `debug`) names its own beside it, so two running channels\n/// never share one `motion.jsonl`.\n#[cfg(not(target_arch = \"wasm32\"))]\npub fn logs() -> Option<PathBuf> {\n    let app = app()?;\n    #[cfg(target_os = \"macos\")]\n    let logs = app.sibling(&format!(\"opencode-rune{}\", app.id().strip_prefix(APP_ID).unwrap_or_default())).logs().to_owned();\n    #[cfg(not(target_os = \"macos\"))]\n    let logs = app.logs().to_owned();\n    Some(logs)\n}",
+        "/// Whether `RUNE_DIRS_ROOT` put every folder this app writes under one scratch root.\npub fn rooted() -> bool {\n    #[cfg(not(target_arch = \"wasm32\"))]\n    {\n        std::env::var_os(\"RUNE_DIRS_ROOT\").is_some_and(|v| !v.is_empty())\n    }\n    #[cfg(target_arch = \"wasm32\")]\n    {\n        app().is_some_and(AppDirs::is_rooted)\n    }\n}\n\n/// The app's database (`opencode.sqlite`) and the files it imported from, retired beside it.\npub fn data() -> Option<PathBuf> {\n    #[cfg(not(target_arch = \"wasm32\"))]\n    if !rooted() && let Some(layout) = super::markov_home::layout() {\n        return Some(layout.desktop.clone());\n    }\n    Some(app()?.data().to_owned())\n}\n\n/// User configuration: `plugins-override/` (the same folder as `data` on macOS and Windows).\n#[cfg(not(target_arch = \"wasm32\"))]\npub fn config() -> Option<PathBuf> {\n    if !rooted() && let Some(layout) = super::markov_home::layout() {\n        return Some(layout.desktop.clone());\n    }\n    Some(app()?.config().to_owned())\n}\n\n/// Rebuildable caches; safe to delete.\npub fn cache() -> Option<PathBuf> {\n    #[cfg(not(target_arch = \"wasm32\"))]\n    if !rooted() && let Some(layout) = super::markov_home::layout() {\n        return Some(layout.desktop.join(\"cache\"));\n    }\n    Some(app()?.cache().to_owned())\n}\n\n/// The log folder: the motion log (and any historical `perf/` logs), what Export logs packs.\n#[cfg(not(target_arch = \"wasm32\"))]\npub fn logs() -> Option<PathBuf> {\n    if !rooted() && let Some(layout) = super::markov_home::layout() {\n        return Some(layout.desktop.join(\"logs\"));\n    }\n    let app = app()?;\n    #[cfg(target_os = \"macos\")]\n    let logs = app.sibling(&format!(\"opencode-rune{}\", app.id().strip_prefix(APP_ID).unwrap_or_default())).logs().to_owned();\n    #[cfg(not(target_os = \"macos\"))]\n    let logs = app.logs().to_owned();\n    Some(logs)\n}"
+      ],
+      [
+        "pub fn updates() -> Option<PathBuf> {\n    let app = app()?;\n    #[cfg(target_os = \"macos\")]\n    let cache = {\n        let bundle = match option_env!(\"OPENCODE_RUNE_BUILD_CHANNEL\") {\n            Some(\"beta\") => \"anomaly.opencode-rune.beta\",\n            _ => opencode_feature_updater::mac::TEAM_BUNDLE_ID,\n        };\n        app.sibling(bundle).cache().join(\"Updates\")\n    };\n    #[cfg(not(target_os = \"macos\"))]\n    let cache = app.cache().join(\"Updates\");\n    Some(cache)\n}",
+        "pub fn updates() -> Option<PathBuf> {\n    #[cfg(not(target_arch = \"wasm32\"))]\n    if !rooted() && let Some(layout) = super::markov_home::layout() {\n        return Some(layout.desktop.join(\"cache\").join(\"Updates\"));\n    }\n    let app = app()?;\n    Some(app.cache().join(\"Updates\"))\n}"
+      ],
+      [
+        "pub fn official() -> Vec<PathBuf> {\n    let Some(app) = app() else { return Vec::new() };\n    let names: &[&str] = if app.is_rooted() || cfg!(debug_assertions) {\n        &[\"ai.opencode.desktop.dev\", \"ai.opencode.desktop\"]\n    } else {\n        match option_env!(\"OPENCODE_RUNE_BUILD_CHANNEL\") {\n            Some(\"stable\") => &[\"ai.opencode.desktop\"],\n            Some(\"beta\") => &[\"ai.opencode.desktop.beta\"],\n            _ => &[\"ai.opencode.desktop.dev\", \"ai.opencode.desktop\"],\n        }\n    };\n    names.iter().map(|n| app.sibling(n).config().to_owned()).collect()\n}\n\n/// The browser and office engines' folders (installed versions, profiles, sockets), shared\n/// with every Rune app: beside this app's, so `RUNE_DIRS_ROOT` moves them too.\n#[cfg(not(target_arch = \"wasm32\"))]\npub fn engine() -> Option<AppDirs> {\n    Some(app()?.sibling(\"co.anomaly.opencode\"))\n}",
+        "pub fn official() -> Vec<PathBuf> {\n    // Only migrate MarkovStudio's own prior `v2.5.1` `drafts.sqlite` inside `MARKOV_HOME/desktop`;\n    // never read or seed from host `ai.opencode.desktop*` profiles.\n    #[cfg(not(target_arch = \"wasm32\"))]\n    if !rooted() && let Some(layout) = super::markov_home::layout() {\n        return vec![layout.desktop.clone()];\n    }\n    app().map(|a| vec![a.config().to_owned()]).unwrap_or_default()\n}\n\n/// The browser and office engines' folders, isolated under `<MARKOV_HOME>/desktop/browser-engine`.\n#[cfg(not(target_arch = \"wasm32\"))]\npub fn engine() -> Option<AppDirs> {\n    if !rooted() && let Some(layout) = super::markov_home::layout() {\n        return Some(AppDirs::rooted(layout.browser_engine.clone(), \"engine\"));\n    }\n    Some(app()?.sibling(\"markovstudio-engine\"))\n}"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/win-install/src/product.rs",
+    "replacements": [
+      [
+        "pub const PUBLISHER: &str = \"OpenCode\";\npub const HOMEPAGE: &str = \"https://opencode.ai\";\n/// The official scheme and channel app IDs from `packages/desktop/electron-builder.config.ts`.\npub const OPENCODE_SCHEME: &str = \"opencode\";\npub const STABLE_ID: &str = \"ai.opencode.desktop\";\npub const DEV_ID: &str = \"ai.opencode.desktop.dev\";\npub const LOCAL_ID: &str = \"ai.opencode.desktop.local\";\n/// Internal single-instance lock namespace shared across upgrades.\npub(crate) const FAMILY: &str = \"anomaly.opencode-rune\";\n/// Pre-consolidation Windows Rune dev uninstall/registration ID, retained for migration.\n#[cfg(feature = \"runtime\")]\npub(crate) const LEGACY_RUNE_ID: &str = \"anomaly.opencode-rune\";",
+        "pub const PUBLISHER: &str = \"MarkovStudio\";\npub const HOMEPAGE: &str = \"https://cshjin.github.io/markov/opencode-desktop/\";\n/// MarkovStudio URL scheme and channel app IDs.\npub const OPENCODE_SCHEME: &str = \"markovstudio\";\npub const STABLE_ID: &str = \"org.markovstudio.desktop\";\npub const DEV_ID: &str = \"org.markovstudio.desktop.dev\";\npub const LOCAL_ID: &str = \"org.markovstudio.desktop.local\";\n/// Internal single-instance lock namespace isolated from OpenCode.\npub(crate) const FAMILY: &str = \"org.markovstudio.desktop\";\n/// Legacy ID constant retained for `ProductSpec` compatibility.\n#[cfg(feature = \"runtime\")]\npub(crate) const LEGACY_RUNE_ID: &str = \"org.markovstudio.desktop\";"
+      ],
+      [
+        "pub fn default_name(channel: Option<&str>) -> &'static str {\n    match side_by_side(channel) {\n        Some(\"stable\") => \"OpenCode\",\n        Some(_) => \"OpenCode (Rune) Beta\",\n        None => \"OpenCode Dev\",\n    }\n}\n\nfn default_id(channel: Option<&str>) -> &'static str {\n    match channel {\n        Some(\"stable\") => STABLE_ID,\n        Some(\"beta\") => \"anomaly.opencode-rune.beta\",\n        Some(\"dev\") => DEV_ID,\n        _ => LOCAL_ID,\n    }\n}\n\nfn default_linux_id(channel: Option<&str>) -> &'static str {\n    match channel {\n        Some(\"stable\") => STABLE_ID,\n        Some(\"dev\") => DEV_ID,\n        Some(\"beta\") => \"opencode-rune\",\n        _ => LOCAL_ID,\n    }\n}\n\nfn default_scheme(channel: Option<&str>) -> &'static str {\n    match channel {\n        Some(\"stable\" | \"dev\") => OPENCODE_SCHEME,\n        Some(\"beta\") => \"opencode-rune-beta\",\n        _ => \"opencode-local\",\n    }\n}",
+        "pub fn default_name(channel: Option<&str>) -> &'static str {\n    match side_by_side(channel) {\n        Some(\"stable\") => \"MarkovStudio\",\n        Some(_) => \"MarkovStudio Beta\",\n        None => \"MarkovStudio Dev\",\n    }\n}\n\nfn default_id(channel: Option<&str>) -> &'static str {\n    match channel {\n        Some(\"stable\") => STABLE_ID,\n        Some(\"beta\") => \"org.markovstudio.desktop.beta\",\n        Some(\"dev\") => DEV_ID,\n        _ => LOCAL_ID,\n    }\n}\n\nfn default_linux_id(channel: Option<&str>) -> &'static str {\n    match channel {\n        Some(\"stable\") => STABLE_ID,\n        Some(\"dev\") => DEV_ID,\n        Some(\"beta\") => \"org.markovstudio.desktop.beta\",\n        _ => LOCAL_ID,\n    }\n}\n\nfn default_scheme(channel: Option<&str>) -> &'static str {\n    match channel {\n        Some(\"stable\" | \"dev\" | \"beta\") => OPENCODE_SCHEME,\n        _ => OPENCODE_SCHEME,\n    }\n}"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/opencode-kit/src/local_service.rs",
+    "replacements": [
+      [
+        "fn candidate_paths(var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {\n    let set = |k: &str| var(k).filter(|v| !v.is_empty()).map(PathBuf::from);\n    let home = rune_core::dirs::home_from(&var);\n    let xdg = |k: &str, fallback: &[&str]| set(k).or_else(|| Some(fallback.iter().fold(home.clone()?, |p, part| p.join(part))));\n    [\n        xdg(\"XDG_STATE_HOME\", &[\".local\", \"state\"]).map(|d| d.join(\"opencode\").join(registration_filename(&var))),\n        set(\"OPENCODE_CONFIG_DIR\").map(|d| d.join(SERVICE_FILE)),\n        xdg(\"XDG_CONFIG_HOME\", &[\".config\"]).map(|d| d.join(\"opencode\").join(SERVICE_FILE)),\n    ]\n    .into_iter()\n    .flatten()\n    .collect()\n}",
+        "fn markov_engine_root(var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {\n    if let Some(raw) = var(\"MARKOV_HOME\") {\n        let s = raw.to_string_lossy();\n        let trimmed = s.trim();\n        if !trimmed.is_empty() {\n            return Some(PathBuf::from(trimmed).join(\"engine\"));\n        }\n    }\n    rune_core::dirs::home_from(var).map(|h| h.join(\".markov\").join(\"engine\"))\n}\n\nfn candidate_paths(var: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {\n    let Some(engine) = markov_engine_root(&var) else {\n        return Vec::new();\n    };\n    vec![\n        engine.join(\"state\").join(\"opencode\").join(registration_filename(&var)),\n        engine.join(\"config\").join(\"opencode\").join(SERVICE_FILE),\n    ]\n}"
+      ],
+      [
+        "    let mut fallback = Server::new(DEFAULT_SERVER);\n    if default.media_refs {\n        fallback = fallback.with_media_refs();\n    }\n    let fallback_up = fallback.reachable();\n    if fallback_up && answers(&fallback) {\n        return (fallback, Some(true));\n    }\n    match reg {\n        Some(candidate) if reg_up => (candidate, Some(true)),\n        _ if fallback_up => (fallback, Some(true)),\n        Some(candidate) => (candidate, Some(false)),\n        None => (fallback, Some(false)),\n    }",
+        "    // Never fall back to an independently running host OpenCode daemon on DEFAULT_SERVER (:4096).\n    let _ = DEFAULT_SERVER;\n    match reg {\n        Some(candidate) if reg_up => (candidate, Some(true)),\n        Some(candidate) => (candidate, Some(false)),\n        None => (default.clone(), Some(false)),\n    }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/workspace/lifecycle/launch/boot.rs",
+    "replacements": [
+      [
+        "    #[cfg(target_arch = \"wasm32\")]\n    let fallback = match option_env!(\"OPENCODE_RUNE_BUILD_CHANNEL\") { Some(\"stable\") => \"OpenCode\", Some(\"beta\") => \"OpenCode (Rune) Beta\", _ => \"OpenCode Dev\" };",
+        "    #[cfg(target_arch = \"wasm32\")]\n    let fallback = match option_env!(\"OPENCODE_RUNE_BUILD_CHANNEL\") { Some(\"stable\") => \"MarkovStudio\", Some(\"beta\") => \"MarkovStudio Beta\", _ => \"MarkovStudio Dev\" };"
+      ],
+      [
+        "                Some(Err(err)) => {\n                    if crate::servers::sidecar::bundled_probe_version().is_none() {\n                        let mut plain = Server::anonymous(opencode_kit::client::DEFAULT_SERVER);\n                        if let Some(pw) = std::env::var_os(\"OPENCODE_SERVER_PASSWORD\")\n                            .and_then(|v| v.into_string().ok())\n                            .filter(|p| !p.is_empty())\n                        {\n                            plain = plain.with_password(&pw);\n                        }\n                        let (actual, reached) = probe(&plain, false, Duration::ZERO, None);\n                        (actual, reached, Some(err))\n                    } else {\n                        (server.clone(), false, Some(err))\n                    }\n                }",
+        "                Some(Err(err)) => (server.clone(), false, Some(err)),"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/runtime/sources.rs",
+    "replacements": [
+      [
+        "        if let Some(data) = (env.data_dir)() {\n            push(Tier::User, data.join(\"plugins\"));\n            if let Some(parent) = data.parent() {\n                push(Tier::User, parent.join(\"rune-opencode\").join(\"plugins\"));\n            }\n        }\n        if let Some(cfg_dir) = std::env::var_os(\"OPENCODE_CONFIG_DIR\").filter(|v| !v.is_empty()) {\n            push(Tier::User, PathBuf::from(cfg_dir).join(\"plugins\"));\n        } else {\n            let home = (env.home_dir)();\n            if !home.is_empty() {\n                push(Tier::User, PathBuf::from(home).join(\".config\").join(\"opencode\").join(\"plugins\"));\n            }\n        }",
+        "        if let Some(data) = (env.data_dir)() {\n            push(Tier::User, data.join(\"plugins\"));\n        }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/services/app_meta.rs",
+    "replacements": [
+      [
+        "    if let Some(cfg_dir) = std::env::var_os(\"OPENCODE_CONFIG_DIR\").filter(|v| !v.is_empty()) {\n        push_last(PathBuf::from(cfg_dir));\n    }\n    let home = crate::dirs::home();\n    if !home.is_empty() {\n        push_last(PathBuf::from(&home).join(\".config\").join(\"opencode\"));\n    }\n    if let Some(cfg) = crate::dirs::config() {\n        push_last(cfg);\n    }",
+        "    if let Some(layout) = crate::workspace::system::markov_home::layout() {\n        push_last(layout.engine_config.clone());\n    }\n    if let Some(cfg) = crate::dirs::config() {\n        push_last(cfg);\n    }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/workspace/servers/sidecar/cli.rs",
+    "replacements": [
+      [
+        "    // 3. System-installed opencode CLI or official OpenCode Desktop's CLI.\n    if let Some(command) = find_system_or_official_cli(env) {\n        return Ok(ResolvedCli { version: None, command, staged_binary: None, bundled: false });\n    }",
+        "    // MarkovStudio uses bundled-only CLI resolution (never falling back to a host OpenCode CLI).\n    let _ = find_system_or_official_cli;"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/workspace/servers/sidecar/shell_env.rs",
+    "replacements": [
+      [
+        "#[cfg(unix)]\nfn apply_unix_shell_env(env: &mut BTreeMap<String, String>, shell_env: &BTreeMap<String, String>) {\n    // Official deletes an inherited XDG_STATE_HOME when the user's shell didn't set one\n    // (`environment.ts:53`), unless this run explicitly rooted dirs via RUNE_DIRS_ROOT.\n    if !shell_env.contains_key(\"XDG_STATE_HOME\") && !super::host::rooted() {\n        env.remove(\"XDG_STATE_HOME\");\n    }\n    for (k, v) in shell_env {\n        env.insert(k.clone(), v.clone());\n    }\n}",
+        "#[cfg(unix)]\nfn apply_unix_shell_env(env: &mut BTreeMap<String, String>, shell_env: &BTreeMap<String, String>) {\n    let clean = crate::workspace::system::markov_home::sanitize_shell_env(shell_env);\n    if !clean.contains_key(\"XDG_STATE_HOME\") && !super::host::rooted() {\n        env.remove(\"XDG_STATE_HOME\");\n    }\n    for (k, v) in clean {\n        env.insert(k, v);\n    }\n}"
+      ],
+      [
+        "    if isolated && let Some(data) = super::host::data_dir() {\n        env.insert(\"XDG_STATE_HOME\".into(), data.to_string_lossy().into_owned());\n    }\n\n    apply_loopback_no_proxy(env);",
+        "    if isolated && let Some(data) = super::host::data_dir() {\n        env.insert(\"XDG_STATE_HOME\".into(), data.to_string_lossy().into_owned());\n    } else {\n        crate::workspace::system::markov_home::apply_engine_isolation(env);\n    }\n\n    apply_loopback_no_proxy(env);"
+      ],
+      [
+        "    saved.retain(|k, _| {\n        !k.is_empty()\n            && if cfg!(windows) {\n                !k.eq_ignore_ascii_case(\"XDG_STATE_HOME\")\n            } else {\n                k != \"XDG_STATE_HOME\"\n            }\n    });",
+        "    const PROTECTED: &[&str] = &[\n        \"XDG_STATE_HOME\",\n        \"MARKOV_HOME\",\n        \"MARKOV_ENGINE_ROOT\",\n        \"OPENCODE_CONFIG_DIR\",\n        \"OPENCODE_CONFIG\",\n        \"OPENCODE_CONFIG_CONTENT\",\n        \"OPENCODE_DB\",\n    ];\n    saved.retain(|k, _| {\n        !k.is_empty()\n            && !PROTECTED.iter().any(|p| {\n                if cfg!(windows) { k.eq_ignore_ascii_case(p) } else { k == p }\n            })\n    });"
+      ],
+      [
+        "    // Keep loopback bypasses intact if the saved env also overrides NO_PROXY / no_proxy.\n    apply_loopback_no_proxy(env);",
+        "    // Reapply protected MarkovStudio isolation overrides after merging saved service env.\n    crate::workspace::system::markov_home::apply_engine_isolation(env);\n    apply_loopback_no_proxy(env);"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/workspace/servers/sidecar/mod.rs",
+    "replacements": [
+      [
+        "    let state = if isolated { host::data_dir()? } else { service::state_dir_with(var)? };\n    let name = opencode_kit::local_service::registration_filename(var);\n    Some(state.join(\"opencode\").join(name))",
+        "    let name = opencode_kit::local_service::registration_filename(var);\n    if !isolated && let Some(layout) = crate::workspace::system::markov_home::layout() {\n        return Some(layout.service_registration(name));\n    }\n    let state = if isolated { host::data_dir()? } else { service::state_dir_with(var)? };\n    Some(state.join(\"opencode\").join(name))"
+      ],
+      [
+        "        shell_env::apply_saved_service_env(&mut env, saved);\n    }",
+        "        shell_env::apply_saved_service_env(&mut env, saved);\n    }\n    if !isolated {\n        crate::workspace::system::markov_home::apply_engine_isolation(&mut env);\n        crate::workspace::system::markov_home::ensure_engine_port(&file);\n    }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/opencode-plugin-runtime/src/process/mod.rs",
+    "replacements": [
+      [
+        "    pub capture_output: bool,\n}",
+        "    pub capture_output: bool,\n    /// Plugin ID that requested this process (for caller-restricted host resolvers).\n    pub caller_plugin_id: String,\n    /// True strictly when the caller is a genuinely bundled plugin (`Tier::Bundled`).\n    pub caller_bundled: bool,\n}"
+      ],
+      [
+        "struct Ctl {\n    life: Mutex<CtlState>,\n    stdin: Mutex<Option<Sender<Vec<u8>>>>,\n}\n\nimpl Default for Ctl {\n    fn default() -> Ctl {\n        Ctl {\n            life: Mutex::new(CtlState { life: Life::Queued, timeout: None }),\n            stdin: Mutex::new(None),\n        }\n    }\n}",
+        "struct Ctl {\n    life: Mutex<CtlState>,\n    exited_cv: Condvar,\n    stdin: Mutex<Option<Sender<Vec<u8>>>>,\n}\n\nimpl Default for Ctl {\n    fn default() -> Ctl {\n        Ctl {\n            life: Mutex::new(CtlState { life: Life::Queued, timeout: None }),\n            exited_cv: Condvar::new(),\n            stdin: Mutex::new(None),\n        }\n    }\n}"
+      ],
+      [
+        "    pub fn kill(&self) {\n        self.0.step(LifeEvent::Stop(End::Killed));\n    }",
+        "    pub fn close_stdin(&self) {\n        let _ = self.write(&[], true);\n    }\n\n    pub fn wait_exit(&self, timeout: Duration) -> bool {\n        let deadline = rune::time::Instant::now() + timeout;\n        let Ok(mut guard) = self.0.life.lock() else { return true };\n        while guard.life.running() {\n            let rem = deadline.saturating_duration_since(rune::time::Instant::now());\n            if rem.is_zero() {\n                return false;\n            }\n            let Ok((next, _)) = self.0.exited_cv.wait_timeout(guard, rem) else {\n                return false;\n            };\n            guard = next;\n        }\n        true\n    }\n\n    pub fn kill(&self) {\n        self.0.step(LifeEvent::Stop(End::Killed));\n    }"
+      ],
+      [
+        "type Resolver = Box<dyn Fn(&str) -> Option<Resolved> + Send + Sync>;\n\nstatic RESOLVER: OnceLock<Resolver> = OnceLock::new();\n\n/// Registers the host's process command and environment resolver, called on the supervisor thread\n/// before each plugin process starts (e.g. mapping bare `\"opencode\"` to the app's bundled/staged\n/// CLI and supplying the user's login-shell environment on Unix GUI launches).\npub fn set_resolver(resolver: impl Fn(&str) -> Option<Resolved> + Send + Sync + 'static) {\n    RESOLVER.set(Box::new(resolver)).ok();\n}",
+        "type Resolver = Box<dyn Fn(&str, &str, bool) -> Option<Resolved> + Send + Sync>;\n\nstatic RESOLVER: OnceLock<Resolver> = OnceLock::new();\n\n/// Registers the host's caller-aware process command and environment resolver.\npub fn set_resolver(resolver: impl Fn(&str, &str, bool) -> Option<Resolved> + Send + Sync + 'static) {\n    RESOLVER.set(Box::new(resolver)).ok();\n}"
+      ],
+      [
+        "            let finished = !next.active();\n            state.life = next;\n            let taken = if finished { state.timeout.take() } else { None };\n            if let Some(LifeEffect::Terminate(k)) = effect {\n                k.kill();\n            }\n            taken.filter(|k| fired != Some(*k))\n        };",
+        "            let finished = !next.active();\n            let exited = !next.running();\n            state.life = next;\n            let taken = if finished { state.timeout.take() } else { None };\n            if let Some(LifeEffect::Terminate(k)) = effect {\n                k.kill();\n            }\n            if exited {\n                self.exited_cv.notify_all();\n            }\n            taken.filter(|k| fired != Some(*k))\n        };"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/opencode-plugin-runtime/src/process/worker.rs",
+    "replacements": [
+      [
+        "    let resolved = RESOLVER.get().and_then(|resolve| resolve(&spec.program));",
+        "    let resolved = RESOLVER.get().and_then(|resolve| resolve(&spec.program, &spec.caller_plugin_id, spec.caller_bundled));"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/opencode-plugin-runtime/src/process/service.rs",
+    "replacements": [
+      [
+        "pub struct Proc {\n    pub vm: u64,\n    pub detached: bool,\n    pub control: Control,",
+        "pub struct Proc {\n    pub vm: u64,\n    pub detached: bool,\n    pub keep_stdin: bool,\n    pub control: Control,"
+      ],
+      [
+        "    pub fn reap(&self, keep_vm: Option<u64>) {",
+        "    /// Closes stdin on non-detached `keep_stdin` children and waits up to `grace` for them to\n    /// exit cleanly before [`Self::reap`] escalates to forced termination.\n    pub fn graceful_shutdown(&self, keep_vm: Option<u64>, grace: Duration) {\n        let controls: Vec<Control> = self\n            .procs\n            .borrow()\n            .values()\n            .filter(|p| Some(p.vm) != keep_vm && !p.detached && p.keep_stdin && p.control.running())\n            .map(|p| p.control.clone())\n            .collect();\n        if controls.is_empty() {\n            return;\n        }\n        for ctl in &controls {\n            ctl.close_stdin();\n        }\n        let deadline = rune::time::Instant::now() + grace;\n        for ctl in &controls {\n            let rem = deadline.saturating_duration_since(rune::time::Instant::now());\n            if rem.is_zero() {\n                break;\n            }\n            let _ = ctl.wait_exit(rem);\n        }\n    }\n\n    pub fn reap(&self, keep_vm: Option<u64>) {"
+      ],
+      [
+        "struct ProcessHost {\n    procs: Rc<Procs>,\n    get_vm: Rc<dyn Fn() -> u64>,\n    script_signal: JsFn,\n    get_waker: fn() -> Option<rune::Waker>,\n}\n\nimpl binding::Service for ProcessHost {\n    fn spawn(\n        &self,\n        ctx: &mut HostCtx<'_>,\n        spec: spec::ProcessSpec,\n    ) -> JsResult<HostHandle<spec::ProcessHandle>> {\n        spawn(ctx, &self.procs, (self.get_vm)(), &self.script_signal, self.get_waker, spec)\n            .map(HostHandle::new)\n    }\n\n    fn run_async(\n        &self,\n        _ctx: &mut HostCtx<'_>,\n        spec: spec::ProcessSpec,\n        done: TypedCompleter<Data>,\n    ) -> JsResult<()> {\n        let owner = Rc::downgrade(&self.procs);\n        run(spec, done, &owner, (self.get_vm)());\n        Ok(())\n    }\n}\n\n/// Populates the `Process` service object (`Spawn` and `RunAsync`).\npub fn build(\n    ctx: &mut HostCtx<'_>,\n    obj: Val,\n    half: spec::Half,\n    procs: Rc<Procs>,\n    get_vm: impl Fn() -> u64 + 'static,\n    script_signal: JsFn,\n    get_waker: fn() -> Option<rune::Waker>,\n) -> JsResult<()> {\n    let get_vm: Rc<dyn Fn() -> u64> = Rc::new(get_vm);\n    binding::register(\n        ctx,\n        obj,\n        half,\n        Rc::new(ProcessHost { procs, get_vm, script_signal, get_waker }),\n    )\n}\n\nfn spec_from_contract(s: spec::ProcessSpec, for_run: bool) -> Spec {\n    let detached = s.detached.unwrap_or(false);\n    Spec {\n        program: s.program,\n        args: s.args.unwrap_or_default(),\n        env: s.env.unwrap_or_default().into_iter().collect(),\n        cwd: s.cwd.unwrap_or_default(),\n        stdin: s.stdin.unwrap_or_default().into_bytes(),\n        keep_stdin: s.keep_stdin.unwrap_or(false),\n        timeout: s\n            .timeout\n            .filter(|t| t.is_finite() && *t > 0.0 && *t <= MAX_TIMEOUT_S)\n            .and_then(|t| Duration::try_from_secs_f64(t).ok()),\n        encoding: s.encoding.map(|e| match e {\n            spec::TextEncoding::Utf16le => Encoding::Utf16Le,\n            spec::TextEncoding::Bytes => Encoding::Bytes,\n            _ => Encoding::Utf8,\n        }),\n        stderr_file: s.stderr_file.unwrap_or(false),\n        detached,\n        capture_output: for_run || !detached,\n    }\n}",
+        "struct ProcessHost {\n    plugin_id: String,\n    is_bundled: bool,\n    procs: Rc<Procs>,\n    get_vm: Rc<dyn Fn() -> u64>,\n    script_signal: JsFn,\n    get_waker: fn() -> Option<rune::Waker>,\n}\n\nimpl binding::Service for ProcessHost {\n    fn spawn(\n        &self,\n        ctx: &mut HostCtx<'_>,\n        spec: spec::ProcessSpec,\n    ) -> JsResult<HostHandle<spec::ProcessHandle>> {\n        spawn(ctx, &self.plugin_id, self.is_bundled, &self.procs, (self.get_vm)(), &self.script_signal, self.get_waker, spec)\n            .map(HostHandle::new)\n    }\n\n    fn run_async(\n        &self,\n        _ctx: &mut HostCtx<'_>,\n        spec: spec::ProcessSpec,\n        done: TypedCompleter<Data>,\n    ) -> JsResult<()> {\n        let owner = Rc::downgrade(&self.procs);\n        run(&self.plugin_id, self.is_bundled, spec, done, &owner, (self.get_vm)());\n        Ok(())\n    }\n}\n\n/// Populates the `Process` service object (`Spawn` and `RunAsync`).\n#[allow(clippy::too_many_arguments)]\npub fn build(\n    ctx: &mut HostCtx<'_>,\n    obj: Val,\n    half: spec::Half,\n    plugin_id: String,\n    is_bundled: bool,\n    procs: Rc<Procs>,\n    get_vm: impl Fn() -> u64 + 'static,\n    script_signal: JsFn,\n    get_waker: fn() -> Option<rune::Waker>,\n) -> JsResult<()> {\n    let get_vm: Rc<dyn Fn() -> u64> = Rc::new(get_vm);\n    binding::register(\n        ctx,\n        obj,\n        half,\n        Rc::new(ProcessHost { plugin_id, is_bundled, procs, get_vm, script_signal, get_waker }),\n    )\n}\n\nfn spec_from_contract(s: spec::ProcessSpec, for_run: bool, plugin_id: &str, is_bundled: bool) -> Spec {\n    let detached = s.detached.unwrap_or(false);\n    Spec {\n        program: s.program,\n        args: s.args.unwrap_or_default(),\n        env: s.env.unwrap_or_default().into_iter().collect(),\n        cwd: s.cwd.unwrap_or_default(),\n        stdin: s.stdin.unwrap_or_default().into_bytes(),\n        keep_stdin: s.keep_stdin.unwrap_or(false),\n        timeout: s\n            .timeout\n            .filter(|t| t.is_finite() && *t > 0.0 && *t <= MAX_TIMEOUT_S)\n            .and_then(|t| Duration::try_from_secs_f64(t).ok()),\n        encoding: s.encoding.map(|e| match e {\n            spec::TextEncoding::Utf16le => Encoding::Utf16Le,\n            spec::TextEncoding::Bytes => Encoding::Bytes,\n            _ => Encoding::Utf8,\n        }),\n        stderr_file: s.stderr_file.unwrap_or(false),\n        detached,\n        capture_output: for_run || !detached,\n        caller_plugin_id: plugin_id.to_owned(),\n        caller_bundled: is_bundled,\n    }\n}"
+      ],
+      [
+        "fn spawn(\n    ctx: &mut HostCtx<'_>,\n    procs: &Rc<Procs>,\n    vm: u64,\n    script_signal: &JsFn,\n    get_waker: fn() -> Option<rune::Waker>,\n    raw_spec: spec::ProcessSpec,\n) -> JsResult<Val> {\n    let spec = spec_from_contract(raw_spec, false);\n    let detached = spec.detached;",
+        "#[allow(clippy::too_many_arguments)]\nfn spawn(\n    ctx: &mut HostCtx<'_>,\n    plugin_id: &str,\n    is_bundled: bool,\n    procs: &Rc<Procs>,\n    vm: u64,\n    script_signal: &JsFn,\n    get_waker: fn() -> Option<rune::Waker>,\n    raw_spec: spec::ProcessSpec,\n) -> JsResult<Val> {\n    let spec = spec_from_contract(raw_spec, false, plugin_id, is_bundled);\n    let detached = spec.detached;\n    let keep_stdin = spec.keep_stdin;"
+      ],
+      [
+        "        Proc {\n            vm,\n            detached,\n            control: control.clone(),",
+        "        Proc {\n            vm,\n            detached,\n            keep_stdin,\n            control: control.clone(),"
+      ],
+      [
+        "fn run(\n    raw_spec: spec::ProcessSpec,\n    done: TypedCompleter<Data>,\n    owner: &Weak<Procs>,\n    vm: u64,\n) {\n    let spec = spec_from_contract(raw_spec, true);",
+        "fn run(\n    plugin_id: &str,\n    is_bundled: bool,\n    raw_spec: spec::ProcessSpec,\n    done: TypedCompleter<Data>,\n    owner: &Weak<Procs>,\n    vm: u64,\n) {\n    let spec = spec_from_contract(raw_spec, true, plugin_id, is_bundled);"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/services/process.rs",
+    "replacements": [
+      [
+        "#[cfg(not(target_arch = \"wasm32\"))]\nfn resolve_program(program: &str) -> Option<opencode_plugin_runtime::process::Resolved> {\n    if is_bare_opencode(program) {",
+        "#[cfg(not(target_arch = \"wasm32\"))]\nfn resolve_program(\n    program: &str,\n    caller_plugin_id: &str,\n    caller_bundled: bool,\n) -> Option<opencode_plugin_runtime::process::Resolved> {\n    if let Some(resolved) = crate::workspace::system::markov_home::resolve_markov_core_for(\n        program,\n        caller_plugin_id,\n        caller_bundled,\n    ) {\n        return Some(resolved);\n    }\n    if is_bare_opencode(program) {"
+      ],
+      [
+        "    opencode_plugin_runtime::process::service::build(\n        ctx,\n        obj,\n        super::spec_half(vmx.half.kind),\n        vmx.half.procs.clone(),",
+        "    opencode_plugin_runtime::process::service::build(\n        ctx,\n        obj,\n        super::spec_half(vmx.half.kind),\n        vmx.half.id.to_string(),\n        vmx.half.tier == crate::plugin_host::Tier::Bundled,\n        vmx.half.procs.clone(),"
+      ],
+      [
+        "pub fn reap(half: &Half, keep_vm: Option<u64>) {\n    half.procs.reap(keep_vm);\n}",
+        "pub fn graceful_shutdown(half: &Half, grace: std::time::Duration) {\n    half.procs.graceful_shutdown(None, grace);\n}\n\npub fn reap(half: &Half, keep_vm: Option<u64>) {\n    half.procs.reap(keep_vm);\n}"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/runtime/app_half.rs",
+    "replacements": [
+      [
+        "        if let Some(s) = as_script(&*a.script) { s.close_completions(); }\n        services::reap(&a.half, None);",
+        "        if let Some(s) = as_script(&*a.script) { s.close_completions(); }\n        services::process::graceful_shutdown(&a.half, Duration::from_millis(2500));\n        services::reap(&a.half, None);"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-policy/src/lib.rs",
+    "replacements": [
+      [
+        "pub mod preview;\n",
+        "pub mod markov_embed;\npub mod preview;\npub use markov_embed::{EmbedAuthRule, EmbedScope, validate_bridge_message};\n"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/lib.rs",
+    "replacements": [
+      [
+        "#[cfg(feature = \"engine\")]\nmod background;\n",
+        "#[cfg(feature = \"engine\")]\nmod background;\n#[cfg(feature = \"engine\")]\nmod bundled;\n"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/source.rs",
+    "replacements": [
+      [
+        "const RELEASE_SOURCE: &str = match option_env!(\"OPENCODE_RUNE_BUILD_CHANNEL\") {\n    Some(ch) if matches!(ch.as_bytes(), b\"stable\" | b\"latest\") => {\n        \"https://opencode.ai/update/api/latest/browser-engine/opencode\"\n    }\n    Some(ch) if matches!(ch.as_bytes(), b\"dev\") => {\n        \"https://opencode.ai/update/api/dev/browser-engine/opencode\"\n    }\n    Some(ch) if matches!(ch.as_bytes(), b\"beta\") => \"\",\n    None => {\n        if cfg!(debug_assertions) {\n            \"https://opencode.ai/update/api/dev/browser-engine/opencode\"\n        } else {\n            \"\"\n        }\n    }\n    Some(ch) if matches!(ch.as_bytes(), b\"\" | b\"local\") => {\n        if cfg!(debug_assertions) {\n            \"https://opencode.ai/update/api/dev/browser-engine/opencode\"\n        } else {\n            \"\"\n        }\n    }\n    Some(_) => panic!(\n        \"unknown OPENCODE_RUNE_BUILD_CHANNEL; expected 'dev', 'stable', 'latest', 'beta', or 'local'\"\n    ),\n};",
+        "// MarkovStudio bundles `opencode-browser-engine` offline and never auto-downloads from opencode.ai.\nconst RELEASE_SOURCE: &str = \"\";"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/installer.rs",
+    "replacements": [
+      [
+        "    if let Some(bin) = dev_override(\"OPENCODE_BROWSER_ENGINE_APP\").map(|app| PathBuf::from(app).join(ENGINE_BIN_REL)).filter(|p| p.is_file()) {\n        return Some(Installed { version: None, bin });\n    }",
+        "    if let Some(bin) = dev_override(\"OPENCODE_BROWSER_ENGINE_APP\").map(|app| PathBuf::from(app).join(ENGINE_BIN_REL)).filter(|p| p.is_file()) {\n        return Some(Installed { version: None, bin });\n    }\n    if let Some(bundled) = crate::bundled::installed() { return Some(bundled); }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/protocol/types.rs",
+    "replacements": [
+      [
+        "use super::default_true;\n",
+        "use super::default_true;\n\n/// Redacted wire wrapper for [`browser_policy::EmbedScope`].\n#[derive(Clone, PartialEq, Eq)]\npub struct WireEmbedScope(pub browser_policy::EmbedScope);\n\nimpl std::fmt::Debug for WireEmbedScope {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        self.0.redacted().fmt(f)\n    }\n}\n\nimpl Serialize for WireEmbedScope {\n    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {\n        self.0.to_value().serialize(serializer)\n    }\n}\n"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/protocol/mod.rs",
+    "replacements": [
+      [
+        "    PermissionKind, PermissionPrompt, RemoteProxyConfig, SitePermissionEntry,\n};",
+        "    PermissionKind, PermissionPrompt, RemoteProxyConfig, SitePermissionEntry, WireEmbedScope,\n};"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/protocol/host.rs",
+    "replacements": [
+      [
+        "    RemoteProxyConfig, SitePermissionEntry, WireCookie,\n};",
+        "    RemoteProxyConfig, SitePermissionEntry, WireCookie, WireEmbedScope,\n};"
+      ],
+      [
+        "            #[serde(default, skip_serializing_if = \"Option::is_none\")]\n            ext_open_request_id: Option<u64>,\n        },",
+        "            #[serde(default, skip_serializing_if = \"Option::is_none\")]\n            ext_open_request_id: Option<u64>,\n            #[serde(default, skip_serializing_if = \"Option::is_none\")]\n            embed_scope: Option<WireEmbedScope>,\n        },"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/extensions/popup.rs",
+    "replacements": [
+      [
+        "            is_popup: true,\n            ext_open_request_id: None,\n        });",
+        "            is_popup: true,\n            ext_open_request_id: None,\n            embed_scope: None,\n        });"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/client/mod.rs",
+    "replacements": [
+      [
+        "    /// Whether this tab has an open (or queued) backing tab in the engine (`false` for fail-closed\n    /// unproxied/unsupported/refused-open tabs so subsequent `navigate` promotes cleanly).\n    pub(crate) has_engine_tab: bool,",
+        "    /// Whether this tab has an open/queued backing tab in the engine.\n    pub(crate) has_engine_tab: bool,\n    pub(crate) embed_scope: Option<browser_policy::EmbedScope>,"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/preview.rs",
+    "replacements": [
+      [
+        "        has_engine_tab: false,\n        engine_confirmed: false,",
+        "        has_engine_tab: false,\n        embed_scope: None,\n        engine_confirmed: false,"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/client/snapshot.rs",
+    "replacements": [
+      [
+        "            has_engine_tab: true,\n            engine_confirmed: true,",
+        "            has_engine_tab: true,\n            embed_scope: None,\n            engine_confirmed: true,"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/find/open.rs",
+    "replacements": [
+      [
+        "use crate::protocol::{ContextKind, HostMsg, PreviewSpec};",
+        "use crate::protocol::{ContextKind, HostMsg, PreviewSpec, WireEmbedScope};"
+      ],
+      [
+        "        allow_extension_pages: bool,\n        ext_open_request_id: Option<u64>,\n    ) -> HostMsg {",
+        "        allow_extension_pages: bool,\n        ext_open_request_id: Option<u64>,\n        embed_scope: Option<browser_policy::EmbedScope>,\n    ) -> HostMsg {"
+      ],
+      [
+        "            is_popup: false,\n            ext_open_request_id,\n        }",
+        "            is_popup: false,\n            ext_open_request_id,\n            embed_scope: embed_scope.map(WireEmbedScope),\n        }"
+      ],
+      [
+        "        raw_url: &str,\n        _file_roots: Vec<String>,\n        mut context: ContextKind,\n        from_address: bool,\n        agent_driven: bool,\n        allow_extension_pages: bool,\n        ext_open_request_id: Option<u64>,\n    ) -> u64 {",
+        "        raw_url: &str,\n        _file_roots: Vec<String>,\n        context: ContextKind,\n        from_address: bool,\n        agent_driven: bool,\n        allow_extension_pages: bool,\n        ext_open_request_id: Option<u64>,\n    ) -> u64 {\n        self.open_tab_full_with_scope(\n            raw_url, _file_roots, context, from_address, agent_driven, allow_extension_pages, ext_open_request_id, None,\n        )\n    }\n\n    #[allow(clippy::too_many_arguments)]\n    pub(crate) fn open_tab_full_with_scope(\n        &mut self,\n        raw_url: &str,\n        _file_roots: Vec<String>,\n        mut context: ContextKind,\n        from_address: bool,\n        agent_driven: bool,\n        allow_extension_pages: bool,\n        ext_open_request_id: Option<u64>,\n        embed_scope: Option<browser_policy::EmbedScope>,\n    ) -> u64 {"
+      ],
+      [
+        "        tab.has_engine_tab = can_open_in_engine;\n        tab.residency = self.initial_residency(id);",
+        "        tab.has_engine_tab = can_open_in_engine;\n        tab.embed_scope = embed_scope.clone();\n        tab.residency = self.initial_residency(id);"
+      ],
+      [
+        "                self.send_open_tab_with_ext(\n                    id, url, width_pt, height_pt, scale, true, Vec::new(), context, None,\n                    agent_driven, allow_extension_pages, ext_open_request_id,\n                );",
+        "                self.send_open_tab_with_scope(\n                    id, url, width_pt, height_pt, scale, true, Vec::new(), context, None,\n                    agent_driven, allow_extension_pages, ext_open_request_id, embed_scope,\n                );"
+      ],
+      [
+        "    #[allow(clippy::too_many_arguments)]\n    pub(crate) fn send_open_tab_with_ext(\n        &mut self,\n        tab_id: u64,\n        url: String,\n        width_pt: f32,\n        height_pt: f32,\n        scale: f32,\n        focused: bool,\n        _file_roots: Vec<String>,\n        context: ContextKind,\n        preview: Option<PreviewSpec>,\n        agent_driven: bool,\n        allow_extension_pages: bool,\n        ext_open_request_id: Option<u64>,\n    ) {\n        let fps = self.display_fps.load(Ordering::Relaxed);\n        if fps != 0 {\n            self.send(HostMsg::SetFrameRate { tab_id: Some(tab_id), fps });\n        }\n        let msg = self.build_open_tab_msg(\n            tab_id, url, width_pt, height_pt, scale, focused, context, preview, agent_driven,\n            allow_extension_pages, ext_open_request_id,\n        );\n        self.send(msg);\n        if agent_driven {\n            self.send(HostMsg::SetAgentDriven { tab_id, agent_driven: true });\n        }\n    }",
+        "    #[allow(clippy::too_many_arguments)]\n    pub(crate) fn send_open_tab_with_ext(\n        &mut self,\n        tab_id: u64,\n        url: String,\n        width_pt: f32,\n        height_pt: f32,\n        scale: f32,\n        focused: bool,\n        file_roots: Vec<String>,\n        context: ContextKind,\n        preview: Option<PreviewSpec>,\n        agent_driven: bool,\n        allow_extension_pages: bool,\n        ext_open_request_id: Option<u64>,\n    ) {\n        self.send_open_tab_with_scope(\n            tab_id, url, width_pt, height_pt, scale, focused, file_roots, context, preview,\n            agent_driven, allow_extension_pages, ext_open_request_id, None,\n        );\n    }\n\n    #[allow(clippy::too_many_arguments)]\n    pub(crate) fn send_open_tab_with_scope(\n        &mut self,\n        tab_id: u64,\n        url: String,\n        width_pt: f32,\n        height_pt: f32,\n        scale: f32,\n        focused: bool,\n        _file_roots: Vec<String>,\n        context: ContextKind,\n        preview: Option<PreviewSpec>,\n        agent_driven: bool,\n        allow_extension_pages: bool,\n        ext_open_request_id: Option<u64>,\n        embed_scope: Option<browser_policy::EmbedScope>,\n    ) {\n        let fps = self.display_fps.load(Ordering::Relaxed);\n        if fps != 0 {\n            self.send(HostMsg::SetFrameRate { tab_id: Some(tab_id), fps });\n        }\n        let msg = self.build_open_tab_msg(\n            tab_id, url, width_pt, height_pt, scale, focused, context, preview, agent_driven,\n            allow_extension_pages, ext_open_request_id, embed_scope,\n        );\n        self.send(msg);\n        if agent_driven {\n            self.send(HostMsg::SetAgentDriven { tab_id, agent_driven: true });\n        }\n    }"
+      ],
+      [
+        "            let msg = self.build_open_tab_msg(\n                tab_id, url, width_pt, height_pt, scale, focused == Some(tab_id),\n                ContextKind::Default, None, agent_driven, allow_extension_pages, None,\n            );",
+        "            let msg = self.build_open_tab_msg(\n                tab_id, url, width_pt, height_pt, scale, focused == Some(tab_id),\n                ContextKind::Default, None, agent_driven, allow_extension_pages, None, None,\n            );"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/client/navigation.rs",
+    "replacements": [
+      [
+        "    pub(super) allow_extension_pages: bool,\n    pub(super) zoom: f64,",
+        "    pub(super) allow_extension_pages: bool,\n    pub(super) embed_scope: Option<browser_policy::EmbedScope>,\n    pub(super) zoom: f64,"
+      ],
+      [
+        "    pub fn open_tab_with_context(\n        &mut self,\n        raw_url: &str,\n        file_roots: Vec<String>,\n        context: ContextKind,\n        from_address: bool,\n        agent_driven: bool,\n    ) -> u64 {\n        let id = self.open_tab_full(raw_url, file_roots, context, from_address, agent_driven, false, None);\n        self.bump_tabs_seq();\n        id\n    }",
+        "    pub fn open_tab_with_context(\n        &mut self,\n        raw_url: &str,\n        file_roots: Vec<String>,\n        context: ContextKind,\n        from_address: bool,\n        agent_driven: bool,\n    ) -> u64 {\n        let id = self.open_tab_full(raw_url, file_roots, context, from_address, agent_driven, false, None);\n        self.bump_tabs_seq();\n        id\n    }\n\n    pub fn open_embed_tab_with_scope(\n        &mut self,\n        raw_url: &str,\n        scope: Option<browser_policy::EmbedScope>,\n    ) -> u64 {\n        let id = self.open_tab_full_with_scope(\n            raw_url,\n            Vec::new(),\n            ContextKind::Private,\n            false,\n            true,\n            false,\n            None,\n            scope,\n        );\n        self.bump_tabs_seq();\n        id\n    }"
+      ],
+      [
+        "        self.send_open_tab_with_ext(\n            open.tab_id,\n            open.url,\n            open.viewport_pt.0,\n            open.viewport_pt.1,\n            open.scale,\n            open.focused,\n            Vec::new(),\n            open.context,\n            open.preview,\n            open.agent_driven,\n            open.allow_extension_pages,\n            None,\n        );",
+        "        self.send_open_tab_with_scope(\n            open.tab_id,\n            open.url,\n            open.viewport_pt.0,\n            open.viewport_pt.1,\n            open.scale,\n            open.focused,\n            Vec::new(),\n            open.context,\n            open.preview,\n            open.agent_driven,\n            open.allow_extension_pages,\n            None,\n            open.embed_scope,\n        );"
+      ],
+      [
+        "                allow_extension_pages: t.allow_extension_pages,\n                zoom: t.zoom,",
+        "                allow_extension_pages: t.allow_extension_pages,\n                embed_scope: t.embed_scope.clone(),\n                zoom: t.zoom,"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/browser-pane/src/client/residency.rs",
+    "replacements": [
+      [
+        "                allow_extension_pages: t.allow_extension_pages,\n                zoom: t.zoom,",
+        "                allow_extension_pages: t.allow_extension_pages,\n                embed_scope: t.embed_scope.clone(),\n                zoom: t.zoom,"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/browser-engine/src/wire/host.rs",
+    "replacements": [
+      [
+        "            @serde(default)\n            ext_open_request_id: Option<u64>,\n        },",
+        "            @serde(default)\n            ext_open_request_id: Option<u64>,\n            @serde(default)\n            embed_scope: Option<Value>,\n        },"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/browser-engine/src/engine/dispatch.rs",
+    "replacements": [
+      [
+        "            HostMsg::OpenTab {\n                tab_id, url, width_pt, height_pt, scale, focused, file_roots: _,\n                context, preview, agent_driven, isolated, allow_extension_pages, is_popup, ext_open_request_id,\n            } => {\n                // Raw `file://` is banned unconditionally engine-wide; local workspace previews use\n                // isolated `oc-preview://` grants instead of `file_roots`.\n                self.open_tab(\n                    tab_id, &url, width_pt, height_pt, scale, focused, Vec::new(),\n                    context, preview, agent_driven, isolated, allow_extension_pages, is_popup, ext_open_request_id,\n                );",
+        "            HostMsg::OpenTab {\n                tab_id, url, width_pt, height_pt, scale, focused, file_roots: _,\n                context, preview, agent_driven, isolated, allow_extension_pages, is_popup, ext_open_request_id, embed_scope,\n            } => {\n                // Raw `file://` is banned unconditionally engine-wide; local workspace previews use\n                // isolated `oc-preview://` grants instead of `file_roots`.\n                self.open_tab(\n                    tab_id, &url, width_pt, height_pt, scale, focused, Vec::new(),\n                    context, preview, agent_driven, isolated, allow_extension_pages, is_popup, ext_open_request_id, embed_scope,\n                );"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/browser-engine/src/engine/open_tab.rs",
+    "replacements": [
+      [
+        "        is_popup: bool,\n        ext_open_request_id: Option<u64>,\n    ) {",
+        "        is_popup: bool,\n        ext_open_request_id: Option<u64>,\n        raw_embed_scope: Option<serde_json::Value>,\n    ) {\n        let embed_scope = match raw_embed_scope {\n            None => None,\n            Some(val) => match browser_policy::EmbedScope::from_value(&val) {\n                Some(scope) => Some(Arc::new(scope)),\n                None => {\n                    crate::input_fps::remove_pane(tab_id);\n                    self.send_refused(tab_id, browser_policy::Refusal::Blocked.code());\n                    return;\n                }\n            },\n        };"
+      ],
+      [
+        "            let target_url = if is_allowed_ext_url.is_some() {\n                url\n            } else if let Some(why) = browser_policy::frame_guard(url, true, &file_roots) {\n                refused_reason = Some(why.code().to_owned());\n                \"about:blank\"\n            } else if agent_driven && !isolated && self.permissions.has_inherited_default_grant(url) {",
+        "            let target_url = if is_allowed_ext_url.is_some() {\n                url\n            } else if embed_scope.as_ref().is_some_and(|scope| !scope.allows_navigation(url)) {\n                refused_reason = Some(browser_policy::Refusal::Blocked.code().to_owned());\n                \"about:blank\"\n            } else if let Some(why) = browser_policy::frame_guard(url, true, &file_roots) {\n                refused_reason = Some(why.code().to_owned());\n                \"about:blank\"\n            } else if agent_driven && !isolated && self.permissions.has_inherited_default_grant(url) {"
+      ],
+      [
+        "            preview_grant.clone(),\n            context_ready.clone(),",
+        "            preview_grant.clone(),\n            embed_scope.clone(),\n            context_ready.clone(),"
+      ],
+      [
+        "        let life_span = crate::prompts::TabLifeSpanHandler::new(\n            tab_id, is_preview, context_ready.clone(), prompts.clone(), self.out_tx.clone(),\n        );",
+        "        let life_span = crate::prompts::TabLifeSpanHandler::new(\n            tab_id, is_preview, embed_scope, context_ready.clone(), prompts.clone(), self.out_tx.clone(),\n        );"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/browser-engine/src/engine/extensions.rs",
+    "replacements": [
+      [
+        "            None,\n            context_ready.clone(),",
+        "            None,\n            None,\n            context_ready.clone(),"
+      ],
+      [
+        "        let life_span = TabLifeSpanHandler::new(u64::MAX, false, context_ready.clone(), prompts.clone(), null_out.clone());",
+        "        let life_span = TabLifeSpanHandler::new(u64::MAX, false, None, context_ready.clone(), prompts.clone(), null_out.clone());"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/browser-engine/src/handlers/request.rs",
+    "replacements": [
+      [
+        "    pub struct TabResourceRequestHandler {\n        file_roots: Arc<Mutex<Vec<String>>>,\n        context_ready: Arc<AtomicBool>,",
+        "    pub struct TabResourceRequestHandler {\n        file_roots: Arc<Mutex<Vec<String>>>,\n        embed_scope: Option<Arc<browser_policy::EmbedScope>>,\n        context_ready: Arc<AtomicBool>,"
+      ],
+      [
+        "            let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();\n            if !self.context_ready.load(Ordering::Acquire) {\n                return if is_about_blank(&url) { ReturnValue::CONTINUE } else { ReturnValue::CANCEL };\n            }\n            let roots = self.file_roots.lock().unwrap().clone();\n            if browser_policy::subresource_allowed(&url, &roots) {\n                ReturnValue::CONTINUE\n            } else {\n                ReturnValue::CANCEL\n            }",
+        "            let url = request.as_deref().map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();\n            if !self.context_ready.load(Ordering::Acquire) {\n                return if is_about_blank(&url) { ReturnValue::CONTINUE } else { ReturnValue::CANCEL };\n            }\n            let roots = self.file_roots.lock().unwrap().clone();\n            if !browser_policy::subresource_allowed(&url, &roots) {\n                return ReturnValue::CANCEL;\n            }\n            if let Some(scope) = &self.embed_scope\n                && let Some(req) = request\n                && let Some((name, value)) = scope.auth_header_for_url(&url)\n            {\n                req.set_header_by_name(Some(&CefString::from(name)), Some(&CefString::from(value)), 1);\n            }\n            ReturnValue::CONTINUE"
+      ],
+      [
+        "        fn on_resource_redirect(\n            &self,\n            browser: Option<&mut Browser>,\n            frame: Option<&mut Frame>,\n            _request: Option<&mut Request>,\n            _response: Option<&mut Response>,\n            new_url: Option<&mut CefString>,\n        ) {\n            let Some(new_url) = new_url else { return };\n            if !self.context_ready.load(Ordering::Acquire) {\n                *new_url = CefString::from(\"\");\n                return;\n            }\n            let target = new_url.to_string();\n            if crate::extensions::manifest::is_pdf_extension_url(&target) {\n                *new_url = CefString::from(\"\");\n                return;\n            }",
+        "        fn on_resource_redirect(\n            &self,\n            browser: Option<&mut Browser>,\n            frame: Option<&mut Frame>,\n            request: Option<&mut Request>,\n            _response: Option<&mut Response>,\n            new_url: Option<&mut CefString>,\n        ) {\n            let Some(new_url) = new_url else { return };\n            if !self.context_ready.load(Ordering::Acquire) {\n                *new_url = CefString::from(\"\");\n                return;\n            }\n            let target = new_url.to_string();\n            if crate::extensions::manifest::is_pdf_extension_url(&target) {\n                *new_url = CefString::from(\"\");\n                return;\n            }\n            if let Some(scope) = &self.embed_scope {\n                if self.is_main_navigation && !scope.allows_navigation(&target) {\n                    *new_url = CefString::from(\"\");\n                    return;\n                }\n                let was_authed = request\n                    .as_deref()\n                    .map(|r| CefString::from(&r.url()).to_string())\n                    .is_some_and(|orig| scope.auth_header_for_url(&orig).is_some());\n                if was_authed && scope.auth_header_for_url(&target).is_none() {\n                    *new_url = CefString::from(\"\");\n                    return;\n                }\n            }"
+      ],
+      [
+        "        ext_policy: TabExtPolicy,\n        preview: Option<Arc<crate::preview::PreviewGrant>>,\n        context_ready: Arc<AtomicBool>,",
+        "        ext_policy: TabExtPolicy,\n        preview: Option<Arc<crate::preview::PreviewGrant>>,\n        embed_scope: Option<Arc<browser_policy::EmbedScope>>,\n        context_ready: Arc<AtomicBool>,"
+      ],
+      [
+        "            let roots = self.file_roots.lock().unwrap().clone();\n            if let Some(why) = browser_policy::frame_guard(&url, is_main, &roots) {",
+        "            if is_main && let Some(scope) = &self.embed_scope && !scope.allows_navigation(&url) {\n                if scope.externalize_off_origin\n                    && user_gesture != 0\n                    && url.len() <= crate::prompts::MAX_POPUP_URL_BYTES\n                    && browser_policy::destination_origin(&url).is_some()\n                    && browser_policy::is_safe_os_external_url(&url)\n                {\n                    let _ = self.out_tx.send(EngineMsg::PopupOpen { tab_id: self.tab_id, url, background: false });\n                } else {\n                    emit_refused(&self.out_tx, self.tab_id, browser_policy::Refusal::Blocked);\n                }\n                return 1;\n            }\n            let roots = self.file_roots.lock().unwrap().clone();\n            if let Some(why) = browser_policy::frame_guard(&url, is_main, &roots) {"
+      ],
+      [
+        "            let roots = self.file_roots.lock().unwrap().clone();\n            if url.len() > crate::prompts::MAX_POPUP_URL_BYTES {",
+        "            if let Some(scope) = &self.embed_scope && !scope.allows_navigation(&url) {\n                if scope.externalize_off_origin\n                    && user_gesture != 0\n                    && url.len() <= crate::prompts::MAX_POPUP_URL_BYTES\n                    && browser_policy::destination_origin(&url).is_some()\n                    && browser_policy::is_safe_os_external_url(&url)\n                {\n                    let _ = self.out_tx.send(EngineMsg::PopupOpen { tab_id: self.tab_id, url, background: false });\n                } else {\n                    emit_refused(&self.out_tx, self.tab_id, browser_policy::Refusal::Blocked);\n                }\n                return 1;\n            }\n            let roots = self.file_roots.lock().unwrap().clone();\n            if url.len() > crate::prompts::MAX_POPUP_URL_BYTES {"
+      ],
+      [
+        "            Some(TabResourceRequestHandler::new(\n                self.file_roots.clone(),\n                self.context_ready.clone(),",
+        "            Some(TabResourceRequestHandler::new(\n                self.file_roots.clone(),\n                self.embed_scope.clone(),\n                self.context_ready.clone(),"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/browser-engine/src/prompts.rs",
+    "replacements": [
+      [
+        "    pub struct TabLifeSpanHandler {\n        tab_id: u64,\n        is_preview: bool,\n        context_ready: Arc<AtomicBool>,",
+        "    pub struct TabLifeSpanHandler {\n        tab_id: u64,\n        is_preview: bool,\n        embed_scope: Option<Arc<browser_policy::EmbedScope>>,\n        context_ready: Arc<AtomicBool>,"
+      ],
+      [
+        "            if self.is_preview {",
+        "            if let Some(scope) = &self.embed_scope {\n                if scope.externalize_off_origin\n                    && user_gesture != 0\n                    && url.len() <= MAX_POPUP_URL_BYTES\n                    && browser_policy::destination_origin(&url).is_some()\n                    && browser_policy::is_safe_os_external_url(&url)\n                    && self.prompts.popup_credit.swap(false, Ordering::AcqRel)\n                {\n                    let _ = self.out_tx.send(EngineMsg::PopupOpen {\n                        tab_id: self.tab_id,\n                        url,\n                        background: false,\n                    });\n                } else {\n                    let _ = self.out_tx.send(EngineMsg::Refused {\n                        tab_id: self.tab_id,\n                        reason: browser_policy::Refusal::Blocked.code().to_owned(),\n                    });\n                }\n                return 1;\n            }\n            if self.is_preview {"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/features/browser/src/openers.rs",
+    "replacements": [
+      [
+        "        if app.is_embed_tab( popup.opener_tab_id) {\n            continue;\n        }",
+        "        if app.is_embed_tab(popup.opener_tab_id) {\n            if browser_policy::destination_origin(&popup.url).is_some()\n                && browser_policy::is_safe_os_external_url(&popup.url)\n            {\n                let external = popup.url.clone();\n                app.defer(Box::new(move |s: &mut dyn BrowserSurfaceHost, tx: &mut rune::Tx| {\n                    s.open_external_url(tx, &external);\n                }));\n                changed = true;\n            }\n            continue;\n        }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/native/embeds/mod.rs",
+    "replacements": [
+      [
+        "#[cfg(not(target_arch = \"wasm32\"))]\npub mod machine;",
+        "#[cfg(not(target_arch = \"wasm32\"))]\npub mod machine;\n#[cfg(not(target_arch = \"wasm32\"))]\npub mod markov_auth;"
+      ],
+      [
+        "        EmbedAction::Navigate { id, url } => {\n            let event = match validate_embed_url(&url) {\n                Ok(target) => EmbedEvent::Navigate(Box::new(target)),\n                Err(error) => EmbedEvent::NavigateRefused { url, error },\n            };\n            step_embed(host, plugin, &id, event, false, tx);\n        }",
+        "        EmbedAction::Navigate { id, url } => {\n            let scope_denied = host\n                .embeds()\n                .get_owned(plugin, &id)\n                .and_then(|e| e.embed_scope.as_ref())\n                .is_some_and(|scope| !scope.allows_navigation(&url));\n            let event = if scope_denied {\n                EmbedEvent::NavigateRefused {\n                    url,\n                    error: \"Off-origin navigation is disallowed for this scoped embed.\".to_owned(),\n                }\n            } else {\n                match validate_embed_url(&url) {\n                    Ok(target) => EmbedEvent::Navigate(Box::new(target)),\n                    Err(error) => EmbedEvent::NavigateRefused { url, error },\n                }\n            };\n            step_embed(host, plugin, &id, event, false, tx);\n        }"
+      ],
+      [
+        "PendingEmbedCdpKind::DrainMessages(_)",
+        "PendingEmbedCdpKind::DrainMessages { .. }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/native/embeds/host.rs",
+    "replacements": [
+      [
+        "    fn open_embed_tab(\n        &mut self,\n        initial_url: &str,\n        title: &str,\n        plugin_name: &str,\n        width: f32,\n        height: f32,\n    ) -> u64;",
+        "    fn open_embed_tab(\n        &mut self,\n        initial_url: &str,\n        title: &str,\n        plugin_name: &str,\n        width: f32,\n        height: f32,\n        embed_scope: Option<browser_policy::EmbedScope>,\n    ) -> u64;\n    fn tab_url(&self, tab_id: u64) -> Option<String>;"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/native/embeds/adapter.rs",
+    "replacements": [
+      [
+        "    fn open_embed_tab(\n        &mut self,\n        initial_url: &str,\n        title: &str,\n        plugin_name: &str,\n        width: f32,\n        height: f32,\n    ) -> u64 {\n        let tab_id = if App::use_mock_browser(self) {\n            let id = self.workspace_panes.browser.host.insert_mock_tab(\n                initial_url,\n                title,\n                EngineStatus::Ready,\n            );\n            self.workspace_panes\n                .browser\n                .host\n                .set_mock_history(id, false, false);\n            id\n        } else {\n            self.workspace_panes.browser.host.open_tab_with_context(\n                initial_url,\n                Vec::new(),\n                ContextKind::Private,\n                false,\n                true,\n            )\n        };",
+        "    fn open_embed_tab(\n        &mut self,\n        initial_url: &str,\n        title: &str,\n        plugin_name: &str,\n        width: f32,\n        height: f32,\n        embed_scope: Option<browser_policy::EmbedScope>,\n    ) -> u64 {\n        let tab_id = if App::use_mock_browser(self) {\n            let id = self.workspace_panes.browser.host.insert_mock_tab(\n                initial_url,\n                title,\n                EngineStatus::Ready,\n            );\n            self.workspace_panes\n                .browser\n                .host\n                .set_mock_history(id, false, false);\n            id\n        } else if embed_scope.is_some() {\n            self.workspace_panes\n                .browser\n                .host\n                .open_embed_tab_with_scope(initial_url, embed_scope)\n        } else {\n            self.workspace_panes.browser.host.open_tab_with_context(\n                initial_url,\n                Vec::new(),\n                ContextKind::Private,\n                false,\n                true,\n            )\n        };"
+      ],
+      [
+        "    fn has_tab(&self, tab_id: u64) -> bool {\n        self.workspace_panes.browser.host.tab(tab_id).is_some()\n    }",
+        "    fn has_tab(&self, tab_id: u64) -> bool {\n        self.workspace_panes.browser.host.tab(tab_id).is_some()\n    }\n\n    fn tab_url(&self, tab_id: u64) -> Option<String> {\n        self.workspace_panes.browser.host.tab(tab_id).map(|t| t.url.clone())\n    }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/native/embeds/machine.rs",
+    "replacements": [
+      [
+        "    #[cfg(not(target_arch = \"wasm32\"))]\n    pub pending_inbound: PendingInbound,\n}",
+        "    #[cfg(not(target_arch = \"wasm32\"))]\n    pub pending_inbound: PendingInbound,\n    #[cfg(not(target_arch = \"wasm32\"))]\n    pub embed_scope: Option<browser_policy::EmbedScope>,\n    #[cfg(not(target_arch = \"wasm32\"))]\n    pub nav_generation: u64,\n    #[cfg(not(target_arch = \"wasm32\"))]\n    pub committed_origin: Option<String>,\n}"
+      ],
+      [
+        "    DrainMessages(DrainMode),\n}",
+        "    DrainMessages { mode: DrainMode, nav_gen: u64 },\n}"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/native/embeds/create.rs",
+    "replacements": [
+      [
+        "    background_color: Option<opencode_plugin_spec::ColorSpec>,\n    initial_css: Option<String>,\n}",
+        "    background_color: Option<opencode_plugin_spec::ColorSpec>,\n    initial_css: Option<String>,\n    embed_scope: Option<browser_policy::EmbedScope>,\n}"
+      ],
+      [
+        "pub(super) fn validate_request(\n    opts: opencode_plugin_spec::EmbedCreateOptions,\n) -> Result<CreateRequest, String> {",
+        "pub(super) fn validate_request(\n    opts: opencode_plugin_spec::EmbedCreateOptions,\n    embed_scope: Option<browser_policy::EmbedScope>,\n) -> Result<CreateRequest, String> {"
+      ],
+      [
+        "        background_color: opts.background_color,\n        initial_css: opts.css.filter(|s| !s.is_empty()),\n    })\n}",
+        "        background_color: opts.background_color,\n        initial_css: opts.css.filter(|s| !s.is_empty()),\n        embed_scope,\n    })\n}"
+      ],
+      [
+        "    embeds.entries.insert(embed_id.clone(), new_entry(plugin_id, vm_id, phase, background_color, initial_css));\n    embed_id",
+        "    embeds.entries.insert(embed_id.clone(), new_entry(plugin_id, vm_id, phase, background_color, initial_css, None));\n    embed_id"
+      ],
+      [
+        "    let CreateRequest { target, title, width, height, background_color, initial_css } = req;",
+        "    let CreateRequest { target, title, width, height, background_color, initial_css, embed_scope } = req;"
+      ],
+      [
+        "    let tab_id = host.open_embed_tab(initial_url, &title, &plugin_name, width, height);",
+        "    let tab_id = host.open_embed_tab(initial_url, &title, &plugin_name, width, height, embed_scope.clone());"
+      ],
+      [
+        "    embeds.entries.insert(embed_id.clone(), new_entry(plugin_id, vm_id, phase, background_color, initial_css));\n    host.sync_visible_browser_tabs();",
+        "    embeds.entries.insert(embed_id.clone(), new_entry(plugin_id, vm_id, phase, background_color, initial_css, embed_scope));\n    host.sync_visible_browser_tabs();"
+      ],
+      [
+        "fn new_entry(\n    plugin_id: Rc<str>,\n    vm_id: Option<u64>,\n    phase: EmbedPhase,\n    background_color: Option<opencode_plugin_spec::ColorSpec>,\n    initial_css: Option<String>,\n) -> EmbedEntry {",
+        "fn new_entry(\n    plugin_id: Rc<str>,\n    vm_id: Option<u64>,\n    phase: EmbedPhase,\n    background_color: Option<opencode_plugin_spec::ColorSpec>,\n    initial_css: Option<String>,\n    embed_scope: Option<browser_policy::EmbedScope>,\n) -> EmbedEntry {"
+      ],
+      [
+        "        #[cfg(not(target_arch = \"wasm32\"))]\n        pending_inbound: PendingInbound::default(),\n    }",
+        "        #[cfg(not(target_arch = \"wasm32\"))]\n        pending_inbound: PendingInbound::default(),\n        #[cfg(not(target_arch = \"wasm32\"))]\n        embed_scope,\n        #[cfg(not(target_arch = \"wasm32\"))]\n        nav_generation: 0,\n        #[cfg(not(target_arch = \"wasm32\"))]\n        committed_origin: None,\n    }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/native/embeds/service.rs",
+    "replacements": [
+      [
+        "use opencode_plugin_runtime::js::{\n    Completer, Data, DirectArgs, HostCtx, JsResult, Key, Val, arg_i64, arg_opt_decode,\n    async_method, val_to_data,\n};",
+        "use opencode_plugin_runtime::js::{\n    Completer, Data, DirectArgs, HostCtx, JsResult, Key, Val, arg_i64, arg_opt_decode,\n    arg_val, async_method, val_to_data,\n};"
+      ],
+      [
+        "fn create_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {\n    let opts: opencode_plugin_spec::EmbedCreateOptions =\n        arg_opt_decode(ctx, args, 0, \"Embeds.CreateAsync\")?;\n    let (plugin_id, vm_id) = caller_identity(ctx)?;\n    let req = match create::validate_request(opts) {",
+        "fn create_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {\n    let raw_opts = arg_val(args, 0);\n    let opts: opencode_plugin_spec::EmbedCreateOptions =\n        arg_opt_decode(ctx, args, 0, \"Embeds.CreateAsync\")?;\n    let vmx = super::super::vmx_of(ctx)\n        .ok_or_else(|| opencode_plugin_runtime::js::JsError::runtime(\"the plugin host isn't set up\"))?;\n    let embed_scope = super::markov_auth::extract_embed_scope(ctx, &vmx, raw_opts, opts.url.as_deref())?;\n    let (plugin_id, vm_id) = caller_identity(ctx)?;\n    let req = match create::validate_request(opts, embed_scope) {"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/native/embeds/bridge.rs",
+    "replacements": [
+      [
+        "        entry.synced_ready = true;\n        entry.bridge_wait.step(BridgeWaitEvent::Synced);",
+        "        entry.synced_ready = true;\n        entry.nav_generation = entry.nav_generation.wrapping_add(1).max(1);\n        entry.committed_origin = browser_policy::destination_origin(entry.phase.url());\n        entry.bridge_wait.step(BridgeWaitEvent::Synced);"
+      ],
+      [
+        "const BRIDGE_WAIT_JS: &str = \"(() => {    const b = window.__opencodeBridge;    return (b && typeof b.wait === 'function') ? b.wait() : null;})()\";",
+        "const BRIDGE_WAIT_JS: &str = \"(() => {    const b = window.__opencodeBridge;    if (!b || typeof b.wait !== 'function') return null;    const origin = (window.location && typeof window.location.origin === 'string') ? window.location.origin : '';    return Promise.resolve(b.wait()).then((messages) => ({ origin, messages }));})()\";"
+      ],
+      [
+        "        for (&req_id, pending) in &embeds.pending_cdp {\n            if !matches!(pending.kind, PendingEmbedCdpKind::DrainMessages(DrainMode::Awaiting))",
+        "        for (&req_id, pending) in &embeds.pending_cdp {\n            if !matches!(pending.kind, PendingEmbedCdpKind::DrainMessages { mode: DrainMode::Awaiting, .. })"
+      ],
+      [
+        "            let in_flight = embeds.pending_cdp.values().any(|p| {\n                p.tab_id == *tab_id && matches!(p.kind, PendingEmbedCdpKind::DrainMessages(_))\n            });",
+        "            let in_flight = embeds.pending_cdp.values().any(|p| {\n                p.tab_id == *tab_id && matches!(p.kind, PendingEmbedCdpKind::DrainMessages { .. })\n            });"
+      ],
+      [
+        "                BridgeWaitPoll::Arm { reinstall } => due.push((id.clone(), *tab_id, reinstall)),",
+        "                BridgeWaitPoll::Arm { reinstall } => due.push((id.clone(), *tab_id, reinstall, entry.nav_generation)),"
+      ],
+      [
+        "    let mut due: Vec<(String, u64, bool)> = Vec::new();",
+        "    let mut due: Vec<(String, u64, bool, u64)> = Vec::new();"
+      ],
+      [
+        "    for (embed_id, tab_id, reinstall) in due {\n        if reinstall {\n            eval_fire_and_forget(host, tab_id, BRIDGE_INSTALL_JS.to_owned());\n        }\n        let params = serde_json::json!({ \"expression\": BRIDGE_WAIT_JS, \"returnByValue\": true, \"awaitPromise\": true });\n        match host.send_cdp(tab_id, \"Runtime.evaluate\", params) {\n            Ok(req_id) => {\n                host.embeds_mut().pending_cdp.insert(\n                    req_id,\n                    PendingEmbedCdp {\n                        embed_id,\n                        tab_id,\n                        deadline: now + DRAIN_SAFETY_TIMEOUT,\n                        kind: PendingEmbedCdpKind::DrainMessages(DrainMode::Awaiting),\n                    },\n                );\n            }",
+        "    for (embed_id, tab_id, reinstall, nav_gen) in due {\n        if reinstall {\n            eval_fire_and_forget(host, tab_id, BRIDGE_INSTALL_JS.to_owned());\n        }\n        let params = serde_json::json!({ \"expression\": BRIDGE_WAIT_JS, \"returnByValue\": true, \"awaitPromise\": true });\n        match host.send_cdp(tab_id, \"Runtime.evaluate\", params) {\n            Ok(req_id) => {\n                host.embeds_mut().pending_cdp.insert(\n                    req_id,\n                    PendingEmbedCdp {\n                        embed_id,\n                        tab_id,\n                        deadline: now + DRAIN_SAFETY_TIMEOUT,\n                        kind: PendingEmbedCdpKind::DrainMessages { mode: DrainMode::Awaiting, nav_gen },\n                    },\n                );\n            }"
+      ],
+      [
+        "    if let Some(pending) = host.embeds_mut().pending_cdp.get_mut(&req_id) {\n        pending.kind = PendingEmbedCdpKind::DrainMessages(DrainMode::Cancelling);\n        pending.deadline = now + EVAL_TIMEOUT;\n    }",
+        "    if let Some(pending) = host.embeds_mut().pending_cdp.get_mut(&req_id) {\n        let nav_gen = match pending.kind {\n            PendingEmbedCdpKind::DrainMessages { nav_gen, .. } => nav_gen,\n            _ => 0,\n        };\n        pending.kind = PendingEmbedCdpKind::DrainMessages { mode: DrainMode::Cancelling, nav_gen };\n        pending.deadline = now + EVAL_TIMEOUT;\n    }"
+      ],
+      [
+        "    Messages(Vec<(usize, Data)>),",
+        "    Messages { origin: Option<String>, items: Vec<(usize, Data)> },"
+      ],
+      [
+        "    let Some(arr) = val.as_array() else {\n        return BridgeReply::Error;\n    };\n    if arr.is_empty() {\n        return BridgeReply::Empty { had_raw: false };\n    }\n    let mut out = Vec::new();\n    let mut total_bytes = 0usize;\n    for item in arr.iter().take(64) {\n        let Some(raw) = item.as_str() else { continue };\n        if raw.len() > MAX_EMBED_MSG_BYTES || total_bytes.saturating_add(raw.len()) > MAX_EMBED_MSG_BYTES {\n            continue;\n        }\n        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {\n            total_bytes = total_bytes.saturating_add(raw.len());\n            out.push((raw.len(), json_to_data(&parsed)));\n        }\n    }\n    if out.is_empty() { BridgeReply::Empty { had_raw: true } } else { BridgeReply::Messages(out) }",
+        "    let (origin, arr) = if let Some(obj) = val.as_object() {\n        let origin = obj.get(\"origin\").and_then(serde_json::Value::as_str).map(str::to_owned);\n        let Some(arr) = obj.get(\"messages\").and_then(serde_json::Value::as_array) else {\n            return BridgeReply::Error;\n        };\n        (origin, arr)\n    } else if let Some(arr) = val.as_array() {\n        (None, arr)\n    } else {\n        return BridgeReply::Error;\n    };\n    if arr.is_empty() {\n        return BridgeReply::Empty { had_raw: false };\n    }\n    let mut out = Vec::new();\n    let mut total_bytes = 0usize;\n    for item in arr.iter().take(64) {\n        let Some(raw) = item.as_str() else { continue };\n        if raw.len() > MAX_EMBED_MSG_BYTES || total_bytes.saturating_add(raw.len()) > MAX_EMBED_MSG_BYTES {\n            continue;\n        }\n        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {\n            total_bytes = total_bytes.saturating_add(raw.len());\n            out.push((raw.len(), json_to_data(&parsed)));\n        }\n    }\n    if out.is_empty() { BridgeReply::Empty { had_raw: true } } else { BridgeReply::Messages { origin, items: out } }"
+      ],
+      [
+        "pub(super) fn deliver_or_buffer_messages(\n    host: &mut dyn EmbedsHost,\n    embed_id: &str,\n    tab_id: u64,\n    msgs: Vec<(usize, Data)>,\n) -> bool {\n    let subscribed = {\n        let host_ref: &dyn EmbedsHost = host;\n        let embeds = host_ref.embeds();\n        let Some(entry) = embeds.entries.get(embed_id) else { return false };\n        if !matches!(entry.phase, EmbedPhase::Ready { tab_id: cur, .. } if cur == tab_id)\n            || !entry.synced_ready\n            || !host_ref.has_tab(tab_id)\n        {\n            return false;\n        }\n        has_message_listener(host_ref, embeds, &entry.plugin_id, entry.vm_id)\n    };",
+        "pub(super) fn deliver_or_buffer_messages(\n    host: &mut dyn EmbedsHost,\n    embed_id: &str,\n    tab_id: u64,\n    expected_nav_gen: u64,\n    reported_origin: Option<&str>,\n    msgs: Vec<(usize, Data)>,\n) -> bool {\n    let subscribed = {\n        let host_ref: &dyn EmbedsHost = host;\n        let embeds = host_ref.embeds();\n        let Some(entry) = embeds.entries.get(embed_id) else { return false };\n        if !matches!(entry.phase, EmbedPhase::Ready { tab_id: cur, .. } if cur == tab_id)\n            || !entry.synced_ready\n            || !host_ref.has_tab(tab_id)\n            || entry.nav_generation != expected_nav_gen\n        {\n            return false;\n        }\n        if let Some(scope) = &entry.embed_scope {\n            let live_origin = host_ref\n                .tab_url(tab_id)\n                .as_deref()\n                .and_then(browser_policy::destination_origin);\n            let origin_ok = browser_policy::validate_bridge_message(\n                &scope.allowed_origin,\n                entry.committed_origin.as_deref(),\n                reported_origin,\n                expected_nav_gen,\n                entry.nav_generation,\n            ) && live_origin.as_deref() == Some(scope.allowed_origin.as_str());\n            if !origin_ok {\n                return false;\n            }\n        }\n        has_message_listener(host_ref, embeds, &entry.plugin_id, entry.vm_id)\n    };"
+      ],
+      [
+        "            .any(|p| matches!(p.kind, PendingEmbedCdpKind::DrainMessages(DrainMode::Awaiting)));",
+        "            .any(|p| matches!(p.kind, PendingEmbedCdpKind::DrainMessages { mode: DrainMode::Awaiting, .. }));"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/native/embeds/poll.rs",
+    "replacements": [
+      [
+        "            PendingEmbedCdpKind::HtmlInject | PendingEmbedCdpKind::DrainMessages(_) => {}",
+        "            PendingEmbedCdpKind::HtmlInject | PendingEmbedCdpKind::DrainMessages { .. } => {}"
+      ],
+      [
+        "                    if invalidate {\n                        entry.synced_ready = false;\n                        entry.bridge_wait.step(BridgeWaitEvent::Unsynced);\n                        entry.pending_inbound.clear();\n                    }",
+        "                    if invalidate {\n                        entry.synced_ready = false;\n                        entry.nav_generation = entry.nav_generation.wrapping_add(1).max(1);\n                        entry.committed_origin = None;\n                        entry.bridge_wait.step(BridgeWaitEvent::Unsynced);\n                        entry.pending_inbound.clear();\n                    }"
+      ],
+      [
+        "                            if !matches!(\n                                p.kind,\n                                PendingEmbedCdpKind::DrainMessages(DrainMode::Awaiting)\n                            ) {",
+        "                            if !matches!(\n                                p.kind,\n                                PendingEmbedCdpKind::DrainMessages { mode: DrainMode::Awaiting, .. }\n                            ) {"
+      ],
+      [
+        "                PendingEmbedCdpKind::DrainMessages(mode) => {\n                    match super::bridge::decode_drained_messages(reply) {\n                        BridgeReply::Messages(msgs) => {\n                            changed |= super::bridge::deliver_or_buffer_messages(\n                                app,\n                                &pending.embed_id,\n                                pending.tab_id,\n                                msgs,\n                            );\n                        }",
+        "                PendingEmbedCdpKind::DrainMessages { mode, nav_gen } => {\n                    match super::bridge::decode_drained_messages(reply) {\n                        BridgeReply::Messages { origin, items } => {\n                            changed |= super::bridge::deliver_or_buffer_messages(\n                                app,\n                                &pending.embed_id,\n                                pending.tab_id,\n                                nav_gen,\n                                origin.as_deref(),\n                                items,\n                            );\n                        }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/services/net/http.rs",
+    "replacements": [
+      [
+        "                    .proxy(None)\n                    .http_status_as_error(false)\n                    .build(),",
+        "                    .proxy(None)\n                    .max_redirects(0)\n                    .http_status_as_error(false)\n                    .build(),"
+      ],
+      [
+        "                    .timeout_global(Some(DEFAULT_HTTP_TIMEOUT))\n                    .http_status_as_error(false)\n                    .build(),",
+        "                    .timeout_global(Some(DEFAULT_HTTP_TIMEOUT))\n                    .max_redirects(0)\n                    .http_status_as_error(false)\n                    .build(),"
+      ],
+      [
+        "    let status = resp.status().as_u16();",
+        "    let status = resp.status().as_u16();\n    if (300..400).contains(&status) {\n        done.complete(failed_response(format!(\"HTTP redirect ({status}) refused\")));\n        return;\n    }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/opencode-plugin-runtime/src/tasks.rs",
+    "replacements": [
+      [
+        "    const HEALTH_SPEC: PoolSpec = PoolSpec {\n        prefix: \"health-probe\",\n        max_workers: 4,\n        thread_tag: \"desktop.server_sse\",\n    };",
+        "    const HEALTH_SPEC: PoolSpec = PoolSpec {\n        prefix: \"health-probe\",\n        max_workers: 4,\n        thread_tag: \"desktop.server_sse\",\n    };\n\n    /// Dedicated lane for long-running stateless generation calls (`POST /api/experimental/generate/text`)\n    /// so concurrent generations never starve lease heartbeats on `BACKGROUND`.\n    const GENERATION_SPEC: PoolSpec = PoolSpec {\n        prefix: \"plugin-gen\",\n        max_workers: 8,\n        thread_tag: \"desktop.plugins\",\n    };"
+      ],
+      [
+        "    static BACKGROUND: OnceLock<Pool> = OnceLock::new();\n    static FOREGROUND: OnceLock<Pool> = OnceLock::new();\n    static HEALTH: OnceLock<Pool> = OnceLock::new();",
+        "    static BACKGROUND: OnceLock<Pool> = OnceLock::new();\n    static FOREGROUND: OnceLock<Pool> = OnceLock::new();\n    static HEALTH: OnceLock<Pool> = OnceLock::new();\n    static GENERATION: OnceLock<Pool> = OnceLock::new();"
+      ],
+      [
+        "    pub(super) fn run_health(job: Job) {\n        enqueue(HEALTH.get_or_init(|| Pool::new(HEALTH_SPEC)), job);\n    }",
+        "    pub(super) fn run_health(job: Job) {\n        enqueue(HEALTH.get_or_init(|| Pool::new(HEALTH_SPEC)), job);\n    }\n\n    pub(super) fn run_generation(job: Job) {\n        enqueue(GENERATION.get_or_init(|| Pool::new(GENERATION_SPEC)), job);\n    }"
+      ],
+      [
+        "#[cfg(not(target_arch = \"wasm32\"))]\n#[inline(never)]\nfn run_health_async_boxed(fut: BoxFuture<'static, ()>) {\n    native::run_health(async_job(fut));\n}",
+        "#[cfg(not(target_arch = \"wasm32\"))]\n#[inline(never)]\nfn run_health_async_boxed(fut: BoxFuture<'static, ()>) {\n    native::run_health(async_job(fut));\n}\n\n#[cfg(not(target_arch = \"wasm32\"))]\n#[inline(never)]\nfn run_generation_async_boxed(fut: BoxFuture<'static, ()>) {\n    native::run_generation(async_job(fut));\n}"
+      ],
+      [
+        "/// Async counterpart of [`run_health`] on `wasm32` (delegates to [`run_async`]).\n#[cfg(target_arch = \"wasm32\")]\npub fn run_health_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {\n    run_async_boxed(Box::pin(fut));\n}",
+        "/// Async counterpart of [`run_health`] on `wasm32` (delegates to [`run_async`]).\n#[cfg(target_arch = \"wasm32\")]\npub fn run_health_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {\n    run_async_boxed(Box::pin(fut));\n}\n\n/// Executes a long-running stateless generation request on the isolated `plugin-gen` lane.\n#[cfg(not(target_arch = \"wasm32\"))]\npub fn run_generation_async<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) {\n    run_generation_async_boxed(Box::pin(fut));\n}\n\n/// Async counterpart of [`run_generation_async`] on `wasm32`.\n#[cfg(target_arch = \"wasm32\")]\npub fn run_generation_async<F: std::future::Future<Output = ()> + 'static>(fut: F) {\n    run_async_boxed(Box::pin(fut));\n}"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/services/net/mod.rs",
+    "replacements": [
+      [
+        "fn server_opts_from_spec(\n    opts: Option<spec::ServerRequestOptions>,\n) -> (Option<String>, ServerReqParams) {\n    let opts = opts.unwrap_or_default();\n    let explicit_server = opts.server.filter(|s| !s.is_empty());\n    let directory = opts.directory.filter(|s| !s.is_empty());\n    let headers: Vec<(String, String)> = opts.headers.unwrap_or_default().into_iter().collect();\n    let timeout = opts\n        .timeout\n        .filter(|t| t.is_finite() && *t > 0.0)\n        .and_then(|t| Duration::try_from_secs_f64(t.clamp(1.0, 300.0)).ok());\n    (explicit_server, ServerReqParams { directory, headers, timeout })\n}\n\nfn decode_server_opts(\n    ctx: &HostCtx<'_>,\n    options: Val,\n) -> JsResult<(Option<String>, ServerReqParams)> {\n    let opts: Option<spec::ServerRequestOptions> = if options.is_nullish() {\n        None\n    } else {\n        Some(\n            opencode_plugin_runtime::js::decode_data(&Data::from_val(ctx, options))\n                .map_err(|e| JsError::runtime(format!(\"ServerRequestOptions: {e}\")))?,\n        )\n    };\n    Ok(server_opts_from_spec(opts))\n}",
+        "pub(super) fn is_stateless_generation(method: &str, path: &str) -> bool {\n    let clean = path.strip_prefix(\"local:\").unwrap_or(path);\n    let base = clean.split('?').next().unwrap_or(clean);\n    method.trim().eq_ignore_ascii_case(\"POST\") && base == \"/api/experimental/generate/text\"\n}\n\nfn server_opts_from_spec_max(\n    opts: Option<spec::ServerRequestOptions>,\n    max_timeout_s: f64,\n) -> (Option<String>, ServerReqParams) {\n    let opts = opts.unwrap_or_default();\n    let explicit_server = opts.server.filter(|s| !s.is_empty());\n    let directory = opts.directory.filter(|s| !s.is_empty());\n    let headers: Vec<(String, String)> = opts.headers.unwrap_or_default().into_iter().collect();\n    let timeout = opts\n        .timeout\n        .filter(|t| t.is_finite() && *t > 0.0)\n        .and_then(|t| Duration::try_from_secs_f64(t.clamp(1.0, max_timeout_s)).ok());\n    (explicit_server, ServerReqParams { directory, headers, timeout })\n}\n\nfn server_opts_from_spec(\n    opts: Option<spec::ServerRequestOptions>,\n) -> (Option<String>, ServerReqParams) {\n    server_opts_from_spec_max(opts, 300.0)\n}\n\nfn decode_server_opts(\n    ctx: &HostCtx<'_>,\n    options: Val,\n    max_timeout_s: f64,\n) -> JsResult<(Option<String>, ServerReqParams)> {\n    let opts: Option<spec::ServerRequestOptions> = if options.is_nullish() {\n        None\n    } else {\n        Some(\n            opencode_plugin_runtime::js::decode_data(&Data::from_val(ctx, options))\n                .map_err(|e| JsError::runtime(format!(\"ServerRequestOptions: {e}\")))?,\n        )\n    };\n    Ok(server_opts_from_spec_max(opts, max_timeout_s))\n}"
+      ],
+      [
+        "    let (explicit_server, params) = decode_server_opts(ctx, options)?;",
+        "    let max_timeout_s = if is_stateless_generation(&method, &path) { 1800.0 } else { 300.0 };\n    let (explicit_server, params) = decode_server_opts(ctx, options, max_timeout_s)?;"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/services/net/response.rs",
+    "replacements": [
+      [
+        "                Some(srv) => {\n                    opencode_plugin_runtime::tasks::run_async(finish_server_request(\n                        PendingServerRequest {\n                            srv, method, path: clean, body, params, done,\n                            goal_probe: None, resume_choice: None,\n                        },\n                    ));\n                }",
+        "                Some(srv) => {\n                    spawn_server_task(PendingServerRequest {\n                        srv, method, path: clean, body, params, done,\n                        goal_probe: None, resume_choice: None,\n                    });\n                }"
+      ],
+      [
+        "            (Some(local), Some(own)) => {\n                opencode_plugin_runtime::tasks::run_async(finish_server_request(\n                    PendingServerRequest {\n                        srv: own, method, path: local, body, params, done,\n                        goal_probe: None, resume_choice: None,\n                    },\n                ));\n            }",
+        "            (Some(local), Some(own)) => {\n                spawn_server_task(PendingServerRequest {\n                    srv: own, method, path: local, body, params, done,\n                    goal_probe: None, resume_choice: None,\n                });\n            }"
+      ],
+      [
+        "                opencode_plugin_runtime::tasks::run_async(finish_server_request(\n                    PendingServerRequest {\n                        srv, method, path, body, params, done,\n                        goal_probe, resume_choice: None,\n                    },\n                ));",
+        "                spawn_server_task(PendingServerRequest {\n                    srv, method, path, body, params, done,\n                    goal_probe, resume_choice: None,\n                });"
+      ],
+      [
+        "async fn finish_server_request(req: PendingServerRequest) {",
+        "fn spawn_server_task(req: PendingServerRequest) {\n    if super::is_stateless_generation(&req.method, &req.path) {\n        opencode_plugin_runtime::tasks::run_generation_async(finish_server_request(req));\n    } else {\n        opencode_plugin_runtime::tasks::run_async(finish_server_request(req));\n    }\n}\n\nasync fn finish_server_request(req: PendingServerRequest) {"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/features/updater/src/config.rs",
+    "replacements": [
+      [
+        "const DEFAULT_SERVICE_URL: &str = \"https://opencode.ai/update\";",
+        "const DEFAULT_SERVICE_URL: &str = \"\";"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/features/updater/src/host.rs",
+    "replacements": [
+      [
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\nenum HostGate {",
+        "#[allow(dead_code)]\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\nenum HostGate {"
+      ],
+      [
+        "fn eval_host_gate(decision: Decision) -> HostGate {\n    if !decision.allowed() || decision == Decision::OptedIn {\n        return HostGate::Policy(decision);\n    }\n    if config::env_autoupdate_disabled() {\n        return HostGate::EnvDisabled;\n    }\n    if config::is_nix_install() {\n        return HostGate::PackageManaged;\n    }\n    HostGate::Policy(decision)\n}",
+        "fn eval_host_gate(_decision: Decision) -> HostGate {\n    // MarkovStudio disables upstream OpenCode auto-updates unconditionally.\n    let _ = (config::env_autoupdate_disabled, config::is_nix_install);\n    HostGate::EnvDisabled\n}"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/features/connect/src/view.rs",
+    "replacements": [
+      [
+        "const POPULAR: [&str; 10] = [\"opencode-go\", \"opencode\", \"google-ai-plan\", \"openai\", \"anthropic\", \"claude-agent\", \"github-copilot\", \"google\", \"openrouter\", \"vercel\"];",
+        "const POPULAR: [&str; 8] = [\"google-ai-plan\", \"openai\", \"anthropic\", \"claude-agent\", \"github-copilot\", \"google\", \"openrouter\", \"vercel\"];"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/features/settings/src/pages/models.rs",
+    "replacements": [
+      [
+        "pub(super) const POPULAR: [&str; 10] = [\"opencode-go\", \"opencode\", \"google-ai-plan\", \"openai\", \"anthropic\", \"claude-agent\", \"github-copilot\", \"google\", \"openrouter\", \"vercel\"];",
+        "pub(super) const POPULAR: [&str; 8] = [\"google-ai-plan\", \"openai\", \"anthropic\", \"claude-agent\", \"github-copilot\", \"google\", \"openrouter\", \"vercel\"];"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/features/settings/src/pages/providers/view.rs",
+    "replacements": [
+      [
+        "    let mut main = row().gap(8.0).center_y().child(text(name.to_owned()).font(NAME).color(p.text));\n    if id == \"opencode\" || id == \"opencode-go\" {\n        main = main.child(badge(p, t!(\"dialog.provider.tag.recommended\")));\n    }",
+        "    let main = row().gap(8.0).center_y().child(text(name.to_owned()).font(NAME).color(p.text));"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/features/settings/src/pages/appearance.rs",
+    "replacements": [
+      [
+        "\"https://opencode.ai/docs/themes\"",
+        "\"https://cshjin.github.io/markov/opencode-desktop/\""
+      ],
+      [
+        ".map_or((opencode_ui::themes::DEFAULT, \"OpenCode\"), |t| (t.id.as_str(), t.name.as_str()));",
+        ".map_or((opencode_ui::themes::DEFAULT, \"MarkovStudio\"), |t| (t.id.as_str(), t.name.as_str()));"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/features/settings/src/pages/console_link.rs",
+    "replacements": [
+      [
+        "const URL: &str = \"https://opencode.ai/docs/skills\";",
+        "const URL: &str = \"https://cshjin.github.io/markov/opencode-desktop/\";"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/session/composer/free_limit.rs",
+    "replacements": [
+      [
+        "use crate::{App, Route};",
+        "use crate::App;"
+      ],
+      [
+        "pub(crate) fn on_step_failed(s: &mut App, data: &Value) -> bool {\n    if data[\"error\"][\"type\"].as_str() != Some(\"provider.free-limit\") {\n        return false;\n    }\n    let server = s.checkout.active_untracked();\n    if s.kernel.slots.untracked(&FREE_LIMIT).has(server) {\n        return false;\n    }\n    let server = server.clone();\n    s.kernel.slots.get_mut(&FREE_LIMIT).hit.push(server);\n    #[cfg(all(target_arch = \"wasm32\", rune_wasm_split))]\n    crate::location_missing::split::lazy::maybe_schedule_background_load(s);\n    true\n}",
+        "pub(crate) fn on_step_failed(_s: &mut App, _data: &Value) -> bool {\n    // Suppress upstream OpenCode Go free-limit upsells in MarkovStudio.\n    false\n}"
+      ],
+      [
+        "pub(crate) fn shown(s: &App) -> bool {\n    let Route::Session { server, .. } = &*s.route else {\n        return false;\n    };\n    let active = !s.dock_shown()\n        && s.kernel.slots.get(&FREE_LIMIT).has(server)\n        && !s.composer_ext.pickers.has_paid_provider();\n    #[cfg(all(target_arch = \"wasm32\", rune_wasm_split))]\n    if active {\n        crate::location_missing::split::lazy::ensure_free_limit_loading(s);\n    }\n    active\n}",
+        "pub(crate) fn shown(_s: &App) -> bool {\n    false\n}"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/features/egg/src/input.rs",
+    "replacements": [
+      [
+        "fn ensure_live_at(s: &mut dyn EggHost, geo: Geo, now: f64) -> Option<&mut Live> {\n    if s.egg().live.is_none() {\n        if !s.is_gpu_renderer() || !gpu::on_gpu() { return None; }\n        let still = s.reduced_motion();\n        s.egg_mut().live = Some(Box::new(Live::new(now, geo, still)));\n    }\n    s.egg_mut().live.as_deref_mut()\n}",
+        "fn ensure_live_at(_s: &mut dyn EggHost, _geo: Geo, _now: f64) -> Option<&mut Live> {\n    let _ = (gpu::on_gpu, Live::new);\n    None\n}"
+      ],
+      [
+        "pub fn can_play_command(s: &dyn EggHost) -> bool {\n    let egg = s.egg();\n    egg.found\n        && !s.reduced_motion()\n        && s.is_draft_route()\n        && egg.live.as_deref().is_none_or(|l| l.auto == Auto::Off && matches!(l.state, State::Hidden | State::Idle { .. }))\n}",
+        "pub fn can_play_command(_s: &dyn EggHost) -> bool {\n    false\n}"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/shell/menus/menubar.rs",
+    "replacements": [
+      [
+        "            act_item(None, \"App/InstallCli\", t!(\"desktop.menu.installCli\"), Act::InstallCli),\n",
+        ""
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/shell/view/home/projects.rs",
+    "replacements": [
+      [
+        "    let help = nav_row(p, \"home-help\", &ic::HELP, t!(\"sidebar.help\")).on_press(|_: &mut App, tx: &mut Tx| {\n        crate::open_in::open_external(tx, \"https://opencode.ai/desktop-feedback\");\n    });\n    if stacked {\n        return col()\n            .key(\"home-utility\")\n            .w_full()\n            .pr(12.0)\n            .gap(4.0)\n            .child(automations.w_full())\n            .child(settings.w_full())\n            .child(help.w_full());\n    }\n    // `[&>button]:w-auto`: each as wide as its icon and label.\n    row().w_full().gap(4.0).justify_between().child(automations).child(settings).child(help)",
+        "    let import_label = if opencode_i18n::locale().id().starts_with(\"zh\") {\n        \"从其他 agent 导入…\"\n    } else {\n        \"Import from another agent…\"\n    };\n    let import_btn = nav_row(p, \"home-import-projects\", &ic::DOWNLOAD, import_label)\n        .on_press(|s: &mut App, tx: &mut Tx| crate::surfaces::markov_import::open(s, tx));\n    let help = nav_row(p, \"home-help\", &ic::HELP, t!(\"sidebar.help\")).on_press(|_: &mut App, tx: &mut Tx| {\n        crate::open_in::open_external(tx, \"https://cshjin.github.io/markov/opencode-desktop/\");\n    });\n    if stacked {\n        return col()\n            .key(\"home-utility\")\n            .w_full()\n            .pr(12.0)\n            .gap(4.0)\n            .child(import_btn.w_full())\n            .child(automations.w_full())\n            .child(settings.w_full())\n            .child(help.w_full());\n    }\n    row().w_full().gap(4.0).justify_between().child(import_btn).child(automations).child(settings).child(help)"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/surfaces/mod.rs",
+    "replacements": [
+      [
+        "pub mod glitch;\n",
+        "pub mod glitch;\npub mod markov_import;\n"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/kernel.rs",
+    "replacements": [
+      [
+        "    crate::glitch::register(b);\n",
+        "    crate::glitch::register(b);\n    crate::surfaces::markov_import::register(b);\n"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/assets/theme.json",
+    "replacements": [
+      [
+        " \"name\": \"OpenCode\",",
+        " \"name\": \"MarkovStudio\","
+      ],
+      [
+        "  \"grey-50\": \"#ffffffff\",\n  \"grey-100\": \"#fafafaff\",\n  \"grey-200\": \"#f2f2f2ff\",\n  \"grey-300\": \"#eeeeeeff\",\n  \"grey-400\": \"#dbdbdbff\",\n  \"grey-500\": \"#aeaeaeff\",\n  \"grey-600\": \"#808080ff\",\n  \"grey-700\": \"#5c5c5cff\",\n  \"grey-800\": \"#3a3a3aff\",\n  \"grey-900\": \"#2e2e2eff\",\n  \"grey-1000\": \"#242424ff\",\n  \"grey-1100\": \"#161616ff\",\n  \"grey-1200\": \"#080808ff\",",
+        "  \"grey-50\": \"#ffffffff\",\n  \"grey-100\": \"#fafbf8ff\",\n  \"grey-200\": \"#f1f4efff\",\n  \"grey-300\": \"#e9ede6ff\",\n  \"grey-400\": \"#dde3daff\",\n  \"grey-500\": \"#a9b3acff\",\n  \"grey-600\": \"#7b867fff\",\n  \"grey-700\": \"#56635cff\",\n  \"grey-800\": \"#37443eff\",\n  \"grey-900\": \"#2c3833ff\",\n  \"grey-1000\": \"#22302aff\",\n  \"grey-1100\": \"#16211dff\",\n  \"grey-1200\": \"#0a120fff\","
+      ],
+      [
+        "  \"background-bg-accent\": \"blue-600\",\n  \"background-bg-base\": \"grey-50\",",
+        "  \"background-bg-accent\": \"#315f49ff\",\n  \"background-bg-base\": \"grey-50\","
+      ],
+      [
+        "  \"icon-icon-accent\": \"blue-600\",\n  \"icon-icon-accent-hover\": \"blue-700\",",
+        "  \"icon-icon-accent\": \"#315f49ff\",\n  \"icon-icon-accent-hover\": \"#244b3cff\","
+      ],
+      [
+        "  \"text-text-accent\": \"blue-600\",\n  \"text-text-accent-hover\": \"blue-700\",\n  \"text-text-base\": \"grey-1100\",\n  \"text-text-code-accent\": \"blue-900\",",
+        "  \"text-text-accent\": \"#315f49ff\",\n  \"text-text-accent-hover\": \"#244b3cff\",\n  \"text-text-base\": \"grey-1100\",\n  \"text-text-code-accent\": \"#244b3cff\","
+      ],
+      [
+        "  \"background-bg-accent\": \"blue-600\",\n  \"background-bg-base\": \"grey-1100\",",
+        "  \"background-bg-accent\": \"#3f7a5dff\",\n  \"background-bg-base\": \"grey-1100\","
+      ],
+      [
+        "  \"icon-icon-accent\": \"blue-400\",\n  \"icon-icon-accent-hover\": \"blue-300\",",
+        "  \"icon-icon-accent\": \"#9fd3a8ff\",\n  \"icon-icon-accent-hover\": \"#c2eb8eff\","
+      ],
+      [
+        "  \"text-text-accent\": \"blue-400\",\n  \"text-text-accent-hover\": \"blue-300\",\n  \"text-text-base\": \"grey-100\",\n  \"text-text-code-accent\": \"blue-400\",",
+        "  \"text-text-accent\": \"#9fd3a8ff\",\n  \"text-text-accent-hover\": \"#c2eb8eff\",\n  \"text-text-base\": \"grey-100\",\n  \"text-text-code-accent\": \"#9fd3a8ff\","
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/assets/themes.json",
+    "replacements": [
+      [
+        " {\n  \"id\": \"oc-2\",\n  \"name\": \"OpenCode\",",
+        " {\n  \"id\": \"oc-2\",\n  \"name\": \"MarkovStudio\","
+      ],
+      [
+        "   \"background-stronger\": \"#fcfcfcff\",",
+        "   \"background-stronger\": \"#fafbf8ff\","
+      ],
+      [
+        "   \"icon-interactive-base\": \"#054dfdff\",",
+        "   \"icon-interactive-base\": \"#315f49ff\","
+      ],
+      [
+        "   \"background-stronger\": \"#151515ff\",",
+        "   \"background-stronger\": \"#16211dff\","
+      ],
+      [
+        "   \"icon-interactive-base\": \"#1456f7ff\",",
+        "   \"icon-interactive-base\": \"#9fd3a8ff\","
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/opencode-storage/src/native/seed/mod.rs",
+    "replacements": [
+      [
+        "mod leveldb;\n",
+        "mod leveldb;\nmod markov;\n"
+      ],
+      [
+        "    pub(super) window_count: usize,\n    pub(super) dropped_drafts: usize,\n    pub(super) notes: Vec<String>,\n}",
+        "    pub(super) window_count: usize,\n    pub(super) dropped_drafts: usize,\n    pub(super) notes: Vec<String>,\n    pub(super) markov: Option<markov::MigratedMarkov>,\n}"
+      ],
+      [
+        "    let plugin_rows = collect_plugin_prefs(\n        &state,\n        &native_settings,\n        raw_layout.as_ref(),\n        globals.raw_review_panel.as_ref(),\n        &mut plugin_budget,\n        &mut notes,\n    )?;\n    global_rows.extend(plugin_rows);",
+        "    let plugin_rows = collect_plugin_prefs(\n        &state,\n        &native_settings,\n        raw_layout.as_ref(),\n        globals.raw_review_panel.as_ref(),\n        &mut plugin_budget,\n        &mut notes,\n    )?;\n    global_rows.extend(plugin_rows);\n    let markov_state = markov::collect_markov_research(&state)?;\n    if let Some(ref migrated) = markov_state {\n        global_rows.push((\"plugin.markovstudio\".into(), \"research\".into(), migrated.state_json.clone()));\n    }"
+      ],
+      [
+        "        window_count: window_ids.len(),\n        dropped_drafts,\n        notes,\n    })",
+        "        window_count: window_ids.len(),\n        dropped_drafts,\n        notes,\n        markov: markov_state,\n    })"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/crates/opencode-storage/src/native/seed/commit.rs",
+    "replacements": [
+      [
+        "    #[cfg(unix)]\n    if let Err(why) = ensure_private_db_files(conn) {\n        return record_attempt(conn, settle_flags, now_ms, SeedFailure::Transient(why));\n    }",
+        "    #[cfg(unix)]\n    if let Err(why) = ensure_private_db_files(conn) {\n        return record_attempt(conn, settle_flags, now_ms, SeedFailure::Transient(why));\n    }\n    if let Some(ref migrated) = bundle.markov\n        && let Err(why) = super::markov::stage_outbox_receipts(conn, migrated)\n    {\n        return record_attempt(conn, settle_flags, now_ms, SeedFailure::Transient(why));\n    }"
+      ],
+      [
+        "    match commit {\n        Ok((inserted, imported_windows)) => {",
+        "    match commit {\n        Ok((inserted, imported_windows)) => {\n            if let Some(ref migrated) = bundle.markov\n                && let Err(why) = super::markov::write_migration_record(conn, &dir, migrated, now_ms)\n            {\n                bundle.notes.push(format!(\"migration-rune.json write deferred: {why}\"));\n            }"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/scripts/cursor-allow.txt",
+    "replacements": [
+      [
+        "features/settings/src/pages/about.rs | link | 2 | .settings-about-content a: packages/app/src/settings/settings.css:395 pointer",
+        "features/settings/src/pages/about.rs | link | 3 | .settings-about-content a: MarkovStudio docs, source, and OpenCode engine links"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json",
+    "replacements": [
+      [
+        "\"browser\":{\"hash\":\"c1b7afe7d11a1108\"",
+        "\"browser\":{\"hash\":\"59a75a04f0aa68b0\""
+      ],
+      [
+        "\"details\":{\"hash\":\"7ed4cbefa07180c6\"",
+        "\"details\":{\"hash\":\"219863a07d64de0f\""
+      ],
+      [
+        "\"pairing\":{\"hash\":\"719300ddc42a4c3a\"",
+        "\"pairing\":{\"hash\":\"f42aa6828e6acb62\""
+      ],
+      [
+        "\"updater\":{\"hash\":\"18ce8d8c8b287737\"",
+        "\"updater\":{\"hash\":\"3f7de82c0a9f058a\""
+      ],
+      [
+        "while OpenCode is running.",
+        "while MarkovStudio is running."
+      ],
+      [
+        "Check when OpenCode starts and every 10 minutes",
+        "Check when MarkovStudio starts and every 10 minutes"
+      ],
+      [
+        "install downloaded updates when you quit OpenCode",
+        "install downloaded updates when you quit MarkovStudio"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/desktop/assets/web-plugin-records-en.json",
+    "replacements": [
+      [
+        "\"details\":{\"hash\":\"28d9a09330deaf89\"",
+        "\"details\":{\"hash\":\"adcfd2d8247674b9\""
+      ]
+    ]
+  },
+  {
+    "name": "opencode-i18n JSON locale catalogs",
+    "glob": ["packages/desktop/crates/opencode-i18n/locales/*/*.json"],
+    "rebrand_json": {
+      "pattern": "(?<![A-Za-z0-9])OpenCode(?![A-Za-z0-9])(?!\\s+(?:Go|Console|Zen|Free)\\b)",
+      "replacement": "MarkovStudio",
+      "exclude_keys": "^(?:server\\.|session\\.error\\.incompatible|provider\\.connect\\.(?:opencode|console)\\.|command\\.provider\\.connect\\.description$|dialog\\.model\\.unpaid\\.|dialog\\.usageExceeded\\.|model\\.presets\\.account\\.|session\\.go(?:Active|Balance)\\.|ui\\.sessionTurn\\.go(?:Balance|Limit)\\.|usage\\.|command\\.usage\\.|settings\\.about\\.(?!notices)|settings\\.extensions\\.console\\.|rune\\.sidecar\\.(?:restarted|restarting|versionMismatch|restartFailed|unsupportedCpuHint)|rune\\.storage\\.seed)|\\.prompt$"
+    },
+    "expected": 6544
+  },
+  {
+    "name": "bundled plugin JSON locale catalogs",
+    "glob": [
+      "packages/desktop/plugins/browser/locales/*.json",
+      "packages/desktop/plugins/details/locales/*.json",
+      "packages/desktop/plugins/pairing/locales/*.json",
+      "packages/desktop/plugins/updater/locales/*.json"
+    ],
+    "rebrand_json": {
+      "pattern": "(?<![A-Za-z0-9])OpenCode(?![A-Za-z0-9])(?!\\s+(?:Go|Console|Zen|Free)\\b)",
+      "replacement": "MarkovStudio",
+      "exclude_keys": "\\.prompt$|^site\\.local\\.description$"
+    },
+    "expected": 712
+  }
+]

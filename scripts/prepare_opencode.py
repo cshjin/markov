@@ -16,6 +16,36 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PIN = "desktop/upstream.json"
+
+
+def resolve_pin_path(pin_path: Path | None = None) -> Path:
+    if pin_path is None:
+        return ROOT / DEFAULT_PIN
+    return pin_path if pin_path.is_absolute() else ROOT / pin_path
+
+
+def load_pin(pin_path: Path | None = None) -> dict:
+    path = resolve_pin_path(pin_path)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def pin_layout(pin: dict) -> dict[str, str | Path | None]:
+    runtime = pin.get("desktop_runtime", "electron")
+    overlay_rel = pin.get("overlay", "desktop/overlay.json")
+    upstream_rel = pin.get("upstream_dir", "desktop/upstream")
+    lock_rel = pin.get("lockfile", "desktop/upstream.lock.json")
+    plugin_rel = pin.get("plugin_dir")
+    return {
+        "runtime": runtime,
+        "overlay_rel": overlay_rel,
+        "overlay": ROOT / overlay_rel,
+        "upstream_rel": upstream_rel,
+        "upstream_dir": ROOT / upstream_rel,
+        "lock_rel": lock_rel,
+        "lockfile": ROOT / lock_rel,
+        "plugin_dir": ROOT / plugin_rel if plugin_rel else None,
+    }
 
 
 def digest(path: Path) -> str:
@@ -110,6 +140,44 @@ def rebrand(text: str, rule: dict) -> tuple[str, int]:
     return "".join(lines), total
 
 
+def rebrand_json(text: str, rule: dict) -> tuple[str, int]:
+    """Replace product mentions inside JSON string values only, never mutating keys."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Invalid JSON catalog for rebrand_json: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("rebrand_json requires a JSON object root.")
+    pattern = re.compile(rule["pattern"])
+    excluded = re.compile(rule["exclude_keys"]) if rule.get("exclude_keys") else None
+    total = 0
+
+    def walk(value: object, key_path: str) -> object:
+        nonlocal total
+        if isinstance(value, dict):
+            updated: dict = {}
+            for k, v in value.items():
+                if not isinstance(k, str):
+                    raise RuntimeError("rebrand_json requires string object keys.")
+                child_key = f"{key_path}.{k}" if key_path else k
+                updated[k] = walk(v, child_key)
+            return updated
+        if isinstance(value, list):
+            return [walk(item, key_path) for item in value]
+        if isinstance(value, str):
+            if excluded and excluded.search(key_path):
+                return value
+            replaced, count = pattern.subn(rule["replacement"], value)
+            total += count
+            return replaced
+        return value
+
+    updated_root = walk(data, "")
+    if total == 0:
+        return text, 0
+    return json.dumps(updated_root, ensure_ascii=False, indent=2) + "\n", total
+
+
 class Upstream:
     """Read-only access to the exact pinned upstream tree, independent of the worktree."""
 
@@ -138,9 +206,9 @@ class Upstream:
         )
 
 
-def owned_replacements() -> dict[str, Path]:
+def owned_replacements(upstream_dir: Path | None = None) -> dict[str, Path]:
     """Downstream files under desktop/upstream mirror the upstream path they replace or add."""
-    base = ROOT / "desktop/upstream"
+    base = upstream_dir if upstream_dir is not None else ROOT / "desktop/upstream"
     if not base.is_dir():
         return {}
     return {
@@ -150,15 +218,28 @@ def owned_replacements() -> dict[str, Path]:
     }
 
 
-def replacement_lock(upstream: Upstream) -> dict[str, str | None]:
+def replacement_lock(upstream: Upstream, upstream_dir: Path | None = None) -> dict[str, str | None]:
     lock: dict[str, str | None] = {}
-    for relative in owned_replacements():
+    for relative in owned_replacements(upstream_dir):
         original = upstream.read(relative)
         lock[relative] = hashlib.sha256(original).hexdigest() if original is not None else None
     return lock
 
 
-def plan(upstream: Upstream) -> dict[str, bytes]:
+def plan(upstream: Upstream, *, pin_path: Path | None = None) -> dict[str, bytes]:
+    pin = load_pin(pin_path) if pin_path is not None or (ROOT / DEFAULT_PIN).exists() else {}
+    layout = pin_layout(pin)
+    runtime = layout["runtime"]
+    overlay_path = layout["overlay"]
+    upstream_dir = layout["upstream_dir"]
+    lock_path = layout["lockfile"]
+    lock_rel = layout["lock_rel"]
+    upstream_rel = layout["upstream_rel"]
+    plugin_dir = layout["plugin_dir"]
+    assert isinstance(overlay_path, Path)
+    assert isinstance(upstream_dir, Path)
+    assert isinstance(lock_path, Path)
+
     planned: dict[str, bytes] = {}
 
     def current(path: str) -> str:
@@ -169,7 +250,7 @@ def plan(upstream: Upstream) -> dict[str, bytes]:
             raise RuntimeError(f"Upstream overlay path is missing: {path}")
         return original.decode("utf-8")
 
-    overlays = json.loads((ROOT / "desktop/overlay.json").read_text(encoding="utf-8"))
+    overlays = json.loads(overlay_path.read_text(encoding="utf-8"))
     for item in overlays:
         if "replacements" in item:
             path = item["path"]
@@ -191,45 +272,66 @@ def plan(upstream: Upstream) -> dict[str, bytes]:
                     f"Upstream rebrand count changed for {item['name']}: "
                     f"{total} instead of {item['expected']}"
                 )
+        elif "rebrand_json" in item:
+            total = 0
+            excluded_files = set(item.get("exclude_files", []))
+            for path in upstream.glob(item["glob"]):
+                if path in excluded_files or PurePosixPath(path).name in excluded_files:
+                    continue
+                content, count = rebrand_json(current(path), item["rebrand_json"])
+                if count:
+                    planned[path] = content.encode("utf-8")
+                total += count
+            if total != item["expected"]:
+                raise RuntimeError(
+                    f"Upstream rebrand count changed for {item['name']}: "
+                    f"{total} instead of {item['expected']}"
+                )
         else:
             raise RuntimeError("Unknown overlay entry.")
-    lock_path = ROOT / "desktop/upstream.lock.json"
     lock = json.loads(lock_path.read_text(encoding="utf-8")) if lock_path.exists() else {}
-    replacements = owned_replacements()
+    replacements = owned_replacements(upstream_dir)
     if set(lock) != set(replacements):
-        raise RuntimeError(
-            "desktop/upstream.lock.json must list exactly the files in desktop/upstream."
-        )
+        raise RuntimeError(f"{lock_rel} must list exactly the files in {upstream_rel}.")
     for relative, path in replacements.items():
         original = upstream.read(relative)
         actual = hashlib.sha256(original).hexdigest() if original is not None else None
         if actual != lock[relative]:
             raise RuntimeError(f"Upstream changed under a downstream replacement: {relative}")
         planned[relative] = path.read_bytes()
-    directory = "packages/gui-plugins/src/markovstudio"
-    for path in (ROOT / "desktop/src/native").rglob("*"):
-        if not path.is_file():
-            continue
-        relative = f"{directory}/{path.relative_to(ROOT / 'desktop/src/native').as_posix()}"
-        # Node's source-level contract tests need explicit TS extensions. The pinned
-        # upstream package uses extensionless imports and emits declarations.
-        planned[relative] = (
-            re.sub(
-                r"((?:from\s+|import\()[\"']\.[^\"']+)\.tsx?([\"'])",
-                r"\1\2",
-                path.read_text(encoding="utf-8"),
-            ).encode()
-            if path.suffix in {".ts", ".tsx"}
-            else path.read_bytes()
-        )
-    planned["packages/desktop/markov.config.ts"] = (
-        ROOT / "desktop/packaging.config.ts"
-    ).read_bytes()
+    if runtime == "rune":
+        if isinstance(plugin_dir, Path) and plugin_dir.is_dir():
+            directory = "packages/desktop/plugins/markovstudio"
+            for path in sorted(plugin_dir.rglob("*")):
+                if not path.is_file():
+                    continue
+                relative = f"{directory}/{path.relative_to(plugin_dir).as_posix()}"
+                planned[relative] = path.read_bytes()
+    else:
+        directory = "packages/gui-plugins/src/markovstudio"
+        for path in (ROOT / "desktop/src/native").rglob("*"):
+            if not path.is_file():
+                continue
+            relative = f"{directory}/{path.relative_to(ROOT / 'desktop/src/native').as_posix()}"
+            # Node's source-level contract tests need explicit TS extensions. The pinned
+            # upstream package uses extensionless imports and emits declarations.
+            planned[relative] = (
+                re.sub(
+                    r"((?:from\s+|import\()[\"']\.[^\"']+)\.tsx?([\"'])",
+                    r"\1\2",
+                    path.read_text(encoding="utf-8"),
+                ).encode()
+                if path.suffix in {".ts", ".tsx"}
+                else path.read_bytes()
+            )
+        planned["packages/desktop/markov.config.ts"] = (
+            ROOT / "desktop/packaging.config.ts"
+        ).read_bytes()
     return planned
 
 
-def prepare(source: Path, *, download_cli: bool = False) -> dict:
-    pin = json.loads((ROOT / "desktop/upstream.json").read_text(encoding="utf-8"))
+def prepare(source: Path, *, download_cli: bool = False, pin_path: Path | None = None) -> dict:
+    pin = load_pin(pin_path)
     if not source.exists():
         source.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
@@ -264,7 +366,7 @@ def prepare(source: Path, *, download_cli: bool = False) -> dict:
             "The checkout has unrelated tracked changes. Use a separate source directory."
         )
     upstream = Upstream(source, pin["commit"])
-    planned = plan(upstream)
+    planned = plan(upstream, pin_path=pin_path)
     for relative, content in planned.items():
         target = source / relative
         # Tracked upstream files are pristine here (checked above). Anything else that
@@ -318,6 +420,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT / ".markov/opencode-source")
     parser.add_argument(
+        "--pin",
+        type=Path,
+        default=None,
+        help="Path to the upstream pin JSON (defaults to desktop/upstream.json).",
+    )
+    parser.add_argument(
         "--download-cli",
         "--download-linux-cli",
         dest="download_cli",
@@ -327,18 +435,26 @@ def main() -> None:
     parser.add_argument(
         "--lock",
         action="store_true",
-        help="Record the pinned originals under every desktop/upstream replacement, then exit.",
+        help="Record the pinned originals under every upstream replacement, then exit.",
     )
     args = parser.parse_args()
     if args.lock:
-        pin = json.loads((ROOT / "desktop/upstream.json").read_text(encoding="utf-8"))
-        lock = replacement_lock(Upstream(args.source.resolve(), pin["commit"]))
-        (ROOT / "desktop/upstream.lock.json").write_text(
-            json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
+        pin = load_pin(args.pin)
+        layout = pin_layout(pin)
+        upstream_dir = layout["upstream_dir"]
+        lock_path = layout["lockfile"]
+        assert isinstance(upstream_dir, Path)
+        assert isinstance(lock_path, Path)
+        lock = replacement_lock(Upstream(args.source.resolve(), pin["commit"]), upstream_dir)
+        lock_path.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(json.dumps({"locked": len(lock)}, indent=2))
         return
-    print(json.dumps(prepare(args.source.resolve(), download_cli=args.download_cli), indent=2))
+    print(
+        json.dumps(
+            prepare(args.source.resolve(), download_cli=args.download_cli, pin_path=args.pin),
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":
