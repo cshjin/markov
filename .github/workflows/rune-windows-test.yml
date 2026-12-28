@@ -2,6 +2,18 @@ name: Rune Windows test package
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feat/116-rune-phase2-plugin
+    paths:
+      - .github/workflows/rune-windows-test.yml
+      - scripts/build_rune_desktop.py
+      - scripts/prepare_opencode.py
+      - desktop/**
+      - web/**
+      - src/markov/**
+      - pyproject.toml
+      - uv.lock
 
 permissions:
   contents: read
