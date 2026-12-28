@@ -454,7 +454,10 @@ def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
     assert "crates/browser-policy/src/markov_embed.rs" in engine_inputs
 
     overlay = json.loads((repo / rune_pin["overlay"]).read_text(encoding="utf-8"))
-    by_path = {entry["path"]: entry["replacements"] for entry in overlay if "path" in entry}
+    by_path = {}
+    for entry in overlay:
+        if "path" in entry:
+            by_path.setdefault(entry["path"], []).extend(entry["replacements"])
     rebrand_entries = [entry for entry in overlay if "rebrand_json" in entry]
     assert len(rebrand_entries) == 2
     assert any(
@@ -467,6 +470,26 @@ def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
     assert any(
         '"--cached", "--others", "--exclude-standard"' in after
         for _, after in by_path["packages/desktop/scripts/guardrails/engine-revision.mjs"]
+    )
+    assert any(
+        after.count("None,") == 2
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/extensions.rs"]
+    )
+    assert any(
+        "embed_scope: Option<Arc<browser_policy::EmbedScope>>" in after
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine.rs"]
+    )
+    assert any(
+        "embed_scope: embed_scope.clone()" in after
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/open_tab.rs"]
+    )
+    assert any(
+        "tab.embed_scope.as_ref().map(|scope| scope.to_value())" in after
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/software_mode.rs"]
+    )
+    assert any(
+        "tab.is_popup" in after and "embed_scope," in after
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/software_mode.rs"]
     )
     assert any(
         "MARKOV_PROTECTED_ENV_KEYS" in after

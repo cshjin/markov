@@ -9,6 +9,46 @@
     ]
   },
   {
+    "path": "packages/desktop/apps/browser-engine/src/engine/extensions.rs",
+    "replacements": [
+      [
+        "                            true,\n                            false,\n                            None,\n                        );",
+        "                            true,\n                            false,\n                            None,\n                            None,\n                        );"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/browser-engine/src/engine/software_mode.rs",
+    "replacements": [
+      [
+        "            let ctx = tab.context.clone();",
+        "            let ctx = tab.context.clone();\n            let embed_scope = tab.embed_scope.as_ref().map(|scope| scope.to_value());"
+      ],
+      [
+        "                tab.is_popup,\n                None,\n            );",
+        "                tab.is_popup,\n                None,\n                embed_scope,\n            );"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/browser-engine/src/engine.rs",
+    "replacements": [
+      [
+        "    pub(crate) is_popup: bool,\n    pub(crate) preview: Option<Arc<PreviewGrant>>,",
+        "    pub(crate) is_popup: bool,\n    pub(crate) embed_scope: Option<Arc<browser_policy::EmbedScope>>,\n    pub(crate) preview: Option<Arc<PreviewGrant>>,"
+      ]
+    ]
+  },
+  {
+    "path": "packages/desktop/apps/browser-engine/src/engine/open_tab.rs",
+    "replacements": [
+      [
+        "                browser, host, file_roots, allowed_ext_ids, allow_extension_pages, isolated, is_popup,\n                preview: preview_grant,",
+        "                browser, host, file_roots, allowed_ext_ids, allow_extension_pages, isolated, is_popup,\n                embed_scope: embed_scope.clone(),\n                preview: preview_grant,"
+      ]
+    ]
+  },
+  {
     "path": "packages/desktop/Cargo.lock",
     "replacements": [
       [
@@ -23,12 +63,7 @@
   },
   {
     "path": "packages/desktop/Cargo.toml",
-    "replacements": [
-      [
-        "    \"features/inbox\",\n",
-        "    \"features/inbox\",\n    \"features/markov-import\",\n"
-      ]
-    ]
+    "replacements": [["    \"features/inbox\",\n", "    \"features/inbox\",\n    \"features/markov-import\",\n"]]
   },
   {
     "path": "packages/desktop/apps/desktop/Cargo.toml",
@@ -42,10 +77,7 @@
   {
     "path": "packages/desktop/apps/desktop/src/workspace/system/mod.rs",
     "replacements": [
-      [
-        "pub mod dirs;\n",
-        "pub mod dirs;\n#[cfg(not(target_arch = \"wasm32\"))]\npub mod markov_home;\n"
-      ]
+      ["pub mod dirs;\n", "pub mod dirs;\n#[cfg(not(target_arch = \"wasm32\"))]\npub mod markov_home;\n"]
     ]
   },
   {
@@ -240,10 +272,7 @@
   {
     "path": "packages/desktop/crates/opencode-plugin-runtime/src/process/mod.rs",
     "replacements": [
-      [
-        "use std::sync::mpsc::Sender;\n",
-        ""
-      ],
+      ["use std::sync::mpsc::Sender;\n", ""],
       [
         "    pub capture_output: bool,\n}",
         "    pub capture_output: bool,\n    pub caller_plugin_id: String,\n    pub caller_bundled: bool,\n    pub caller_app_half: bool,\n}"
@@ -405,10 +434,7 @@
   {
     "path": "packages/desktop/crates/browser-pane/src/installer.rs",
     "replacements": [
-      [
-        "pub const ENGINE_REVISION: u32 = 76;",
-        "pub const ENGINE_REVISION: u32 = 78;"
-      ],
+      ["pub const ENGINE_REVISION: u32 = 76;", "pub const ENGINE_REVISION: u32 = 78;"],
       [
         "Self::NotPublished => write!(f, \"this build has no browser engine download for its platform\"),",
         "Self::NotPublished => write!(f, \"MarkovStudio's bundled browser engine is missing from this installation\"),"
@@ -688,10 +714,7 @@
         "        EmbedAction::Navigate { id, url } => {\n            let event = match validate_embed_url(&url) {\n                Ok(target) => EmbedEvent::Navigate(Box::new(target)),\n                Err(error) => EmbedEvent::NavigateRefused { url, error },\n            };\n            step_embed(host, plugin, &id, event, false, tx);\n        }",
         "        EmbedAction::Navigate { id, url } => {\n            let scope_denied = host\n                .embeds()\n                .get_owned(plugin, &id)\n                .and_then(|e| e.embed_scope.as_ref())\n                .is_some_and(|scope| !scope.allows_navigation(&url));\n            let event = if scope_denied {\n                EmbedEvent::NavigateRefused {\n                    url,\n                    error: \"Off-origin navigation is disallowed for this scoped embed.\".to_owned(),\n                }\n            } else {\n                match validate_embed_url(&url) {\n                    Ok(target) => EmbedEvent::Navigate(Box::new(target)),\n                    Err(error) => EmbedEvent::NavigateRefused { url, error },\n                }\n            };\n            step_embed(host, plugin, &id, event, false, tx);\n        }"
       ],
-      [
-        "PendingEmbedCdpKind::DrainMessages(_)",
-        "PendingEmbedCdpKind::DrainMessages { .. }"
-      ]
+      ["PendingEmbedCdpKind::DrainMessages(_)", "PendingEmbedCdpKind::DrainMessages { .. }"]
     ]
   },
   {
@@ -731,10 +754,7 @@
         "    DrainMessages(DrainMode),\n}\n\n/// One inbound `Embeds.Message` payload queued for delivery: `(plugin_id, vm_id, embed_id, payload)`.\npub type InboundEmbedMessage = (Rc<str>, Option<u64>, String, Data);",
         "    DrainMessages { mode: DrainMode, document: u64 },\n}\n\n/// One inbound `Embeds.Message` payload queued with its committed CEF document & origin for\n/// re-verification immediately before final plugin dispatch.\npub struct QueuedEmbedMessage {\n    pub plugin_id: Rc<str>,\n    pub vm_id: Option<u64>,\n    pub embed_id: String,\n    pub document: u64,\n    pub reported_origin: Option<String>,\n    pub payload: Data,\n}"
       ],
-      [
-        "    pub inbound_messages: Vec<InboundEmbedMessage>,",
-        "    pub inbound_messages: Vec<QueuedEmbedMessage>,"
-      ],
+      ["    pub inbound_messages: Vec<InboundEmbedMessage>,", "    pub inbound_messages: Vec<QueuedEmbedMessage>,"],
       [
         "    #[cfg(not(target_arch = \"wasm32\"))]\n    pub poll_wake: Cell<EmbedWake>,\n}",
         "    #[cfg(not(target_arch = \"wasm32\"))]\n    pub poll_wake: Cell<EmbedWake>,\n    #[cfg(not(target_arch = \"wasm32\"))]\n    pub last_auth_revocation_epoch: u64,\n}"
@@ -838,10 +858,7 @@
         "    if let Some(pending) = host.embeds_mut().pending_cdp.get_mut(&req_id) {\n        pending.kind = PendingEmbedCdpKind::DrainMessages(DrainMode::Cancelling);\n        pending.deadline = now + EVAL_TIMEOUT;\n    }",
         "    if let Some(pending) = host.embeds_mut().pending_cdp.get_mut(&req_id) {\n        let document = match pending.kind {\n            PendingEmbedCdpKind::DrainMessages { document, .. } => document,\n            _ => 0,\n        };\n        pending.kind = PendingEmbedCdpKind::DrainMessages { mode: DrainMode::Cancelling, document };\n        pending.deadline = now + EVAL_TIMEOUT;\n    }"
       ],
-      [
-        "    Messages(Vec<(usize, Data)>),",
-        "    Messages { origin: Option<String>, items: Vec<(usize, Data)> },"
-      ],
+      ["    Messages(Vec<(usize, Data)>),", "    Messages { origin: Option<String>, items: Vec<(usize, Data)> },"],
       [
         "    let Some(arr) = val.as_array() else {\n        return BridgeReply::Error;\n    };\n    if arr.is_empty() {\n        return BridgeReply::Empty { had_raw: false };\n    }\n    let mut out = Vec::new();\n    let mut total_bytes = 0usize;\n    for item in arr.iter().take(64) {\n        let Some(raw) = item.as_str() else { continue };\n        if raw.len() > MAX_EMBED_MSG_BYTES || total_bytes.saturating_add(raw.len()) > MAX_EMBED_MSG_BYTES {\n            continue;\n        }\n        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {\n            total_bytes = total_bytes.saturating_add(raw.len());\n            out.push((raw.len(), json_to_data(&parsed)));\n        }\n    }\n    if out.is_empty() { BridgeReply::Empty { had_raw: true } } else { BridgeReply::Messages(out) }",
         "    let (origin, arr) = if let Some(obj) = val.as_object() {\n        let origin = obj.get(\"origin\").and_then(serde_json::Value::as_str).map(str::to_owned);\n        let Some(arr) = obj.get(\"messages\").and_then(serde_json::Value::as_array) else {\n            return BridgeReply::Error;\n        };\n        (origin, arr)\n    } else if let Some(arr) = val.as_array() {\n        (None, arr)\n    } else {\n        return BridgeReply::Error;\n    };\n    if arr.is_empty() {\n        return BridgeReply::Empty { had_raw: false };\n    }\n    let mut out = Vec::new();\n    let mut total_bytes = 0usize;\n    for item in arr.iter().take(64) {\n        let Some(raw) = item.as_str() else { continue };\n        if raw.len() > MAX_EMBED_MSG_BYTES || total_bytes.saturating_add(raw.len()) > MAX_EMBED_MSG_BYTES {\n            continue;\n        }\n        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {\n            total_bytes = total_bytes.saturating_add(raw.len());\n            out.push((raw.len(), json_to_data(&parsed)));\n        }\n    }\n    if out.is_empty() { BridgeReply::Empty { had_raw: true } } else { BridgeReply::Messages { origin, items: out } }"
@@ -984,10 +1001,7 @@
   {
     "path": "packages/desktop/features/updater/src/config.rs",
     "replacements": [
-      [
-        "const DEFAULT_SERVICE_URL: &str = \"https://opencode.ai/update\";",
-        "const DEFAULT_SERVICE_URL: &str = \"\";"
-      ]
+      ["const DEFAULT_SERVICE_URL: &str = \"https://opencode.ai/update\";", "const DEFAULT_SERVICE_URL: &str = \"\";"]
     ]
   },
   {
@@ -1033,10 +1047,7 @@
   {
     "path": "packages/desktop/features/settings/src/pages/appearance.rs",
     "replacements": [
-      [
-        "\"https://opencode.ai/docs/themes\"",
-        "\"https://cshjin.github.io/markov/opencode-desktop/\""
-      ],
+      ["\"https://opencode.ai/docs/themes\"", "\"https://cshjin.github.io/markov/opencode-desktop/\""],
       [
         ".map_or((opencode_ui::themes::DEFAULT, \"OpenCode\"), |t| (t.id.as_str(), t.name.as_str()));",
         ".map_or((opencode_ui::themes::DEFAULT, \"MarkovStudio\"), |t| (t.id.as_str(), t.name.as_str()));"
@@ -1055,10 +1066,7 @@
   {
     "path": "packages/desktop/apps/desktop/src/session/composer/free_limit.rs",
     "replacements": [
-      [
-        "use crate::{App, Route};",
-        "use crate::App;"
-      ],
+      ["use crate::{App, Route};", "use crate::App;"],
       [
         "pub(crate) fn on_step_failed(s: &mut App, data: &Value) -> bool {\n    if data[\"error\"][\"type\"].as_str() != Some(\"provider.free-limit\") {\n        return false;\n    }\n    let server = s.checkout.active_untracked();\n    if s.kernel.slots.untracked(&FREE_LIMIT).has(server) {\n        return false;\n    }\n    let server = server.clone();\n    s.kernel.slots.get_mut(&FREE_LIMIT).hit.push(server);\n    #[cfg(all(target_arch = \"wasm32\", rune_wasm_split))]\n    crate::location_missing::split::lazy::maybe_schedule_background_load(s);\n    true\n}",
         "pub(crate) fn on_step_failed(_s: &mut App, _data: &Value) -> bool {\n    // Suppress upstream OpenCode Go free-limit upsells in MarkovStudio.\n    false\n}"
@@ -1085,10 +1093,7 @@
   {
     "path": "packages/desktop/apps/desktop/src/shell/menus/menubar.rs",
     "replacements": [
-      [
-        "            act_item(None, \"App/InstallCli\", t!(\"desktop.menu.installCli\"), Act::InstallCli),\n",
-        ""
-      ]
+      ["            act_item(None, \"App/InstallCli\", t!(\"desktop.menu.installCli\"), Act::InstallCli),\n", ""]
     ]
   },
   {
@@ -1102,12 +1107,7 @@
   },
   {
     "path": "packages/desktop/apps/desktop/src/surfaces/mod.rs",
-    "replacements": [
-      [
-        "pub mod glitch;\n",
-        "pub mod glitch;\npub mod markov_import;\n"
-      ]
-    ]
+    "replacements": [["pub mod glitch;\n", "pub mod glitch;\npub mod markov_import;\n"]]
   },
   {
     "path": "packages/desktop/apps/desktop/src/kernel.rs",
@@ -1121,10 +1121,7 @@
   {
     "path": "packages/desktop/apps/desktop/assets/theme.json",
     "replacements": [
-      [
-        " \"name\": \"OpenCode\",",
-        " \"name\": \"MarkovStudio\","
-      ],
+      [" \"name\": \"OpenCode\",", " \"name\": \"MarkovStudio\","],
       [
         "  \"grey-50\": \"#ffffffff\",\n  \"grey-100\": \"#fafafaff\",\n  \"grey-200\": \"#f2f2f2ff\",\n  \"grey-300\": \"#eeeeeeff\",\n  \"grey-400\": \"#dbdbdbff\",\n  \"grey-500\": \"#aeaeaeff\",\n  \"grey-600\": \"#808080ff\",\n  \"grey-700\": \"#5c5c5cff\",\n  \"grey-800\": \"#3a3a3aff\",\n  \"grey-900\": \"#2e2e2eff\",\n  \"grey-1000\": \"#242424ff\",\n  \"grey-1100\": \"#161616ff\",\n  \"grey-1200\": \"#080808ff\",",
         "  \"grey-50\": \"#ffffffff\",\n  \"grey-100\": \"#fafbf8ff\",\n  \"grey-200\": \"#f1f4efff\",\n  \"grey-300\": \"#e9ede6ff\",\n  \"grey-400\": \"#dde3daff\",\n  \"grey-500\": \"#a9b3acff\",\n  \"grey-600\": \"#7b867fff\",\n  \"grey-700\": \"#56635cff\",\n  \"grey-800\": \"#37443eff\",\n  \"grey-900\": \"#2c3833ff\",\n  \"grey-1000\": \"#22302aff\",\n  \"grey-1100\": \"#16211dff\",\n  \"grey-1200\": \"#0a120fff\","
@@ -1158,26 +1155,11 @@
   {
     "path": "packages/desktop/apps/desktop/assets/themes.json",
     "replacements": [
-      [
-        " {\n  \"id\": \"oc-2\",\n  \"name\": \"OpenCode\",",
-        " {\n  \"id\": \"oc-2\",\n  \"name\": \"MarkovStudio\","
-      ],
-      [
-        "   \"background-stronger\": \"#fcfcfcff\",",
-        "   \"background-stronger\": \"#fafbf8ff\","
-      ],
-      [
-        "   \"icon-interactive-base\": \"#054dfdff\",",
-        "   \"icon-interactive-base\": \"#315f49ff\","
-      ],
-      [
-        "   \"background-stronger\": \"#151515ff\",",
-        "   \"background-stronger\": \"#16211dff\","
-      ],
-      [
-        "   \"icon-interactive-base\": \"#1456f7ff\",",
-        "   \"icon-interactive-base\": \"#9fd3a8ff\","
-      ]
+      [" {\n  \"id\": \"oc-2\",\n  \"name\": \"OpenCode\",", " {\n  \"id\": \"oc-2\",\n  \"name\": \"MarkovStudio\","],
+      ["   \"background-stronger\": \"#fcfcfcff\",", "   \"background-stronger\": \"#fafbf8ff\","],
+      ["   \"icon-interactive-base\": \"#054dfdff\",", "   \"icon-interactive-base\": \"#315f49ff\","],
+      ["   \"background-stronger\": \"#151515ff\",", "   \"background-stronger\": \"#16211dff\","],
+      ["   \"icon-interactive-base\": \"#1456f7ff\",", "   \"icon-interactive-base\": \"#9fd3a8ff\","]
     ]
   },
   {
@@ -1231,10 +1213,7 @@
   {
     "path": "packages/desktop/crates/opencode-storage/src/native/seed/mod.rs",
     "replacements": [
-      [
-        "mod leveldb;\n",
-        "mod leveldb;\npub(crate) mod markov;\n"
-      ],
+      ["mod leveldb;\n", "mod leveldb;\npub(crate) mod markov;\n"],
       [
         "    pub(super) window_count: usize,\n    pub(super) dropped_drafts: usize,\n    pub(super) notes: Vec<String>,\n}",
         "    pub(super) window_count: usize,\n    pub(super) dropped_drafts: usize,\n    pub(super) notes: Vec<String>,\n    pub(super) markov: Option<markov::MigratedMarkov>,\n}"
@@ -1278,44 +1257,18 @@
   {
     "path": "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json",
     "replacements": [
-      [
-        "\"browser\":{\"hash\":\"c1b7afe7d11a1108\"",
-        "\"browser\":{\"hash\":\"59a75a04f0aa68b0\""
-      ],
-      [
-        "\"details\":{\"hash\":\"7ed4cbefa07180c6\"",
-        "\"details\":{\"hash\":\"219863a07d64de0f\""
-      ],
-      [
-        "\"pairing\":{\"hash\":\"719300ddc42a4c3a\"",
-        "\"pairing\":{\"hash\":\"f42aa6828e6acb62\""
-      ],
-      [
-        "\"updater\":{\"hash\":\"18ce8d8c8b287737\"",
-        "\"updater\":{\"hash\":\"3f7de82c0a9f058a\""
-      ],
-      [
-        "while OpenCode is running.",
-        "while MarkovStudio is running."
-      ],
-      [
-        "Check when OpenCode starts and every 10 minutes",
-        "Check when MarkovStudio starts and every 10 minutes"
-      ],
-      [
-        "install downloaded updates when you quit OpenCode",
-        "install downloaded updates when you quit MarkovStudio"
-      ]
+      ["\"browser\":{\"hash\":\"c1b7afe7d11a1108\"", "\"browser\":{\"hash\":\"59a75a04f0aa68b0\""],
+      ["\"details\":{\"hash\":\"7ed4cbefa07180c6\"", "\"details\":{\"hash\":\"219863a07d64de0f\""],
+      ["\"pairing\":{\"hash\":\"719300ddc42a4c3a\"", "\"pairing\":{\"hash\":\"f42aa6828e6acb62\""],
+      ["\"updater\":{\"hash\":\"18ce8d8c8b287737\"", "\"updater\":{\"hash\":\"3f7de82c0a9f058a\""],
+      ["while OpenCode is running.", "while MarkovStudio is running."],
+      ["Check when OpenCode starts and every 10 minutes", "Check when MarkovStudio starts and every 10 minutes"],
+      ["install downloaded updates when you quit OpenCode", "install downloaded updates when you quit MarkovStudio"]
     ]
   },
   {
     "path": "packages/desktop/apps/desktop/assets/web-plugin-records-en.json",
-    "replacements": [
-      [
-        "\"details\":{\"hash\":\"28d9a09330deaf89\"",
-        "\"details\":{\"hash\":\"adcfd2d8247674b9\""
-      ]
-    ]
+    "replacements": [["\"details\":{\"hash\":\"28d9a09330deaf89\"", "\"details\":{\"hash\":\"adcfd2d8247674b9\""]]
   },
   {
     "name": "opencode-i18n JSON locale catalogs",

@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-# same-revision: include downstream overlay engine source in the manifest; compiled engine inputs are unchanged
+# same-revision: complete the unreleased Markov embed engine change: preserve scope across software-mode reopening and keep ordinary tabs unscoped
 revision 78
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
@@ -43,19 +43,19 @@ dc8a3d9729608faa2443dc268c685b014d321ea7 apps/browser-engine/src/dmabuf_frames/t
 b155b066d12a6b4aedb684371d55d0c803e07851 apps/browser-engine/src/dmabuf_frames/transport.rs
 fc72b5f4902315f02b14f4ec347425eadb513ac8 apps/browser-engine/src/dmabuf_frames/watchdog.rs
 aefa0683508222ab086d372359e8c0bd5e9fd731 apps/browser-engine/src/downloads.rs
-0c882b816d69c75769972a41fac4600d8bff266b apps/browser-engine/src/engine.rs
+11e2ac242b0ef6db23350dbbbc38a77d635e33a1 apps/browser-engine/src/engine.rs
 76e20a1f0d57ca0cf8bdaa1ce3683fb564cdda0e apps/browser-engine/src/engine/dispatch.rs
 48671e17e89e28f8fbc679c6cde73e671482525b apps/browser-engine/src/engine/emulation.rs
-c8f7abfc208bac7b0a259aacfdbf04d9d86be8c7 apps/browser-engine/src/engine/extensions.rs
+ba62a03c885adaf61d064a10fe446f8596f8dfd0 apps/browser-engine/src/engine/extensions.rs
 7ff8b9b49b053f7360375a9ff004235d9c7fd1cd apps/browser-engine/src/engine/frames.rs
 f9d27543a7b73c2bd95a9db5f965241f4a5cef96 apps/browser-engine/src/engine/guards.rs
 61fd51f81508563ec1463e819e520ad7990b4b04 apps/browser-engine/src/engine/lifecycle.rs
 e327908cc0c5b0c99c06a062a661ee7bdd564854 apps/browser-engine/src/engine/nav.rs
-d5a3d74dd54f03900b959c2505e75215f2a12f91 apps/browser-engine/src/engine/open_tab.rs
+8515fdc3909322c80a77a965d5c7ba895b5b3fb8 apps/browser-engine/src/engine/open_tab.rs
 bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
 b60b31727a37fdfd235190f0b681cc4aa385595f apps/browser-engine/src/engine/profile_cookies.rs
 2c45d2a157b63e58aa14cbdb9479652e3008f83d apps/browser-engine/src/engine/sign_in_gate.rs
-adf8f1af4c9b2a7873aeba9e0d7471caf4bd5160 apps/browser-engine/src/engine/software_mode.rs
+acc87e59ca704f7df46c2019d893b9f673b07378 apps/browser-engine/src/engine/software_mode.rs
 30a5fec09db01a0f2de5ad4d86da1472d592ae41 apps/browser-engine/src/extensions/cdp/bindings.rs
 6b1109b641d99e2c013aa5320f5f2028e9c80454 apps/browser-engine/src/extensions/cdp/mod.rs
 95f2a74d7545d3cf15f5288cbd8637cd4df96384 apps/browser-engine/src/extensions/cdp/replies.rs
