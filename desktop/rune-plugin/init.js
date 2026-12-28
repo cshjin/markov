@@ -81,7 +81,8 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!api) throw new Error("MARKOVSTUDIO_BRIDGE_UNAVAILABLE")
       const context = await api.ensurePersonal()
       const authRef = await api.ensureAuth()
-      if (!context.workspaceUrl || !authRef) throw new Error("PERSONAL_SERVICE_UNAVAILABLE")
+      if (!context.workspaceUrl || !authRef || typeof authRef.originAuthRef !== "string")
+        throw new Error("PERSONAL_SERVICE_UNAVAILABLE")
       const origin = new URL(context.workspaceUrl).origin
       const id = await Embeds.CreateAsync({
         url: `${origin}/`,
@@ -90,7 +91,7 @@ module.exports = plugin.defineWindow((ctx) => {
         height: 760,
         backgroundColor: "#f7f6f1",
         allowedOrigin: origin,
-        originAuthRef: authRef,
+        originAuthRef: authRef.originAuthRef,
       })
       embedBySession.set(sessionId, id)
       sessionByEmbed.set(id, sessionId)

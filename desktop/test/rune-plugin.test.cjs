@@ -414,6 +414,7 @@ test("window half closes old embeds and revokes their auth when the selected loc
       Changed: signal,
       Message: signal,
       async CreateAsync(options) {
+        assert.equal(typeof options.originAuthRef, "string")
         created.push(options)
         nextEmbed += 1
         return `embed-${nextEmbed}`
@@ -466,7 +467,7 @@ test("window half closes old embeds and revokes their auth when the selected loc
     registrations.panel.render(view, { sessionId: "session-1" })
     while (pending.length) await Promise.all(pending.splice(0))
     assert.equal(created.length, 1)
-    assert.deepEqual(created[0].originAuthRef, { originAuthRef: "auth-personal" })
+    assert.equal(created[0].originAuthRef, "auth-personal")
 
     selected = "team-1"
     bridgeChanged()
@@ -474,7 +475,7 @@ test("window half closes old embeds and revokes their auth when the selected loc
     assert.equal(revoked, 1)
     assert.deepEqual(closed, ["embed-1"])
     assert.equal(created.length, 2)
-    assert.deepEqual(created[1].originAuthRef, { originAuthRef: "auth-team-1" })
+    assert.equal(created[1].originAuthRef, "auth-team-1")
     assert.equal(created[1].allowedOrigin, "http://127.0.0.1")
   } finally {
     global.task = previousTask
