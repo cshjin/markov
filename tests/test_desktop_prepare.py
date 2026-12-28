@@ -383,6 +383,22 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     assert not (source / "packages/desktop/markov.config.ts").exists()
 
 
+def test_rune_pin_layout_rejects_missing_required_fields_and_unknown_runtime(prepared_source):
+    module, _, _ = prepared_source
+    with pytest.raises(RuntimeError, match="Unsupported desktop_runtime"):
+        module.pin_layout({"desktop_runtime": "tauri"})
+    for missing in ("overlay", "upstream_dir", "lockfile"):
+        pin = {
+            "desktop_runtime": "rune",
+            "overlay": "desktop/overlay.rune.json",
+            "upstream_dir": "desktop/upstream-rune",
+            "lockfile": "desktop/upstream.rune.lock.json",
+        }
+        del pin[missing]
+        with pytest.raises(RuntimeError, match=missing):
+            module.pin_layout(pin)
+
+
 def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
     repo = Path(__file__).parents[1]
     electron_pin = json.loads((repo / "desktop/upstream.json").read_text(encoding="utf-8"))
@@ -393,7 +409,7 @@ def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
     assert rune_pin["desktop_runtime"] == "rune"
     assert rune_pin["tag"] == "v2.6.7"
     assert rune_pin["commit"] == "e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-    assert rune_pin["cef_engine_revision"] == 76
+    assert rune_pin["cef_engine_revision"] == 77
     assert rune_pin["plugin_contract"] == "1.23"
 
     lock = json.loads((repo / rune_pin["lockfile"]).read_text(encoding="utf-8"))
@@ -403,11 +419,36 @@ def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
     }
     assert set(lock) == actual_files
 
+    engine_inputs = (
+        upstream_dir / "packages/desktop/scripts/guardrails/engine-inputs.txt"
+    ).read_text(encoding="utf-8")
+    assert "\nrevision 77\n" in engine_inputs
+    assert "crates/browser-policy/src/markov_embed.rs" in engine_inputs
+
     overlay = json.loads((repo / rune_pin["overlay"]).read_text(encoding="utf-8"))
+    by_path = {entry["path"]: entry["replacements"] for entry in overlay if "path" in entry}
     rebrand_entries = [entry for entry in overlay if "rebrand_json" in entry]
     assert len(rebrand_entries) == 2
     assert any(
-        entry.get("path") == "packages/desktop/Cargo.toml"
-        and any("features/markov-import" in after for _, after in entry["replacements"])
-        for entry in overlay
+        "features/markov-import" in after for _, after in by_path["packages/desktop/Cargo.toml"]
+    )
+    assert any(
+        "ENGINE_REVISION: u32 = 77" in after
+        for _, after in by_path["packages/desktop/crates/browser-pane/src/installer.rs"]
+    )
+    assert any(
+        "MARKOV_PROTECTED_ENV_KEYS" in after
+        for _, after in by_path["packages/cli/src/services/service-config.ts"]
+    )
+    assert any(
+        "RegisterMarkovEmbedAuth" in after and "ClearMarkovEmbedAuth" in after
+        for _, after in by_path["packages/desktop/apps/desktop/src/plugin_host/services/app.rs"]
+    )
+    assert any(
+        "FLAG_MARKOV_SEED_SETTLED" in after
+        for _, after in by_path["packages/desktop/crates/opencode-storage/src/native/schema.rs"]
+    )
+    assert any(
+        "tab_externalizes_popups" in after
+        for _, after in by_path["packages/desktop/features/browser/src/openers.rs"]
     )

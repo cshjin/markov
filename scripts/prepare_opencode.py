@@ -32,9 +32,22 @@ def load_pin(pin_path: Path | None = None) -> dict:
 
 def pin_layout(pin: dict) -> dict[str, str | Path | None]:
     runtime = pin.get("desktop_runtime", "electron")
-    overlay_rel = pin.get("overlay", "desktop/overlay.json")
-    upstream_rel = pin.get("upstream_dir", "desktop/upstream")
-    lock_rel = pin.get("lockfile", "desktop/upstream.lock.json")
+    if runtime not in {"electron", "rune"}:
+        raise RuntimeError(f"Unsupported desktop_runtime in upstream pin: {runtime!r}")
+    if runtime == "rune":
+        for required in ("overlay", "upstream_dir", "lockfile"):
+            value = pin.get(required)
+            if not isinstance(value, str) or not value.strip():
+                raise RuntimeError(
+                    f"Rune upstream pin must explicitly declare non-empty {required!r}."
+                )
+        overlay_rel = pin["overlay"]
+        upstream_rel = pin["upstream_dir"]
+        lock_rel = pin["lockfile"]
+    else:
+        overlay_rel = pin.get("overlay", "desktop/overlay.json")
+        upstream_rel = pin.get("upstream_dir", "desktop/upstream")
+        lock_rel = pin.get("lockfile", "desktop/upstream.lock.json")
     plugin_rel = pin.get("plugin_dir")
     return {
         "runtime": runtime,

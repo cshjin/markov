@@ -1,4 +1,13 @@
 //! Read-only third-party project and OpenCode config scanner (`desktop/src/native/importing.ts`).
+//!
+//! Safety invariants (S6):
+//! - Zero writes to any source SQLite directory: source databases with `-wal`/`-shm` sidecars are
+//!   copied into `<MARKOV_HOME>/imports/cache/` before opening; quiet databases open strictly via
+//!   `file:<uri>?immutable=1`, falling back to a private cache copy on failure.
+//! - Scan errors are propagated into `SourceScan.note` instead of masquerading as "not found".
+//! - Antigravity `last_modified_time` is parsed into `last_used` for accurate recency ordering.
+//! - Canonical `project_key` is computed once on the background scan thread and stored on
+//!   [`ScannedProject::key`] so the UI thread never calls `fs::canonicalize()`.
 
 #![forbid(unsafe_code)]
 
@@ -44,6 +53,8 @@ impl ImportSource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScannedProject {
     pub source: ImportSource,
+    /// Precomputed canonical deduplication key (computed off the UI thread).
+    pub key: String,
     pub directory: String,
     pub name: String,
     pub last_used: Option<i64>,
@@ -74,6 +85,8 @@ pub struct ImportScan {
 }
 
 /// Canonical deduplication key matching host platform directory comparison semantics.
+///
+/// Only call on background threads; UI code reads [`ScannedProject::key`].
 pub fn project_key(directory: &str) -> String {
     let path = Path::new(directory);
     let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -112,13 +125,16 @@ fn effective_home(extra: &BTreeMap<String, String>, fallback: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(fallback))
 }
 
-fn read_json_capped(path: &Path) -> Option<Value> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_JSON_BYTES {
-        return None;
+fn read_json_capped(path: &Path) -> Result<Value, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
     }
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+    if meta.len() > MAX_JSON_BYTES {
+        return Err(format!("{} exceeds {MAX_JSON_BYTES}-byte read cap", path.display()));
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    serde_json::from_str(&raw).map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
 fn mtime_ms(path: &Path) -> Option<i64> {
@@ -214,46 +230,95 @@ impl Drop for TempDbCopy {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn query_with_copy<T>(
-    file: &Path,
-    cache_dir: &Path,
-    query: impl Fn(&Path) -> Option<T>,
-) -> Option<T> {
-    if let Some(direct) = query(file) {
-        return Some(direct);
-    }
-    use std::hash::{BuildHasher, RandomState};
-    let _ = fs::create_dir_all(cache_dir);
-    let nonce = RandomState::new().hash_one((std::process::id(), file));
-    let copy_path = cache_dir.join(format!("import-{nonce:016x}.db"));
-    let _guard = TempDbCopy(copy_path.clone());
-    fs::copy(file, &copy_path).ok()?;
-    for suffix in ["-wal", "-shm"] {
-        let mut src_os = file.as_os_str().to_os_string();
-        src_os.push(suffix);
-        let src = PathBuf::from(src_os);
-        if src.is_file() {
-            let mut dst_os = copy_path.as_os_str().to_os_string();
-            dst_os.push(suffix);
-            let _ = fs::copy(&src, PathBuf::from(dst_os));
-        }
-    }
-    query(&copy_path)
+fn sidecar_path(file: &Path, suffix: &str) -> PathBuf {
+    let mut os = file.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn open_readonly_db(path: &Path) -> Option<rusqlite::Connection> {
+fn has_live_sidecars(file: &Path) -> bool {
+    sidecar_path(file, "-wal").exists()
+        || sidecar_path(file, "-shm").exists()
+        || sidecar_path(file, "-journal").exists()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_immutable_db(path: &Path) -> Result<rusqlite::Connection, String> {
+    use rusqlite::{Connection, OpenFlags};
+    let mut uri = url::Url::from_file_path(path)
+        .map_err(|()| format!("cannot convert {} to file URI", path.display()))?;
+    uri.set_query(Some("immutable=1"));
+    Connection::open_with_flags(
+        uri.as_str(),
+        OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("open immutable {}: {e}", path.display()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_private_copy_db(path: &Path) -> Result<rusqlite::Connection, String> {
     use rusqlite::{Connection, OpenFlags};
     Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .ok()
+    .map_err(|e| format!("open snapshot {}: {e}", path.display()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn query_opencode_projects(file: &Path) -> Option<Vec<ScannedProject>> {
-    let conn = open_readonly_db(file)?;
+fn create_private_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("create {}: {e}", dir.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))
+    }
+}
+
+/// Strictly non-mutating SQLite query:
+/// - When no WAL/SHM/journal sidecar exists, opens in place with `file:<uri>?immutable=1`
+///   (guaranteed zero `-shm` creation or lock touches in the source folder).
+/// - When sidecars exist (or immutable open fails), copies `db` + `-wal`/`-shm` into our private
+///   `<MARKOV_HOME>/imports/cache/` folder and queries the isolated copy.
+#[cfg(not(target_arch = "wasm32"))]
+fn query_readonly_snapshot<T>(
+    file: &Path,
+    cache_dir: &Path,
+    query: impl Fn(&rusqlite::Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    if !has_live_sidecars(file)
+        && let Ok(conn) = open_immutable_db(file)
+        && let Ok(res) = query(&conn)
+    {
+        return Ok(res);
+    }
+    use std::hash::{BuildHasher, RandomState};
+    create_private_dir(cache_dir)?;
+    let nonce = RandomState::new().hash_one((std::process::id(), file));
+    let copy_path = cache_dir.join(format!("import-{nonce:016x}.db"));
+    let _guard = TempDbCopy(copy_path.clone());
+    fs::copy(file, &copy_path).map_err(|e| format!("snapshot {}: {e}", file.display()))?;
+    for suffix in ["-wal", "-shm"] {
+        let src = sidecar_path(file, suffix);
+        if src.is_file() {
+            let dst = sidecar_path(&copy_path, suffix);
+            fs::copy(&src, &dst).map_err(|e| format!("snapshot {}: {e}", src.display()))?;
+        }
+    }
+    let conn = open_private_copy_db(&copy_path)?;
+    query(&conn)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn query_opencode_projects(conn: &rusqlite::Connection) -> Result<Vec<ScannedProject>, String> {
     let has_table: bool = conn
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project'",
@@ -262,11 +327,11 @@ fn query_opencode_projects(file: &Path) -> Option<Vec<ScannedProject>> {
         )
         .unwrap_or(false);
     if !has_table {
-        return None;
+        return Err("missing project table".to_owned());
     }
     let mut stmt = conn
         .prepare("SELECT worktree, name, time_active FROM project WHERE time_archived IS NULL ORDER BY time_active DESC LIMIT ?1")
-        .ok()?;
+        .map_err(|e| format!("prepare project query: {e}"))?;
     let rows = stmt
         .query_map([LIMIT], |row| {
             Ok((
@@ -275,45 +340,63 @@ fn query_opencode_projects(file: &Path) -> Option<Vec<ScannedProject>> {
                 row.get::<_, Option<i64>>(2)?,
             ))
         })
-        .ok()?;
+        .map_err(|e| format!("query projects: {e}"))?;
     let mut out = Vec::new();
-    for item in rows.flatten() {
-        let (worktree, name, time_active) = item;
+    for item in rows {
+        let (worktree, name, time_active) =
+            item.map_err(|e| format!("decode project row: {e}"))?;
         if !dir_exists(&worktree) {
             continue;
         }
         let display = name.filter(|s| !s.is_empty()).unwrap_or_else(|| name_of(&worktree));
+        let key = project_key(&worktree);
         out.push(ScannedProject {
             source: ImportSource::Opencode,
+            key,
             directory: worktree,
             name: display,
             last_used: time_active,
             sessions: None,
         });
     }
-    Some(out)
+    Ok(out)
 }
 
 fn read_opencode(extra: &BTreeMap<String, String>, home: &Path, cache: &Path) -> SourceScan {
     let config = opencode_config(extra, home);
+    let dbs = opencode_databases(extra, home);
     let mut projects = Vec::new();
+    let mut last_err: Option<String> = None;
     #[cfg(not(target_arch = "wasm32"))]
-    for candidate in opencode_databases(extra, home) {
-        if let Some(found) = query_with_copy(&candidate, cache, query_opencode_projects) {
-            projects = found;
-            break;
+    for candidate in &dbs {
+        match query_readonly_snapshot(candidate, cache, query_opencode_projects) {
+            Ok(found) => {
+                projects = found;
+                last_err = None;
+                break;
+            }
+            Err(err) => {
+                last_err = Some(format!("Could not read {}: {err}", candidate.display()));
+            }
         }
     }
     #[cfg(target_arch = "wasm32")]
     let _ = cache;
-    let detected = config.is_some() || !projects.is_empty();
+    let detected = config.is_some() || !dbs.is_empty();
+    let note = if let Some(err) = last_err {
+        Some(err)
+    } else if !detected {
+        Some("No project database was found.".to_owned())
+    } else {
+        None
+    };
     SourceScan {
         source: ImportSource::Opencode,
         label: ImportSource::Opencode.label(),
         detected,
         config,
         projects,
-        note: (!detected).then(|| "No project database was found.".to_owned()),
+        note,
     }
 }
 
@@ -366,52 +449,133 @@ fn read_claude(extra: &BTreeMap<String, String>, home: &Path) -> SourceScan {
     let file = candidates.into_iter().find(|p| p.is_file());
     let transcripts = config_dir.join("projects");
     let mut found = Vec::new();
-    if let Some(ref f) = file
-        && let Some(projects) = read_json_capped(f)
-            .and_then(|v| v.get("projects").and_then(Value::as_object).cloned())
-    {
-        for (directory, val) in projects {
-            if !dir_exists(&directory) {
-                continue;
+    let mut read_err: Option<String> = None;
+    if let Some(ref f) = file {
+        match read_json_capped(f) {
+            Ok(doc) => {
+                if let Some(projects) = doc.get("projects").and_then(Value::as_object) {
+                    for (directory, val) in projects {
+                        if !dir_exists(directory) {
+                            continue;
+                        }
+                        let last_used = val
+                            .get("lastSessionModified")
+                            .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)));
+                        found.push(ScannedProject {
+                            source: ImportSource::Claude,
+                            key: project_key(directory),
+                            name: name_of(directory),
+                            sessions: count_claude_transcripts(&transcripts, directory),
+                            directory: directory.clone(),
+                            last_used,
+                        });
+                    }
+                }
             }
-            let last_used = val
-                .get("lastSessionModified")
-                .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)));
-            found.push(ScannedProject {
-                source: ImportSource::Claude,
-                name: name_of(&directory),
-                sessions: count_claude_transcripts(&transcripts, &directory),
-                directory,
-                last_used,
-            });
+            Err(err) => {
+                read_err = Some(format!("Could not read Claude Code projects: {err}"));
+            }
         }
     }
     sort_by_recent(&mut found);
     let detected = file.is_some();
+    let note = read_err.or_else(|| (!detected).then(|| "No Claude Code configuration was found.".to_owned()));
     SourceScan {
         source: ImportSource::Claude,
         label: ImportSource::Claude.label(),
         detected,
         config: None,
         projects: found,
-        note: (!detected).then(|| "No Claude Code configuration was found.".to_owned()),
+        note,
     }
 }
 
+/// Parses an Antigravity `last_modified_time` timestamp (RFC3339/ISO-8601 UTC or numeric epoch
+/// seconds/milliseconds) into Unix milliseconds.
 #[cfg(not(target_arch = "wasm32"))]
-fn query_antigravity_projects(file: &Path) -> Option<HashMap<String, ScannedProject>> {
-    let conn = open_readonly_db(file)?;
+fn parse_timestamp_ms(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(num) = trimmed.parse::<i64>() {
+        return Some(if num.abs() < 10_000_000_000 { num.saturating_mul(1000) } else { num });
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 19 || bytes[4] != b'-' || bytes[7] != b'-' || (bytes[10] != b'T' && bytes[10] != b' ') {
+        return None;
+    }
+    let year: i64 = trimmed.get(0..4)?.parse().ok()?;
+    let month: i64 = trimmed.get(5..7)?.parse().ok()?;
+    let day: i64 = trimmed.get(8..10)?.parse().ok()?;
+    let hour: i64 = trimmed.get(11..13)?.parse().ok()?;
+    let min: i64 = trimmed.get(14..16)?.parse().ok()?;
+    let sec: i64 = trimmed.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    // Howard Hinnant's civil-from-days inverse (UTC days since 1970-01-01).
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let mut ms = (days * 86_400 + hour * 3_600 + min * 60 + sec).saturating_mul(1000);
+    let rest = &trimmed[19..];
+    let tz_part = if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits: String = after_dot.chars().take_while(char::is_ascii_digit).collect();
+        let frac_ms: i64 = match digits.len() {
+            0 => 0,
+            1 => digits.parse::<i64>().unwrap_or(0) * 100,
+            2 => digits.parse::<i64>().unwrap_or(0) * 10,
+            _ => digits[..3].parse::<i64>().unwrap_or(0),
+        };
+        ms = ms.saturating_add(frac_ms);
+        &after_dot[digits.len()..]
+    } else {
+        rest
+    };
+    if let Some(sign) = tz_part.bytes().next().filter(|&b| b == b'+' || b == b'-') {
+        let tz = &tz_part[1..];
+        let (th, tm) = if let Some((h, m)) = tz.split_once(':') {
+            (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?)
+        } else if tz.len() >= 4 {
+            (tz[..2].parse::<i64>().ok()?, tz[2..4].parse::<i64>().ok()?)
+        } else {
+            return Some(ms);
+        };
+        let offset_ms = (th * 3_600 + tm * 60) * 1000;
+        ms = if sign == b'+' { ms.saturating_sub(offset_ms) } else { ms.saturating_add(offset_ms) };
+    }
+    Some(ms)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn query_antigravity_projects(
+    conn: &rusqlite::Connection,
+) -> Result<HashMap<String, ScannedProject>, String> {
     let mut stmt = conn
-        .prepare("SELECT workspace_uris, last_modified_time FROM conversation_summaries LIMIT ?1")
-        .ok()?;
+        .prepare("SELECT workspace_uris, last_modified_time FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT ?1")
+        .map_err(|e| format!("prepare antigravity query: {e}"))?;
     let rows = stmt
         .query_map([ANTIGRAVITY_LIMIT], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            let uris = row.get::<_, String>(0)?;
+            let modified = match row.get_ref(1)? {
+                rusqlite::types::ValueRef::Text(b) => Some(String::from_utf8_lossy(b).into_owned()),
+                rusqlite::types::ValueRef::Integer(i) => Some(i.to_string()),
+                rusqlite::types::ValueRef::Real(f) if f.is_finite() => Some((f as i64).to_string()),
+                _ => None,
+            };
+            Ok((uris, modified))
         })
-        .ok()?;
+        .map_err(|e| format!("query antigravity summaries: {e}"))?;
     let mut found: HashMap<String, ScannedProject> = HashMap::new();
-    for item in rows.flatten() {
-        let (uris_raw, _modified_raw) = item;
+    for item in rows {
+        let (uris_raw, modified_raw) =
+            item.map_err(|e| format!("decode antigravity row: {e}"))?;
+        let modified_ms = modified_raw.as_deref().and_then(parse_timestamp_ms);
         let Ok(uris) = serde_json::from_str::<Vec<String>>(&uris_raw) else {
             continue;
         };
@@ -430,17 +594,21 @@ fn query_antigravity_projects(file: &Path) -> Option<HashMap<String, ScannedProj
             if !seen.insert(key.clone()) {
                 continue;
             }
-            let entry = found.entry(key).or_insert_with(|| ScannedProject {
+            let entry = found.entry(key.clone()).or_insert_with(|| ScannedProject {
                 source: ImportSource::Antigravity,
+                key,
                 name: name_of(&directory),
                 directory,
-                last_used: None,
+                last_used: modified_ms,
                 sessions: Some(0),
             });
             entry.sessions = Some(entry.sessions.unwrap_or(0) + 1);
+            if let Some(ts) = modified_ms {
+                entry.last_used = Some(entry.last_used.map_or(ts, |prev| prev.max(ts)));
+            }
         }
     }
-    Some(found)
+    Ok(found)
 }
 
 fn read_antigravity(extra: &BTreeMap<String, String>, home: &Path, cache: &Path) -> SourceScan {
@@ -455,11 +623,26 @@ fn read_antigravity(extra: &BTreeMap<String, String>, home: &Path, cache: &Path)
     .filter(|p| p.is_file())
     .collect();
     let mut found: HashMap<String, ScannedProject> = HashMap::new();
+    let mut last_err: Option<String> = None;
     #[cfg(not(target_arch = "wasm32"))]
     for file in &dbs {
-        if let Some(rows) = query_with_copy(file, cache, query_antigravity_projects) {
-            for (k, proj) in rows {
-                found.insert(k, proj);
+        match query_readonly_snapshot(file, cache, query_antigravity_projects) {
+            Ok(rows) => {
+                for (k, proj) in rows {
+                    found
+                        .entry(k)
+                        .and_modify(|cur| {
+                            cur.sessions = Some(cur.sessions.unwrap_or(0) + proj.sessions.unwrap_or(0));
+                            if let Some(ts) = proj.last_used {
+                                cur.last_used = Some(cur.last_used.map_or(ts, |prev| prev.max(ts)));
+                            }
+                        })
+                        .or_insert(proj);
+                }
+                last_err = None;
+            }
+            Err(err) => {
+                last_err = Some(format!("Could not read {}: {err}", file.display()));
             }
         }
     }
@@ -467,44 +650,60 @@ fn read_antigravity(extra: &BTreeMap<String, String>, home: &Path, cache: &Path)
     let _ = cache;
 
     let projects_file = root.join("projects.json");
-    if found.is_empty()
-        && let Some(fallback) = read_json_capped(&projects_file)
-            .and_then(|v| v.get("projects").and_then(Value::as_object).cloned())
-    {
-        for (directory, val) in fallback {
-            if !dir_exists(&directory) {
-                continue;
+    if found.is_empty() && projects_file.is_file() {
+        match read_json_capped(&projects_file) {
+            Ok(doc) => {
+                if let Some(fallback) = doc.get("projects").and_then(Value::as_object) {
+                    for (directory, val) in fallback {
+                        if !dir_exists(directory) {
+                            continue;
+                        }
+                        let name = val
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| name_of(directory));
+                        let last_used = mtime_ms(&root.join("history").join(&name))
+                            .or_else(|| mtime_ms(&root.join("history").join(name_of(directory))));
+                        let key = project_key(directory);
+                        found.insert(
+                            key.clone(),
+                            ScannedProject {
+                                source: ImportSource::Antigravity,
+                                key,
+                                directory: directory.clone(),
+                                name,
+                                last_used,
+                                sessions: None,
+                            },
+                        );
+                    }
+                }
             }
-            let name = val
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| name_of(&directory));
-            let last_used = mtime_ms(&root.join("history").join(&name))
-                .or_else(|| mtime_ms(&root.join("history").join(name_of(&directory))));
-            let key = project_key(&directory);
-            found.insert(
-                key,
-                ScannedProject {
-                    source: ImportSource::Antigravity,
-                    directory,
-                    name,
-                    last_used,
-                    sessions: None,
-                },
-            );
+            Err(err) => {
+                if last_err.is_none() {
+                    last_err = Some(format!("Could not read Antigravity projects.json: {err}"));
+                }
+            }
         }
     }
     let detected = !dbs.is_empty() || projects_file.is_file();
     let mut projects: Vec<ScannedProject> = found.into_values().collect();
     sort_by_recent(&mut projects);
+    let note = if projects.is_empty() && let Some(err) = last_err {
+        Some(err)
+    } else if !detected {
+        Some("No Antigravity project list was found.".to_owned())
+    } else {
+        None
+    };
     SourceScan {
         source: ImportSource::Antigravity,
         label: ImportSource::Antigravity.label(),
         detected,
         config: None,
         projects,
-        note: (!detected).then(|| "No Antigravity project list was found.".to_owned()),
+        note,
     }
 }
 
@@ -526,7 +725,7 @@ pub fn scan_imports(
     let sources = raw_sources
         .into_iter()
         .map(|mut src| {
-            src.projects.retain(|proj| seen.insert(project_key(&proj.directory)));
+            src.projects.retain(|proj| seen.insert(proj.key.clone()));
             src
         })
         .collect();

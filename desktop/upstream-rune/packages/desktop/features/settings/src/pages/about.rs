@@ -97,7 +97,16 @@ fn resolved_markov_home() -> String {
             let s = raw.to_string_lossy();
             let trimmed = s.trim();
             if !trimmed.is_empty() {
-                return trimmed.to_owned();
+                let path = std::path::PathBuf::from(trimmed);
+                let resolved = if path.is_absolute() {
+                    path
+                } else {
+                    std::env::current_dir()
+                        .ok()
+                        .map(|cwd| cwd.join(&path))
+                        .unwrap_or(path)
+                };
+                return resolved.to_string_lossy().into_owned();
             }
         }
         if let Some(home) = rune::dirs::home_from(|k| std::env::var_os(k)) {
@@ -131,14 +140,20 @@ fn view_impl<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     let is_zh = opencode_i18n::locale().id().starts_with("zh");
     let copy = if is_zh { &COPY_ZH } else { &COPY_EN };
     let info = s.about_info();
-    let engine_version = if info.version.is_empty() {
-        crate::build_version().to_owned()
-    } else {
-        info.version
-    };
+    let engine_version = option_env!("OPENCODE_ENGINE_VERSION")
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if info.version.is_empty() {
+                crate::build_version().to_owned()
+            } else {
+                info.version.clone()
+            }
+        });
     let studio_version = option_env!("MARKOV_STUDIO_VERSION")
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| crate::build_version());
+        .map(str::to_owned)
+        .unwrap_or_else(|| engine_version.clone());
     let version_label = format!("MarkovStudio {studio_version}");
     let copied = s.is_copied("settings-about-version");
     let copy_val = version_label.clone();

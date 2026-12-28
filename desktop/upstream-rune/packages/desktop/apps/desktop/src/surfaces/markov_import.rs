@@ -1,11 +1,20 @@
 //! Desktop host adapter wiring `opencode-feature-markov-import` onto [`App`] without introducing
 //! any cross-feature dependency between `features/markov-import` and `features/projects`.
+//!
+//! Security & correctness invariants (B10):
+//! - Project registration and config reload target STRICTLY MarkovStudio's verified owned local
+//!   sidecar (`servers::runtime::own_server()` where `Server::is_local()`), never the active
+//!   remote server.
+//! - Config reload uses `POST /api/location/reload` (matching `Write::Reload`) instead of
+//!   restarting the sidecar process.
 
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
 
-use opencode_feature_markov_import::{MARKOV_IMPORT, MarkovImportHost, MarkovImportState};
+use opencode_feature_markov_import::{
+    LocalApplyOutcome, LocalEngineRunner, MARKOV_IMPORT, MarkovImportHost, MarkovImportState,
+};
 use opencode_ui::palette::Pal;
 use rune::{Cx, El, KeyEvent, Tx};
 
@@ -45,19 +54,41 @@ impl MarkovImportHost for App {
         }
     }
 
-    fn register_projects(&mut self, directories: &[String], tx: &mut Tx) {
-        for dir in directories {
-            self.open_project_dir(dir, false, tx);
+    fn local_engine_runner(&self) -> Option<LocalEngineRunner> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let own = crate::servers::runtime::own_server().filter(opencode_kit::client::Server::is_local)?;
+            Some(Box::new(move |directories: &[String], reload_config: bool| {
+                opencode_kit::async_task::block_on_fast(async {
+                    let mut outcome = LocalApplyOutcome::default();
+                    for dir in directories {
+                        match own.open_project(dir).await {
+                            Ok(_) => outcome.registered.push(dir.clone()),
+                            Err(err) => outcome.failed.push((dir.clone(), err.to_string())),
+                        }
+                    }
+                    if reload_config
+                        && let Err(err) = own.write("POST", "/api/location/reload", None).await
+                    {
+                        outcome.reload_error = Some(err.to_string());
+                    }
+                    outcome
+                })
+            }))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
         }
     }
 
-    fn reload_local_engine(&mut self, tx: &mut Tx) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::servers::sidecar::managed() {
-            crate::servers::sidecar::restart_from_toast(self, tx);
+    fn on_local_projects_imported(&mut self, tx: &mut Tx) {
+        if crate::servers::runtime::active(self).is_sidecar()
+            && let crate::Source::Live { requests: Some(r), .. } = &*self.source
+        {
+            r.send(opencode_kit::client::Request::Projects).ok();
+            tx.instant();
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = tx;
     }
 }
 

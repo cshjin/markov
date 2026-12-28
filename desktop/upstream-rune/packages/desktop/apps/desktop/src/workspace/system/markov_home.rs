@@ -30,6 +30,8 @@ const DROPPED_SHELL_KEYS: &[&str] = &[
     "MARKOV_ENGINE_ROOT",
     "OPENCODE_TEST_HOME",
     "OPENCODE_DESKTOP_TEST_ROOT",
+    "OPENCODE_SERVER_URL",
+    "OPENCODE_SERVER_PASSWORD",
 ];
 
 /// Exact 12-key allowlist forwarded to `markov-core desktop-service` (`desktop/src/native/personal.ts`).
@@ -115,19 +117,19 @@ pub fn resolve_home_with(var: impl Fn(&str) -> Option<OsString>) -> Option<PathB
     Some(user_home.join(".markov"))
 }
 
-fn create_dir_private(dir: &Path) {
+fn create_dir_private(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
     }
     #[cfg(not(unix))]
     {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir)
     }
 }
 
-fn ensure_layout_dirs(layout: &MarkovLayout) {
+fn ensure_layout_dirs(layout: &MarkovLayout) -> std::io::Result<()> {
     for dir in [
         &layout.home,
         &layout.desktop,
@@ -139,12 +141,12 @@ fn ensure_layout_dirs(layout: &MarkovLayout) {
         &layout.import_cache,
         &layout.browser_engine,
     ] {
-        create_dir_private(dir);
+        create_dir_private(dir)?;
     }
     if let Some(db_dir) = layout.engine_db.parent() {
-        create_dir_private(db_dir);
+        create_dir_private(db_dir)?;
     }
-    create_dir_private(&layout.engine_state.join("opencode"));
+    create_dir_private(&layout.engine_state.join("opencode"))
 }
 
 static IMPORT_ENV: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
@@ -187,10 +189,15 @@ fn set_env_key(env: &mut BTreeMap<String, String>, key: &str, value: String) {
 /// Initializes MarkovStudio's home layout and snapshots inherited OpenCode env vars once at boot.
 pub fn init() {
     let _ = import_env_store();
-    let _ = layout();
+    if layout().is_none() {
+        eprintln!("markovstudio: failed to resolve or create MARKOV_HOME layout");
+    }
 }
 
 /// Returns MarkovStudio's resolved layout (creating required directories once per process).
+///
+/// Fails explicitly (`None`) if the home directory cannot be resolved or created — never falling
+/// back to upstream `rune-opencode` directories.
 pub fn layout() -> Option<&'static MarkovLayout> {
     static LAYOUT: OnceLock<Option<MarkovLayout>> = OnceLock::new();
     LAYOUT
@@ -198,7 +205,13 @@ pub fn layout() -> Option<&'static MarkovLayout> {
             let _ = import_env_store();
             let home = resolve_home_with(|k| std::env::var_os(k))?;
             let layout = MarkovLayout::from_home(home);
-            ensure_layout_dirs(&layout);
+            if let Err(err) = ensure_layout_dirs(&layout) {
+                eprintln!(
+                    "markovstudio: unable to prepare MARKOV_HOME {}: {err}",
+                    layout.home.display()
+                );
+                return None;
+            }
             Some(layout)
         })
         .as_ref()
@@ -249,6 +262,8 @@ pub fn apply_engine_isolation(env: &mut BTreeMap<String, String>) {
         "OPENCODE_CONFIG_CONTENT",
         "OPENCODE_TEST_HOME",
         "OPENCODE_DESKTOP_TEST_ROOT",
+        "OPENCODE_SERVER_URL",
+        "OPENCODE_SERVER_PASSWORD",
     ] {
         remove_env_key(env, key);
     }
@@ -278,7 +293,7 @@ pub fn ensure_engine_port(registration_file: &Path) {
     if registration_file.exists() {
         return;
     }
-    create_dir_private(&layout.engine_config);
+    let _ = create_dir_private(&layout.engine_config);
     let config_file = layout.engine_config.join("service.json");
     let mut doc = std::fs::read_to_string(&config_file)
         .ok()
@@ -322,6 +337,7 @@ fn is_bare_markov_core(program: &str) -> bool {
     }
 }
 
+#[cfg(debug_assertions)]
 fn parse_backend_command(raw: &str) -> Option<Vec<String>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -390,27 +406,46 @@ fn allowlisted_personal_env() -> Vec<(String, String)> {
 
 /// Caller-restricted resolver for bare `"markov-core"` (`desktop/src/native/personal.ts`).
 ///
-/// Only the genuinely bundled `"markovstudio"` plugin (`Tier::Bundled`) may resolve
-/// `"markov-core"`. Any other plugin receives a fail-closed non-existent path so user or
-/// package plugins can never invoke or piggyback on the personal research sidecar.
+/// Security invariants:
+/// - Only the genuinely bundled `"markovstudio"` plugin's **app half** (`Tier::Bundled`,
+///   `Kind::App`) may spawn `"markov-core"`.
+/// - `MARKOV_DESKTOP_BACKEND_COMMAND` override is honored strictly in `cfg!(debug_assertions)`.
+/// - The host owns the exact argv (`desktop-service --data-dir <MARKOV_HOME>/personal`),
+///   12-key allowlisted `base_env`, cwd, and attached lifecycle (`strict_host_spec = true`),
+///   ignoring any JS-supplied args/env/cwd/detached flags.
 pub fn resolve_markov_core_for(
     program: &str,
     caller_plugin_id: &str,
     caller_bundled: bool,
+    caller_app_half: bool,
 ) -> Option<opencode_plugin_runtime::process::Resolved> {
     if !is_bare_markov_core(program) {
         return None;
     }
-    if !caller_bundled || caller_plugin_id != "markovstudio" {
+    if !caller_bundled || caller_plugin_id != "markovstudio" || !caller_app_half {
         return Some(opencode_plugin_runtime::process::Resolved {
             program: "\0markov-core-restricted".to_owned(),
             prefix_args: Vec::new(),
             base_env: Some(Vec::new()),
+            strict_host_spec: true,
         });
     }
-    let mut argv = std::env::var("MARKOV_DESKTOP_BACKEND_COMMAND")
+    let Some(layout) = layout() else {
+        return Some(opencode_plugin_runtime::process::Resolved {
+            program: "\0markov-home-unavailable".to_owned(),
+            prefix_args: Vec::new(),
+            base_env: Some(Vec::new()),
+            strict_host_spec: true,
+        });
+    };
+    #[cfg(debug_assertions)]
+    let dev_override = std::env::var("MARKOV_DESKTOP_BACKEND_COMMAND")
         .ok()
-        .and_then(|raw| parse_backend_command(&raw))
+        .and_then(|raw| parse_backend_command(&raw));
+    #[cfg(not(debug_assertions))]
+    let dev_override: Option<Vec<String>> = None;
+
+    let mut argv = dev_override
         .or_else(|| find_bundled_markov_core().map(|p| vec![p.to_string_lossy().into_owned()]))
         .unwrap_or_else(|| {
             if cfg!(debug_assertions) {
@@ -420,15 +455,13 @@ pub fn resolve_markov_core_for(
             }
         });
     let resolved_program = argv.remove(0);
-    let data_dir = layout()
-        .map(|l| l.personal.to_string_lossy().into_owned())
-        .unwrap_or_else(|| ".markov/personal".to_owned());
     argv.push("desktop-service".to_owned());
     argv.push("--data-dir".to_owned());
-    argv.push(data_dir);
+    argv.push(layout.personal.to_string_lossy().into_owned());
     Some(opencode_plugin_runtime::process::Resolved {
         program: resolved_program,
         prefix_args: argv,
         base_env: Some(allowlisted_personal_env()),
+        strict_host_spec: true,
     })
 }

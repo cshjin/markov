@@ -1,6 +1,15 @@
 //! Shared origin-bound authorization, off-origin navigation externalization, and document-bound
 //! bridge validation policy for MarkovStudio isolated embeds (`browser-pane`, `desktop`, and
 //! `opencode-browser-engine`).
+//!
+//! Host-owned security invariants:
+//! - Per-view authorization headers are strictly fixed to `Authorization: Bearer <token>` on
+//!   the configured origin's `/v1/` path prefix (never caller-configurable to arbitrary headers
+//!   or broader prefixes).
+//! - Off-origin top-level navigations and redirects fail closed; user-initiated off-origin clicks
+//!   may externalize to the system browser strictly when `externalize_off_origin` is set.
+//! - Inbound `Embeds.Message` payloads must match the committed top-level document origin AND
+//!   CEF's actual committed `TabSnapshot.document` generation counter.
 
 #![forbid(unsafe_code)]
 
@@ -10,8 +19,13 @@ use serde_json::{Map, Value};
 
 use crate::destination_origin;
 
-/// Per-view origin-scoped HTTP authorization header injected strictly inside CEF
-/// `CefResourceRequestHandler::on_before_resource_load` when both origin and path prefix match.
+/// Host-fixed path prefix for MarkovStudio API authorization headers.
+pub const MARKOV_AUTH_PATH_PREFIX: &str = "/v1/";
+/// Host-fixed HTTP header name for MarkovStudio API authorization headers.
+pub const MARKOV_AUTH_HEADER_NAME: &str = "Authorization";
+
+/// Per-view origin-scoped HTTP authorization rule applied strictly inside CEF
+/// `CefResourceRequestHandler::on_before_resource_load` when both origin and `/v1/` prefix match.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EmbedAuthRule {
     pub origin: String,
@@ -39,24 +53,16 @@ pub struct EmbedScope {
     pub origin_auth: Option<EmbedAuthRule>,
 }
 
-fn valid_header_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-}
-
-fn valid_header_value(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 4096
-        && !value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-}
-
-fn valid_path_prefix(prefix: &str) -> bool {
-    prefix.starts_with('/')
-        && !prefix.starts_with("//")
-        && !prefix.contains("..")
-        && !prefix.contains('\\')
-        && !prefix.chars().any(char::is_control)
+fn normalize_bearer_value(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let token = trimmed.strip_prefix("Bearer ").unwrap_or(trimmed).trim();
+    if token.is_empty()
+        || token.len() > 3800
+        || token.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return None;
+    }
+    Some(format!("Bearer {token}"))
 }
 
 fn url_pathname(url: &str) -> Option<&str> {
@@ -78,7 +84,21 @@ fn url_pathname(url: &str) -> Option<&str> {
 }
 
 impl EmbedAuthRule {
+    /// Builds a host-owned MarkovStudio `/v1/` Bearer authorization rule for `origin`.
+    pub fn markov_v1(origin: &str, bearer_or_token: &str) -> Option<Self> {
+        let norm_origin = destination_origin(origin)?;
+        let header_value = normalize_bearer_value(bearer_or_token)?;
+        Some(Self {
+            origin: norm_origin,
+            path_prefix: MARKOV_AUTH_PATH_PREFIX.to_owned(),
+            header_name: MARKOV_AUTH_HEADER_NAME.to_owned(),
+            header_value,
+        })
+    }
+
     /// Validates and canonicalizes an authorization rule against `allowed_origin`.
+    ///
+    /// Enforces the host-fixed `Authorization` + `/v1/` Bearer policy regardless of wire input.
     pub fn normalized(
         origin: &str,
         path_prefix: &str,
@@ -90,21 +110,22 @@ impl EmbedAuthRule {
         if norm_origin != allowed_origin {
             return None;
         }
-        let prefix = path_prefix.trim();
-        let name = header_name.trim();
-        let value = header_value.trim();
-        if !valid_path_prefix(prefix) || !valid_header_name(name) || !valid_header_value(value) {
+        if path_prefix.trim() != MARKOV_AUTH_PATH_PREFIX {
             return None;
         }
+        if !header_name.trim().eq_ignore_ascii_case(MARKOV_AUTH_HEADER_NAME) {
+            return None;
+        }
+        let header_value = normalize_bearer_value(header_value)?;
         Some(Self {
             origin: norm_origin,
-            path_prefix: prefix.to_owned(),
-            header_name: name.to_owned(),
-            header_value: value.to_owned(),
+            path_prefix: MARKOV_AUTH_PATH_PREFIX.to_owned(),
+            header_name: MARKOV_AUTH_HEADER_NAME.to_owned(),
+            header_value,
         })
     }
 
-    /// Returns true strictly when `url` matches both `self.origin` and `self.path_prefix`.
+    /// Returns true strictly when `url` matches both `self.origin` and `/v1/`.
     pub fn matches_url(&self, url: &str) -> bool {
         let Some(origin) = destination_origin(url) else {
             return false;
@@ -115,14 +136,7 @@ impl EmbedAuthRule {
         let Some(path) = url_pathname(url) else {
             return false;
         };
-        if self.path_prefix.ends_with('/') {
-            path.starts_with(&self.path_prefix)
-        } else {
-            path == self.path_prefix
-                || path
-                    .strip_prefix(&self.path_prefix)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        }
+        path.starts_with(MARKOV_AUTH_PATH_PREFIX)
     }
 
     pub fn to_value(&self) -> Value {
@@ -180,7 +194,7 @@ impl EmbedScope {
         destination_origin(trimmed).is_some_and(|origin| origin == self.allowed_origin)
     }
 
-    /// Returns `(header_name, header_value)` strictly when `url` matches the configured auth rule.
+    /// Returns `("Authorization", "Bearer ...")` strictly when `url` matches origin + `/v1/`.
     pub fn auth_header_for_url(&self, url: &str) -> Option<(&str, &str)> {
         let rule = self.origin_auth.as_ref()?;
         rule.matches_url(url)
@@ -225,16 +239,17 @@ impl EmbedScope {
     }
 }
 
-/// Validates a document-bound `Embeds.Message` batch against the expected allowed origin,
-/// the host's committed top-level origin, and the navigation generation counter.
+/// Validates a document-bound `Embeds.Message` payload against the embed's allowed origin,
+/// host-recorded committed origin, page-reported origin, and CEF's committed `TabSnapshot.document`
+/// generation counter.
 pub fn validate_bridge_message(
     allowed_origin: &str,
     committed_origin: Option<&str>,
     reported_origin: Option<&str>,
-    expected_nav_gen: u64,
-    current_nav_gen: u64,
+    expected_document: u64,
+    current_document: u64,
 ) -> bool {
-    if expected_nav_gen == 0 || expected_nav_gen != current_nav_gen {
+    if expected_document == 0 || expected_document != current_document {
         return false;
     }
     let Some(expected) = destination_origin(allowed_origin) else {

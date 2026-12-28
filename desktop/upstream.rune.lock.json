@@ -45,6 +45,7 @@
   "packages/desktop/features/markov-import/src/scan.rs": null,
   "packages/desktop/features/markov-import/src/view.rs": null,
   "packages/desktop/features/settings/src/pages/about.rs": "26e7673756e4f24a16d2d79318720ac0b63b6a07abd64a989c7be33ea662ce40",
+  "packages/desktop/scripts/guardrails/engine-inputs.txt": "83ae583f80819f19c2b0b7e25759776acfc459c0ba1ff806713af25ff63e94dc",
   "packages/identity/mark-192x192.png": "351e8cf08f883380d3272c6c752d98682a2325a2973207d5e1d99991ffba8c5c",
   "packages/identity/mark-512x512-light.png": "a6163f7f3467b102415a01573352cc4b7bb0c9b8334e5f4a22fd79bc8175f494",
   "packages/identity/mark-512x512.png": "155f9d13398adbe2725934c15c64d043c73422da9766c15def587dd72090f240",

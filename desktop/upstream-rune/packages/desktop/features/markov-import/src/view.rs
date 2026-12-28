@@ -10,7 +10,7 @@ use opencode_ui::widgets::{self, DialogSize, Fit, button, dialog_window, sized_m
 use rune::{Cx, El, TextStyle, Tx, col, el, row, spacer, text};
 use rune_kit::ButtonVariant;
 
-use crate::scan::{ImportScan, ImportSource, project_key};
+use crate::scan::{ImportScan, ImportSource};
 use crate::{MarkovImportHost, Phase};
 
 const DIALOG_TITLE: TextStyle = TextStyle::new(15.0, 540.0).lh(20.0).tracking(-0.13);
@@ -142,13 +142,12 @@ fn ready_body<H: MarkovImportHost + 'static>(
             group = group.child(text(note).font(SMALL).color(p.faint).wrap());
         } else {
             for (idx, proj) in src.projects.iter().enumerate() {
-                let pkey = project_key(&proj.directory);
-                let checked = selected.contains(&pkey);
+                let checked = selected.contains(&proj.key);
                 let sub = match proj.sessions {
                     Some(n) if n > 0 => format!("{} ({n} sessions)", proj.directory),
                     _ => proj.directory.clone(),
                 };
-                let click_key = pkey.clone();
+                let click_key = proj.key.clone();
                 group = group.child(checkbox_row::<H>(
                     p,
                     format!("markov-import-proj-{}-{idx}", src.source.as_str()),
@@ -170,14 +169,13 @@ fn ready_body<H: MarkovImportHost + 'static>(
 }
 
 pub(crate) fn dialog<H: MarkovImportHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
-    let phase = &s.markov_import().phase;
-    if matches!(phase, Phase::Closed) {
+    let st = s.markov_import();
+    if !st.dialog_open {
         return Vec::new();
     }
 
-    let (body, primary_btn, cancel_label) = match phase {
-        Phase::Closed => return Vec::new(),
-        Phase::Scanning { .. } => (
+    let (body, primary_btn, cancel_label) = match &st.phase {
+        Phase::Idle | Phase::Scanning => (
             text("Scanning OpenCode, Claude Code, and Antigravity project folders…")
                 .font(BODY)
                 .color(p.muted)
@@ -203,7 +201,7 @@ pub(crate) fn dialog<H: MarkovImportHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) 
             )
         }
         Phase::Applying { .. } => (
-            text("Importing selected projects and configuration…")
+            text("Registering selected projects with local engine and applying configuration…")
                 .font(BODY)
                 .color(p.muted)
                 .wrap(),
@@ -216,12 +214,42 @@ pub(crate) fn dialog<H: MarkovImportHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) 
                     .font(BODY)
                     .color(p.text),
             );
+            if !result.failed_projects.is_empty() {
+                summary = summary.child(
+                    text(format!(
+                        "{} project(s) failed to register with the local engine:",
+                        result.failed_projects.len()
+                    ))
+                    .font(SMALL)
+                    .color(p.danger)
+                    .wrap(),
+                );
+                for fail in result.failed_projects.iter().take(6) {
+                    summary = summary.child(
+                        text(format!("• {}: {}", fail.directory, fail.error))
+                            .font(SMALL)
+                            .color(p.danger)
+                            .wrap(),
+                    );
+                }
+            }
             if let Some(cfg) = &result.config {
                 let msg = match &cfg.backup {
-                    Some(bak) => format!("Copied OpenCode config to {} (previous config backed up to {bak}).", cfg.path),
+                    Some(bak) => format!(
+                        "Copied OpenCode config to {} (previous config backed up to {bak}).",
+                        cfg.path
+                    ),
                     None => format!("Copied OpenCode config to {}.", cfg.path),
                 };
                 summary = summary.child(text(msg).font(SMALL).color(p.muted).wrap());
+            }
+            if let Some(reload_err) = &result.reload_error {
+                summary = summary.child(
+                    text(format!("Local engine reload note: {reload_err}"))
+                        .font(SMALL)
+                        .color(p.danger)
+                        .wrap(),
+                );
             }
             summary = summary.child(
                 text(format!("Recorded in {}", result.ledger))
@@ -239,7 +267,12 @@ pub(crate) fn dialog<H: MarkovImportHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) 
         .key("markov-import-cancel")
         .autofocus();
 
-    let mut footer = row().w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel_btn);
+    let mut footer = row()
+        .w_full()
+        .padding(16.0)
+        .gap(8.0)
+        .child(spacer())
+        .child(cancel_btn);
     if let Some(btn) = primary_btn {
         footer = footer.child(btn);
     }

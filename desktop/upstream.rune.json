@@ -9,7 +9,7 @@
   "rune_rev": "591bc516d500b169855c176a50eab40f38c11dec",
   "psychoscript_rev": "8e22e3f360341c831c7483b6fa3589da310fd180",
   "cef_version": "158.1.0",
-  "cef_engine_revision": 76,
+  "cef_engine_revision": 77,
   "plugin_contract": "1.23",
   "gui_api": "gui-experimental",
   "license": "MIT",
