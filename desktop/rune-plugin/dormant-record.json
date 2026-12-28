@@ -20,11 +20,17 @@
         "key": "markovstudio.local-servers",
         "spec": {
           "id": "local-servers",
-          "title": "Local & servers",
+          "title": "MarkovStudio",
+          "icon": "flask",
           "description": "Personal research service, team locations, worker status and saved receipts.",
           "entries": [
-            { "id": "local-status", "title": "Personal research service", "keywords": "markov local sidecar" },
-            { "id": "team-servers", "title": "Team servers", "keywords": "markov device code sign in" },
+            { "id": "local-status", "title": "Personal research service", "keywords": "markov local sidecar personal" },
+            { "id": "team-servers", "title": "Team servers", "keywords": "markov device code sign in team hub" },
+            {
+              "id": "credential-storage",
+              "title": "Credential storage",
+              "keywords": "markov secrets keyring credentials memory"
+            },
             { "id": "native-workers", "title": "Agent work on this computer", "keywords": "markov worker runtime" },
             { "id": "saved-results", "title": "Saved result deliveries", "keywords": "markov outbox reconcile" }
           ]
@@ -61,5 +67,5 @@
   },
   "app": {},
   "events": [],
-  "signals": []
+  "signals": ["App.VisibilityChanged", "Contracts.markovstudio.bridge.Changed", "Embeds.Changed"]
 }

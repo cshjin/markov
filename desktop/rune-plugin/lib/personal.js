@@ -1,11 +1,14 @@
 const MAX_HANDSHAKE = 8192
+const MAX_STDERR = 1024
+const DEFAULT_START_TIMEOUT_MS = 25000
+
 function parseReadyLine(text) {
   if (typeof text !== "string" || text.length > MAX_HANDSHAKE) throw new Error("INVALID_PERSONAL_HANDSHAKE")
   const end = text.indexOf("\n")
   if (end < 0) return null
   let ready
   try {
-    ready = JSON.parse(text.slice(0, end))
+    ready = JSON.parse(text.slice(0, end).trim())
   } catch {
     throw new Error("INVALID_PERSONAL_HANDSHAKE")
   }
@@ -29,6 +32,7 @@ function parseReadyLine(text) {
     throw new Error("INVALID_PERSONAL_HANDSHAKE")
   return ready
 }
+
 function startPersonal(Process, options = {}) {
   const handle = Process.Spawn({
     program: "markov-core",
@@ -38,37 +42,87 @@ function startPersonal(Process, options = {}) {
     encoding: "utf8",
   })
   let buffer = ""
-  let resolveReady, rejectReady
+  let stderr = ""
+  let settled = false
+  let timer = null
+  let resolveReady
+  let rejectReady
   const ready = new Promise((resolve, reject) => {
     resolveReady = resolve
     rejectReady = reject
   })
+
+  function finish(ok, value) {
+    if (settled) return
+    settled = true
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (ok) resolveReady(value)
+    else rejectReady(value)
+  }
+
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_START_TIMEOUT_MS
+  if (typeof setTimeout === "function" && options.timeoutMs !== 0) {
+    timer = setTimeout(() => {
+      const detail = stderr.trim()
+      finish(false, new Error(detail ? `PERSONAL_SERVICE_TIMEOUT: ${detail}` : "PERSONAL_SERVICE_TIMEOUT"))
+      try {
+        handle.Write("", true)
+      } catch {}
+    }, timeoutMs)
+  }
+
   const onOutput = (stream, chunk) => {
-    if (stream !== "stdout" || resolveReady === null) return
-    buffer += String(chunk)
+    const text = String(chunk || "")
+    if (stream === "stderr") {
+      if (stderr.length < MAX_STDERR) stderr = (stderr + text).slice(0, MAX_STDERR)
+      return
+    }
+    if (stream !== "stdout" || settled) return
+    buffer += text
     if (buffer.length > MAX_HANDSHAKE) {
-      rejectReady(new Error("INVALID_PERSONAL_HANDSHAKE"))
-      resolveReady = null
-      rejectReady = null
+      finish(false, new Error("INVALID_PERSONAL_HANDSHAKE"))
       return
     }
     if (!buffer.includes("\n")) return
     try {
-      resolveReady(parseReadyLine(buffer))
-      resolveReady = null
-      rejectReady = null
+      finish(true, parseReadyLine(buffer))
     } catch (error) {
-      rejectReady(error)
-      resolveReady = null
-      rejectReady = null
+      finish(false, error)
     }
   }
   handle.Output.Connect(onOutput)
+
+  if (handle.Exited && typeof handle.Exited.Connect === "function") {
+    handle.Exited.Connect((exit) => {
+      if (!settled) {
+        const reason =
+          (exit && exit.error) ||
+          stderr.trim() ||
+          (exit && exit.code !== undefined && exit.code !== null ? `exit code ${exit.code}` : "exited")
+        finish(false, new Error(`PERSONAL_SERVICE_EXITED: ${String(reason).slice(0, 240)}`))
+      }
+      if (typeof options.onExit === "function") {
+        try {
+          options.onExit(exit)
+        } catch {}
+      }
+    })
+  }
+
   const stop = () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
     try {
       handle.Write("", true)
     } catch {}
   }
   return { handle, ready, stop }
 }
-module.exports = { parseReadyLine, startPersonal, MAX_HANDSHAKE }
+
+module.exports = { parseReadyLine, startPersonal, MAX_HANDSHAKE, DEFAULT_START_TIMEOUT_MS }

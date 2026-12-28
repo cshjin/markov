@@ -239,133 +239,60 @@ test("workbench session attachment preserves exact published reference", async (
   assert.equal(attached[0].origin, "markovstudio")
 })
 
-test("app-half embed credential is returned only as an opaque handle", async () => {
-  const appPath = require.resolve("../rune-plugin/app.js")
-  const originalLoad = Module._load
-  let factory
-  Module._load = function (request, parent, isMain) {
-    if (request === "@opencode/plugin")
-      return {
-        defineApp(fn) {
-          factory = fn
-          return fn
-        },
-      }
-    return originalLoad.call(this, request, parent, isMain)
+test("personal handshake handles CRLF, rejects early exit with stderr, and invokes onExit", async () => {
+  const handle = {
+    Output: {
+      Connect(fn) {
+        this.fn = fn
+      },
+    },
+    Exited: {
+      Connect(fn) {
+        this.onExit = fn
+      },
+    },
+    Write(text, close) {
+      this.last = { text, close }
+      return true
+    },
   }
-  delete require.cache[appPath]
-  try {
-    require(appPath)
-  } finally {
-    Module._load = originalLoad
+  const process = {
+    Spawn(spec) {
+      this.spec = spec
+      return handle
+    },
   }
+  let exited = null
+  const child = startPersonal(process, {
+    dataDir: "personal",
+    timeoutMs: 0,
+    onExit: (info) => {
+      exited = info
+    },
+  })
+  handle.Output.fn("stderr", "port busy\n")
+  handle.Exited.onExit({ code: 1, error: "" })
+  await assert.rejects(() => child.ready, /PERSONAL_SERVICE_EXITED: port busy/)
+  assert.deepEqual(exited, { code: 1, error: "" })
 
-  let outputListener
-  const registered = []
-  let cleared = 0
-  let state = { selected: "personal", connections: [], runners: [], workers: [], outbox: [] }
-  const services = {
-    App: {
-      BeforeQuit: { Connect() {} },
-      RegisterMarkovEmbedAuth(origin, token) {
-        registered.push({ origin, token })
-        return "opaque-handle"
-      },
-      ClearMarkovEmbedAuth() {
-        cleared += 1
-        return true
-      },
-    },
-    Process: {
-      Spawn() {
-        return {
-          Output: {
-            Connect(fn) {
-              outputListener = fn
-            },
-          },
-          Write() {
-            return true
-          },
-        }
-      },
-    },
-    Store: {
-      Value() {
-        return {
-          Get() {
-            return state
-          },
-          Set(value) {
-            state = value
-          },
-        }
-      },
-    },
-    Contracts: {
-      Provide(_id, api) {
-        return { api, Refresh() {} }
-      },
-    },
-    Secrets: {
-      Available() {
-        return false
-      },
-    },
-    Http: {
-      FetchAsync() {
-        throw new Error("not used")
-      },
-    },
-    Server: {
-      RequestAsync() {
-        throw new Error("not used")
-      },
-    },
-  }
-  const previousTask = global.task
-  global.task = { spawn() {} }
-  const ctx = {
-    GetService(name) {
-      return services[name]
-    },
-    Disposing: { Connect() {} },
-  }
-  const contribution = factory(ctx)
-  global.task = previousTask
-  const authPromise = contribution.api.ensureAuth()
-  assert.equal(typeof outputListener, "function")
-  outputListener(
-    "stdout",
+  const crlf = parseReadyLine(
     JSON.stringify({
       protocol: "markov.desktop/1",
       version: "0.2.0",
       url: "http://127.0.0.1:8421",
-      token: "secret-not-in-window",
+      token: "private",
       user_id: "u",
       project_id: "p",
       workspace_id: "w",
-    }) + "\n",
+    }) + "\r\n",
   )
-  const auth = await authPromise
-  assert.deepEqual(auth, {
-    originAuthRef: "opaque-handle",
-    allowedOrigin: "http://127.0.0.1:8421",
-    baseUrl: "http://127.0.0.1:8421",
-  })
-  assert.deepEqual(await contribution.api.ensureAuth(), auth)
-  assert.equal(registered.length, 1)
-  assert.equal(registered[0].token, "secret-not-in-window")
-  assert.equal(cleared, 0)
-  assert.equal(JSON.stringify(contribution.api).includes("secret-not-in-window"), false)
-  assert.equal(JSON.stringify(await contribution.api.context()).includes("secret-not-in-window"), false)
+  assert.equal(crlf.url, "http://127.0.0.1:8421")
 })
 
-test("window half closes old embeds and revokes their auth when the selected location changes", async () => {
-  const initPath = require.resolve("../rune-plugin/init.js")
+function loadPluginHalf(relativePath, defineName) {
+  const targetPath = require.resolve(relativePath)
   const originalLoad = Module._load
   let factory
-  const registrations = {}
   const ui = new Proxy(
     {},
     {
@@ -377,7 +304,7 @@ test("window half closes old embeds and revokes their auth when the selected loc
   Module._load = function (request, parent, isMain) {
     if (request === "@opencode/plugin")
       return {
-        defineWindow(fn) {
+        [defineName](fn) {
           factory = fn
           return fn
         },
@@ -385,31 +312,384 @@ test("window half closes old embeds and revokes their auth when the selected loc
     if (request === "@opencode/ui") return ui
     return originalLoad.call(this, request, parent, isMain)
   }
-  delete require.cache[initPath]
+  delete require.cache[targetPath]
   try {
-    require(initPath)
+    require(targetPath)
   } finally {
     Module._load = originalLoad
   }
+  return factory
+}
 
+function makeContractBus() {
+  let generation = 0
+  let current = null
+  const listeners = []
+
+  function cloneData(value) {
+    if (value === null || value === undefined) return null
+    if (typeof value === "boolean" || typeof value === "number" || typeof value === "string") return value
+    if (Array.isArray(value)) return value.map(cloneData)
+    if (typeof value === "object") {
+      // Mirrors Rune `Data::from_val`: Promises have no enumerable own keys and cross as `{}`.
+      const out = {}
+      for (const [k, v] of Object.entries(value)) {
+        if (v === undefined || typeof v === "function") continue
+        out[k] = cloneData(v)
+      }
+      return out
+    }
+    return null
+  }
+
+  function proxyObject(value) {
+    const out = cloneData(value)
+    if (value && typeof value === "object") {
+      for (const [k, v] of Object.entries(value)) {
+        if (typeof v === "function") {
+          out[k] = (...args) => cloneData(v(...args.map(cloneData)))
+        }
+      }
+    }
+    return out
+  }
+
+  return {
+    Provide(_id, value) {
+      generation += 1
+      current = value
+      for (const fn of listeners.slice()) fn()
+      // Mirrors Rune `contracts.rs`: Refresh() is a no-op; Provide() drives updates.
+      return { Withdraw() {}, Refresh() {} }
+    },
+    Use() {
+      return {
+        State: () => (current ? "active" : "pending"),
+        Generation: () => generation,
+        Get: () => (current ? proxyObject(current) : null),
+        Changed: {
+          Connect(fn) {
+            listeners.push(fn)
+          },
+        },
+      }
+    },
+  }
+}
+
+test("app-half and window-half work end-to-end across Rune synchronous Contracts without exposing tokens", async () => {
+  const appFactory = loadPluginHalf("../rune-plugin/app.js", "defineApp")
+  const winFactory = loadPluginHalf("../rune-plugin/init.js", "defineWindow")
+  const contracts = makeContractBus()
+
+  const spawns = []
+  const registered = []
+  let cleared = 0
+  let state = { selected: "personal", connections: [], runners: [], workers: [], outbox: [] }
+  const pendingTasks = []
+  const previousTask = global.task
+  global.task = {
+    spawn(fn) {
+      const promise = Promise.resolve().then(fn)
+      pendingTasks.push(promise)
+      return promise
+    },
+    delay(_sec, fn) {
+      const promise = Promise.resolve().then(fn)
+      pendingTasks.push(promise)
+      return promise
+    },
+  }
+
+  const drain = async () => {
+    while (pendingTasks.length) {
+      await Promise.all(pendingTasks.splice(0))
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  }
+
+  try {
+    const appServices = {
+      App: {
+        BeforeQuit: { Connect() {} },
+        RegisterMarkovEmbedAuth(origin, token) {
+          registered.push({ origin, token })
+          return `opaque-handle-${registered.length}`
+        },
+        ClearMarkovEmbedAuth() {
+          cleared += 1
+          return true
+        },
+      },
+      Process: {
+        Spawn(spec) {
+          const proc = {
+            spec,
+            outputFn: null,
+            exitFn: null,
+            Output: {
+              Connect(fn) {
+                proc.outputFn = fn
+              },
+            },
+            Exited: {
+              Connect(fn) {
+                proc.exitFn = fn
+              },
+            },
+            Write() {
+              return true
+            },
+          }
+          spawns.push(proc)
+          return proc
+        },
+      },
+      Store: {
+        Value() {
+          return {
+            Get: () => state,
+            Set(value) {
+              state = value
+            },
+          }
+        },
+      },
+      Contracts: contracts,
+      Secrets: { Available: () => false },
+      Http: {
+        FetchAsync() {
+          throw new Error("not used")
+        },
+      },
+      Server: {
+        RequestAsync() {
+          throw new Error("not used")
+        },
+      },
+      Console: { Error() {}, Log() {} },
+    }
+    appFactory({ GetService: (name) => appServices[name], Disposing: { Connect() {} } })
+    await drain()
+
+    const registrations = {}
+    const createdEmbeds = []
+    const closedEmbeds = []
+    const panelActions = []
+    const openedSettings = []
+    const focusedTabs = []
+    const toasts = []
+    let revVersion = 0
+    let route = { kind: "session", sessionId: "session-1" }
+    let tabs = []
+    const noopSignal = { Connect() {} }
+    const winServices = {
+      App: {
+        VisibilityChanged: noopSignal,
+        Route: () => route,
+        Announce() {},
+      },
+      Embeds: {
+        Changed: noopSignal,
+        Message: noopSignal,
+        async CreateAsync(options) {
+          assert.equal(typeof options.originAuthRef, "string")
+          createdEmbeds.push(options)
+          return `embed-${createdEmbeds.length}`
+        },
+        Close(id) {
+          closedEmbeds.push(id)
+        },
+        State: () => ({ status: "ready", url: "http://127.0.0.1:8421/", title: "Markov", loading: false }),
+        PostMessage() {
+          return true
+        },
+      },
+      Composer: {},
+      Contracts: contracts,
+      Layout: {
+        OpenPanel(id, opts) {
+          panelActions.push(["open", id, opts])
+        },
+        TogglePanel(id, opts) {
+          panelActions.push(["toggle", id, opts])
+        },
+        OpenSettings(id) {
+          openedSettings.push(id)
+        },
+      },
+      Tabs: {
+        List: () => tabs,
+        Focus(id) {
+          focusedTabs.push(id)
+        },
+      },
+      System: { OpenExternal() {} },
+      Store: { SessionValue: () => ({ Get: () => null, Set() {} }) },
+      Toast: {
+        Info(t, d) {
+          toasts.push(["info", t, d])
+        },
+        Success(t, d) {
+          toasts.push(["success", t, d])
+        },
+        Error(t, d) {
+          toasts.push(["error", t, d])
+        },
+      },
+      Console: { Error() {}, Log() {} },
+    }
+    const editors = []
+    winFactory({
+      GetService: (name) => winServices[name],
+      CreateSignal: () => ({
+        Version: () => revVersion,
+        Fire() {
+          revVersion += 1
+        },
+      }),
+      CreateEditor: (initial) => {
+        const ed = { text: initial, ver: 0, Text: () => ed.text, Version: () => ed.ver, Changed: noopSignal }
+        editors.push(ed)
+        return ed
+      },
+      AddPanel: (item) => (registrations.panel = item),
+      AddSettingsPage: (item) => (registrations.settings = item),
+      AddSlot() {},
+      AddTitlebarItem: (item) => (registrations.titlebar = item),
+      AddCommand: (item) => (registrations.command = item),
+      Disposing: noopSignal,
+    })
+
+    // 1. Settings page renders cleanly with no TypeError and shows MarkovStudio title.
+    assert.equal(registrations.settings.title, "MarkovStudio")
+    assert.equal(registrations.settings.icon, "flask")
+    const view = { Memo: (_key, _version, render) => render() }
+    const settingsTree = registrations.settings.render(view)
+    assert.equal(settingsTree.kind, "col")
+
+    // 2. Titlebar item toggles panel in a session, focuses an open session tab from settings, or opens settings on Home.
+    registrations.titlebar.run()
+    assert.deepEqual(panelActions, [["toggle", "research-studio", { sessionId: "session-1" }]])
+    route = { kind: "home" }
+    registrations.titlebar.run()
+    assert.deepEqual(openedSettings, ["local-servers"])
+    route = { kind: "settings", settingsPage: "markovstudio.local-servers" }
+    tabs = [{ id: "tab-1", kind: "session", sessionId: "session-1", active: true }]
+    registrations.titlebar.run()
+    assert.deepEqual(focusedTabs, ["tab-1"])
+    assert.deepEqual(panelActions[1], ["open", "research-studio", { sessionId: "session-1" }])
+    route = { kind: "session", sessionId: "session-1" }
+
+    // 3. Early markov-core exit surfaces an error card with Retry; pressing Retry respawns and loads ui.embed.
+    const loadingNode = registrations.panel.render(view, { sessionId: "session-1" })
+    assert.equal(loadingNode.kind, "col")
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(spawns.length, 1)
+    spawns[0].outputFn("stderr", "temporary port conflict\n")
+    spawns[0].exitFn({ code: 1, error: "" })
+    await drain()
+    const errorNode = registrations.panel.render(view, { sessionId: "session-1" })
+    assert.equal(errorNode.kind, "col")
+    assert.equal(errorNode.args[0].key, "embed-start-error")
+    assert.ok(toasts.some(([kind]) => kind === "error"))
+    const retryRow = errorNode.args[1][2]
+    const retryButton = retryRow.args[1][0]
+    assert.equal(retryButton.args[0].key, "retry-start")
+    retryButton.args[0].onPress()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(spawns.length, 2)
+    spawns[1].outputFn(
+      "stdout",
+      JSON.stringify({
+        protocol: "markov.desktop/1",
+        version: "0.2.0",
+        url: "http://127.0.0.1:8421",
+        token: "secret-not-in-window",
+        user_id: "u",
+        project_id: "p",
+        workspace_id: "w",
+      }) + "\r\n",
+    )
+    await drain()
+
+    assert.equal(registered.length, 1)
+    assert.equal(registered[0].token, "secret-not-in-window")
+    assert.equal(createdEmbeds.length, 1)
+    assert.equal(createdEmbeds[0].originAuthRef, "opaque-handle-1")
+    assert.equal(createdEmbeds[0].allowedOrigin, "http://127.0.0.1:8421")
+    assert.ok(revVersion > 0)
+    const embedNode = registrations.panel.render(view, { sessionId: "session-1" })
+    assert.equal(embedNode.kind, "embed")
+    assert.equal(embedNode.args[0].embed, "embed-1")
+
+    // Verify no raw token ever crossed into the window-half contract snapshot.
+    const snap = contracts.Use().Get()
+    assert.equal(JSON.stringify(snap).includes("secret-not-in-window"), false)
+    assert.equal(cleared, 0)
+
+    // 4. Repeat ensureAuth reuses the existing handle without clearing or re-registering.
+    const repeatCall = snap.request("ensureAuth")
+    assert.equal(typeof repeatCall, "string")
+    await drain()
+    assert.equal(registered.length, 1)
+    assert.equal(cleared, 0)
+    assert.deepEqual(contracts.Use().Get().results[repeatCall], {
+      ok: true,
+      value: {
+        originAuthRef: "opaque-handle-1",
+        allowedOrigin: "http://127.0.0.1:8421",
+        baseUrl: "http://127.0.0.1:8421",
+      },
+    })
+  } finally {
+    global.task = previousTask
+  }
+})
+
+test("window half closes old embeds and revokes their auth when the selected location changes", async () => {
+  const winFactory = loadPluginHalf("../rune-plugin/init.js", "defineWindow")
+  const registrations = {}
   let selected = "personal"
   let bridgeChanged
   let revoked = 0
   let nextEmbed = 0
+  let callCount = 0
+  const results = {}
   const created = []
   const closed = []
   const pending = []
-  const api = {
-    listLocations: () => ({ selected }),
-    ensurePersonal: async () => ({ workspaceUrl: `http://127.0.0.1/${selected}` }),
-    ensureAuth: async () => ({ originAuthRef: `auth-${selected}` }),
+  const snap = () => ({
+    locations: {
+      personal: { id: "personal", name: "Local", status: "ready", url: "http://127.0.0.1:8421" },
+      connections: [],
+      selected,
+    },
+    context: { credentialStorage: "memory", workers: [], jobs: [], outbox: [] },
+    localError: null,
+    results,
+    request(kind) {
+      const id = String(++callCount)
+      if (kind === "ensureAuth") {
+        results[id] = {
+          ok: true,
+          value: {
+            originAuthRef: `auth-${selected}`,
+            allowedOrigin: selected === "personal" ? "http://127.0.0.1:8421" : "https://team.example",
+            baseUrl: selected === "personal" ? "http://127.0.0.1:8421" : "https://team.example",
+          },
+        }
+      }
+      return id
+    },
     revokeEmbedAuths() {
       revoked += 1
+      return true
     },
-  }
+  })
   const signal = { Connect() {} }
   const services = {
-    App: { VisibilityChanged: signal, Route: () => ({ sessionId: "session-1" }), Announce() {} },
+    App: { VisibilityChanged: signal, Route: () => ({ kind: "session", sessionId: "session-1" }), Announce() {} },
     Embeds: {
       Changed: signal,
       Message: signal,
@@ -423,14 +703,17 @@ test("window half closes old embeds and revokes their auth when the selected loc
         closed.push(id)
       },
       State: () => ({ status: "ready" }),
-      PostMessage() {},
+      PostMessage() {
+        return true
+      },
     },
     Composer: {},
     Contracts: {
       Use() {
         return {
-          Get: () => api,
-          Generation: () => 0,
+          State: () => "active",
+          Get: snap,
+          Generation: () => callCount,
           Changed: {
             Connect(fn) {
               bridgeChanged = fn
@@ -439,9 +722,11 @@ test("window half closes old embeds and revokes their auth when the selected loc
         }
       },
     },
-    I18n: {},
+    Layout: { OpenPanel() {}, TogglePanel() {}, OpenSettings() {} },
     System: {},
     Store: { SessionValue: () => ({ Get: () => null, Set() {} }) },
+    Toast: { Info() {}, Success() {}, Error() {} },
+    Console: { Error() {}, Log() {} },
   }
   const previousTask = global.task
   global.task = {
@@ -450,19 +735,30 @@ test("window half closes old embeds and revokes their auth when the selected loc
       pending.push(promise)
       return promise
     },
+    delay(_sec, fn) {
+      const promise = Promise.resolve().then(fn)
+      pending.push(promise)
+      return promise
+    },
   }
   try {
-    const ctx = {
+    let revVer = 0
+    winFactory({
       GetService: (name) => services[name],
-      CreateEditor: () => ({ Changed: signal }),
+      CreateSignal: () => ({
+        Version: () => revVer,
+        Fire() {
+          revVer += 1
+        },
+      }),
+      CreateEditor: () => ({ Changed: signal, Text: () => "", Version: () => 0 }),
       AddPanel: (item) => (registrations.panel = item),
       AddSettingsPage: (item) => (registrations.settings = item),
       AddSlot() {},
       AddTitlebarItem() {},
       AddCommand() {},
       Disposing: signal,
-    }
-    factory(ctx)
+    })
     const view = { Memo: (_key, _dependencies, render) => render() }
     registrations.panel.render(view, { sessionId: "session-1" })
     while (pending.length) await Promise.all(pending.splice(0))
@@ -476,7 +772,7 @@ test("window half closes old embeds and revokes their auth when the selected loc
     assert.deepEqual(closed, ["embed-1"])
     assert.equal(created.length, 2)
     assert.equal(created[1].originAuthRef, "auth-team-1")
-    assert.equal(created[1].allowedOrigin, "http://127.0.0.1")
+    assert.equal(created[1].allowedOrigin, "https://team.example")
   } finally {
     global.task = previousTask
   }

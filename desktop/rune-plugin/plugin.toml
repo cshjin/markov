@@ -2,7 +2,7 @@ id = "markovstudio"
 name = "MarkovStudio"
 version = "0.2.0"
 contract = "1.23"
-description = "MarkovStudio Research Studio side panel, Local & servers settings, personal markov-core sidecar supervision, and stateless native agent worker"
+description = "MarkovStudio Research Studio side panel, MarkovStudio settings, personal markov-core sidecar supervision, and stateless native agent worker"
 entry = "init.js"
 app = "app.js"
 os = ["windows", "macos", "linux"]
@@ -20,30 +20,41 @@ capabilities = [
 name = "research"
 scope = "global"
 
-[[settings_search]]
-id = "markov-local"
-page = "markovstudio"
-title = "Local & servers"
-description = "Personal research service, team servers, agent runtimes, and saved result deliveries."
-keywords = "markov local server team hub runtime agents outbox credentials"
+[[stores]]
+name = "workspace-links"
+scope = "session"
 
 [[settings_search]]
-id = "markov-credentials"
-page = "markovstudio"
+id = "local-status"
+page = "local-servers"
+title = "Personal research service"
+description = "Personal research service, team servers, agent runtimes, and saved result deliveries."
+keywords = "markov markovstudio local server team hub runtime agents outbox credentials"
+
+[[settings_search]]
+id = "team-servers"
+page = "local-servers"
+title = "Team servers"
+description = "Connect a Markov team server with device-code sign-in."
+keywords = "markov markovstudio team server hub device sign in"
+
+[[settings_search]]
+id = "credential-storage"
+page = "local-servers"
 title = "Credential storage"
 description = "Encrypted OS keyring or memory-only session credential status."
 keywords = "markov secrets keyring credentials memory auth"
 
 [[settings_search]]
-id = "markov-workers"
-page = "markovstudio"
+id = "native-workers"
+page = "local-servers"
 title = "Agent work on this computer"
 description = "Stateless native generation workers receiving requests from Markov servers."
 keywords = "markov native worker agent stateless generation"
 
 [[settings_search]]
-id = "markov-outbox"
-page = "markovstudio"
+id = "saved-results"
+page = "local-servers"
 title = "Saved result deliveries"
 description = "Atomic outbox receipts saved before upload and reconciled with the server."
 keywords = "markov outbox retry archive reconciliation"
