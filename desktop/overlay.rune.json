@@ -627,7 +627,7 @@
       ],
       [
         "        let life_span = crate::prompts::TabLifeSpanHandler::new(\n            tab_id, is_preview, context_ready.clone(), prompts.clone(), self.out_tx.clone(),\n        );",
-        "        let life_span = crate::prompts::TabLifeSpanHandler::new(\n            tab_id, is_preview, embed_scope, context_ready.clone(), prompts.clone(), self.out_tx.clone(),\n        );"
+        "        let life_span = crate::prompts::TabLifeSpanHandler::new(\n            tab_id, is_preview, embed_scope.clone(), context_ready.clone(), prompts.clone(), self.out_tx.clone(),\n        );"
       ]
     ]
   },

@@ -484,6 +484,10 @@ def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
         for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/open_tab.rs"]
     )
     assert any(
+        "TabLifeSpanHandler::new" in after and "embed_scope.clone()" in after
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/open_tab.rs"]
+    )
+    assert any(
         "tab.embed_scope.as_ref().map(|scope| scope.to_value())" in after
         for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/software_mode.rs"]
     )
