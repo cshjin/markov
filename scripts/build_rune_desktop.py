@@ -39,10 +39,13 @@ def add_data(source: Path, destination: str) -> str:
 
 def archive_directory(source: Path, archive: Path) -> None:
     archive.parent.mkdir(parents=True, exist_ok=True)
+    files = sorted(
+        (path for path in source.rglob("*") if path.is_file()),
+        key=lambda path: path.relative_to(source).as_posix().encode("utf-8"),
+    )
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as output:
-        for path in sorted(source.rglob("*")):
-            if path.is_file():
-                output.write(path, path.relative_to(source).as_posix())
+        for path in files:
+            output.write(path, path.relative_to(source).as_posix())
 
 
 def build(source: Path, output: Path) -> Path:

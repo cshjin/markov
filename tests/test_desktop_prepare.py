@@ -402,12 +402,13 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     )
     record = prebaked["plugins"]["markovstudio"]
     assert record["locale"] == "en"
-    assert record["hash"] == module.rune_plugin_hash(
-        {
-            "plugin.toml": b'id = "markovstudio"\n',
-            "init.js": b"module.exports = {};\n",
-        }
-    )
+    plugin_root = source / "packages/desktop/plugins/markovstudio"
+    staged_files = {
+        path.relative_to(plugin_root).as_posix(): path.read_bytes()
+        for path in plugin_root.rglob("*")
+        if path.is_file()
+    }
+    assert record["hash"] == module.rune_plugin_hash(staged_files)
 
 
 def test_rune_pin_layout_rejects_missing_required_fields_and_unknown_runtime(prepared_source):
