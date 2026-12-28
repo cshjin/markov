@@ -1,5 +1,14 @@
 [
   {
+    "path": "packages/desktop/scripts/guardrails/engine-revision.mjs",
+    "replacements": [
+      [
+        "function tracked(paths) {\n  return gitLsFiles(root, \"--\", ...paths);\n}",
+        "function tracked(paths) {\n  return gitLsFiles(root, \"--cached\", \"--others\", \"--exclude-standard\", \"--\", ...paths);\n}"
+      ]
+    ]
+  },
+  {
     "path": "packages/desktop/Cargo.lock",
     "replacements": [
       [
@@ -398,7 +407,7 @@
     "replacements": [
       [
         "pub const ENGINE_REVISION: u32 = 76;",
-        "pub const ENGINE_REVISION: u32 = 77;"
+        "pub const ENGINE_REVISION: u32 = 78;"
       ],
       [
         "Self::NotPublished => write!(f, \"this build has no browser engine download for its platform\"),",

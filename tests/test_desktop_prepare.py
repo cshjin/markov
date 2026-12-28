@@ -324,7 +324,10 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     commit = commit_upstream(
         module,
         source,
-        {"packages/desktop/src/main.rs": b'const APP: &str = "OpenCode";\n'},
+        {
+            "packages/desktop/src/main.rs": b'const APP: &str = "OpenCode";\n',
+            "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json": b'{"version":4,"plugins":{}}\n',
+        },
     )
     rune_overlay = module.ROOT / "desktop/overlay.rune.json"
     rune_overlay.write_text(
@@ -350,6 +353,14 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     plugin_dir.mkdir(parents=True, exist_ok=True)
     (plugin_dir / "plugin.toml").write_text('id = "markovstudio"\n', encoding="utf-8")
     (plugin_dir / "init.js").write_text("module.exports = {};\n", encoding="utf-8")
+    (plugin_dir / "dormant-record.json").write_text(
+        json.dumps({"locale": "en", "window": {}, "app": {}, "events": [], "signals": []}),
+        encoding="utf-8",
+    )
+    (plugin_dir / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    plugin_types = plugin_dir / "types"
+    plugin_types.mkdir()
+    (plugin_types / "opencode.d.ts").write_text("declare interface SDK {}\n", encoding="utf-8")
     rune_pin = module.ROOT / "desktop/upstream.rune.json"
     rune_pin.write_text(
         json.dumps(
@@ -381,6 +392,22 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     ) == 'id = "markovstudio"\n'
     assert not (source / "packages/gui-plugins/src/markovstudio").exists()
     assert not (source / "packages/desktop/markov.config.ts").exists()
+    assert not (source / "packages/desktop/plugins/markovstudio/tsconfig.json").exists()
+    assert not (source / "packages/desktop/plugins/markovstudio/types/opencode.d.ts").exists()
+    assert not (source / "packages/desktop/plugins/markovstudio/dormant-record.json").exists()
+    prebaked = json.loads(
+        (
+            source / "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json"
+        ).read_text(encoding="utf-8")
+    )
+    record = prebaked["plugins"]["markovstudio"]
+    assert record["locale"] == "en"
+    assert record["hash"] == module.rune_plugin_hash(
+        {
+            "plugin.toml": b'id = "markovstudio"\n',
+            "init.js": b"module.exports = {};\n",
+        }
+    )
 
 
 def test_rune_pin_layout_rejects_missing_required_fields_and_unknown_runtime(prepared_source):
@@ -409,7 +436,7 @@ def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
     assert rune_pin["desktop_runtime"] == "rune"
     assert rune_pin["tag"] == "v2.6.7"
     assert rune_pin["commit"] == "e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-    assert rune_pin["cef_engine_revision"] == 77
+    assert rune_pin["cef_engine_revision"] == 78
     assert rune_pin["plugin_contract"] == "1.23"
 
     lock = json.loads((repo / rune_pin["lockfile"]).read_text(encoding="utf-8"))
@@ -422,7 +449,7 @@ def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
     engine_inputs = (
         upstream_dir / "packages/desktop/scripts/guardrails/engine-inputs.txt"
     ).read_text(encoding="utf-8")
-    assert "\nrevision 77\n" in engine_inputs
+    assert "\nrevision 78\n" in engine_inputs
     assert "crates/browser-policy/src/markov_embed.rs" in engine_inputs
 
     overlay = json.loads((repo / rune_pin["overlay"]).read_text(encoding="utf-8"))
@@ -433,8 +460,12 @@ def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
         "features/markov-import" in after for _, after in by_path["packages/desktop/Cargo.toml"]
     )
     assert any(
-        "ENGINE_REVISION: u32 = 77" in after
+        "ENGINE_REVISION: u32 = 78" in after
         for _, after in by_path["packages/desktop/crates/browser-pane/src/installer.rs"]
+    )
+    assert any(
+        '"--cached", "--others", "--exclude-standard"' in after
+        for _, after in by_path["packages/desktop/scripts/guardrails/engine-revision.mjs"]
     )
     assert any(
         "MARKOV_PROTECTED_ENV_KEYS" in after

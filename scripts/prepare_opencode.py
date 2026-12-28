@@ -239,6 +239,30 @@ def replacement_lock(upstream: Upstream, upstream_dir: Path | None = None) -> di
     return lock
 
 
+def rune_plugin_hash(files: dict[str, bytes]) -> str:
+    """Match Rune's native plugin file hash for one staged plugin directory."""
+    state = 0xCBF29CE484222325
+    prime = 0x100000001B3
+    for relative, content in sorted(files.items(), key=lambda item: item[0].encode("utf-8")):
+        name = PurePosixPath(relative)
+        is_script = name.suffix in {".js", ".jsx", ".tsx"} or (
+            name.suffix == ".ts" and not name.name.endswith(".d.ts")
+        )
+        parent = name.parent.as_posix()
+        under_locales = name.suffix == ".json" and (
+            parent == "locales"
+            or parent.endswith("/locales")
+            or parent == "locales/fill"
+            or parent.endswith("/locales/fill")
+        )
+        under_icons = name.suffix == ".svg" and (parent == "icons" or parent.endswith("/icons"))
+        if not (is_script or name.name == "plugin.toml" or under_locales or under_icons):
+            continue
+        for byte in name.as_posix().encode("utf-8") + b"\0" + content + b"\0":
+            state = ((state ^ byte) * prime) & 0xFFFFFFFFFFFFFFFF
+    return f"{state:016x}"
+
+
 def plan(upstream: Upstream, *, pin_path: Path | None = None) -> dict[str, bytes]:
     pin = load_pin(pin_path) if pin_path is not None or (ROOT / DEFAULT_PIN).exists() else {}
     layout = pin_layout(pin)
@@ -318,8 +342,66 @@ def plan(upstream: Upstream, *, pin_path: Path | None = None) -> dict[str, bytes
             for path in sorted(plugin_dir.rglob("*")):
                 if not path.is_file():
                     continue
-                relative = f"{directory}/{path.relative_to(plugin_dir).as_posix()}"
+                relative_source = path.relative_to(plugin_dir).as_posix()
+                # Rune resolves its SDK declarations from the shared plugins/opencode.d.ts.
+                # Do not stage the local typecheck copies or tsconfig into the runtime plugin:
+                # duplicate ambient declarations break the upstream all-plugin TypeScript check.
+                if relative_source.startswith("types/") or relative_source in {
+                    "tsconfig.json",
+                    "dormant-record.json",
+                }:
+                    continue
+                relative = f"{directory}/{relative_source}"
                 planned[relative] = path.read_bytes()
+            record_path = plugin_dir / "dormant-record.json"
+            prebaked_path = "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json"
+            prebaked_bytes = upstream.read(prebaked_path)
+            if record_path.is_file() and prebaked_bytes is not None:
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+                if not isinstance(record, dict) or set(record) != {
+                    "locale",
+                    "window",
+                    "app",
+                    "events",
+                    "signals",
+                }:
+                    raise RuntimeError("Rune dormant-record.json has an invalid record shape.")
+                plugin_files = {
+                    path.removeprefix(f"{directory}/"): content
+                    for path, content in planned.items()
+                    if path.startswith(f"{directory}/")
+                }
+                record["hash"] = rune_plugin_hash(plugin_files)
+                prebaked = json.loads(prebaked_bytes)
+                records = prebaked.setdefault("plugins", {})
+                records["markovstudio"] = record
+
+                plugin_root = "packages/desktop/plugins/"
+                tree_paths = upstream.paths | planned.keys()
+                plugin_ids = {
+                    PurePosixPath(path).parent.name
+                    for path in tree_paths
+                    if path.startswith(plugin_root)
+                    and PurePosixPath(path).name == "plugin.toml"
+                    and len(PurePosixPath(path).parts) == 5
+                }
+                for plugin_id in plugin_ids:
+                    plugin_prefix = f"{plugin_root}{plugin_id}/"
+                    files = {}
+                    for path in tree_paths:
+                        if not path.startswith(plugin_prefix):
+                            continue
+                        content = planned.get(path)
+                        if content is None:
+                            content = upstream.read(path)
+                        if content is not None:
+                            files[path.removeprefix(plugin_prefix)] = content
+                    existing = records.get(plugin_id)
+                    if isinstance(existing, dict):
+                        existing["hash"] = rune_plugin_hash(files)
+                planned[prebaked_path] = json.dumps(
+                    prebaked, ensure_ascii=False, separators=(",", ":")
+                ).encode("utf-8")
     else:
         directory = "packages/gui-plugins/src/markovstudio"
         for path in (ROOT / "desktop/src/native").rglob("*"):

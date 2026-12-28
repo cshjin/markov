@@ -54,7 +54,7 @@ import {
   Logo,
 } from './components'
 import { useAction } from './hooks'
-import { desktop } from './desktop'
+import { desktopAvailable } from './desktop'
 import { AppContext, useApp } from './context'
 import type { InboxItem, Me, Project, ProjectState, PublicConfig, SearchResult } from './types'
 const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })))
@@ -534,7 +534,7 @@ function Shell({ me }: { me: Me }) {
               <small>@{me.user.handle}</small>
             </div>
             {/* MarkovStudio owns this credential; it signs out from its own location settings. */}
-            {!desktop && (
+            {!desktopAvailable() && (
               <IconButton
                 label="Sign out"
                 icon={LogOut}
