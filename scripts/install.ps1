@@ -4,8 +4,8 @@
 
 .DESCRIPTION
   Downloads the native `MarkovStudio-<ver>-windows-x64-setup.exe` installer and its
-  `.sha256` sidecar, verifies the SHA-256 checksum, and runs the native Rust setup
-  silently by default (use `-Interactive` for the GUI wizard).
+  `.sha256` sidecar over strict hop-by-hop HTTPS, verifies the SHA-256 checksum, and
+  runs the native Rust setup silently by default (use `-Interactive` for the GUI wizard).
 
 .EXAMPLE
   irm https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.ps1 | iex
@@ -53,6 +53,14 @@ function Assert-SafeTag([string] $Value) {
   }
 }
 
+function Normalize-Tag([string] $Value) {
+  Assert-SafeTag $Value
+  if ($Value -match '^[0-9]') {
+    return "v$Value"
+  }
+  return $Value
+}
+
 if ($Version -ne 'latest') {
   Assert-SafeTag $Version
 }
@@ -69,7 +77,7 @@ if ($BaseUrl) {
 }
 
 function ConvertTo-AssetSemver([string] $TagValue) {
-  $raw = $TagValue -replace '^v', ''
+  $raw = ($TagValue -replace '^[vV]', '').ToLowerInvariant()
   if ($raw -match '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$') {
     return $raw
   }
@@ -84,20 +92,122 @@ function ConvertTo-AssetSemver([string] $TagValue) {
   return $raw
 }
 
+# Quote an argument per Microsoft CommandLineToArgvW rules so Start-Process never splits spaces
+# or misparses trailing backslashes in paths on Windows PowerShell 5.1 or PowerShell 7+.
+function Format-Win32Arg([string] $Arg) {
+  if ($Arg.Length -eq 0) {
+    return '""'
+  }
+  if ($Arg -notmatch '[\s"]') {
+    return $Arg
+  }
+  $sb = [System.Text.StringBuilder]::new('"')
+  $backslashes = 0
+  foreach ($ch in $Arg.ToCharArray()) {
+    if ($ch -eq '\') {
+      $backslashes++
+    } elseif ($ch -eq '"') {
+      if ($backslashes -gt 0) {
+        [void]$sb.Append('\', $backslashes * 2)
+        $backslashes = 0
+      }
+      [void]$sb.Append('\"')
+    } else {
+      if ($backslashes -gt 0) {
+        [void]$sb.Append('\', $backslashes)
+        $backslashes = 0
+      }
+      [void]$sb.Append($ch)
+    }
+  }
+  if ($backslashes -gt 0) {
+    [void]$sb.Append('\', $backslashes * 2)
+  }
+  [void]$sb.Append('"')
+  return $sb.ToString()
+}
+
+# Perform an HTTPS GET with AllowAutoRedirect = $false so every redirect hop is validated as HTTPS
+# before opening the next connection (works identically on Windows PowerShell 5.1 and PowerShell 7+).
+function Invoke-StrictHttpsRequest {
+  param(
+    [Parameter(Mandatory)] [string] $Uri,
+    [string] $Destination = '',
+    [string] $Accept = ''
+  )
+  $current = [Uri]$Uri
+  for ($hop = 0; $hop -lt 10; $hop++) {
+    if ($current.Scheme -ne 'https') {
+      throw "Refusing non-HTTPS URL or redirect hop: $current"
+    }
+    $req = [System.Net.HttpWebRequest]::Create($current)
+    $req.Method = 'GET'
+    $req.AllowAutoRedirect = $false
+    $req.UserAgent = 'markovstudio-installer'
+    $req.Timeout = 60000
+    if ($Accept) {
+      $req.Accept = $Accept
+    }
+    $resp = $null
+    try {
+      try {
+        $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+      } catch [System.Net.WebException] {
+        if ($_.Exception.Response -is [System.Net.HttpWebResponse]) {
+          $resp = [System.Net.HttpWebResponse]$_.Exception.Response
+        } else {
+          throw
+        }
+      }
+      $code = [int]$resp.StatusCode
+      if ($code -in 301, 302, 303, 307, 308) {
+        $loc = $resp.Headers['Location']
+        if (-not $loc) {
+          throw "Redirect response ($code) missing Location header from $current"
+        }
+        $current = [Uri]::new($current, $loc)
+        continue
+      }
+      if ($code -lt 200 -or $code -ge 300) {
+        throw "HTTPS request failed with status $code for $current"
+      }
+      $stream = $resp.GetResponseStream()
+      if ($Destination) {
+        $fileStream = [System.IO.File]::Open($Destination, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+        try {
+          $stream.CopyTo($fileStream)
+        } finally {
+          $fileStream.Dispose()
+        }
+        return $null
+      }
+      $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8)
+      try {
+        return $reader.ReadToEnd()
+      } finally {
+        $reader.Dispose()
+      }
+    } finally {
+      if ($resp) { $resp.Dispose() }
+    }
+  }
+  throw "Too many HTTPS redirects (>10) while fetching $Uri"
+}
+
 function Resolve-ReleaseTag([string] $RequestedVersion, [string] $Repository, [string] $OverrideBase) {
   if ($RequestedVersion -ne 'latest') {
-    return $RequestedVersion
+    return (Normalize-Tag $RequestedVersion)
   }
   if ($OverrideBase) {
     throw '-Version must be specified when -BaseUrl is used.'
   }
   $apiUrl = "https://api.github.com/repos/$Repository/releases/latest"
-  $release = Invoke-RestMethod -Uri $apiUrl -Headers @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'markovstudio-installer' }
+  $rawJson = Invoke-StrictHttpsRequest -Uri $apiUrl -Accept 'application/vnd.github+json'
+  $release = $rawJson | ConvertFrom-Json
   if (-not $release.tag_name) {
     throw "Could not resolve latest release tag from $apiUrl (pass -Version <tag>)."
   }
-  Assert-SafeTag ([string]$release.tag_name)
-  return [string]$release.tag_name
+  return (Normalize-Tag ([string]$release.tag_name))
 }
 
 function Get-AssetFile([string] $Uri, [string] $Destination) {
@@ -116,12 +226,7 @@ function Get-AssetFile([string] $Uri, [string] $Destination) {
   if ($parsed.Scheme -ne 'https') {
     throw "Refusing non-HTTPS download URL: $Uri"
   }
-  $resp = Invoke-WebRequest -Uri $Uri -OutFile $Destination -UseBasicParsing -PassThru -Headers @{ 'User-Agent' = 'markovstudio-installer' }
-  $finalUri = if ($resp.BaseResponse -and $resp.BaseResponse.ResponseUri) { $resp.BaseResponse.ResponseUri } elseif ($resp.BaseResponse -and $resp.BaseResponse.RequestMessage) { $resp.BaseResponse.RequestMessage.RequestUri } else { $parsed }
-  if ($finalUri -and $finalUri.Scheme -ne 'https') {
-    Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
-    throw "Refusing HTTPS-to-HTTP downgrade redirect: $finalUri"
-  }
+  [void](Invoke-StrictHttpsRequest -Uri $Uri -Destination $Destination)
 }
 
 $tag = Resolve-ReleaseTag -RequestedVersion $Version -Repository $Repo -OverrideBase $BaseUrl
@@ -193,7 +298,12 @@ try {
   }
 
   Write-Host "Running native MarkovStudio setup..."
-  $proc = Start-Process -FilePath $setupPath -ArgumentList $setupArgs -Wait -PassThru
+  $argString = ($setupArgs | ForEach-Object { Format-Win32Arg $_ }) -join ' '
+  $proc = if ($argString) {
+    Start-Process -FilePath $setupPath -ArgumentList $argString -Wait -PassThru
+  } else {
+    Start-Process -FilePath $setupPath -Wait -PassThru
+  }
   if ($proc.ExitCode -ne 0) {
     throw "MarkovStudio setup exited with code $($proc.ExitCode)."
   }

@@ -280,7 +280,11 @@ jobs:
         if: matrix.platform != 'windows-x64'
         shell: bash
         run: |
-          TAG="v$(uv run --no-sync python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          CHANNEL="${{ inputs.channel || 'stable' }}"
+          VER="$(uv run --no-sync python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          SEMVER="$(uv run --no-sync python -c 'import sys; sys.path.insert(0, "scripts"); import build_rune_desktop as b; print(b.npm_semver(sys.argv[1]))' "$VER")"
+          EXPECTED="opencode-rune $SEMVER ($CHANNEL)"
+          TAG="v$VER"
           TEST_HOME="$RUNNER_TEMP/install-smoke-home"
           mkdir -p "$TEST_HOME"
           HOME="$TEST_HOME" sh scripts/install.sh \
@@ -288,7 +292,8 @@ jobs:
             --base-url "file://${{ steps.paths.outputs.out }}" \
             --install-dir "$TEST_HOME/app" \
             --bin-dir "$TEST_HOME/bin"
-          "$TEST_HOME/bin/markovstudio" --version
+          ACTUAL="$("$TEST_HOME/bin/markovstudio" --version)"
+          [ "$ACTUAL" = "$EXPECTED" ] || { echo "Expected '$EXPECTED', got '$ACTUAL'" >&2; exit 1; }
           if [ "${{ matrix.platform }}" = "linux-x64" ]; then
             TEST_HOME_AI="$RUNNER_TEMP/install-smoke-appimage"
             mkdir -p "$TEST_HOME_AI"
@@ -297,23 +302,31 @@ jobs:
               --method appimage \
               --base-url "file://${{ steps.paths.outputs.out }}" \
               --bin-dir "$TEST_HOME_AI/bin"
-            "$TEST_HOME_AI/bin/markovstudio" --appimage-extract-and-run --version
+            ACTUAL_AI="$("$TEST_HOME_AI/bin/markovstudio" --appimage-extract-and-run --version)"
+            [ "$ACTUAL_AI" = "$EXPECTED" ] || { echo "AppImage expected '$EXPECTED', got '$ACTUAL_AI'" >&2; exit 1; }
           fi
 
       - name: Verify install.ps1 and silent setup.exe end-to-end on Windows x64
         if: matrix.platform == 'windows-x64'
         shell: pwsh
         run: |
-          $tag = 'v' + (uv run --no-sync python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
+          $channel = "${{ inputs.channel || 'stable' }}"
+          $ver = uv run --no-sync python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])'
+          $semver = uv run --no-sync python -c 'import sys; sys.path.insert(0, "scripts"); import build_rune_desktop as b; print(b.npm_semver(sys.argv[1]))' $ver
+          $expected = "opencode-rune $semver ($channel)"
+          $tag = "v$ver"
           $out = "${{ steps.paths.outputs.out }}"
           $uri = ([Uri]$out).AbsoluteUri
-          $installDir = Join-Path $env:RUNNER_TEMP 'markov-install-smoke'
+          $installDir = Join-Path $env:RUNNER_TEMP 'Markov Install Smoke'
           pwsh -NoProfile -File scripts/install.ps1 -Version $tag -BaseUrl $uri -InstallDir $installDir
           foreach ($rel in 'opencode-desktop.exe', 'opencode-cli.exe', 'markov\markov-core.exe', 'OpenCode Browser Engine\opencode-browser-engine.exe', 'markovstudio-build.json') {
             $p = Join-Path $installDir $rel
             if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing installed file: $p" }
           }
-          & (Join-Path $installDir 'opencode-desktop.exe') --version
+          $reported = (& (Join-Path $installDir 'opencode-desktop.exe') --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $reported -ne $expected) {
+            throw "Installed Windows app reported '$reported' (exit $LASTEXITCODE); expected '$expected'"
+          }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

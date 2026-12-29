@@ -19,6 +19,7 @@ import os
 import platform
 import plistlib
 import queue
+import re
 import shutil
 import sqlite3
 import stat
@@ -139,9 +140,18 @@ def studio_version() -> str:
     return str(data["project"]["version"])
 
 
+PEP440_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?")
+SEMVER_LABELS = {"a": "alpha", "b": "beta", "rc": "rc"}
+
+
 def npm_semver(version: str) -> str:
-    pkg = json.loads((ROOT / "desktop/package.json").read_text(encoding="utf-8"))
-    return str(pkg["version"]) if pkg.get("version") else version
+    """Convert PEP 440 Markov versions (`0.2.0a5`) to npm semver (`0.2.0-alpha.5`)."""
+    match = PEP440_VERSION.fullmatch(version)
+    if match:
+        major, minor, patch, label, number = match.groups()
+        core = f"{major}.{minor}.{patch}"
+        return f"{core}-{SEMVER_LABELS[label]}.{number}" if label else core
+    return version
 
 
 def browser_engine_required_files(target_platform: str) -> tuple[str, ...]:
@@ -384,6 +394,14 @@ def verify_packaged_smoke(
         engine_root.mkdir(parents=True, exist_ok=True)
 
         # 1. Verify bundled CLI runs under isolated MARKOV_ENGINE_ROOT without host pollution.
+        version_sidecar = cli_bin.parent / "opencode-cli.version"
+        if version_sidecar.is_file():
+            sidecar_ver = version_sidecar.read_text(encoding="utf-8").strip()
+            if sidecar_ver != upstream_version:
+                raise RuntimeError(
+                    f"Bundled {version_sidecar.name} recorded {sidecar_ver!r}; "
+                    f"expected {upstream_version!r}."
+                )
         cli_env = {
             **allowlisted_personal_env(),
             "MARKOV_ENGINE_ROOT": str(engine_root),
@@ -417,7 +435,14 @@ def verify_packaged_smoke(
 
         def drain_stderr() -> None:
             assert proc.stderr is not None
-            stderr_chunks.append(proc.stderr.read(8192))
+            kept = 0
+            while True:
+                chunk = proc.stderr.read(4096)
+                if not chunk:
+                    break
+                if kept < 8192:
+                    stderr_chunks.append(chunk[: 8192 - kept])
+                    kept += len(chunk)
 
         t_out = threading.Thread(target=drain_stdout, daemon=True)
         t_err = threading.Thread(target=drain_stderr, daemon=True)
@@ -768,7 +793,7 @@ def package_windows(
 
     if "tar.zst" not in targets:
         tar_zst.unlink(missing_ok=True)
-    return emitted
+    return emitted, stage_manifest
 
 
 def package_linux(
@@ -796,8 +821,14 @@ def package_linux(
     profile_dir = {"release": "release", "release-thin": "release-thin", "dev": "debug"}[profile]
     cargo_cmd = [cargo, "build", "--locked", "-p", "opencode-desktop"]
     if profile != "dev":
-        # Omit internal dev storybook/knobs/perf-monitor modules from packaged builds.
-        cargo_cmd.extend(["--no-default-features", "--features", "embed-plugins,office"])
+        # Omit internal storybook scenes while keeping Windows/macOS feature parity.
+        cargo_cmd.extend(
+            [
+                "--no-default-features",
+                "--features",
+                "embed-plugins,office,knobs,perf-monitor",
+            ]
+        )
     if profile == "release":
         cargo_cmd.append("--release")
     elif profile == "release-thin":
@@ -1077,11 +1108,11 @@ def package_linux(
         run([dpkg_deb, "--root-owner-group", "-Zxz", "-b", str(deb_root), str(deb_path)], work)
         emitted.append(deb_path)
 
-    return emitted
+    return emitted, stage_manifest
 
 
-def _sign_macos_bundle_inside_out(app_bundle: Path, entitlements: Path, work: Path) -> None:
-    """Ad-hoc sign nested CEF/helper Mach-O binaries inside-out with required CEF entitlements."""
+def _sign_macos_nested_binaries(app_bundle: Path, entitlements: Path, work: Path) -> None:
+    """Ad-hoc sign nested CEF/helper/sidecar Mach-O binaries inside-out before sealing the app."""
     browser_app = app_bundle / "Contents/Frameworks/OpenCode Browser Engine.app"
     cef_fw = browser_app / "Contents/Frameworks/Chromium Embedded Framework.framework"
     if cef_fw.is_dir():
@@ -1139,6 +1170,9 @@ def _sign_macos_bundle_inside_out(app_bundle: Path, entitlements: Path, work: Pa
     if cli_path.is_file():
         run(["codesign", "--force", "--sign", "-", str(cli_path)], work)
 
+
+def _seal_and_verify_macos_app(app_bundle: Path, work: Path) -> None:
+    """Sign the outer MarkovStudio.app bundle after all resources are final and verify strictly."""
     run(["codesign", "--force", "--sign", "-", str(app_bundle)], work)
     run(["codesign", "--verify", "--deep", "--strict", str(app_bundle)], work)
 
@@ -1252,6 +1286,11 @@ def package_macos(
     staged_core = resources / "markov/markov-core"
     staged_bin = app_bundle / "Contents/MacOS/MarkovStudio"
 
+    # Sign all nested Mach-O binaries BEFORE computing SHA-256 hashes for markovstudio-build.json,
+    # then seal and strictly verify the outer MarkovStudio.app bundle.
+    entitlements = desktop / "apps/browser-engine/entitlements.plist"
+    _sign_macos_nested_binaries(app_bundle, entitlements, work)
+
     stage_manifest = write_build_manifest(
         pin=pin,
         markov_ver=markov_ver,
@@ -1266,8 +1305,7 @@ def package_macos(
         json.dumps(stage_manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
 
-    entitlements = desktop / "apps/browser-engine/entitlements.plist"
-    _sign_macos_bundle_inside_out(app_bundle, entitlements, work)
+    _seal_and_verify_macos_app(app_bundle, work)
     if verify:
         verify_packaged_smoke(
             desktop_bin=staged_bin,
@@ -1314,7 +1352,7 @@ def package_macos(
         )
         emitted.append(dmg_path)
 
-    return emitted
+    return emitted, stage_manifest
 
 
 def build(
@@ -1385,11 +1423,11 @@ def build(
             verify=verify,
         )
         if target_platform == "windows-x64":
-            emitted = package_windows(**common)
+            emitted, stage_manifest = package_windows(**common)
         elif target_platform == "linux-x64":
-            emitted = package_linux(**common)
+            emitted, stage_manifest = package_linux(**common)
         elif target_platform == "macos-x64":
-            emitted = package_macos(**common)
+            emitted, stage_manifest = package_macos(**common)
         else:
             raise RuntimeError(f"Unsupported target platform: {target_platform}")
 
@@ -1401,19 +1439,7 @@ def build(
                 "bytes": artifact.stat().st_size,
             }
 
-        bin_name = "markov-core.exe" if target_platform == "windows-x64" else "markov-core"
-        engine_bin = verify_browser_engine_bundle(engine_bundle, target_platform)
-        manifest = write_build_manifest(
-            pin=pin,
-            markov_ver=markov_ver,
-            target_platform=target_platform,
-            channel=channel,
-            profile=profile,
-            cli_binary=resolved_cli,
-            sidecar_binary=sidecar_root / bin_name,
-            engine_binary=engine_bin,
-            artifacts=artifacts_meta,
-        )
+        manifest = {**stage_manifest, "artifacts": artifacts_meta}
         (output / "build.json").write_text(
             json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
         )

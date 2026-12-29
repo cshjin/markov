@@ -55,16 +55,31 @@ validate_tag() {
   printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._+-]+$' || die "invalid --version '$1'"
 }
 
-# Normalize PEP 440 tags (`v0.2.0a5`, `v0.2.0a5-preview.1`) and npm semver tags (`v0.2.0-alpha.5`)
-# to the asset filename semver (`0.2.0-alpha.5`), matching `scripts/versions.py::npm_version`.
+strip_trailing_slash() {
+  p="$1"
+  while [ "$p" != "/" ] && [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  printf '%s' "$p"
+}
+
+normalize_tag() {
+  case "$1" in
+    [0-9]*) printf 'v%s' "$1" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Normalize PEP 440 tags (`v0.2.0a5`, `v0.2.0a5-preview.1`, bare `0.2.0a5`) and npm semver tags
+# (`v0.2.0-alpha.5`, case-insensitive) to the asset filename semver (`0.2.0-alpha.5`).
 tag_to_semver() {
-  raw="${1#v}"
+  raw="$(printf '%s' "${1#[vV]}" | tr 'A-Z' 'a-z')"
   # Already canonical npm semver (`X.Y.Z` or `X.Y.Z-(alpha|beta|rc).N`).
   if printf '%s' "$raw" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'; then
     printf '%s' "$raw"
     return 0
   fi
-  # Strip optional release-channel suffix (`0.2.0a5-preview.1` -> `0.2.0a5`, `0.2.0-rc.1` stays handled above).
+  # Strip optional release-channel suffix (`0.2.0a5-preview.1` -> `0.2.0a5`).
   core="${raw%%-*}"
   if printf '%s' "$core" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(a|b|rc)[0-9]+$'; then
     printf '%s' "$core" | awk '
@@ -235,7 +250,7 @@ fetch_file() {
 
 resolve_version() {
   if [ "$VERSION" != "latest" ]; then
-    printf '%s' "$VERSION"
+    normalize_tag "$VERSION"
     return 0
   fi
   [ -z "$BASE_URL" ] || die "--version must be specified when using --base-url"
@@ -304,20 +319,29 @@ extract_tar_zst() {
     else
       tar --zstd -o -xf "$archive" -C "$dest"
     fi
+  elif [ "$PLATFORM" = "macos-x64" ] || tar --version 2>/dev/null | grep -qi 'bsdtar'; then
+    # Stock macOS `/usr/bin/tar` (libarchive bsdtar) unpacks .tar.zst natively without `--zstd`.
+    tar -o -xf "$archive" -C "$dest"
   else
-    die "zstd (or tar with --zstd) is required to unpack $(basename "$archive")"
+    die "zstd (or tar with zstd support) is required to unpack $(basename "$archive")"
   fi
 }
 
-# Rewrite the `Exec=` line of a freedesktop .desktop file without `sed` delimiter/metachar injection,
-# quoting the executable path per the Desktop Entry specification when it contains special characters.
+# Rewrite the `Exec=` line of a freedesktop .desktop file without `sed` or `awk -v` escape injection,
+# escaping `%` -> `%%` and quoting per the Desktop Entry specification.
 write_desktop_entry() {
   src="$1"
   dst="$2"
   exec_bin="$3"
-  awk -v bin="$exec_bin" '
+  case "$exec_bin" in
+    *"
+"*) die "install path cannot contain a newline" ;;
+  esac
+  MARKOV_EXEC_BIN="$exec_bin" awk '
     BEGIN {
-      needs_quote = (bin ~ /[ \t\n"\047\\><~|&;$*?\#()`]/)
+      bin = ENVIRON["MARKOV_EXEC_BIN"]
+      gsub(/%/, "%%", bin)
+      needs_quote = (bin ~ /[ \t\n"\047\\><~|&;$*?#()`]/)
       q = bin
       gsub(/\\/, "\\\\", q)
       gsub(/"/, "\\\"", q)
@@ -358,6 +382,10 @@ case "$PLATFORM:$METHOD" in
     die "unsupported install combination: $PLATFORM / $METHOD"
     ;;
 esac
+
+TARGET_DIR="$(strip_trailing_slash "$TARGET_DIR")"
+BIN_DIR="$(strip_trailing_slash "$BIN_DIR")"
+[ "$TARGET_DIR" != "/" ] || die "refusing to install directly into /"
 
 if [ -n "$BASE_URL" ]; then
   DOWNLOAD_ROOT="${BASE_URL%/}"

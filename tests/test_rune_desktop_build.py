@@ -75,6 +75,21 @@ def test_resolve_targets_rejects_zip_and_validates_per_platform():
 
 
 @pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("0.2.0a5", "0.2.0-alpha.5"),
+        ("0.3.0b2", "0.3.0-beta.2"),
+        ("1.0.0rc1", "1.0.0-rc.1"),
+        ("1.2.3", "1.2.3"),
+        ("0.2.0-alpha.5", "0.2.0-alpha.5"),
+    ],
+)
+def test_npm_semver_converts_its_argument(raw, expected):
+    module = load_module()
+    assert module.npm_semver(raw) == expected
+
+
+@pytest.mark.parametrize(
     ("target_platform", "expected_rel"),
     [
         ("linux-x64", "packages/cli/dist/cli-linux-x64-baseline/bin/opencode"),
@@ -87,6 +102,38 @@ def test_cli_dist_binary_matches_upstream_cli_target_prefix(
 ):
     module = load_module()
     assert module.cli_dist_binary(tmp_path, target_platform) == tmp_path / expected_rel
+
+
+def test_build_patched_cli_invokes_bun_and_resolves_cli_prefixed_binary(tmp_path, monkeypatch):
+    module = load_module()
+    source = tmp_path / "opencode"
+    (source / "packages/cli").mkdir(parents=True)
+    calls: list[tuple[list[str], Path, dict | None]] = []
+
+    def fake_run(cmd, directory, env=None):
+        calls.append((list(cmd), directory, env))
+        if "script/build.ts" in cmd:
+            out_bin = module.cli_dist_binary(source, "linux-x64")
+            out_bin.parent.mkdir(parents=True, exist_ok=True)
+            out_bin.write_bytes(b"cli")
+
+    monkeypatch.setattr(
+        module.shutil, "which", lambda name: "/usr/bin/bun" if name == "bun" else None
+    )
+    monkeypatch.setattr(module.subprocess, "check_output", lambda *a, **kw: "1.4.4\n")
+    monkeypatch.setattr(module, "run", fake_run)
+
+    built = module.build_patched_cli(
+        source,
+        {"bun_version": "1.4.4", "sdk_version": "2.6.7"},
+        "linux-x64",
+    )
+    assert built == source / "packages/cli/dist/cli-linux-x64-baseline/bin/opencode"
+    assert built.is_file()
+    assert calls[0][0] == ["/usr/bin/bun", "install", "--frozen-lockfile"]
+    assert calls[1][0] == ["/usr/bin/bun", "run", "script/build.ts", "--skip-web-ui"]
+    assert calls[1][2]["OPENCODE_TARGET"] == "linux-x64-baseline"
+    assert calls[1][2]["OPENCODE_VERSION"] == "2.6.7"
 
 
 @pytest.mark.parametrize("target_platform", ["windows-x64", "linux-x64", "macos-x64"])
