@@ -41,16 +41,20 @@ def prepared_source(tmp_path, monkeypatch):
         ],
         check=True,
     )
-    native = author / "desktop/src/native"
-    native.mkdir(parents=True)
-    (native / "bridge.ts").write_text('import { shared } from "./contract.ts"\nexport { shared }\n')
-    (native / "contract.ts").write_text("export const shared = 1\n")
-    (author / "desktop/packaging.config.ts").write_text("export default {}\n")
+    plugin = author / "desktop/rune-plugin"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.toml").write_text('id = "markovstudio"\n')
+    (plugin / "init.js").write_text("module.exports = { shared: 1 }\n")
     (author / "desktop/upstream.json").write_text(
         json.dumps(
             {
+                "desktop_runtime": "rune",
                 "commit": module.git(source, "rev-parse", "HEAD"),
-                "sdk_version": "2.2.5",
+                "sdk_version": "2.6.7",
+                "overlay": "desktop/overlay.json",
+                "upstream_dir": "desktop/upstream",
+                "lockfile": "desktop/upstream.lock.json",
+                "plugin_dir": "desktop/rune-plugin",
             }
         )
     )
@@ -62,24 +66,24 @@ def prepared_source(tmp_path, monkeypatch):
         )
     )
     monkeypatch.setattr(module, "ROOT", author)
-    return module, source, native
+    return module, source, plugin
 
 
 @pytest.mark.parametrize("change", ["owned", "unrelated", "staged", "collision"])
 def test_preparation_refuses_to_overwrite_work_before_writing_any_other_file(
     prepared_source, change
 ):
-    module, source, native = prepared_source
+    module, source, plugin = prepared_source
     if change != "collision":
         module.prepare(source)
     path = source / "other.txt"
     if change in {"owned", "collision"}:
-        path = source / "packages/gui-plugins/src/markovstudio/bridge.ts"
+        path = source / "packages/desktop/plugins/markovstudio/init.js"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("Manually edited downstream work.\n")
     if change == "staged":
         subprocess.run(["git", "-C", str(source), "add", "other.txt"], check=True)
-    (native / "contract.ts").write_text("export const shared = 2\n")
+    (plugin / "init.js").write_text("module.exports = { shared: 2 }\n")
     before = {
         p.relative_to(source): p.read_bytes()
         for p in source.rglob("*")
@@ -96,19 +100,20 @@ def test_preparation_refuses_to_overwrite_work_before_writing_any_other_file(
 
 
 def test_repreparation_is_repeatable_and_updates_only_verified_owned_sources(prepared_source):
-    module, source, native = prepared_source
+    module, source, plugin = prepared_source
     module.prepare(source)
     module.prepare(source)
     assert (source / "config.ts").read_text() == 'export const name = "MarkovStudio"\n'
-    target = source / "packages/gui-plugins/src/markovstudio"
-    assert (
-        target / "bridge.ts"
-    ).read_text() == 'import { shared } from "./contract"\nexport { shared }\n'
-    (native / "contract.ts").write_text("export const shared = 2\n")
-    (native / "bridge.ts").unlink()
+    target = source / "packages/desktop/plugins/markovstudio"
+    assert (target / "init.js").read_text() == "module.exports = { shared: 1 }\n"
+    (plugin / "init.js").write_text("module.exports = { shared: 2 }\n")
+    (plugin / "extra.js").write_text("module.exports = {}\n")
     module.prepare(source)
-    assert (target / "contract.ts").read_text() == "export const shared = 2\n"
-    assert not (target / "bridge.ts").exists()
+    assert (target / "init.js").read_text() == "module.exports = { shared: 2 }\n"
+    assert (target / "extra.js").exists()
+    (plugin / "extra.js").unlink()
+    module.prepare(source)
+    assert not (target / "extra.js").exists()
     assert (source / "other.txt").read_text() == "Unrelated source.\n"
 
 
@@ -251,11 +256,13 @@ def test_cli_assets_verify_both_archive_and_executable_before_installing(
     [
         ("linux", "x86_64", "linux-x64"),
         ("win32", "AMD64", "windows-x64"),
+        ("darwin", "x86_64", "macos-x64"),
         ("win32", "ARM64", None),
-        ("darwin", "x86_64", None),
+        ("darwin", "arm64", None),
+        ("linux", "aarch64", None),
     ],
 )
-def test_native_platform_selection_does_not_package_a_foreign_python_runtime(
+def test_native_platform_selection_supports_three_x64_platforms_only(
     prepared_source, monkeypatch, system, machine, expected
 ):
     module, _, _ = prepared_source
@@ -427,34 +434,39 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     assert record["hash"] == module.rune_plugin_hash(staged_files)
 
 
-def test_rune_pin_layout_rejects_missing_required_fields_and_unknown_runtime(prepared_source):
+def test_rune_pin_layout_rejects_empty_overrides_and_unknown_runtime(prepared_source):
     module, _, _ = prepared_source
     with pytest.raises(RuntimeError, match="Unsupported desktop_runtime"):
+        module.pin_layout({"desktop_runtime": "electron"})
+    with pytest.raises(RuntimeError, match="Unsupported desktop_runtime"):
         module.pin_layout({"desktop_runtime": "tauri"})
-    for missing in ("overlay", "upstream_dir", "lockfile"):
-        pin = {
-            "desktop_runtime": "rune",
-            "overlay": "desktop/overlay.rune.json",
-            "upstream_dir": "desktop/upstream-rune",
-            "lockfile": "desktop/upstream.rune.lock.json",
-        }
-        del pin[missing]
-        with pytest.raises(RuntimeError, match=missing):
-            module.pin_layout(pin)
+    for field in ("overlay", "upstream_dir", "lockfile"):
+        with pytest.raises(RuntimeError, match=field):
+            module.pin_layout({"desktop_runtime": "rune", field: "   "})
+    defaults = module.pin_layout({"desktop_runtime": "rune"})
+    assert defaults["overlay_rel"] == "desktop/overlay.json"
+    assert defaults["upstream_rel"] == "desktop/upstream"
+    assert defaults["lock_rel"] == "desktop/upstream.lock.json"
 
 
-def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
+def test_repo_rune_pin_metadata_and_lock_consistency():
     repo = Path(__file__).parents[1]
-    electron_pin = json.loads((repo / "desktop/upstream.json").read_text(encoding="utf-8"))
-    assert electron_pin["tag"] == "v2.5.1"
-    assert electron_pin["commit"] == "d98c6c183c72d0f9aa66108721b2a27c04936df2"
+    assert not (repo / "desktop/upstream.rune.json").exists()
+    assert not (repo / "desktop/overlay.rune.json").exists()
+    assert not (repo / "desktop/upstream.rune.lock.json").exists()
+    assert not (repo / "desktop/upstream-rune").exists()
+    assert not (repo / "desktop/src").exists()
+    assert not (repo / "desktop/packaging.config.ts").exists()
 
-    rune_pin = json.loads((repo / "desktop/upstream.rune.json").read_text(encoding="utf-8"))
+    rune_pin = json.loads((repo / "desktop/upstream.json").read_text(encoding="utf-8"))
     assert rune_pin["desktop_runtime"] == "rune"
     assert rune_pin["tag"] == "v2.6.7"
     assert rune_pin["commit"] == "e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
     assert rune_pin["cef_engine_revision"] == 78
     assert rune_pin["plugin_contract"] == "1.23"
+    assert rune_pin["overlay"] == "desktop/overlay.json"
+    assert rune_pin["upstream_dir"] == "desktop/upstream"
+    assert rune_pin["lockfile"] == "desktop/upstream.lock.json"
 
     lock = json.loads((repo / rune_pin["lockfile"]).read_text(encoding="utf-8"))
     upstream_dir = repo / rune_pin["upstream_dir"]

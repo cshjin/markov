@@ -16,7 +16,7 @@ Verified on Linux (Perlmutter) and in live maintainer web testing:
 | `npm --prefix desktop test` & `typecheck` | **17 passed**, **0 failed**; `tsc --noEmit` clean |
 | `scripts/evaluate_collaboration.py` (C-01 – C-04) | **56 passed**, **0 failed** |
 | `ruff check`, `ruff format --check`, `mypy src/markov` | Clean (183 Python files, 125 source modules) |
-| `scripts/versions.py` & `--upstream` | Consistent (`0.2.0a5`, pinned Electron engine `v2.5.1`, Rune boundary at `v2.6.0+`) |
+| `scripts/versions.py` & `--upstream` | Consistent (`0.2.0a5`, pinned Rust/Rune engine `v2.6.7`) |
 | `markov export-api` vs `docs/openapi.json` | Exact match (0 diff) |
 | `uv run --group docs mkdocs build --strict` | Clean |
 | `scripts/verify_live.py --demo` (ALCF `muse-spark-bf16`) | 4/4 passed (CLI capture → MCP handoff → 3-round peer review with objection ledger → approved named recipe) |
@@ -50,13 +50,13 @@ Run the reproducible preview from `main` following [`docs/studio.md`](studio.md)
 
 ## 3. MarkovStudio Native Desktop ([#40](https://github.com/cshjin/markov/issues/40) – [#48](https://github.com/cshjin/markov/issues/48))
 
-The Electron desktop line is now pinned to the final Electron V2 release (`v2.5.1`, PR #77), and the `v2.6.0+` Rust/Rune migration is evaluated and planned in [ADR 0012](adr/0012-opencode-rune-migration.md) (PR #85, `#76` closed).
+The desktop has migrated from Electron (`v2.5.1`) to the **OpenCode `v2.6.7` Rust/Rune** native architecture ([#116](https://github.com/cshjin/markov/issues/116), [ADR 0012](adr/0012-opencode-rune-migration.md)) with zero-ZIP x64 installers across Linux, Windows, and macOS (`.github/workflows/desktop-rune.yml`, `scripts/install.sh`, `scripts/install.ps1`).
 
-**Before testing a newer desktop build on an existing `v2.2.5` or `v2.4.2` home:** turn off **Settings → General → Keep running in the background**, quit MarkovStudio completely, and back up `~/.markov` (`%USERPROFILE%\.markov` on Windows).
+**Before upgrading an existing Electron (`v2.2.5` / `v2.4.2` / `v2.5.1`) home:** turn off **Settings → General → Keep running in the background**, quit MarkovStudio completely, and back up `~/.markov` (`%USERPROFILE%\.markov` on Windows).
 
 - [ ] **#41 / #42 (Pin, isolation & local sidecar):** Launch personal research offline, quit and restart, confirm data persists and a second start is refused cleanly while host OpenCode data stays untouched.
 - [ ] **#43 / #44 / #45 / #46 (Connections, selective publication, native worker & capabilities):** Run a two-account check covering device sign-in, switching Local/Remote locations, selective publication preview, native task execution & cancellation, and the capability directory.
-- [ ] **#47 / #48 (Windows x64 & macOS packaging):** Verify the `v2.5.1` Windows x64 package natively on Windows (rendering, ConPTY, SmartScreen/Defender, DPAPI credential storage, About dialog) once GitHub Actions / Windows build is run, and decide macOS packaging/signing priorities.
+- [ ] **#47 / #48 (Windows x64 & macOS x64 installers):** Run `.github/workflows/desktop-rune.yml` on GitHub Actions to publish and verify native Windows `setup.exe` (`install.ps1`), Linux `.AppImage`/`.tar.zst`/`.deb`, and macOS `.dmg`/`.tar.zst` (`install.sh`), and decide Apple Developer ID / Authenticode signing priorities.
 
 ---
 

@@ -20,10 +20,10 @@ VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:(a|b|rc)(\d+))?")
 LABELS = {"a": "alpha", "b": "beta", "rc": "rc"}
 STABLE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 SERVING = re.compile(r"Markov (\S+) is serving")
-BUILT = re.compile(r"MarkovStudio-(\d[0-9A-Za-z.-]*?)-(linux|win)-x64")
-ABOUT = "desktop/upstream/packages/app/src/settings/about/about.tsx"
-WORKFLOW = ".github/workflows/desktop-windows.yml"
-ENGINE = "desktop/src/native/jobs.ts"
+BUILT = re.compile(r"MarkovStudio-(\d[0-9A-Za-z.-]*?)-(linux|windows|macos)-x64")
+ABOUT = "desktop/upstream/packages/desktop/features/settings/src/pages/about.rs"
+WORKFLOW = ".github/workflows/desktop-rune.yml"
+ENGINE = "desktop/rune-plugin/lib/jobs.js"
 # Guides for building from the pinned source. Release notes and trial pages describe a
 # published build and keep the OpenCode version that build shipped.
 GUIDES = ("docs/opencode-desktop.md", "docs/opencode-desktop.zh-CN.md", "desktop/README.md")
@@ -32,19 +32,18 @@ GUIDE_PATTERNS = (
     ("opencode_env", r"OPENCODE_VERSION=(\d+\.\d+\.\d+)"),
     ("commit", r"`([0-9a-f]{40})`"),
     ("bun", r"Bun\s+[*`]{0,3}(\d+\.\d+\.\d+)"),
-    ("electron", r"Electron is pinned to (\d+\.\d+\.\d+)"),
+    ("rust", r"Rust\s+[*`]{0,3}(\d+\.\d+\.\d+)"),
+    ("cef", r"CEF\s+[*`]{0,3}(\d+\.\d+\.\d+)"),
 )
 GUIDE_REQUIRED = {
-    "docs/opencode-desktop.md": frozenset(
-        {"opencode", "opencode_env", "commit", "bun", "electron"}
-    ),
-    "docs/opencode-desktop.zh-CN.md": frozenset({"opencode", "commit", "bun"}),
-    "desktop/README.md": frozenset({"bun"}),
+    "docs/opencode-desktop.md": frozenset({"opencode", "commit", "bun", "rust", "cef"}),
+    "docs/opencode-desktop.zh-CN.md": frozenset({"opencode", "commit", "bun", "rust"}),
+    "desktop/README.md": frozenset({"bun", "rust"}),
 }
 # Other maintained text that names the engine release the desktop bundles. Whitespace
 # may wrap, as it does in Markdown.
 ENGINE_MENTIONS = (
-    ("docs/testing.md", r"runs\s+a\s+real\s+isolated\s+OpenCode\s+(\d+\.\d+\.\d+)\s+service"),
+    ("docs/testing.md", r"OpenCode\s+(\d+\.\d+\.\d+)\s+Rune"),
     (
         "docs/adapters/runtime-capabilities.md",
         r"Native\s+OpenCode\s+(\d+\.\d+\.\d+)\s+desktop\s+worker",
@@ -53,9 +52,8 @@ ENGINE_MENTIONS = (
 DESCRIPTION = r"for\s+the\s+OpenCode\s+v(\d+\.\d+\.\d+)\s+engine"
 NEXT_LINK = re.compile(r'<([^>]+)>;\s*rel="next"')
 MAX_RELEASE_PAGES = 10
-# OpenCode v2.6.0 replaced the Electron/SolidJS desktop and @opencode/plugin/gui SDK
-# with a Rust/Rune rewrite. Electron-based MarkovStudio follows stable 2.x releases
-# below this ceiling; moving to Rune is a separate architectural migration.
+# OpenCode v2.6.0 replaced the Electron/SolidJS desktop with the Rust/Rune desktop.
+# MarkovStudio now pins the Rust/Rune line (v2.6.0+) and follows stable 2.x releases.
 OPENCODE_COMPATIBLE_CEILING = (2, 6, 0)
 
 
@@ -220,6 +218,7 @@ def pin_problems(root: Path) -> list[str]:
         if value != expected:
             problems.append(f"{location}: {value or 'missing'} (expected {expected})")
 
+    expect("desktop/upstream.json desktop_runtime", pin.get("desktop_runtime"), "rune")
     expect("desktop/upstream.json tag", tag, f"v{sdk}")
     for cli in ("linux_cli", "windows_cli"):
         url = pin[cli]["url"]
@@ -227,13 +226,6 @@ def pin_problems(root: Path) -> list[str]:
             f"desktop/upstream.json {cli} release", url.split("/download/")[-1].split("/")[0], tag
         )
     manifest = json.loads(read(root, "desktop/package.json"))
-    for name in ("@opencode/client", "@opencode/plugin"):
-        expect(f"desktop/package.json {name}", manifest["dependencies"].get(name), sdk)
-    expect(
-        "desktop/package.json electron",
-        manifest["devDependencies"].get("electron"),
-        pin["electron_version"],
-    )
     described = re.search(DESCRIPTION, manifest.get("description", ""))
     expect("desktop/package.json description", described.group(1) if described else None, sdk)
     mentions = tuple(path for path, _ in ENGINE_MENTIONS)
@@ -242,21 +234,24 @@ def pin_problems(root: Path) -> list[str]:
     ]
     problems.extend(f"{path}: missing" for path in missing)
     if WORKFLOW not in missing:
-        for bun in re.findall(r"bun-version: '([^']*)'", read(root, WORKFLOW)):
-            expect(f"{WORKFLOW} bun-version", bun, pin["bun_version"])
+        workflow_text = read(root, WORKFLOW)
+        if "desktop/upstream.json" not in workflow_text or "upstream.rune.json" in workflow_text:
+            problems.append(f"{WORKFLOW}: must reference desktop/upstream.json")
     if ABOUT not in missing:
-        about = re.search(r'platform\.version \?\? "([^"]*)"', read(root, ABOUT))
-        expect(f"{ABOUT} fallback", about.group(1) if about else None, sdk)
+        about_text = read(root, ABOUT)
+        if 'option_env!("OPENCODE_ENGINE_VERSION")' not in about_text:
+            problems.append(f"{ABOUT}: missing OPENCODE_ENGINE_VERSION reference")
     if ENGINE not in missing:
         # The native runner refuses any other engine release.
-        engine = re.search(r'export const ENGINE_VERSION = "([^"]*)"', read(root, ENGINE))
+        engine = re.search(r'(?:export\s+)?const ENGINE_VERSION = "([^"]*)"', read(root, ENGINE))
         expect(f"{ENGINE} ENGINE_VERSION", engine.group(1) if engine else None, sdk)
     expected_by_key = {
         "opencode": sdk,
         "opencode_env": sdk,
         "commit": pin["commit"],
         "bun": pin["bun_version"],
-        "electron": pin["electron_version"],
+        "rust": pin["rust_version"],
+        "cef": pin["cef_version"],
     }
     ceiling_version = (
         ".".join(str(part) for part in OPENCODE_COMPATIBLE_CEILING)

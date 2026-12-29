@@ -34,7 +34,7 @@ from pathlib import Path
 
 from prepare_opencode import ROOT, load_pin, prepare
 
-DEFAULT_RUNE_PIN = Path("desktop/upstream.rune.json")
+DEFAULT_RUNE_PIN = Path("desktop/upstream.json")
 SUPPORTED_TARGETS: dict[str, tuple[str, ...]] = {
     "windows-x64": ("setup.exe", "tar.zst"),
     "linux-x64": ("tar.zst", "AppImage", "deb"),

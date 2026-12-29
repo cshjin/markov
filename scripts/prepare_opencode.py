@@ -31,32 +31,36 @@ def load_pin(pin_path: Path | None = None) -> dict:
 
 
 def pin_layout(pin: dict) -> dict[str, str | Path | None]:
-    runtime = pin.get("desktop_runtime", "electron")
-    if runtime not in {"electron", "rune"}:
-        raise RuntimeError(f"Unsupported desktop_runtime in upstream pin: {runtime!r}")
-    if runtime == "rune":
-        for required in ("overlay", "upstream_dir", "lockfile"):
-            value = pin.get(required)
+    runtime = pin.get("desktop_runtime", "rune")
+    if runtime != "rune":
+        raise RuntimeError(
+            f"Unsupported desktop_runtime in upstream pin: {runtime!r} (only 'rune' is supported)."
+        )
+    defaults = {
+        "overlay": "desktop/overlay.json",
+        "upstream_dir": "desktop/upstream",
+        "lockfile": "desktop/upstream.lock.json",
+    }
+    resolved: dict[str, str] = {}
+    for key, fallback in defaults.items():
+        if key in pin:
+            value = pin[key]
             if not isinstance(value, str) or not value.strip():
                 raise RuntimeError(
-                    f"Rune upstream pin must explicitly declare non-empty {required!r}."
+                    f"Rune upstream pin must declare a non-empty string for {key!r}."
                 )
-        overlay_rel = pin["overlay"]
-        upstream_rel = pin["upstream_dir"]
-        lock_rel = pin["lockfile"]
-    else:
-        overlay_rel = pin.get("overlay", "desktop/overlay.json")
-        upstream_rel = pin.get("upstream_dir", "desktop/upstream")
-        lock_rel = pin.get("lockfile", "desktop/upstream.lock.json")
-    plugin_rel = pin.get("plugin_dir")
+            resolved[key] = value
+        else:
+            resolved[key] = fallback
+    plugin_rel = pin.get("plugin_dir", "desktop/rune-plugin")
     return {
         "runtime": runtime,
-        "overlay_rel": overlay_rel,
-        "overlay": ROOT / overlay_rel,
-        "upstream_rel": upstream_rel,
-        "upstream_dir": ROOT / upstream_rel,
-        "lock_rel": lock_rel,
-        "lockfile": ROOT / lock_rel,
+        "overlay_rel": resolved["overlay"],
+        "overlay": ROOT / resolved["overlay"],
+        "upstream_rel": resolved["upstream_dir"],
+        "upstream_dir": ROOT / resolved["upstream_dir"],
+        "lock_rel": resolved["lockfile"],
+        "lockfile": ROOT / resolved["lockfile"],
         "plugin_dir": ROOT / plugin_rel if plugin_rel else None,
     }
 
@@ -77,7 +81,9 @@ def host_target() -> str:
         return "linux-x64"
     if sys.platform == "win32":
         return "windows-x64"
-    raise RuntimeError("Native desktop builds currently support Linux and Windows x64.")
+    if sys.platform == "darwin":
+        return "macos-x64"
+    raise RuntimeError("Native desktop builds currently support Linux, Windows, and macOS x64.")
 
 
 def install_cli_asset(asset: dict[str, str], binary: Path) -> None:
@@ -266,7 +272,6 @@ def rune_plugin_hash(files: dict[str, bytes]) -> str:
 def plan(upstream: Upstream, *, pin_path: Path | None = None) -> dict[str, bytes]:
     pin = load_pin(pin_path) if pin_path is not None or (ROOT / DEFAULT_PIN).exists() else {}
     layout = pin_layout(pin)
-    runtime = layout["runtime"]
     overlay_path = layout["overlay"]
     upstream_dir = layout["upstream_dir"]
     lock_path = layout["lockfile"]
@@ -336,100 +341,77 @@ def plan(upstream: Upstream, *, pin_path: Path | None = None) -> dict[str, bytes
         if actual != lock[relative]:
             raise RuntimeError(f"Upstream changed under a downstream replacement: {relative}")
         planned[relative] = path.read_bytes()
-    if runtime == "rune":
-        if isinstance(plugin_dir, Path) and plugin_dir.is_dir():
-            directory = "packages/desktop/plugins/markovstudio"
-            for path in sorted(plugin_dir.rglob("*")):
-                if not path.is_file():
-                    continue
-                relative_source = path.relative_to(plugin_dir).as_posix()
-                # Rune resolves its SDK declarations from the shared plugins/opencode.d.ts.
-                # Keep types/markov.d.ts so downstream host augmentations type-check cleanly
-                # under upstream plugins/tsconfig.json, while excluding local SDK copies and
-                # dev metadata that would duplicate ambient declarations.
-                if relative_source in {
-                    "types/opencode.d.ts",
-                    "types/plugin.d.ts",
-                    "types/ui.d.ts",
-                    "tsconfig.json",
-                    "dormant-record.json",
-                }:
-                    continue
-                relative = f"{directory}/{relative_source}"
-                planned[relative] = path.read_bytes()
-            record_path = plugin_dir / "dormant-record.json"
-            prebaked_path = "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json"
-            prebaked_bytes = (
-                planned[prebaked_path]
-                if prebaked_path in planned
-                else upstream.read(prebaked_path)
-            )
-            if record_path.is_file() and prebaked_bytes is not None:
-                record = json.loads(record_path.read_text(encoding="utf-8"))
-                if not isinstance(record, dict) or set(record) != {
-                    "locale",
-                    "window",
-                    "app",
-                    "events",
-                    "signals",
-                }:
-                    raise RuntimeError("Rune dormant-record.json has an invalid record shape.")
-                plugin_files = {
-                    path.removeprefix(f"{directory}/"): content
-                    for path, content in planned.items()
-                    if path.startswith(f"{directory}/")
-                }
-                record["hash"] = rune_plugin_hash(plugin_files)
-                prebaked = json.loads(prebaked_bytes)
-                records = prebaked.setdefault("plugins", {})
-                records["markovstudio"] = record
-
-                plugin_root = "packages/desktop/plugins/"
-                tree_paths = upstream.paths | planned.keys()
-                plugin_ids = {
-                    PurePosixPath(path).parent.name
-                    for path in tree_paths
-                    if path.startswith(plugin_root)
-                    and PurePosixPath(path).name == "plugin.toml"
-                    and len(PurePosixPath(path).parts) == 5
-                }
-                for plugin_id in plugin_ids:
-                    plugin_prefix = f"{plugin_root}{plugin_id}/"
-                    files = {}
-                    for path in tree_paths:
-                        if not path.startswith(plugin_prefix):
-                            continue
-                        content = planned.get(path)
-                        if content is None:
-                            content = upstream.read(path)
-                        if content is not None:
-                            files[path.removeprefix(plugin_prefix)] = content
-                    existing = records.get(plugin_id)
-                    if isinstance(existing, dict):
-                        existing["hash"] = rune_plugin_hash(files)
-                planned[prebaked_path] = json.dumps(
-                    prebaked, ensure_ascii=False, separators=(",", ":")
-                ).encode("utf-8")
-    else:
-        directory = "packages/gui-plugins/src/markovstudio"
-        for path in (ROOT / "desktop/src/native").rglob("*"):
+    if isinstance(plugin_dir, Path) and plugin_dir.is_dir():
+        directory = "packages/desktop/plugins/markovstudio"
+        for path in sorted(plugin_dir.rglob("*")):
             if not path.is_file():
                 continue
-            relative = f"{directory}/{path.relative_to(ROOT / 'desktop/src/native').as_posix()}"
-            # Node's source-level contract tests need explicit TS extensions. The pinned
-            # upstream package uses extensionless imports and emits declarations.
-            planned[relative] = (
-                re.sub(
-                    r"((?:from\s+|import\()[\"']\.[^\"']+)\.tsx?([\"'])",
-                    r"\1\2",
-                    path.read_text(encoding="utf-8"),
-                ).encode()
-                if path.suffix in {".ts", ".tsx"}
-                else path.read_bytes()
-            )
-        planned["packages/desktop/markov.config.ts"] = (
-            ROOT / "desktop/packaging.config.ts"
-        ).read_bytes()
+            relative_source = path.relative_to(plugin_dir).as_posix()
+            # Rune resolves its SDK declarations from the shared plugins/opencode.d.ts.
+            # Keep types/markov.d.ts so downstream host augmentations type-check cleanly
+            # under upstream plugins/tsconfig.json, while excluding local SDK copies and
+            # dev metadata that would duplicate ambient declarations.
+            if relative_source in {
+                "types/opencode.d.ts",
+                "types/plugin.d.ts",
+                "types/ui.d.ts",
+                "tsconfig.json",
+                "dormant-record.json",
+            }:
+                continue
+            relative = f"{directory}/{relative_source}"
+            planned[relative] = path.read_bytes()
+        record_path = plugin_dir / "dormant-record.json"
+        prebaked_path = "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json"
+        prebaked_bytes = (
+            planned[prebaked_path] if prebaked_path in planned else upstream.read(prebaked_path)
+        )
+        if record_path.is_file() and prebaked_bytes is not None:
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            if not isinstance(record, dict) or set(record) != {
+                "locale",
+                "window",
+                "app",
+                "events",
+                "signals",
+            }:
+                raise RuntimeError("Rune dormant-record.json has an invalid record shape.")
+            plugin_files = {
+                path.removeprefix(f"{directory}/"): content
+                for path, content in planned.items()
+                if path.startswith(f"{directory}/")
+            }
+            record["hash"] = rune_plugin_hash(plugin_files)
+            prebaked = json.loads(prebaked_bytes)
+            records = prebaked.setdefault("plugins", {})
+            records["markovstudio"] = record
+
+            plugin_root = "packages/desktop/plugins/"
+            tree_paths = upstream.paths | planned.keys()
+            plugin_ids = {
+                PurePosixPath(path).parent.name
+                for path in tree_paths
+                if path.startswith(plugin_root)
+                and PurePosixPath(path).name == "plugin.toml"
+                and len(PurePosixPath(path).parts) == 5
+            }
+            for plugin_id in plugin_ids:
+                plugin_prefix = f"{plugin_root}{plugin_id}/"
+                files = {}
+                for path in tree_paths:
+                    if not path.startswith(plugin_prefix):
+                        continue
+                    content = planned.get(path)
+                    if content is None:
+                        content = upstream.read(path)
+                    if content is not None:
+                        files[path.removeprefix(plugin_prefix)] = content
+                existing = records.get(plugin_id)
+                if isinstance(existing, dict):
+                    existing["hash"] = rune_plugin_hash(files)
+            planned[prebaked_path] = json.dumps(
+                prebaked, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
     return planned
 
 
@@ -499,6 +481,10 @@ def prepare(source: Path, *, download_cli: bool = False, pin_path: Path | None =
     )
     if download_cli:
         target = host_target()
+        if target not in {"linux-x64", "windows-x64"}:
+            raise RuntimeError(
+                f"Prebuilt CLI download is not configured for {target}; build the patched CLI from source."
+            )
         asset = pin["windows_cli" if target == "windows-x64" else "linux_cli"]
         destination = source / "packages/cli/dist" / asset["package"]
         binary = destination / "bin" / ("opencode.exe" if target == "windows-x64" else "opencode")

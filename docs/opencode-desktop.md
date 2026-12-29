@@ -5,11 +5,13 @@ OpenCode V2 desktop: the OpenCode engine still runs private agent sessions, mode
 tools, while every visible surface is MarkovStudio's and collaboration happens in the
 same Markov interface that a server shows in a browser.
 
-Implementation tracking: [#40](https://github.com/cshjin/markov/issues/40); Windows trial
-feedback: [#48](https://github.com/cshjin/markov/issues/48). Upstream: OpenCode
-**v2.5.1**, commit `d98c6c183c72d0f9aa66108721b2a27c04936df2`, with the matching
-published plugin/client SDKs. The GUI extension API is explicitly experimental and
-version-pinned.
+Implementation tracking: [#40](https://github.com/cshjin/markov/issues/40), Rust/Rune
+migration: [#116](https://github.com/cshjin/markov/issues/116)
+([ADR 0012](adr/0012-opencode-rune-migration.md)); Windows trial feedback:
+[#48](https://github.com/cshjin/markov/issues/48). Upstream: OpenCode **v2.6.7**, commit
+`e78283a2217c8c7501c5b45a4687ab1781f8e8c2` (Rust/Rune desktop, plugin contract `1.23`,
+CEF **158.1.0**, `ENGINE_REVISION = 78`). The GUI extension API is explicitly
+experimental and version-pinned.
 
 [中文使用与验收](opencode-desktop.zh-CN.md) ·
 [Windows 试用](windows-client.zh-CN.md) ·
@@ -40,7 +42,7 @@ sessions. Everything lives under `~/.markov` (Windows: `%USERPROFILE%\.markov`):
 
 | Path | Contents |
 | --- | --- |
-| `desktop/` | Window and layout state, local storage and the app profile |
+| `desktop/` | Rune state (`opencode.sqlite`), plugin data, logs, cache and isolated CEF browser engine (`desktop/browser-engine/`) |
 | `engine/` | The bundled engine's configuration, database, service registration, cache and temporary files |
 | `personal/` | The personal research service's identity and database |
 | `imports/` | `imports.jsonl`, the record of every import |
@@ -54,10 +56,12 @@ normal `~/.config`, caches and home. The engine also writes a free service port 
 isolated configuration, so it can run beside an OpenCode service without competing for the
 default port.
 
-The first launch of this version copies the previous MarkovStudio profile from the
-`org.markovstudio.desktop` application directory into the new home once, and keeps the old
-directory. OpenCode's own projects, sessions and engine database are not read or copied;
-the engine starts with MarkovStudio's own database.
+The first launch on an existing Electron `v2.5.1` home safely migrates MarkovStudio's
+bindings and pending outbox receipts from `<home>/desktop/drafts.sqlite` into Rune's
+`opencode.sqlite` and `desktop/plugin-data/markovstudio/`, stripping any stored
+credentials and leaving `drafts.sqlite` unmodified. OpenCode's own projects, sessions
+and engine database are never read or copied; the engine starts with MarkovStudio's own
+database.
 
 Private sessions stay on the engine where you started them and are never uploaded. A
 session can be **linked** to an exploration; it then reopens that exploration in its own
@@ -72,9 +76,10 @@ location, and the panel offers to switch back when another location is selected.
 | Session link | Private mapping of location + exploration + engine/session |
 | Capability | Declared function and actual availability; discovery grants no execution authority |
 
-Engine credentials, human server credentials and runner credentials stay separate and
-remain in the Electron main process. Joining a team does not share another person's
-engine password, and switching location never changes a task's research audience.
+Engine credentials, human server credentials and runner credentials stay separate inside
+the Rust/Rune host and plugin app-half (never exposed to the embedded web page or window
+UI). Joining a team does not share another person's engine password, and switching
+location never changes a task's research audience.
 
 ## One workspace interface
 
@@ -139,7 +144,7 @@ never claims or replaces an installed OpenCode's `opencode://` handler.
 
 ## Engine configuration
 
-The bundled OpenCode 2.5.1 engine reads its configuration from
+The bundled OpenCode 2.6.7 engine reads its configuration from
 `<home>/engine/config/opencode/opencode.json(c)`, so provider, model, MCP, skill, theme
 and keybind settings keep working. Their formats are documented in the
 [OpenCode V2 documentation](https://opencode.ai/v2/docs). Import an existing OpenCode
@@ -147,59 +152,89 @@ configuration from the Home import action, or place the file there yourself. The
 CLI ships inside the application as `opencode-cli`; MarkovStudio does not install an
 `opencode` command on your `PATH`.
 
+## Install (zero-ZIP x64)
+
+MarkovStudio ships native x64 installers and compact `.tar.zst` archives with SHA-256
+verification — never a monolithic manual-extraction `.zip`.
+
+**Linux x64 & macOS x64** (`scripts/install.sh`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.sh | sh
+```
+
+Pass `--method appimage` on Linux for a single-file `.AppImage`, `--version <tag>` for a
+specific release (`v0.2.0a5`, `v0.2.0a5-preview.1`, or `0.2.0a5`), or `--dry-run` to
+inspect URLs first.
+
+**Windows x64** (`scripts/install.ps1`):
+
+```powershell
+irm https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.ps1 | iex
+```
+
+`install.ps1` downloads `MarkovStudio-0.2.0-alpha.5-windows-x64-setup.exe`, enforces
+strict hop-by-hop HTTPS and SHA-256 verification, and runs the native Rust setup
+silently (pass `-Interactive` for the GUI wizard or `-InstallDir` for a custom folder).
+
 ## Build and open
 
-The native distribution workflow targets **Linux x86-64** and **Windows x64**. Source builds require
-Git, uv/Python 3.11+, Node 24+ and **Bun 1.4.4**. Electron is pinned to 44.9.1.
+The native distribution workflow targets **Linux x64**, **Windows x64**, and **macOS
+x64** (`arm64` is deferred). Source builds require Git, uv/Python 3.12+, Node 24+,
+**Rust 1.99.1**, **Bun 1.4.4**, CMake, Ninja, and `zstd` (CEF is pinned to **CEF 158.1.0**,
+`ENGINE_REVISION = 78`).
 
 ```bash
 uv sync --all-extras --all-groups
+rustc --version
 bun --version
 uv run --all-extras --group desktop-build python scripts/build_desktop.py \
   --source .markov/opencode-source
 ```
 
-The script checks the exact upstream commit, prepares the native contributions,
-builds the pinned engine from source (with the engine-root patch) and records its SHA-256,
-builds the research web assets, freezes the Python sidecar, and packages the desktop. It also builds the
-optional `desktop/dist/gui-experimental.cjs` compatibility bundle. The distribution
-contains its own personal service and web assets, so running it does not require
-Python or Node on the destination machine.
+`scripts/build_desktop.py` delegates to `scripts/build_rune_desktop.py`: it checks the
+exact upstream commit, prepares the Rune overlay and bundled `markovstudio` plugin,
+compiles the patched OpenCode engine CLI from source (with `MARKOV_ENGINE_ROOT`),
+compiles or reuses the CEF browser engine bundle (`--browser-engine-dir` / `--cli-bin`),
+builds the research web assets, freezes the `markov-core` Python sidecar, runs packaged
+smoke verification (including 12-key allowlisted `markov-core` startup and stdin-EOF
+credential revocation), and emits native zero-ZIP packages. Running the installed app
+does not require Python, Node, Bun, or Rust on the destination machine.
 
-Outputs are in `.markov/releases/native/`, with checksums and a `build.json` recording
-the source fingerprints and exact runtime/lockfile versions. To build only the
-portable archive, add `--target tar.gz`. To unpack and launch it:
+Outputs are in `.markov/releases/rune/`, with LF `.sha256` sidecars and a `build.json`
+recording source fingerprints and exact runtime versions:
+
+- **Linux x64**: `MarkovStudio-0.2.0-alpha.5-linux-x64.tar.zst`,
+  `MarkovStudio-0.2.0-alpha.5-linux-x64.AppImage`, and optional `--target deb` (with an
+  Ubuntu 24.04 AppArmor 4.0 profile)
+- **Windows x64**: `MarkovStudio-0.2.0-alpha.5-windows-x64-setup.exe` and
+  `MarkovStudio-0.2.0-alpha.5-windows-x64.tar.zst`
+- **macOS x64**: `MarkovStudio-0.2.0-alpha.5-macos-x64.dmg` and
+  `MarkovStudio-0.2.0-alpha.5-macos-x64.tar.zst`
+
+To test a locally built archive through the one-line installer on Linux or macOS:
 
 ```bash
-mkdir -p .markov/native-app
-tar -xzf .markov/releases/native/MarkovStudio-0.2.0-alpha.5-linux-x64.tar.gz \
-  -C .markov/native-app --strip-components=1
-.markov/native-app/markovstudio
+sh scripts/install.sh --version v0.2.0a5 \
+  --base-url "file://$PWD/.markov/releases/rune"
 ```
 
-On Windows, run the same Python build script from PowerShell with `--target zip`.
-It uses the separately pinned Windows CLI and freezes the sidecar on Windows.
-The portable ZIP contains `MarkovStudio.exe` and its resources. See the
-[Windows trial guide](windows-client.zh-CN.md) for downloads and first launch.
-
-The AppImage is another Linux entry point. Desktop state lives under the MarkovStudio
-home described above; the application identity remains `org.markovstudio.desktop` (and
-`org.markovstudio.desktop.dev` for development builds) so the previous profile can be
-migrated once. The upstream automatic updater is disabled for this downstream
-distribution. Install subsequent MarkovStudio builds explicitly.
+Desktop state lives under `~/.markov` (`%USERPROFILE%\.markov` on Windows); the
+application identity is `org.markovstudio.desktop`. The upstream automatic updater is
+disabled for this downstream distribution; install subsequent MarkovStudio builds
+explicitly.
 
 For an incremental source build, prepare with
 `uv run python scripts/prepare_opencode.py --source SOURCE`, run
-`bun install --frozen-lockfile` in that source, and build the pinned engine from source:
-`cd packages/cli && OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.5.1
+`bun install --frozen-lockfile` in that source, and build the patched engine CLI:
+`cd packages/cli && OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.6.7
 OPENCODE_TARGET=linux-x64-baseline bun run script/build.ts --skip-web-ui` (use
-`windows-x64-baseline` on Windows). Then run
-`OPENCODE_CHANNEL=prod OPENCODE_VERSION=2.5.1 bun run build` in `packages/desktop`; it
-copies the built engine and its version.
+`windows-x64-baseline` on Windows or `darwin-x64-baseline` on macOS). Then build the
+desktop from `packages/desktop` with `cargo build --locked -p opencode-desktop`.
 Point `MARKOV_DESKTOP_BACKEND_COMMAND` at a JSON argv array such as
 `["/absolute/path/to/markov/.venv/bin/python", "-m", "markov.cli"]` when launching
-the development Electron app. This process-level setting is never accepted from a
-team request.
+a development Rune build. This process-level setting is never accepted from a team
+request.
 
 ### Maintaining the downstream fork
 
@@ -208,11 +243,11 @@ and `scripts/prepare_opencode.py` applies them to the pinned commit:
 
 | Source | Applied as |
 | --- | --- |
-| `desktop/src/native/` | The MarkovStudio GUI plugin, copied into `packages/gui-plugins/src/markovstudio` |
-| `desktop/overlay.json` replacements | Exact anchored edits; a missing anchor stops preparation |
-| `desktop/overlay.json` rebrand rules | Product-name changes across every locale, skipping excluded keys (engine, provider and third-party wording); the total count is pinned |
-| `desktop/upstream/` | Whole-file replacements and additions at the same path, such as icons, favicons, the wordmark, splash, About page and default theme |
-| `desktop/upstream.lock.json` | The SHA-256 of each pinned original replaced from `desktop/upstream/` |
+| `desktop/rune-plugin/` | The bundled MarkovStudio Rune plugin in `packages/desktop/plugins/markovstudio` (plus prebaked dormancy hash in `prebaked_en.json`) |
+| `desktop/overlay.json` replacements | Exact anchored edits across Rust crates and the CLI; a missing anchor stops preparation |
+| `desktop/overlay.json` rebrand rules | Product-name changes across JSON locale files, skipping excluded keys (engine, provider and third-party wording); the total count is pinned |
+| `desktop/upstream/` | Whole-file replacements and additions at the same path (`markov_home.rs`, `markov_embed.rs`, `markov_auth.rs`, `bundled.rs`, `markov-import`, `seed/markov.rs`, `about.rs`, icons and identity marks) |
+| `desktop/upstream.lock.json` | The SHA-256 of each pinned original replaced from `desktop/upstream/` (`null` for additions) |
 
 Preparation refuses to overwrite manual or unrelated changes in the checkout, and
 releasing a replacement restores the pinned original. An upstream upgrade fails on any
@@ -224,35 +259,25 @@ uv run --with pillow python scripts/brand_assets.py --source .markov/opencode-so
 uv run python scripts/prepare_opencode.py --source .markov/opencode-source --lock
 ```
 
-Edit `desktop/src/native/` or the overlay, then prepare again. The copy step normalizes
-relative TypeScript import extensions for the pinned upstream compiler; the
-authoritative sources retain explicit extensions for Node contract tests.
-
 ### Following OpenCode releases
 
-MarkovStudio follows the newest compatible stable OpenCode V2 release on the Electron line
-(below `v2.6.0`). OpenCode `v2.6.0` replaced the Electron/SolidJS desktop and
-`@opencode/plugin/gui` SDK with a Rust/Rune rewrite, so moving to the Rune line — like
-moving to a new major version — is a separate architectural migration (evaluated in
-[ADR 0012](adr/0012-opencode-rune-migration.md) and tracked in
-[#76](https://github.com/cshjin/markov/issues/76)) rather than a pin bump. Check the pin
-before desktop work or a release:
+MarkovStudio follows the newest stable OpenCode V2 Rust/Rune release (`v2.6.0+`). Check
+the pin before desktop work or a release:
 
 ```bash
 uv run python scripts/versions.py --upstream
 ```
 
-An upgrade is a pull request of its own. It changes `desktop/upstream.json` (tag,
-commit, SDK, Bun and Electron versions, and the CLI archives with their SHA-256), then
-prepares the new source and reviews every changed anchor, rebrand count and locked
-original before recording them again with `--lock`. `uv run python scripts/versions.py`
-names every reference that still disagrees with the pin: the SDK packages, Electron and
-the description in `desktop/package.json`, Bun in the Windows workflow, the About page
-fallback, the native runner's `ENGINE_VERSION` (it refuses any other engine release),
-the desktop guides, `desktop/README.md`, `docs/testing.md` and the runtime matrix in
-`docs/adapters/runtime-capabilities.md`. Release notes and the Windows trial page keep
-the version their build shipped, and so does the rollback note below, which describes
-the 2.2.5/2.4.2 engine-database migrations.
+An upgrade is a pull request of its own. It updates `desktop/upstream.json` (tag, commit,
+SDK, Rust, Bun, CEF version/revision, plugin contract, and CLI archive checksums),
+prepares the new source, reviews every changed anchor, rebrand count and locked original
+before recording them again with `--lock`, and verifies upstream's 14 Rune guardrails
+(`packages/desktop/scripts/guardrails.sh`). `uv run python scripts/versions.py` names
+every reference that still disagrees with the pin: `desktop/package.json`,
+`.github/workflows/desktop-rune.yml`, `desktop/upstream/.../about.rs`,
+`desktop/rune-plugin/lib/jobs.js` (`ENGINE_VERSION`), the desktop guides,
+`desktop/README.md`, `docs/testing.md`, and `docs/adapters/runtime-capabilities.md`.
+Release notes and historical trial pages keep the version their build shipped.
 
 ## A research handoff
 
@@ -317,12 +342,12 @@ be registered this way. That is a launch descriptor, not a Bohrium API adapter.
 - Private sessions and the Local location remain usable when a server is unavailable.
   The panel shows the server as offline and offers a retry; it never falls back to
   another location silently.
-- Team and runner credentials stay in the Electron main process. They persist only
-  when Electron provides encryption; Linux `basic_text` storage uses memory-only
-  credentials and shows that state. **Sign out** removes the server credential while
-  retaining the location, session links and saved results. **Sign in** again
-  preserves the same location and checks the account matches. **Remove** forgets the
-  server; saved result deliveries stay until archived.
+- Team and runner credentials stay inside the Rust/Rune host and plugin app-half. They
+  persist only when the OS credential store (`Secrets`) succeeds; if unavailable,
+  MarkovStudio degrades explicitly to memory-only credentials and shows that state.
+  **Sign out** removes the server credential while retaining the location, session links
+  and saved results. **Sign in** again preserves the same location and checks the account
+  matches. **Remove** forgets the server; saved result deliveries stay until archived.
 - Each completed agent answer is saved before upload. **Retry delivery**
   sends the same result under the same attempt/epoch, including after a lost response
   to a successful commit. It never repeats model execution.
@@ -336,65 +361,44 @@ be registered this way. That is a launch descriptor, not a Bohrium API adapter.
 
 The personal research service keeps `identity.json` and `personal.sqlite3` under
 `<home>/personal/` (on Linux, `~/.markov/personal/`; on Windows,
-`%USERPROFILE%\.markov\personal\`). Bindings, encrypted credentials and the result
-outbox use the app profile under `<home>/desktop/` (`drafts.sqlite`). Closing the desktop
-leaves the local session engine running in the background by default; before copying that
-home for a SQLite-consistent backup, turn off **Settings → General → Keep running in the
-background** and quit (or stop the engine / back up `engine/data/opencode/opencode.db` with
-`sqlite3 ... ".backup ..."`). Preserve both the identity marker and the personal
-database. A second owner process is rejected;
-EOF on the owning private pipe shuts down the service and revokes its temporary
-credential.
+`%USERPROFILE%\.markov\personal\`). Bindings and the durable result outbox live under
+`<home>/desktop/` (`opencode.sqlite` and `desktop/plugin-data/markovstudio/`), while
+credentials use the OS keyring via `Secrets`. Closing the desktop leaves the local
+session engine running in the background by default; before copying that home for a
+SQLite-consistent backup, turn off **Settings → General → Keep running in the
+background** and quit (or stop the engine / back up `engine/data/opencode/opencode.db`
+with `sqlite3 ... ".backup ..."`). Preserve both the identity marker and the personal
+database. A second owner process is rejected; EOF on the owning private pipe shuts down
+the service and revokes its temporary credential.
 
 ## Verification and acceptance
 
-After preparation/build, set `MARKOV_OPENCODE_SOURCE` to the prepared absolute path:
+Run the Rune plugin typecheck, plugin contract tests, and Python packaging/installer
+suites from the repository root:
 
 ```bash
 npm --prefix desktop run typecheck
 npm --prefix desktop test
-MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:native
-MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:desktop
-MARKOV_OPENCODE_SOURCE=/absolute/prepared/source \
-  MARKOV_DESKTOP_EXECUTABLE=/absolute/unpacked/markovstudio \
-  npm --prefix desktop run test:desktop
+uv run pytest tests/test_desktop_prepare.py tests/test_desktop_service.py \
+  tests/test_opencode_contract.py tests/test_rune_desktop_build.py \
+  tests/test_install_scripts.py tests/test_versions.py
 ```
 
-The contract tests drive the decoded IPC boundary with real HTTP services: Local and
-server locations, persisted selection, server runtimes, removal, session links and
-window-scoped attachments. The transport scenario launches a real pinned OpenCode
-service with a controlled localhost model fixture. It checks two-person attribution,
-frozen-only prompts, unchanged private sessions, delivery loss before/after commit,
-cancellation, uncertain outcomes and memory-only restart recovery.
+`npm --prefix desktop test` drives the bundled `markovstudio` Rune plugin (`init.js` +
+`app.js`) across SHA-256, URL validation, origin-bound HTTP without redirects, durable
+outbox reads/writes (including migrated Electron `v2.5.1` receipts), keyring /
+memory-only fallback, `markov-core` stdio handshake, stateless agent jobs, cancellation,
+lease reconciliation, disconnect cleanup, and multi-window reload isolation.
 
-`test:desktop` drives the interface on the unpackaged build. Packaged production builds
-turn off the Node inspector and remote debugging (Electron fuses, since OpenCode 2.4), so
-no test can drive their windows. With `MARKOV_DESKTOP_EXECUTABLE` set, it instead checks
-the package's resources and pinned engine, launches it with a fresh `MARKOV_HOME`, and
-waits for the bundled engine to start and keep its data under that home.
-
-`npm --prefix desktop test` also covers the Markov home and its migration, the host shell
-environment sanitizer, and the import scanner and writer: a custom `OPENCODE_DB`,
-Antigravity's real `conversation_summaries.db`, fallbacks, temporary-copy cleanup, Windows
-path identity and the target configuration. Only project names, folders and an OpenCode
-configuration are read, and one directory is offered once across sources.
-
-The Electron scenario runs with `MARKOV_HOME` set to a fresh production home, and Xvfb on
-headless Linux. It first asserts that the app profile, the engine service registration and
-the engine database are under that home, then checks
-the MarkovStudio window title, status bar and About page; a private session; the Local
-workspace in the panel; **Link to my session**; a published checkpoint attached with
-**Use in my session**; the capability directory; an agent receiving requests on this
-computer; and its result, with the private session absent from the shared prompt.
-Reports and screenshots are local artifacts under `.markov/verification/`.
-
-The downstream GUI and desktop packages have targeted type checks (`tsc -b` in
-`packages/desktop`), and `bun run lint:changed PINNED_COMMIT` checks every changed
-upstream file. Its remaining findings are in `packages/ui/src/theme/context.tsx`, which
-changes only to name the default theme; they concern unchanged upstream code. The
-pinned repository's full `bun run check` currently encounters an unrelated
-Figma-package `node:zlib.zstdCompressSync` typing error; the official TypeScript
-compiler reports the same error.
+`tests/test_rune_desktop_build.py` and `tests/test_install_scripts.py` verify x64
+zero-ZIP packaging, 12-key allowlisted `markov-core` smoke startup and stdin-EOF
+credential revocation, macOS `Info.plist` branding, PEP 440 / channel tag normalization,
+and end-to-end `install.sh` (Linux native `.tar.zst`, `.AppImage`, simulated macOS `.app`
+with stock `bsdtar`) and `install.ps1` contracts. Inside a prepared Rune checkout, run
+`bash packages/desktop/scripts/guardrails.sh` (14 upstream architectural guardrails) and
+`cargo test` for `markov_home`, `markov_embed`, `markov-import`, and `seed/markov.rs`.
+Three-platform x64 installer builds and post-install smoke checks run on demand or on
+release tags via `.github/workflows/desktop-rune.yml`.
 
 For human acceptance, repeat the handoff with two accounts, your own model, a server
 whose runtime is a remote engine, and a deliberately disconnected server. Compare the
@@ -402,10 +406,10 @@ published excerpt with your private conversation, inspect result attribution and
 unknowns, then open a figure in an exploration's Research tab. Real scientific/facility
 acceptance remains tracked in [#38](https://github.com/cshjin/markov/issues/38);
 heterogeneous OS and deployment acceptance remains in
-[#39](https://github.com/cshjin/markov/issues/39). Windows x64 packaging and extracted-ZIP
-native interaction have their own successful Windows validation recorded in
-[#48](https://github.com/cshjin/markov/issues/48). macOS packaging and production
-signing/updating still require their own validation.
+[#39](https://github.com/cshjin/markov/issues/39). Live Windows x64 Rune verification
+(Research Studio CEF embed, Settings, personal service) is recorded in
+[#116](https://github.com/cshjin/markov/issues/116); Apple Developer ID notarization and
+Authenticode code signing remain separate release-signing steps.
 
 ## Verified reference behavior
 

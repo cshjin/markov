@@ -253,14 +253,14 @@ def test_package_macos_rejects_dev_profile(tmp_path):
         )
 
 
-def test_build_desktop_rejects_rune_flags_on_electron_pin():
+def test_build_desktop_rejects_zip_and_delegates_to_rune_packager():
     res = subprocess.run(
-        [sys.executable, str(ROOT / "scripts/build_desktop.py"), "--profile", "release-thin"],
+        [sys.executable, str(ROOT / "scripts/build_desktop.py"), "--target", "zip"],
         capture_output=True,
         text=True,
     )
     assert res.returncode != 0
-    assert "require a Rune --pin" in res.stderr
+    assert "Monolithic ZIP packaging is disabled" in res.stderr
 
 
 @pytest.mark.skipif(not IS_LINUX_X64, reason="POSIX executable smoke test runs on Linux x64")
@@ -360,6 +360,10 @@ def test_desktop_rune_workflow_is_valid_zero_zip_three_platform_x64_and_sha_pinn
     assert "scripts/versions.py --tag" in raw
     assert "-NoLaunch" not in raw
     assert "--method appimage" in raw
+    assert "desktop/upstream.json" in raw
+    assert "upstream.rune.json" not in raw
+    assert "overlay.rune.json" not in raw
+    assert "upstream-rune" not in raw
 
     for step in parsed["jobs"]["package"]["steps"]:
         uses = step.get("uses")

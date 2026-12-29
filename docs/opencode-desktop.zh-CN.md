@@ -4,9 +4,12 @@ MarkovStudio 是 Markov 的桌面客户端，也是 OpenCode V2 桌面端的下�
 Agent 会话、模型和工具仍由内置的 OpenCode 引擎运行；界面上的名称、图标和入口都是
 MarkovStudio 的；协作直接使用服务器在浏览器中显示的同一套 Markov 界面。
 
-总追踪为 [#40](https://github.com/cshjin/markov/issues/40)，Windows 试用反馈见
-[#48](https://github.com/cshjin/markov/issues/48)。上游固定为 OpenCode **v2.5.1**
-（`d98c6c183c72d0f9aa66108721b2a27c04936df2`）及对应的插件 / 客户端 SDK。
+总追踪为 [#40](https://github.com/cshjin/markov/issues/40)，Rust/Rune 迁移追踪见
+[#116](https://github.com/cshjin/markov/issues/116)
+（[ADR 0012](adr/0012-opencode-rune-migration.md)），Windows 试用反馈见
+[#48](https://github.com/cshjin/markov/issues/48)。上游固定为 OpenCode **v2.6.7**
+（`e78283a2217c8c7501c5b45a4687ab1781f8e8c2`，Rust/Rune 桌面端，插件契约 `1.23`，
+CEF **158.1.0**）。
 
 [English guide](opencode-desktop.md) ·
 [Windows 客户端试用](windows-client.zh-CN.md) ·
@@ -41,7 +44,7 @@ MarkovStudio 使用自己的数据，不再读取某个 OpenCode 安装中的项
 
 | 目录 | 内容 |
 | --- | --- |
-| `desktop/` | 窗口与布局状态、本地存储和桌面 profile |
+| `desktop/` | Rune 数据库（`opencode.sqlite`）、插件数据、日志、缓存与隔离的 CEF 浏览器引擎（`desktop/browser-engine/`） |
 | `engine/` | 内置引擎的配置、数据库、服务注册、缓存和临时文件 |
 | `personal/` | 个人研究服务的身份与数据库 |
 | `imports/` | `imports.jsonl`，每次导入的记录 |
@@ -52,9 +55,10 @@ MarkovStudio 使用自己的数据，不再读取某个 OpenCode 安装中的项
 缓存和 MCP 服务都能看到用户正常的 `~/.config`、缓存和 home。引擎还会在自己的隔离配置中
 写入一个空闲的服务端口，因此可以和正在运行的 OpenCode 服务并存，不争用默认端口。
 
-第一次启动这一版时，会把旧的 MarkovStudio profile（`org.markovstudio.desktop` 应用目录）
-复制到新的数据目录一次，旧目录保留。OpenCode 自己的项目、会话和引擎数据库不会被读取或
-复制；引擎从 MarkovStudio 自己的数据库开始。
+在已有的 Electron `v2.5.1` 主目录上首次启动 Rune 版时，会安全迁移 `desktop/drafts.sqlite`
+中的位置绑定和待投递 outbox 到 `opencode.sqlite` 与 `desktop/plugin-data/markovstudio/`，
+同时清除明文凭据并保留 `drafts.sqlite` 原样不动。OpenCode 自己的项目、会话和引擎数据库不会被
+读取或复制；引擎从 MarkovStudio 自己的数据库开始。
 
 私有会话留在启动它的引擎上，不会上传。会话可以**关联**到一个探索：之后打开这个会话，
 面板会在探索所属的位置打开它；如果当前选的是另一个位置，面板会提示切换回去。
@@ -68,8 +72,8 @@ MarkovStudio 使用自己的数据，不再读取某个 OpenCode 安装中的项
 | 会话关联 | 位置 + 探索 + 引擎 / 会话的私有映射 |
 | 能力 | 声明的功能和实际可用性；被列出不代表获得执行权限 |
 
-引擎凭据、人的服务器凭据和 runner 凭据彼此独立，只在 Electron 主进程中使用。加入
-团队不需要拿到别人的引擎密码；切换位置也不会改变任务的研究受众。
+引擎凭据、人的服务器凭据和 runner 凭据彼此独立，只留在 Rust/Rune 宿主和插件 app-half 中
+（不暴露给嵌入网页或窗口界面）。加入团队不需要拿到别人的引擎密码；切换位置也不会改变任务的研究受众。
 
 ## 同一套工作区界面
 
@@ -123,46 +127,60 @@ OpenCode 设置不会决定 MarkovStudio 读取什么。
 MIT 署名和开源许可。MarkovStudio 注册自己的 `markovstudio://` 协议，不再占用或替换系统中
 已安装 OpenCode 的 `opencode://`。
 
-内置的 OpenCode 2.5.1 引擎从 `<home>/engine/config/opencode/opencode.json(c)` 读取配置，
+内置的 OpenCode 2.6.7 引擎从 `<home>/engine/config/opencode/opencode.json(c)` 读取配置，
 已有的模型提供商、模型、MCP、skill、主题和快捷键设置继续有效，格式见
 [OpenCode V2 文档](https://opencode.ai/v2/docs)。可以用首页的导入功能引入已有的 OpenCode
 配置，也可以直接把文件放在这里。引擎 CLI 以 `opencode-cli` 随应用提供，MarkovStudio 不会在
 `PATH` 中安装 `opencode` 命令。
 
+## 一行命令安装（无 ZIP，x64）
+
+MarkovStudio 提供三端 x64 原生安装程序与紧凑 `.tar.zst`（带 SHA-256 严格校验），不再使用
+大体积手工解压 `.zip`：
+
+- **Linux x64 / macOS x64**：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.sh | sh
+  ```
+  Linux 支持 `--method appimage` 安装单文件 `.AppImage`，并支持 `--version <tag>` 与 `--dry-run`。
+- **Windows x64**（PowerShell）：
+  ```powershell
+  irm https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.ps1 | iex
+  ```
+  自动校验并静默执行原生 `MarkovStudio-0.2.0-alpha.5-windows-x64-setup.exe`（加 `-Interactive` 打开图形向导）。
+
 ## 构建并打开桌面
 
-以下命令面向 Linux x86-64，需要 Git、uv、Python 3.11+、Node 24+ 和
-**Bun 1.4.4**：
+源码构建面向 **Linux x64**、**Windows x64** 与 **macOS x64**，需要 Git、uv、Python 3.12+、
+Node 24+、**Rust 1.99.1**、**Bun 1.4.4**、CMake、Ninja 和 `zstd`：
 
 ```bash
 uv sync --all-extras --all-groups
+rustc --version
 bun --version
 uv run --all-extras --group desktop-build python scripts/build_desktop.py \
   --source .markov/opencode-source
 ```
 
-输出位于 `.markov/releases/native/`，包括压缩包、AppImage、SHA-256 和构建来源
-清单。包内已经包含个人研究服务和研究页面资源；运行成品无需另装 Python / Node。
+输出位于 `.markov/releases/rune/`，包括原生安装包、`.tar.zst`、`.sha256` 和 `build.json`
+（包内已含个人研究服务、CEF 浏览器引擎和研究页面，运行成品无需另装 Python / Node / Rust）：
+
+- Linux x64：`MarkovStudio-0.2.0-alpha.5-linux-x64.tar.zst`、`.AppImage`（及可选 `--target deb`）
+- Windows x64：`MarkovStudio-0.2.0-alpha.5-windows-x64-setup.exe`、`.tar.zst`
+- macOS x64：`MarkovStudio-0.2.0-alpha.5-macos-x64.dmg`、`.tar.zst`
+
+本地验证安装器示例：
 
 ```bash
-mkdir -p .markov/native-app
-tar -xzf .markov/releases/native/MarkovStudio-0.2.0-alpha.5-linux-x64.tar.gz \
-  -C .markov/native-app --strip-components=1
-.markov/native-app/markovstudio
+sh scripts/install.sh --version v0.2.0a5 \
+  --base-url "file://$PWD/.markov/releases/rune"
 ```
 
-Windows x64 在 PowerShell 中运行同一个构建脚本并加 `--target zip`，下载与首次使用
-见 [Windows 客户端试用](windows-client.zh-CN.md)。macOS 发行包仍需在对应平台验证。
-固定版本、增量构建和下游改动的维护方式（覆盖规则、品牌资源和锁定文件）见
-[英文构建指南](opencode-desktop.md#build-and-open)。
+固定版本、增量构建和下游改动的维护方式见 [英文构建指南](opencode-desktop.md#build-and-open)。
 
-MarkovStudio 跟随 Electron 线上最新的兼容 OpenCode V2 稳定版（`v2.6.0` 以下）；
-`v2.6.0` 起上游桌面端改为 Rust/Rune 重写并移除了 Electron 与 `@opencode/plugin/gui`，
-迁移到 Rune 线与换到新的大版本一样属于独立的架构迁移（评估见
-[ADR 0012](adr/0012-opencode-rune-migration.md)，追踪见
-[#76](https://github.com/cshjin/markov/issues/76)）。做桌面端改动或
-发布之前，先运行 `uv run python scripts/versions.py --upstream`。如果固定的版本已经
-落后，先单独开一个 pull request 升级 `desktop/upstream.json`，步骤见
+MarkovStudio 跟随最新的 OpenCode V2 Rust/Rune 稳定版（`v2.6.0+`）。做桌面端改动或发布之前，
+先运行 `uv run python scripts/versions.py --upstream`。如果固定的版本已经落后，先单独开一个
+pull request 升级 `desktop/upstream.json`，步骤见
 [英文指南](opencode-desktop.md#following-opencode-releases)。
 
 ## 完成一次研究交接
@@ -210,8 +228,7 @@ runner、Slurm、版本化图表、共享知识，以及项目所有者登记的
 
 - 服务器不可用时，私有会话和 Local 位置照常可用。面板显示该服务器离线并提供重试，
   不会悄悄切换到别的位置。
-- 凭据只在 Electron 主进程中使用。系统加密存储不可用（包括 Linux `basic_text`）时
-  仅保存在内存，界面会提示重启后需要重新登录。**退出登录**清除服务器凭据，保留位置、
+- 凭据只留在 Rust/Rune 宿主与插件 app-half 中，通过系统钥匙串（`Secrets`）持久化；系统加密存储不可用时显式退回内存保存并在界面提示。**退出登录**清除服务器凭据，保留位置、
   会话关联和结果；再次**登录**会沿用同一位置并核对账号。**移除**会忘记这台服务器，
   已保存的结果投递保留到你归档为止。
 - Agent 的结果先存入本地，再上传。**重试投递**只重传同一份结果，不会再次调用模型；
@@ -224,37 +241,30 @@ runner、Slurm、版本化图表、共享知识，以及项目所有者登记的
 成功执行、科学验证与人的接受是三件不同的事。
 
 个人研究服务把 `identity.json` 和 `personal.sqlite3` 放在 `<home>/personal/`（Linux 为
-`~/.markov/personal/`，Windows 为 `%USERPROFILE%\.markov\personal\`）。会话关联、加密
-凭据和结果投递使用 `<home>/desktop/` 中的应用 profile（`drafts.sqlite`）。关闭桌面后，本地
-会话引擎默认仍在后台运行；为了得到 SQLite 一致的数据目录备份，请先在 **设置 → 通用** 中关闭
-**Keep running in the background** 后退出（或先停止本地引擎 / 对
-`engine/data/opencode/opencode.db` 执行 `sqlite3 ... ".backup ..."`），并保留整个数据目录，
-尤其是身份标记和个人数据库。
+`~/.markov/personal/`，Windows 为 `%USERPROFILE%\.markov\personal\`）。会话关联和结果投递
+保存在 `<home>/desktop/`（`opencode.sqlite` 与 `desktop/plugin-data/markovstudio/`），凭据
+保存在系统钥匙串。关闭桌面后，本地会话引擎默认仍在后台运行；为了得到 SQLite 一致的数据目录
+备份，请先在 **设置 → 通用** 中关闭 **Keep running in the background** 后退出（或先停止本地
+引擎 / 对 `engine/data/opencode/opencode.db` 执行 `sqlite3 ... ".backup ..."`），并保留整个
+数据目录，尤其是身份标记和个人数据库。
 
 ## 自动检查与人工验收
 
 ```bash
 npm --prefix desktop run typecheck
 npm --prefix desktop test
-MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:native
-MARKOV_OPENCODE_SOURCE=/absolute/prepared/source npm --prefix desktop run test:desktop
+uv run pytest tests/test_desktop_prepare.py tests/test_desktop_service.py \
+  tests/test_opencode_contract.py tests/test_rune_desktop_build.py \
+  tests/test_install_scripts.py tests/test_versions.py
 ```
 
-`npm test` 除了用真实 HTTP 服务检查 IPC 边界（Local 与服务器位置、持久的位置选择、
-服务器运行端、移除、会话关联和按窗口隔离的附件），还检查 Markov 数据目录与旧 profile 的
-迁移、宿主 shell 环境清洗，以及导入扫描与写入：自定义 `OPENCODE_DB`、Antigravity 真实
-`conversation_summaries.db`、回退路径、临时数据库清理、Windows 路径身份和已有目标配置。
-只读取项目名称、目录和 OpenCode 配置，同一目录只会出现一次。
-`test:native` 使用真正的固定版本 OpenCode 服务和受控的本机模型 fixture，检查两人交接、
-私有会话隔离、提交前后断线重传、取消和恢复。`test:desktop` 使用设置为全新生产数据目录的
-`MARKOV_HOME`，先确认应用 profile、引擎服务注册和引擎数据库都在该目录下，再依次检查
-MarkovStudio 窗口标题、状态栏和关于页，私有会话，面板中的 Local 工作区，
-Link to my session，用 Use in my session 附加已发表的 checkpoint，能力目录，在本机接收
-请求的 Agent 及其结果，并确认私有会话内容没有进入共享提示。无显示器的 Linux 使用 Xvfb；
-报告和截图保存在 `.markov/verification/`。以上界面检查在未打包的构建上运行：打包后的正式版
-通过 Electron fuses 关闭了 Node inspector 和远程调试（OpenCode 2.4 起），测试无法操作它的
-窗口。设置 `MARKOV_DESKTOP_EXECUTABLE` 时，`test:desktop` 改为检查安装包的资源和固定版本的
-引擎，启动安装包，并确认内置引擎在全新的 `MARKOV_HOME` 下启动、数据也保存在那里。
+`npm --prefix desktop test` 覆盖 Rune 插件（`init.js` 与 `app.js`）的完整契约：SHA-256、URL
+校验、禁止重定向的同源 HTTP、持久化 outbox（含从 Electron `v2.5.1` 迁移的回执）、钥匙串与
+内存降级、`markov-core` 管道握手、无状态 Agent 执行、取消、lease 核对、断线清理及多窗口并发
+切换。`tests/test_rune_desktop_build.py` 与 `tests/test_install_scripts.py` 覆盖三端 x64 无 ZIP
+打包、12 键白名单环境变量 smoke 校验与凭证吊销、`install.sh`（Linux 原生/AppImage 及模拟
+macOS `.app` 原生 `bsdtar`）和 `install.ps1`。在准备好的 Rune 源码目录中还可运行上游 14 项
+guardrails（`packages/desktop/scripts/guardrails.sh`）及 Rust 单元测试。
 
 人工验收请换成你自己的模型、两个人的账号、一台运行端为远程引擎的服务器，以及一台
 故意断开的服务器，检查所选摘录、结果归属、断线行为以及图表到研究证据的追溯。真实

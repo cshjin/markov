@@ -1,6 +1,9 @@
 # OpenCode Rust/Rune desktop migration: architecture comparison, capability mapping, and phased plan
 
-Status: proposed (stay on Electron `v2.5.1` until decision triggers are met). Tracked in
+Status: **accepted & implemented** on OpenCode **v2.6.7** (`e78283a2217c8c7501c5b45a4687ab1781f8e8c2`,
+`ENGINE_REVISION = 78`, Option A host-only per-origin `originAuthRef` CEF embed auth) across
+Issue [#116](https://github.com/cshjin/markov/issues/116) (Phase 1 PR #117, Phase 2 PR #118,
+Phase 3 PR #119, Phase 4 cutover). Original evaluation tracked in
 [#76](https://github.com/cshjin/markov/issues/76). This record extends
 [ADR 0006](0006-opencode-native-workbench.md) and leaves Markov's server authorization,
 publication, and stateless generation contracts unchanged.

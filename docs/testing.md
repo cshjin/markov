@@ -85,38 +85,26 @@ PostgreSQL service remains an alternative.
 ## Native desktop contracts
 
 The [MarkovStudio desktop guide](opencode-desktop.md#verification-and-acceptance)
-describes source preparation and the native verification commands. `desktop/test/`
-checks the typed IPC boundary against real personal/team HTTP services. It covers
-explicit publication, mention/request separation, the persisted Local/Server location
-and server runtimes, native-session links, window-scoped evidence attachments,
-sign-out/sign-in identity preservation, server removal and continued Local use after a
-server outage. `tests/test_desktop_prepare.py` covers the downstream overlay: anchored
-edits, pinned rebrand counts and locked whole-file replacements.
+describes source preparation, zero-ZIP x64 packaging, and native verification commands.
+`desktop/test/rune-plugin.test.cjs` (`npm --prefix desktop test`) and
+`npm --prefix desktop run typecheck` check the OpenCode 2.6.7 Rune plugin contract across
+both the app-half (`init.js`) and window-half (`app.js`) VMs: pure-JS SHA-256 and URL
+validation, origin-bound HTTP without redirects, durable outbox reads/writes (including
+migrated `v2.5.1` receipts), OS keyring / memory-only fallback, `markov-core` stdio
+handshake validation, stateless agent execution, cancellation, lease reconciliation,
+disconnect cleanup, and rapid location/multi-window reload isolation.
 
-`desktop/scripts/verify-runtime.mjs` runs a real isolated OpenCode 2.5.1 service with a
-controlled local model. It checks private-session isolation, two-person/Agent
-attribution, cancellation, lease uncertainty, lost result delivery before/after commit,
-and retained outbox payloads after a memory-only restart. It does not evaluate model
-quality or independently verify science.
-
-`npm --prefix desktop test` also covers the MarkovStudio home and its migration from the
-previous profile, the host shell environment sanitizer, and the import scanner and writer
-(16 tests): a custom `OPENCODE_DB`, Antigravity's real `conversation_summaries.db`,
-fallbacks, temporary-copy cleanup, Windows path identity and the target configuration. Only
-project names, folders and an OpenCode configuration are read, and one directory is offered
-once across sources.
-
-`desktop/scripts/smoke-desktop.mjs` runs with a fresh `MARKOV_HOME`, asserts that the app
-profile, engine service registration and engine database are under it, that the shell
-OpenCode variables are not adopted and that `opencode://` is not claimed, then checks the
-MarkovStudio window, status bar and About page and drives the embedded Local workspace
-through a session link, selected publication, an evidence attachment, the capability
-directory and agent analysis on this computer. On headless Linux it uses Xvfb. Packaged
-production builds cannot be driven, because their Electron fuses turn off the inspector and
-remote debugging; with `MARKOV_DESKTOP_EXECUTABLE` set, `smoke-packaged.mjs` checks the
-package's resources and pinned engine, launches it, and waits for its engine to start under
-the fresh `MARKOV_HOME`. Both harnesses isolate HOME, XDG paths, the native database and
-service registration. They stop only their owned fixture processes.
+`tests/test_desktop_prepare.py` covers the downstream Rune overlay: anchored Rust/TS
+edits, pinned JSON locale rebrand counts, locked whole-file replacements, and prebaked
+plugin dormancy hashes. `tests/test_rune_desktop_build.py` and
+`tests/test_install_scripts.py` verify x64 zero-ZIP packaging (`scripts/build_rune_desktop.py`),
+`markov-core` 12-key allowlisted smoke startup and stdin-EOF credential revocation,
+macOS `Info.plist` branding, PEP 440 / channel tag normalization, and end-to-end
+`scripts/install.sh` (Linux native `.tar.zst`, `.AppImage`, simulated macOS `.app` with
+stock `bsdtar`) and `scripts/install.ps1` contracts. Inside a prepared Rune checkout,
+upstream's 14 desktop guardrails (`packages/desktop/scripts/guardrails.sh`) and Rust unit
+tests cover `markov_home`, `markov_embed` (`originAuthRef` / policy enforcement),
+`markov-import` scanning/ledger writes, and `seed/markov.rs` migration.
 
 ## Traceable collaboration evaluation
 

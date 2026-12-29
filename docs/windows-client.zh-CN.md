@@ -4,12 +4,7 @@ Windows 便携版面向 Intel / AMD 的 Windows x64 电脑，包含 MarkovStudio
 内置的 OpenCode 2.2.5 引擎、个人研究服务和 Markov 工作区页面。解压后运行
 `MarkovStudio.exe`，无需另装 Python、Node 或 Bun。
 
-> `main` 已升至 OpenCode 2.5.1（Electron 线的最后一个 OpenCode V2 稳定版；此前在
-> [#65](https://github.com/cshjin/markov/pull/65) 升至 2.4.2）。下面的 alpha.5 下载仍内置
-> 2.2.5；2.5.1 的 Windows 构建尚待在 Windows 上验证
-> （[#48](https://github.com/cshjin/markov/issues/48)）。从 2.2.5（alpha.5）或 2.4.2 试用
-> 2.5.1 构建前请先备份 `%USERPROFILE%\.markov`：2.4.2 与 2.5.1（较 2.4.2 再新增 11 个向前
-> SQLite 迁移）都会把引擎数据库向前迁移，旧版引擎之后可能无法再打开。
+> `main` 已完成向 **OpenCode 2.6.7 Rust/Rune** 原生桌面端的迁移（[#116](https://github.com/cshjin/markov/issues/116)），不再采用手工解压的大体积 `.zip`，改为原生 `setup.exe` 安装程序与一行 PowerShell 安装命令（`irm https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.ps1 | iex`），三端构建由 [Desktop Rune x64 installers 工作流](https://github.com/cshjin/markov/actions/workflows/desktop-rune.yml) 负责。下方保留历史 `v0.2.0a5-windows-preview.1`（Electron / OpenCode 2.2.5）的试用说明。从旧版 Electron 升级前请先备份 `%USERPROFILE%\.markov`。
 
 ## 下载并打开
 

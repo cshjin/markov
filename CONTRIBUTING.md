@@ -96,12 +96,9 @@ uv run python scripts/versions.py --set 0.2.0a6
 uv run python scripts/versions.py --upstream --tag v0.2.0a6-windows-preview.1
 ```
 
-A tag is `v<version>`, optionally followed by a channel such as `-windows-preview.1`.
-`--upstream` fails while a newer compatible Electron-line OpenCode V2 release (below
-`v2.6.0`) exists: MarkovStudio follows the newest compatible one, so upgrade the pin
+A tag is `v<version>`, optionally followed by a channel such as `-preview.1`.
+`--upstream` fails while a newer stable OpenCode V2 Rust/Rune release exists:
+MarkovStudio follows the newest stable OpenCode V2 release, so upgrade `desktop/upstream.json`
 first, in a pull request of its own (see
-[the desktop guide](docs/opencode-desktop.md#following-opencode-releases)). OpenCode
-`v2.6.0+` replaced Electron with a Rust/Rune desktop rewrite, so `--upstream` reports
-it as a separate architectural migration (tracked in
-[#76](https://github.com/cshjin/markov/issues/76)) rather than failing a pin check.
+[the desktop guide](docs/opencode-desktop.md#following-opencode-releases)).
 Release notes name the OpenCode version a build includes.

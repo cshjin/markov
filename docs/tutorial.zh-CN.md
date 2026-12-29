@@ -413,5 +413,5 @@ Slurm 作业见 [MarkovStudio 研究指南（英文）](studio.md#pairing-and-fi
 - [CLI、MCP 与 runner](connectors.md)：桌面工具、技能、常驻请求、recipe、ACP 编程代理和远程 runner。
 - [从本地起步，再共享给团队（英文）](local-to-group.md)：将本地探索连同溯源记录显式提升到团队中心（`markov share`）。
 - [MarkovStudio 桌面端](opencode-desktop.zh-CN.md)：在基于固定版本 OpenCode V2
-  Electron 引擎的私有 Agent 会话旁使用同一套界面。
+  Rust/Rune 引擎的私有 Agent 会话旁使用同一套界面。
 - [架构](architecture.md)与[术语表](glossary.md)：每种状态的确切含义。
