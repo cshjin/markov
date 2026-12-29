@@ -22,10 +22,19 @@ target deleted paths (the remaining 3 `packages/ui` entries are no longer consum
 desktop), the Electron/SolidJS GUI SDK exports were deleted, and several MarkovStudio
 security and product boundaries have no pure-plugin equivalent in Rune's `1.23` contract.
 
-## Decision
+## Decision (implemented in #116; original Phase 0 evaluation below)
 
-**Stay on the pinned Electron `v2.5.1` line for now, and defer executing the Rust/Rune
-port until a concrete trigger below fires.**
+**Accepted & implemented (Issue [#116](https://github.com/cshjin/markov/issues/116)):**
+MarkovStudio has executed the phased Rust/Rune `v2.6.7` migration using **Option A**
+(host-only per-origin `originAuthRef` CEF embed auth, `ENGINE_REVISION = 78`) and zero-ZIP
+native x64 installers (`setup.exe` / `.AppImage` / `.deb` / `.dmg` + `.tar.zst`,
+`scripts/install.sh`, `scripts/install.ps1`) across PR #117 (Phase 1 host patches),
+PR #118 (Phase 2 Rune plugin + `web/src/desktop.ts` bridge), PR #119 (Phase 3 zero-ZIP
+x64 packaging & cached CI workflow), and Phase 4 cutover.
+
+*Historical Phase 0 evaluation (retained for audit trail):* when this ADR was first drafted,
+MarkovStudio stayed on Electron `v2.5.1` until the decision triggers fired and the
+Rust/Rune feasibility spike verified every isolation and credential boundary.
 
 `v2.5.1` already enforces every MarkovStudio boundary — isolated `~/.markov` home,
 origin-bound `/v1/` workspace authorization, main-process-only credentials, supervised
@@ -764,17 +773,18 @@ When a decision trigger fires, execute the port across five bounded pull request
 - [ADR 0010](0010-acp-coding-agents.md): ACP coding-agent adapter (unaffected by the
   desktop shell).
 - [MarkovStudio desktop guide](../opencode-desktop.md) and
-  [中文使用与验收](../opencode-desktop.zh-CN.md): current `v2.5.1` Electron architecture,
-  `~/.markov` layout, and release policy.
+  [中文使用与验收](../opencode-desktop.zh-CN.md): Rust/Rune `v2.6.7` architecture,
+  `~/.markov` layout, zero-ZIP x64 installers, and release policy.
 
-## Not decided here
+## Deferred follow-ups (not decided in #116)
 
-- Selecting between Option A (patched CEF `apps/browser-engine`) and Option B (loopback
-  auth gateway) for `Embeds` origin-bound authorization (decided by the Phase 0 spike).
+- Interactive remote OpenCode engine runtime selection UI (`Servers` capability +
+  `setRuntime`; migrated non-`"sidecar"` runtime values are preserved in `app.js`).
+- `arm64` desktop installers (Phase 3 ships x64 across Linux, Windows, and macOS).
 - Shipping Rune's `apps/web` (`wasm32`/WebGPU) build as a MarkovStudio surface (Markov
   already ships its own React browser workspace, and `wasm32` lacks `Process`, `Embeds`,
   and `Secrets`).
 - Adopting `packages/cli-rs` in place of the Bun-built `packages/cli` engine (in `v2.6.7`,
   upstream desktop releases still bundle `packages/cli`).
-- Production macOS notarization, Windows Authenticode signing infrastructure, and
-  MarkovStudio-hosted `ocpatch-v1` delta auto-updates.
+- Production macOS Apple Developer ID notarization, Windows Authenticode signing
+  infrastructure, and MarkovStudio-hosted `ocpatch-v1` delta auto-updates.

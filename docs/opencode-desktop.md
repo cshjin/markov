@@ -24,16 +24,15 @@ every window and in the MarkovStudio panel:
 
 | Location | Collaboration | Agent work |
 | --- | --- | --- |
-| **Local** | The personal research service on this computer; no account is needed | This computer's engine |
-| **Server** | A Markov team server, after browser device sign-in | The runtime chosen for that server |
+| **Local** | The personal research service on this computer; no account is needed | This computer's bundled engine |
+| **Server** | A Markov team server, after browser device sign-in | This computer's bundled engine (migrated remote runtime bindings are preserved; interactive remote-engine switching UI is a tracked follow-up) |
 
-Choosing a location is one action: click the location in the status bar, use
-**Switch MarkovStudio location** in the command palette, or open **Settings → Local &
-servers**. The location decides which workspace the panel opens and which runtime
-receives your agents' requests. A server's runtime is either this computer or a remote
-engine you added under **Settings → Engines** (for example over SSH to a cluster node).
-That page is the upstream server list, relabelled so engines and locations stay distinct.
-Change it in **Local & servers**; stop that server's agent work first.
+Choosing a location is one action: click the `MarkovStudio · ...` status pill at the
+bottom of the window (which opens **Settings → MarkovStudio**) and select **Use** beside
+Local research or a signed-in team server. Open the workspace anytime from the
+**Research Studio** titlebar button or the **Open Research Studio** command. The location
+decides which workspace the Research Studio panel opens and where your agents receive
+requests.
 
 ### Where MarkovStudio keeps its data
 
@@ -100,8 +99,8 @@ location and window:
 | **Use in my session** | Checkpoints and task results | Places the exact published reference in your private draft; nothing is sent |
 | **Receive requests here** | Your MarkovStudio agents in People & agents | Starts agent work on the location's runtime |
 
-Sign-out happens in **Local & servers**, not in the embedded page, so the desktop keeps
-control of its credential.
+Sign-out / disconnection happens in **Settings → MarkovStudio** (**Disconnect**), not in
+the embedded page, so the desktop keeps control of its credential.
 
 ## Bringing projects from another agent
 
@@ -116,10 +115,13 @@ the project menu and in the empty state):
 | Antigravity | `~/.gemini/projects.json` and its project history folders |
 
 Only project names and folders — and whether an OpenCode configuration exists — are read.
-Conversation history, credentials and session contents are deliberately not imported, so
-the default Home view never mixes in another agent's sessions. Selected projects are added
-to the Home list exactly as opening their folders would; they remain local and nothing is
-uploaded. Directories already in the project list are marked and not selected again.
+Conversation history, separate credential stores, and session contents are deliberately
+not imported, so the default Home view never mixes in another agent's sessions (opting
+into **Import OpenCode configuration** copies `opencode.json(c)` verbatim, including any
+inline keys or tokens, with an explicit warning in the dialog). Selected projects are
+added to the Home list exactly as opening their folders would; they remain local and
+nothing is uploaded. Directories already in the project list are marked and not selected
+again.
 
 **Import OpenCode configuration** copies `opencode.json(c)` into
 `<home>/engine/config/opencode/` and backs up the previous file. The option starts cleared
@@ -281,15 +283,16 @@ Release notes and historical trial pages keep the version their build shipped.
 
 ## A research handoff
 
-1. Start MarkovStudio. The status bar shows **Local · Agent work runs on this
-   computer**; no account is needed. Start a private session as usual.
-2. Choose **Open MarkovStudio workspace** in the status bar (or the pinned
-   **MarkovStudio** panel tab). Local research starts on first use and keeps its
-   project and explorations on later launches.
-3. To work with a team, open **Settings → Local & servers**, add the server's HTTPS
-   address (loopback HTTP through a tunnel also works) and approve the displayed code
-   in that server's browser sign-in. Choose the server's agent runtime there.
-4. Switch location from the status bar. The panel now shows that server's workspace.
+1. Start MarkovStudio. The bottom status pill shows **MarkovStudio · Local research**; no
+   account is needed. Start a private session as usual.
+2. Click **Research Studio** in the titlebar (or run **Open Research Studio** from the
+   command palette). Local research starts on first use and keeps its project and
+   explorations on later launches.
+3. To work with a team, open **Settings → MarkovStudio**, add the server's HTTPS address
+   (loopback HTTP through a tunnel also works), and approve the displayed code in that
+   server's browser sign-in.
+4. Click **Use** beside that server in **Settings → MarkovStudio**. The Research Studio
+   panel now shows that server's workspace.
 5. Open an exploration and choose **Link to my session** so the session reopens it.
 6. Publish a checkpoint with the exact findings you choose to share. Your private
    conversation is not included.
@@ -344,20 +347,23 @@ be registered this way. That is a launch descriptor, not a Bohrium API adapter.
   another location silently.
 - Team and runner credentials stay inside the Rust/Rune host and plugin app-half. They
   persist only when the OS credential store (`Secrets`) succeeds; if unavailable,
-  MarkovStudio degrades explicitly to memory-only credentials and shows that state.
-  **Sign out** removes the server credential while retaining the location, session links
-  and saved results. **Sign in** again preserves the same location and checks the account
-  matches. **Remove** forgets the server; saved result deliveries stay until archived.
-- Each completed agent answer is saved before upload. **Retry delivery**
-  sends the same result under the same attempt/epoch, including after a lost response
-  to a successful commit. It never repeats model execution.
+  MarkovStudio degrades explicitly to memory-only credentials and shows that state in
+  **Settings → MarkovStudio**. **Disconnect** clears the server's stored credentials and
+  removes the server entry when no unarchived outbox receipts remain (if pending outbox
+  receipts exist, the server entry stays in `auth_required` until those receipts are
+  delivered or archived). Signing in again to the same server URL checks that the account
+  matches before re-enabling access.
+- Each completed agent answer is written to `desktop/plugin-data/markovstudio/outbox/`
+  before upload. **Retry** sends the same result under the same attempt/epoch, including
+  after a lost response to a successful commit. It never repeats model execution.
 - A lost lease remains uncertain and requires the server's reconciliation workflow.
-  Memory-only runner credentials cannot be recovered after app exit. The saved
-  result remains inspectable; after the server records a terminal outcome, **Archive
-  after reconciliation** in **Local & servers** retains the local payload and permits
-  new work.
-- Cancellation is acknowledged by the worker. **Stop after the current task** stops
-  taking new tasks and lets an active one finish.
+  Memory-only runner credentials (and Electron `safeStorage` tokens from a prior `v2.5.1`
+  home) cannot be recovered after exit. Pending receipts stay inspectable in
+  **Settings → MarkovStudio**; once the server records a terminal outcome, **Archive**
+  verifies the server's terminal status, removes the local `outbox/<attempt_id>.json`
+  receipt file, and unblocks subsequent work.
+- Cancellation is acknowledged by the worker. **Stop** in **Settings → MarkovStudio**
+  stops polling new tasks for that agent.
 
 The personal research service keeps `identity.json` and `personal.sqlite3` under
 `<home>/personal/` (on Linux, `~/.markov/personal/`; on Windows,
@@ -400,16 +406,15 @@ with stock `bsdtar`) and `install.ps1` contracts. Inside a prepared Rune checkou
 Three-platform x64 installer builds and post-install smoke checks run on demand or on
 release tags via `.github/workflows/desktop-rune.yml`.
 
-For human acceptance, repeat the handoff with two accounts, your own model, a server
-whose runtime is a remote engine, and a deliberately disconnected server. Compare the
-published excerpt with your private conversation, inspect result attribution and
-unknowns, then open a figure in an exploration's Research tab. Real scientific/facility
-acceptance remains tracked in [#38](https://github.com/cshjin/markov/issues/38);
-heterogeneous OS and deployment acceptance remains in
-[#39](https://github.com/cshjin/markov/issues/39). Live Windows x64 Rune verification
-(Research Studio CEF embed, Settings, personal service) is recorded in
-[#116](https://github.com/cshjin/markov/issues/116); Apple Developer ID notarization and
-Authenticode code signing remain separate release-signing steps.
+For human acceptance, repeat the handoff with two accounts, your own model, and a
+deliberately disconnected server. Compare the published excerpt with your private
+conversation, inspect result attribution and unknowns, then open a figure in an
+exploration's Research tab. Real scientific/facility acceptance remains tracked in
+[#38](https://github.com/cshjin/markov/issues/38); heterogeneous OS and deployment
+acceptance remains in [#39](https://github.com/cshjin/markov/issues/39). Live Windows x64
+Rune verification (Research Studio CEF embed, Settings, personal service) is recorded in
+[#116](https://github.com/cshjin/markov/issues/116); interactive remote-engine switching
+UI, Apple Developer ID notarization, and Authenticode code signing remain follow-ups.
 
 ## Verified reference behavior
 
@@ -419,12 +424,12 @@ local background-service discovery, `--standalone` private servers and explicit
 pairing and remote access; it identifies one server password, not per-project
 multi-user authorization.
 
-The [client guide](https://opencode.ai/v2/docs/build/client) distinguishes the
-network client from the owned embedded SDK. Its event subscriptions are live-only.
-The [GUI SDK](https://opencode.ai/v2/docs/build/plugins/gui) provides native panels,
-settings, commands and typed main/window IPC. Its main process can resolve the
-currently configured native endpoints without disclosing their credentials to
-team requests. The pinned source was checked alongside these documents.
+In OpenCode **v2.6.7** Rust/Rune, bundled plugins declare explicit capabilities in
+`plugin.toml` (contract `1.23`), split logic between an isolated app-half (`init.js` /
+`app.js`) and UI window-half, store secrets via the host `Secrets` service, spawn
+supervised sidecars via `Process`, and host private web views via `Embeds` with
+MarkovStudio's host-only per-origin `originAuthRef` policy (`markov_embed.rs` /
+`markov_auth.rs`). The pinned source was checked alongside these contracts.
 
 The publicly accessible [Bohrium](https://www.bohrium.com/) page exposes Discover,
 Knowledge Base, Agents and More Tools. We use that capability-oriented organization
@@ -448,15 +453,29 @@ Each boundary receives a focused commit and concrete checks. Generated upstream
 checkouts, private app profiles and packaged binaries are build/runtime artifacts.
 Actual OS packaging and scientific/facility acceptance are recorded separately.
 
-The previous native candidate is the `v0.2.0a5-windows-preview.1` release (`383375c`),
-which bundles the 2.2.5 engine; the earlier browser/CLI preview remains at `3f68425`
-on `studio/v0.2`. Switching back is a code rollback. Keep the newer desktop profile and
-published server database intact; restoring an older database is a separate recovery
-decision. Both the 2.4.2 migration and the 2.5.1 upgrade (which adds 11 further
-forward-only SQLite engine migrations) move the engine database in the Markov home
-forward so an earlier engine (`2.2.5` or `2.4.2`) may not open it afterwards; back up
-`~/.markov` (`%USERPROFILE%\.markov` on Windows) before trying a newer build — turning off
-**Settings → General → Keep running in the background** before quitting (or stopping the
-engine / running `sqlite3 ... ".backup ..."`) so the SQLite engine database is not copied
-while live. Saved session links and server entries from the earlier preview are reused;
-its per-window selection becomes the global location, starting with Local.
+### Upgrading from Electron (`v2.2.5` / `v2.4.2` / `v2.5.1`) and rollback
+
+The previous Electron preview release is `v0.2.0a5-windows-preview.1` (`383375c`,
+bundling the `2.2.5` engine); the earlier browser/CLI preview remains at `3f68425` on
+`studio/v0.2`. Before launching a Rust/Rune (`v2.6.7`) build on an existing `~/.markov`
+(`%USERPROFILE%\.markov` on Windows):
+
+1. **Drain pending agent outbox deliveries first**: Electron `safeStorage` runner tokens
+   cannot be decrypted by Rune's OS keyring (`Secrets`). Deliver any unarchived results
+   on Electron before upgrading; migrated receipts lacking valid runner credentials need
+   hub reconciliation and **Archive** in **Settings → MarkovStudio** before re-enrolling.
+2. **Back up `~/.markov` cleanly**: turn off **Settings → General → Keep running in the
+   background** and quit MarkovStudio completely (or stop the engine / run
+   `sqlite3 ... ".backup ..."` on `engine/data/opencode/opencode.db`) so SQLite is not
+   copied while live.
+3. **Expect forward-only and destructive engine migrations**: upgrading through `2.4.2`,
+   `2.5.1`, and `2.6.7` runs forward-only SQLite migrations, including upstream's
+   destructive `20261220221803_clear_env_secret` (`DELETE FROM env_secret;`). Earlier
+   engines may not reopen the migrated engine database.
+4. **Re-sign into team servers**: `seed/markov.rs` preserves session links, locations,
+   and pending outbox receipts from `drafts.sqlite` (leaving `drafts.sqlite` unmodified)
+   while stripping stored `encryptedCredential` values, so each team server requires a
+   fresh device sign-in in **Settings → MarkovStudio**.
+5. **Rolling back**: if rolling back to an earlier Electron build, move the upgraded
+   `MARKOV_HOME` aside first and restore your pre-upgrade backup rather than starting an
+   older engine against the migrated database.

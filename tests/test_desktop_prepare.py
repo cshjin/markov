@@ -434,6 +434,13 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     assert record["hash"] == module.rune_plugin_hash(staged_files)
 
 
+def test_prepare_refuses_prebuilt_cli_download_on_macos_x64(prepared_source, monkeypatch):
+    module, source, _ = prepared_source
+    monkeypatch.setattr(module, "host_target", lambda: "macos-x64")
+    with pytest.raises(RuntimeError, match="Prebuilt CLI download is not configured for macos-x64"):
+        module.prepare(source, download_cli=True)
+
+
 def test_rune_pin_layout_rejects_empty_overrides_and_unknown_runtime(prepared_source):
     module, _, _ = prepared_source
     with pytest.raises(RuntimeError, match="Unsupported desktop_runtime"):
@@ -475,10 +482,11 @@ def test_repo_rune_pin_metadata_and_lock_consistency():
     }
     assert set(lock) == actual_files
 
+    engine_rev = rune_pin["cef_engine_revision"]
     engine_inputs = (
         upstream_dir / "packages/desktop/scripts/guardrails/engine-inputs.txt"
     ).read_text(encoding="utf-8")
-    assert "\nrevision 78\n" in engine_inputs
+    assert f"\nrevision {engine_rev}\n" in engine_inputs
     assert "crates/browser-policy/src/markov_embed.rs" in engine_inputs
 
     overlay = json.loads((repo / rune_pin["overlay"]).read_text(encoding="utf-8"))
@@ -492,7 +500,7 @@ def test_repo_rune_pin_metadata_and_lock_consistency():
         "features/markov-import" in after for _, after in by_path["packages/desktop/Cargo.toml"]
     )
     assert any(
-        "ENGINE_REVISION: u32 = 78" in after
+        f"ENGINE_REVISION: u32 = {engine_rev}" in after
         for _, after in by_path["packages/desktop/crates/browser-pane/src/installer.rs"]
     )
     assert any(

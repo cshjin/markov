@@ -1,8 +1,8 @@
 # MarkovStudio desktop
 
-This directory owns MarkovStudio, the downstream distribution of the OpenCode V2
-Rust/Rune desktop (`v2.6.7`, pinned in `upstream.json`). The bundled OpenCode engine keeps
-its private sessions, providers, configuration and remote runtimes; MarkovStudio supplies
+This directory owns MarkovStudio, the downstream distribution of the OpenCode **v2.6.7**
+Rust/Rune desktop (pinned in `upstream.json`). The bundled OpenCode engine keeps
+its private sessions, providers and configuration; MarkovStudio supplies
 the visible identity, the Local/Server location model, isolated `~/.markov` storage, and
 the embedded Markov workspace over CEF with host-only per-origin auth. See the
 [desktop guide](../docs/opencode-desktop.md).
@@ -50,8 +50,9 @@ carrying plaintext credentials.
 The native `markov-import` feature (`upstream/packages/desktop/features/markov-import/`)
 scans projects from OpenCode, Claude Code and Antigravity on explicit user request, and
 can copy an OpenCode `opencode.json(c)` into `<home>/engine/config/opencode/`. Only
-project names, folders and configuration are read; conversations and credentials are
-never imported.
+project names, folders and configuration are read; conversations and separate credential
+stores are never imported (opting into **Import OpenCode configuration** copies
+`opencode.json(c)` verbatim, including any inline keys or tokens).
 
 ## Build and verification
 

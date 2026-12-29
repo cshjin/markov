@@ -1,21 +1,22 @@
 # Human Acceptance Checklist
 
 This page consolidates the remaining maintainer-acceptance and external-environment gates
-across the open issues on `main` (`017be65`, Alembic head `0025`). Automated verification
-and live ALCF (`localhost:11445/v1`) sandbox checks cannot substitute for human judgment,
-native Windows/macOS execution, real HPC Slurm allocations, or paired team trials.
+across the open issues on `main` (Alembic head `0025`, OpenCode `v2.6.7` Rust/Rune desktop).
+Automated verification and live ALCF (`localhost:11445/v1`) sandbox checks cannot substitute
+for human judgment, native Windows/macOS execution, real HPC Slurm allocations, or paired
+team trials.
 
-## Automated & Live Sandbox Baseline (`017be65`)
+## Automated & Live Sandbox Baseline
 
-Verified on Linux (Perlmutter) and in live maintainer web testing:
+Verified on Linux (Perlmutter) and in live maintainer web/desktop testing:
 
 | Check | Result |
 | --- | --- |
-| `uv run pytest -q` (SQLite, 721 collected) | **716 passed** (5 PostgreSQL-only concurrency tests skipped), **0 failed** |
+| `uv run pytest -q` (SQLite, 772 collected) | **767 passed** (5 PostgreSQL-only concurrency tests skipped), **0 failed** |
 | `npm --prefix web run test:e2e` (Chromium + Axe WCAG 2.1 AA) | **84 tests across 35 spec files** (69-test full baseline + 15 new specs across PRs #110, #112, #114), **0 failed** |
-| `npm --prefix desktop test` & `typecheck` | **17 passed**, **0 failed**; `tsc --noEmit` clean |
+| `npm --prefix desktop test` & `typecheck` | **10 passed** (Rune plugin contracts), **0 failed**; `tsc --noEmit -p rune-plugin/tsconfig.json` clean |
 | `scripts/evaluate_collaboration.py` (C-01 – C-04) | **56 passed**, **0 failed** |
-| `ruff check`, `ruff format --check`, `mypy src/markov` | Clean (183 Python files, 125 source modules) |
+| `ruff check`, `ruff format --check`, `mypy src/markov` | Clean (197 Python files, 125 source modules) |
 | `scripts/versions.py` & `--upstream` | Consistent (`0.2.0a5`, pinned Rust/Rune engine `v2.6.7`) |
 | `markov export-api` vs `docs/openapi.json` | Exact match (0 diff) |
 | `uv run --group docs mkdocs build --strict` | Clean |

@@ -674,7 +674,7 @@ def package_windows(
     sidecar_root: Path,
     engine_bundle: Path,
     verify: bool,
-) -> list[Path]:
+) -> tuple[list[Path], dict]:
     powershell = shutil.which("pwsh") or shutil.which("powershell")
     if not powershell:
         raise RuntimeError("PowerShell is required to package Windows Rune installers.")
@@ -811,7 +811,7 @@ def package_linux(
     sidecar_root: Path,
     engine_bundle: Path,
     verify: bool,
-) -> list[Path]:
+) -> tuple[list[Path], dict]:
     upstream_version = pin["sdk_version"]
     studio_semver = npm_semver(markov_ver)
     cargo = shutil.which("cargo")
@@ -1217,7 +1217,7 @@ def package_macos(
     sidecar_root: Path,
     engine_bundle: Path,
     verify: bool,
-) -> list[Path]:
+) -> tuple[list[Path], dict]:
     if profile == "dev":
         raise RuntimeError(
             "macOS packaging uses build-app.sh and supports --profile release or release-thin (not dev)."

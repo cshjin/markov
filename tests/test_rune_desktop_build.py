@@ -253,7 +253,7 @@ def test_package_macos_rejects_dev_profile(tmp_path):
         )
 
 
-def test_build_desktop_rejects_zip_and_delegates_to_rune_packager():
+def test_build_desktop_rejects_zip_and_delegates_all_flags_to_rune_packager(tmp_path, monkeypatch):
     res = subprocess.run(
         [sys.executable, str(ROOT / "scripts/build_desktop.py"), "--target", "zip"],
         capture_output=True,
@@ -261,6 +261,55 @@ def test_build_desktop_rejects_zip_and_delegates_to_rune_packager():
     )
     assert res.returncode != 0
     assert "Monolithic ZIP packaging is disabled" in res.stderr
+
+    build_desktop = load_module("build_desktop", "scripts/build_desktop.py")
+    captured: dict = {}
+
+    def fake_build(source, output, **kwargs):
+        captured["source"] = source
+        captured["output"] = output
+        captured.update(kwargs)
+        return []
+
+    monkeypatch.setattr(build_desktop.build_rune_desktop, "build", fake_build)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build_desktop.py",
+            "--source",
+            str(tmp_path / "src"),
+            "--output",
+            str(tmp_path / "out"),
+            "--pin",
+            "desktop/upstream.json",
+            "--target",
+            "tar.zst",
+            "--target",
+            "AppImage",
+            "--profile",
+            "release",
+            "--channel",
+            "stable",
+            "--browser-engine-dir",
+            str(tmp_path / "cef"),
+            "--cli-bin",
+            str(tmp_path / "cli"),
+            "--skip-smoke",
+        ],
+    )
+    build_desktop.main()
+    assert captured == {
+        "source": (tmp_path / "src").resolve(),
+        "output": (tmp_path / "out").resolve(),
+        "pin_path": Path("desktop/upstream.json"),
+        "targets": ["tar.zst", "AppImage"],
+        "profile": "release",
+        "channel": "stable",
+        "browser_engine_dir": tmp_path / "cef",
+        "cli_bin": tmp_path / "cli",
+        "verify": False,
+    }
 
 
 @pytest.mark.skipif(not IS_LINUX_X64, reason="POSIX executable smoke test runs on Linux x64")
@@ -364,6 +413,12 @@ def test_desktop_rune_workflow_is_valid_zero_zip_three_platform_x64_and_sha_pinn
     assert "upstream.rune.json" not in raw
     assert "overlay.rune.json" not in raw
     assert "upstream-rune" not in raw
+    assert "npm --prefix desktop run typecheck" in raw
+    assert "npm --prefix desktop test" in raw
+
+    ci_raw = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "npm --prefix desktop run typecheck" in ci_raw
+    assert "npm --prefix desktop test" in ci_raw
 
     for step in parsed["jobs"]["package"]["steps"]:
         uses = step.get("uses")

@@ -1,7 +1,7 @@
 """Generate MarkovStudio brand assets for the pinned desktop fork (a maintainer tool).
 
 The Markov mark is drawn from the same geometry as ``web/public/markov.svg``. Every
-upstream app icon, favicon and identity mark is regenerated at its original size and
+upstream Rune app icon and identity mark is regenerated at its original size and
 format under ``desktop/upstream/``. Record the replaced originals afterwards:
 
     uv run --with pillow python scripts/brand_assets.py --source .markov/opencode-source

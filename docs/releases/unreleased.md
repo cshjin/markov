@@ -103,14 +103,18 @@ without changing the frozen-input, human-acceptance model.
   SQLite that blocked every other write for the length of the model call. It also
   accepts a compliant draft from a real model: answers without a `summary` key were
   rejected as unusable, so drafting only ever worked with the mock adapter.
-- **MarkovStudio OpenCode engine upgrade to `v2.5.1`**: moves the pinned upstream
-  desktop and SDKs from `v2.2.5` (through `v2.4.2` in
-  [#65](https://github.com/cshjin/markov/pull/65)) to `v2.5.1`
-  (`d98c6c183c72d0f9aa66108721b2a27c04936df2`), the final Electron-based OpenCode V2
-  release (Bun 1.4.4, Electron 44.9.1). `serviceFile` in the desktop background service
-  also routes quit-time service stops to MarkovStudio's own engine registration.
-  `scripts/versions.py --upstream` now separates the `v2.6.0+` Rust/Rune desktop rewrite
-  as an explicit architectural migration rather than an Electron pin bump.
+- **MarkovStudio migration to OpenCode `v2.6.7` Rust/Rune desktop and zero-ZIP x64 installers**
+  ([#116](https://github.com/cshjin/markov/issues/116),
+  [ADR 0012](../adr/0012-opencode-rune-migration.md)): promotes `desktop/upstream.json`
+  from the Electron line (through `v2.5.1` in [#77](https://github.com/cshjin/markov/pull/77))
+  to OpenCode **v2.6.7** (`e78283a2217c8c7501c5b45a4687ab1781f8e8c2`, Rust 1.99.1,
+  Bun 1.4.4, CEF 158.1.0, `ENGINE_REVISION = 78`, plugin contract `1.23`), porting
+  MarkovStudio to the bundled CommonJS Rune plugin (`desktop/rune-plugin/`) with host-only
+  per-origin CEF embed auth (`originAuthRef`), native `markov-import`, and bounded
+  `drafts.sqlite` migration (`seed/markov.rs`). Retires Electron-only sources and
+  monolithic `.zip` bundles in favor of zero-ZIP native x64 installers
+  (`setup.exe` / `.AppImage` / `.deb` / `.dmg` + `.tar.zst`) and one-line install scripts
+  (`scripts/install.sh`, `scripts/install.ps1`, `.github/workflows/desktop-rune.yml`).
 - **Workbench insights: persistent onboarding visibility, grouped inbox digest, agent audit,
   and project outcomes** ([#81](https://github.com/cshjin/markov/issues/81), refs
   [#51](https://github.com/cshjin/markov/issues/51),
@@ -392,11 +396,10 @@ without changing the frozen-input, human-acceptance model.
     strictly from `'self'` under Markov's CSP (`trust: false`, `maxExpand: 200`, `maxSize: 10`,
     graceful `.katex-error` fallback, and keyboard-focusable bounded inline/display scroll for
     `390×844` and `320px` viewports).
-  - **Copyable engineering code blocks & Electron/HTTP clipboard support**: fenced code blocks
+  - **Copyable engineering code blocks & HTTP clipboard fallback**: fenced code blocks
     render with a compact language header, keyboard-focusable horizontal scroll, and one-click
     **Copy** button backed by `navigator.clipboard` with an in-dialog `<textarea>`
-    `execCommand('copy')` fallback for plain HTTP origins, plus a narrowly scoped same-origin
-    `clipboard-sanitized-write` permission handler in `desktop/src/native/main.ts`.
+    `execCommand('copy')` fallback for plain HTTP origins.
 - CSRF/origin checks unchanged; new routes added to the OpenAPI export.
 
 ## Not included (deliberately)
@@ -479,11 +482,23 @@ without changing the frozen-input, human-acceptance model.
   `.env` files created by `markov init` or `markov up` keep their saved
   `MARKOV_MODEL_MAX_TOKENS=4096` until updated; deployments targeting strict
   small-context servers can keep or lower it to preserve prompt headroom.
-- **MarkovStudio engine database**: back up `~/.markov` (`%USERPROFILE%\.markov` on
-  Windows) before opening a `v2.5.1` desktop build on either an `alpha.5` (`v2.2.5`)
-  or a `v2.4.2` home; upstream added forward-only SQLite engine migrations in both
-  `v2.4.2` and `v2.5.1` (11 new migrations between `v2.4.2` and `v2.5.1`), so earlier
-  engines may not reopen the migrated database. Because the local engine stays running
-  in the background by default after quitting the desktop, turn off **Settings →
-  General → Keep running in the background** before quitting (or stop the engine /
-  use `sqlite3 ... ".backup ..."`) before copying `~/.markov`.
+- **MarkovStudio Electron (`v2.2.5` / `v2.4.2` / `v2.5.1`) → Rust/Rune (`v2.6.7`) upgrade**:
+  1. **Drain pending agent outbox deliveries before upgrading**: Electron `safeStorage`
+     runner credentials cannot be decrypted by Rune's OS keyring (`Secrets`). Finish
+     delivering any unarchived outbox receipts on Electron first; any receipts migrated
+     from `drafts.sqlite` without valid runner credentials will require hub-side
+     reconciliation and **Archive** before re-enrolling that agent.
+  2. **Back up `~/.markov` (`%USERPROFILE%\.markov` on Windows)** after disabling
+     **Settings → General → Keep running in the background** and quitting MarkovStudio
+     (or stopping the local engine / running `sqlite3 ... ".backup ..."`).
+  3. **Forward-only & destructive engine migrations**: upgrading to `v2.6.7` runs
+     forward-only SQLite engine migrations, including upstream's destructive
+     `20261220221803_clear_env_secret` (`DELETE FROM env_secret;`). Earlier engines
+     (`v2.2.5` / `v2.4.2` / `v2.5.1`) may not reopen the migrated engine database.
+  4. **Re-sign into team servers**: Rune strips `encryptedCredential` during
+     `drafts.sqlite` seeding (`seed/markov.rs`), so each team server requires a fresh
+     device sign-in in **Settings → MarkovStudio** while preserving session links and
+     migrated locations.
+  5. **Rolling back**: if rolling back to an earlier Electron build, move the upgraded
+     `MARKOV_HOME` aside first and restore your pre-upgrade backup rather than launching
+     the older engine against the upgraded database.

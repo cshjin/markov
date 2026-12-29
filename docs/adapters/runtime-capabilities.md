@@ -60,7 +60,9 @@ fail immediately. No approval, cancellation or compute submission is silently
 replayed after reconnect. Numerical uploads have a private durable outbox;
 retrying it never re-executes computation.
 
-The native OpenCode worker also has a main-process durable result outbox. Explicit
-delivery retries reuse the original attempt and payload. Missing memory-only runner
-credentials or expired leases require hub reconciliation; local archival preserves
-the saved result. Native sessions and personal research do not require a team hub.
+The native OpenCode worker also maintains a durable file-backed result outbox in the
+plugin app-half (`desktop/plugin-data/markovstudio/outbox/`). Explicit delivery retries
+reuse the original attempt and payload. Missing memory-only runner credentials or expired
+leases require hub reconciliation; once the hub records a terminal outcome, **Archive**
+removes the reconciled local outbox receipt and unblocks subsequent work. Native sessions
+and personal research do not require a team hub.

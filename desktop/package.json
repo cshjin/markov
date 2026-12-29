@@ -13,7 +13,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p rune-plugin/tsconfig.json",
     "test": "node --test test/rune-plugin.test.cjs",
-    "format": "prettier --write rune-plugin test *.json"
+    "format": "prettier --write \"rune-plugin/*.js\" \"rune-plugin/lib/*.js\" \"rune-plugin/types/markov.d.ts\" \"rune-plugin/*.json\" \"test/*.cjs\" package.json upstream.json overlay.json upstream.lock.json"
   },
   "devDependencies": {
     "@types/node": "24.12.2",

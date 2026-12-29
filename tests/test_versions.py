@@ -24,6 +24,8 @@ RECORDS = (
     "desktop/package.json",
     "desktop/package-lock.json",
     "desktop/rune-plugin/plugin.toml",
+    "desktop/overlay.json",
+    versions.ENGINE_INPUTS,
     "docs/adapters/runtime-capabilities.md",
     "docs/tutorial.md",
     "desktop/upstream.json",
@@ -69,6 +71,8 @@ def test_setting_a_version_records_it_everywhere(tree):
     assert locked["version"] == locked["packages"][""]["version"] == "0.3.0-rc.1"
     assert "Markov 0.3.0rc1 is serving" in (tree / "docs/tutorial.md").read_text()
     assert "MarkovStudio-0.3.0-rc.1-linux-x64.tar.zst" in (tree / versions.GUIDES[0]).read_text()
+    assert "install.sh --version v0.3.0rc1" in (tree / versions.GUIDES[0]).read_text()
+    assert "install.sh --version v0.3.0rc1" in (tree / versions.GUIDES[1]).read_text()
     assert 'version = "0.3.0-rc.1"' in (tree / "desktop/rune-plugin/plugin.toml").read_text()
     # Nothing else in a lock file changes.
     original = json.loads((versions.ROOT / "web/package-lock.json").read_text())
@@ -120,10 +124,22 @@ def test_a_stale_opencode_reference_is_named(tree):
     engine.write_text(
         engine.read_text().replace(f'ENGINE_VERSION = "{sdk}"', 'ENGINE_VERSION = "2.0.0"')
     )
+    plugin_toml = tree / "desktop/rune-plugin/plugin.toml"
+    plugin_toml.write_text(
+        plugin_toml.read_text().replace(
+            f'contract = "{pin["plugin_contract"]}"', 'contract = "0.1"'
+        )
+    )
+    engine_inputs = tree / versions.ENGINE_INPUTS
+    engine_inputs.write_text(
+        engine_inputs.read_text().replace(f"revision {pin['cef_engine_revision']}", "revision 999")
+    )
     assert versions.pin_problems(tree) == [
         f"desktop/package.json description: 2.0.0 (expected {sdk})",
         f"{versions.ABOUT}: missing OPENCODE_ENGINE_VERSION reference",
         f"{versions.ENGINE} ENGINE_VERSION: 2.0.0 (expected {sdk})",
+        f"desktop/rune-plugin/plugin.toml contract: 0.1 (expected {pin['plugin_contract']})",
+        f"{versions.ENGINE_INPUTS} revision: 999 (expected {pin['cef_engine_revision']})",
         f"{versions.GUIDES[0]}: 2.0.0 (expected {sdk})",
         f"docs/testing.md: missing (expected {sdk})",
         f"docs/adapters/runtime-capabilities.md: 2.0.0 (expected {sdk})",
@@ -148,7 +164,7 @@ def test_a_backticked_stale_opencode_pin_in_a_guide_is_named(tree):
     pin = json.loads((tree / "desktop/upstream.json").read_text())
     sdk = pin["sdk_version"]
     guide = tree / versions.GUIDES[0]
-    guide.write_text(guide.read_text().replace(f"**v{sdk}**", "`v2.4.2`"))
+    guide.write_text(guide.read_text().replace(f"**v{sdk}**", "`v2.4.2`", 1))
     assert versions.pin_problems(tree) == [f"{versions.GUIDES[0]}: 2.4.2 (expected {sdk})"]
 
 

@@ -98,8 +98,15 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
       - run: uv sync --frozen --python 3.12
+      - name: Check desktop Rune plugin types and contracts
+        run: |
+          npm --prefix desktop ci --no-audit --no-fund
+          npm --prefix desktop run typecheck
+          npm --prefix desktop test
       - run: npm ci --no-audit --no-fund
         working-directory: web
       - run: npm run lint

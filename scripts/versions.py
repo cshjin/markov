@@ -21,9 +21,11 @@ LABELS = {"a": "alpha", "b": "beta", "rc": "rc"}
 STABLE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 SERVING = re.compile(r"Markov (\S+) is serving")
 BUILT = re.compile(r"MarkovStudio-(\d[0-9A-Za-z.-]*?)-(linux|windows|macos)-x64")
+INSTALL_VER = re.compile(r"install\.sh --version v(\d[0-9A-Za-z.]*)")
 ABOUT = "desktop/upstream/packages/desktop/features/settings/src/pages/about.rs"
 WORKFLOW = ".github/workflows/desktop-rune.yml"
 ENGINE = "desktop/rune-plugin/lib/jobs.js"
+ENGINE_INPUTS = "desktop/upstream/packages/desktop/scripts/guardrails/engine-inputs.txt"
 # Guides for building from the pinned source. Release notes and trial pages describe a
 # published build and keep the OpenCode version that build shipped.
 GUIDES = ("docs/opencode-desktop.md", "docs/opencode-desktop.zh-CN.md", "desktop/README.md")
@@ -34,11 +36,14 @@ GUIDE_PATTERNS = (
     ("bun", r"Bun\s+[*`]{0,3}(\d+\.\d+\.\d+)"),
     ("rust", r"Rust\s+[*`]{0,3}(\d+\.\d+\.\d+)"),
     ("cef", r"CEF\s+[*`]{0,3}(\d+\.\d+\.\d+)"),
+    ("engine_rev", r"ENGINE_REVISION\s*=\s*(\d+)"),
 )
 GUIDE_REQUIRED = {
-    "docs/opencode-desktop.md": frozenset({"opencode", "commit", "bun", "rust", "cef"}),
+    "docs/opencode-desktop.md": frozenset(
+        {"opencode", "opencode_env", "commit", "bun", "rust", "cef", "engine_rev"}
+    ),
     "docs/opencode-desktop.zh-CN.md": frozenset({"opencode", "commit", "bun", "rust"}),
-    "desktop/README.md": frozenset({"bun", "rust"}),
+    "desktop/README.md": frozenset({"opencode", "bun", "rust"}),
 }
 # Other maintained text that names the engine release the desktop bundles. Whitespace
 # may wrap, as it does in Markdown.
@@ -117,8 +122,11 @@ def recorded_versions(root: Path) -> list[tuple[str, str, bool]]:
             found.append((f"{guide} sample output", shown, False))
     for path in GUIDES:
         if (root / path).exists():
-            for built in BUILT.finditer(read(root, path)):
+            guide_text = read(root, path)
+            for built in BUILT.finditer(guide_text):
                 found.append((f"{path} build output", built.group(1), True))
+            for installed in INSTALL_VER.finditer(guide_text):
+                found.append((f"{path} install command", installed.group(1), False))
     return found
 
 
@@ -192,8 +200,12 @@ def set_version(root: Path, version: str) -> None:
         if SERVING.search(read(root, guide)):
             write(root, guide, SERVING.sub(f"Markov {version} is serving", read(root, guide)))
     for path in GUIDES:
-        if (root / path).exists() and BUILT.search(read(root, path)):
-            write(root, path, BUILT.sub(rf"MarkovStudio-{npm}-\g<2>-x64", read(root, path)))
+        if (root / path).exists():
+            text = read(root, path)
+            updated = BUILT.sub(rf"MarkovStudio-{npm}-\g<2>-x64", text)
+            updated = INSTALL_VER.sub(f"install.sh --version v{version}", updated)
+            if updated != text:
+                write(root, path, updated)
 
 
 def tag_problems(root: Path, tag: str) -> list[str]:
@@ -245,6 +257,42 @@ def pin_problems(root: Path) -> list[str]:
         # The native runner refuses any other engine release.
         engine = re.search(r'(?:export\s+)?const ENGINE_VERSION = "([^"]*)"', read(root, ENGINE))
         expect(f"{ENGINE} ENGINE_VERSION", engine.group(1) if engine else None, sdk)
+    plugin_toml = root / "desktop/rune-plugin/plugin.toml"
+    if plugin_toml.exists() and pin.get("plugin_contract") is not None:
+        contract = str(
+            tomllib.loads(read(root, "desktop/rune-plugin/plugin.toml")).get("contract", "")
+        )
+        expect(
+            "desktop/rune-plugin/plugin.toml contract",
+            contract or None,
+            str(pin["plugin_contract"]),
+        )
+    engine_rev = (
+        str(pin["cef_engine_revision"]) if pin.get("cef_engine_revision") is not None else None
+    )
+    if engine_rev is not None:
+        if (root / ENGINE_INPUTS).exists():
+            rev_match = re.search(r"(?m)^revision (\d+)$", read(root, ENGINE_INPUTS))
+            expect(
+                f"{ENGINE_INPUTS} revision", rev_match.group(1) if rev_match else None, engine_rev
+            )
+        if (root / "desktop/overlay.json").exists():
+            overlay_data = json.loads(read(root, "desktop/overlay.json"))
+            installer_after = [
+                after
+                for entry in overlay_data
+                if entry.get("path") == "packages/desktop/crates/browser-pane/src/installer.rs"
+                for _, after in entry.get("replacements", [])
+            ]
+            overlay_rev = next(
+                (
+                    match.group(1)
+                    for after in installer_after
+                    if (match := re.search(r"ENGINE_REVISION: u32 = (\d+)", after))
+                ),
+                None,
+            )
+            expect("desktop/overlay.json ENGINE_REVISION", overlay_rev, engine_rev)
     expected_by_key = {
         "opencode": sdk,
         "opencode_env": sdk,
@@ -252,6 +300,7 @@ def pin_problems(root: Path) -> list[str]:
         "bun": pin["bun_version"],
         "rust": pin["rust_version"],
         "cef": pin["cef_version"],
+        "engine_rev": engine_rev or "",
     }
     ceiling_version = (
         ".".join(str(part) for part in OPENCODE_COMPATIBLE_CEILING)
