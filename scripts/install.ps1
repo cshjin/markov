@@ -3,27 +3,35 @@
   MarkovStudio one-line native Windows x64 installer (zero-ZIP).
 
 .DESCRIPTION
-  Downloads the signed/verified native `MarkovStudio-<ver>-windows-x64-setup.exe`
-  installer and its `.sha256` sidecar, verifies the SHA-256 checksum, and runs
-  the native setup executable.
+  Downloads the native `MarkovStudio-<ver>-windows-x64-setup.exe` installer and its
+  `.sha256` sidecar, verifies the SHA-256 checksum, and runs the native Rust setup
+  silently by default (use `-Interactive` for the GUI wizard).
 
 .EXAMPLE
   irm https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.ps1 | iex
 
 .EXAMPLE
-  .\install.ps1 -Version v0.2.0 -NoLaunch
+  .\install.ps1 -Version v0.2.0a5 -InstallDir "$env:LOCALAPPDATA\MarkovStudio"
 #>
 [CmdletBinding()]
 param(
   [string] $Version = $(if ($env:MARKOV_INSTALL_VERSION) { $env:MARKOV_INSTALL_VERSION } else { 'latest' }),
   [string] $Repo = $(if ($env:MARKOV_INSTALL_REPO) { $env:MARKOV_INSTALL_REPO } else { 'cshjin/markov' }),
   [string] $BaseUrl = $(if ($env:MARKOV_INSTALL_BASE_URL) { $env:MARKOV_INSTALL_BASE_URL } else { '' }),
+  [string] $InstallDir = $(if ($env:MARKOV_INSTALL_DIR) { $env:MARKOV_INSTALL_DIR } else { '' }),
+  [switch] $Interactive,
+  [switch] $Launch,
   [switch] $DryRun,
   [switch] $NoLaunch
 )
 
 $ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+# Enable TLS 1.2 (and TLS 1.3 when supported) additively without disabling stronger protocols.
+$protocols = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains 'Tls13') {
+  $protocols = $protocols -bor [Net.SecurityProtocolType]::Tls13
+}
+[Net.ServicePointManager]::SecurityProtocol = $protocols
 
 function Test-IsWindowsX64 {
   $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
@@ -35,8 +43,45 @@ if (-not (Test-IsWindowsX64)) {
   throw "MarkovStudio installers currently ship Windows x64 builds only (detected: $detected)."
 }
 
-if ($BaseUrl -and $BaseUrl -notmatch '^(https://|file://)') {
-  throw "-BaseUrl must start with https:// or file://"
+if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' -or $Repo -match '\.\.') {
+  throw "Invalid -Repo '$Repo' (expected owner/name)."
+}
+
+function Assert-SafeTag([string] $Value) {
+  if ([string]::IsNullOrEmpty($Value) -or $Value -match '\.\.|/|\\' -or $Value -notmatch '^[A-Za-z0-9._+-]+$') {
+    throw "Invalid release version/tag '$Value'."
+  }
+}
+
+if ($Version -ne 'latest') {
+  Assert-SafeTag $Version
+}
+
+if ($BaseUrl) {
+  $parsedBase = [Uri]$BaseUrl
+  if ($parsedBase.Scheme -eq 'file') {
+    if (-not [string]::IsNullOrEmpty($parsedBase.Host) -and -not $parsedBase.IsLoopback) {
+      throw "Remote UNC/SMB file:// hosts are not allowed in -BaseUrl: $BaseUrl"
+    }
+  } elseif ($parsedBase.Scheme -ne 'https') {
+    throw "-BaseUrl must use https:// or local file:///"
+  }
+}
+
+function ConvertTo-AssetSemver([string] $TagValue) {
+  $raw = $TagValue -replace '^v', ''
+  if ($raw -match '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$') {
+    return $raw
+  }
+  $core = ($raw -split '-', 2)[0]
+  if ($core -match '^([0-9]+\.[0-9]+\.[0-9]+)(a|b|rc)([0-9]+)$') {
+    $label = @{ a = 'alpha'; b = 'beta'; rc = 'rc' }[$Matches[2]]
+    return "$($Matches[1])-$label.$($Matches[3])"
+  }
+  if ($core -match '^[0-9]+\.[0-9]+\.[0-9]+$') {
+    return $core
+  }
+  return $raw
 }
 
 function Resolve-ReleaseTag([string] $RequestedVersion, [string] $Repository, [string] $OverrideBase) {
@@ -51,26 +96,36 @@ function Resolve-ReleaseTag([string] $RequestedVersion, [string] $Repository, [s
   if (-not $release.tag_name) {
     throw "Could not resolve latest release tag from $apiUrl (pass -Version <tag>)."
   }
+  Assert-SafeTag ([string]$release.tag_name)
   return [string]$release.tag_name
 }
 
 function Get-AssetFile([string] $Uri, [string] $Destination) {
-  if ($Uri -match '^file://') {
-    $localPath = ([Uri]$Uri).LocalPath
+  $parsed = [Uri]$Uri
+  if ($parsed.Scheme -eq 'file') {
+    if (-not [string]::IsNullOrEmpty($parsed.Host) -and -not $parsed.IsLoopback) {
+      throw "Refusing remote file:// host: $Uri"
+    }
+    $localPath = $parsed.LocalPath
     if (-not (Test-Path -LiteralPath $localPath -PathType Leaf)) {
       throw "Local installer asset not found: $localPath"
     }
     Copy-Item -LiteralPath $localPath -Destination $Destination -Force
     return
   }
-  if ($Uri -notmatch '^https://') {
+  if ($parsed.Scheme -ne 'https') {
     throw "Refusing non-HTTPS download URL: $Uri"
   }
-  Invoke-WebRequest -Uri $Uri -OutFile $Destination -UseBasicParsing -Headers @{ 'User-Agent' = 'markovstudio-installer' }
+  $resp = Invoke-WebRequest -Uri $Uri -OutFile $Destination -UseBasicParsing -PassThru -Headers @{ 'User-Agent' = 'markovstudio-installer' }
+  $finalUri = if ($resp.BaseResponse -and $resp.BaseResponse.ResponseUri) { $resp.BaseResponse.ResponseUri } elseif ($resp.BaseResponse -and $resp.BaseResponse.RequestMessage) { $resp.BaseResponse.RequestMessage.RequestUri } else { $parsed }
+  if ($finalUri -and $finalUri.Scheme -ne 'https') {
+    Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+    throw "Refusing HTTPS-to-HTTP downgrade redirect: $finalUri"
+  }
 }
 
 $tag = Resolve-ReleaseTag -RequestedVersion $Version -Repository $Repo -OverrideBase $BaseUrl
-$semver = $tag.TrimStart('v')
+$semver = ConvertTo-AssetSemver $tag
 $asset = "MarkovStudio-$semver-windows-x64-setup.exe"
 $downloadRoot = if ($BaseUrl) { $BaseUrl.TrimEnd('/') } else { "https://github.com/$Repo/releases/download/$tag" }
 $assetUrl = "$downloadRoot/$asset"
@@ -78,6 +133,7 @@ $sumUrl = "$downloadRoot/$asset.sha256"
 
 if ($DryRun) {
   Write-Output "platform=windows-x64"
+  Write-Output "tag=$tag"
   Write-Output "version=$semver"
   Write-Output "asset_url=$assetUrl"
   Write-Output "sha256_url=$sumUrl"
@@ -96,9 +152,16 @@ try {
   Get-AssetFile -Uri $sumUrl -Destination $sumPath
 
   $sumLine = (Get-Content -LiteralPath $sumPath -Raw).Trim()
-  $expected = ($sumLine -split '\s+')[0].ToLowerInvariant()
+  $tokens = $sumLine -split '\s+', 2
+  $expected = $tokens[0].ToLowerInvariant()
   if ($expected -notmatch '^[0-9a-f]{64}$') {
     throw "Invalid SHA-256 checksum file: $sumPath"
+  }
+  if ($tokens.Length -gt 1) {
+    $recordedName = [System.IO.Path]::GetFileName($tokens[1].Trim().TrimStart('*'))
+    if ($recordedName -and $recordedName -ne $asset) {
+      throw "SHA-256 checksum filename mismatch: expected $asset, got $recordedName"
+    }
   }
   $actual = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($actual -ne $expected) {
@@ -114,12 +177,23 @@ try {
   if ($NoLaunch) {
     $saved = Join-Path (Get-Location) $asset
     Copy-Item -LiteralPath $setupPath -Destination $saved -Force
-    Write-Host "Saved verified installer to $saved (not launched because -NoLaunch was passed)."
+    Write-Host "Saved verified installer to $saved (not executed because -NoLaunch was passed)."
     return
   }
 
-  Write-Host "Launching native MarkovStudio setup..."
-  $proc = Start-Process -FilePath $setupPath -Wait -PassThru
+  $setupArgs = @()
+  if (-not $Interactive) {
+    $setupArgs += '--silent'
+  }
+  if ($InstallDir) {
+    $setupArgs += @('--dir', $InstallDir)
+  }
+  if ($Launch) {
+    $setupArgs += '--launch'
+  }
+
+  Write-Host "Running native MarkovStudio setup..."
+  $proc = Start-Process -FilePath $setupPath -ArgumentList $setupArgs -Wait -PassThru
   if ($proc.ExitCode -ne 0) {
     throw "MarkovStudio setup exited with code $($proc.ExitCode)."
   }

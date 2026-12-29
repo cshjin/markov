@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import platform
+import plistlib
 import shutil
 import stat
 import subprocess
@@ -15,15 +17,14 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).parents[1]
+IS_LINUX_X64 = sys.platform == "linux" and platform.machine().casefold() in {"x86_64", "amd64"}
 
 
-def load_module():
+def load_module(name: str = "build_rune_desktop", rel_path: str = "scripts/build_rune_desktop.py"):
     scripts_dir = str(ROOT / "scripts")
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
-    spec = importlib.util.spec_from_file_location(
-        "build_rune_desktop", ROOT / "scripts/build_rune_desktop.py"
-    )
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -71,6 +72,21 @@ def test_resolve_targets_rejects_zip_and_validates_per_platform():
             module.resolve_targets(platform_name, ["zip"])
     with pytest.raises(RuntimeError, match="supports these targets"):
         module.resolve_targets("windows-x64", ["dmg"])
+
+
+@pytest.mark.parametrize(
+    ("target_platform", "expected_rel"),
+    [
+        ("linux-x64", "packages/cli/dist/cli-linux-x64-baseline/bin/opencode"),
+        ("windows-x64", "packages/cli/dist/cli-windows-x64-baseline/bin/opencode.exe"),
+        ("macos-x64", "packages/cli/dist/cli-darwin-x64-baseline/bin/opencode"),
+    ],
+)
+def test_cli_dist_binary_matches_upstream_cli_target_prefix(
+    tmp_path, target_platform, expected_rel
+):
+    module = load_module()
+    assert module.cli_dist_binary(tmp_path, target_platform) == tmp_path / expected_rel
 
 
 @pytest.mark.parametrize("target_platform", ["windows-x64", "linux-x64", "macos-x64"])
@@ -124,13 +140,94 @@ def test_write_sha256_uses_lf_and_matches_digest(tmp_path):
     assert sidecar.decode("utf-8") == f"{digest}  {artifact.name}\n"
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="POSIX executable smoke test runs on Linux")
-def test_verify_packaged_smoke_checks_version_cli_and_real_markov_core_under_allowlisted_env(
-    tmp_path,
+def test_brand_macos_info_plist_stamps_markov_version_copyright_and_tcc_strings(tmp_path):
+    module = load_module()
+    app_plist = tmp_path / "Info.plist"
+    raw = {
+        "CFBundleName": "MarkovStudio",
+        "CFBundleShortVersionString": "2.6.7",
+        "CFBundleVersion": "20607",
+        "NSHumanReadableCopyright": "Copyright © 2026 OpenCode",
+        "NSCameraUsageDescription": "OpenCode Dev lets websites use your camera.",
+        "NSMicrophoneUsageDescription": "OpenCode (Rune) Beta uses the microphone.",
+        "NSDesktopFolderUsageDescription": "OpenCode uses files on your Desktop.",
+    }
+    with app_plist.open("wb") as fh:
+        plistlib.dump(raw, fh, fmt=plistlib.FMT_XML)
+
+    module._brand_macos_info_plist(app_plist, "0.2.0a5")
+    with app_plist.open("rb") as fh:
+        branded = plistlib.load(fh)
+    assert branded["CFBundleShortVersionString"] == module.npm_semver("0.2.0a5")
+    assert branded["CFBundleVersion"] == "200"
+    assert "MarkovStudio" in branded["NSHumanReadableCopyright"]
+    for key in (
+        "NSCameraUsageDescription",
+        "NSMicrophoneUsageDescription",
+        "NSDesktopFolderUsageDescription",
+    ):
+        assert "OpenCode" not in branded[key]
+        assert branded[key].startswith("MarkovStudio ")
+
+    engine_plist = tmp_path / "EngineInfo.plist"
+    with engine_plist.open("wb") as fh:
+        plistlib.dump(
+            {
+                "CFBundleShortVersionString": "158.0.7.78",
+                "NSCameraUsageDescription": "OpenCode lets websites use your camera.",
+            },
+            fh,
+            fmt=plistlib.FMT_XML,
+        )
+    module._brand_macos_info_plist(engine_plist, "0.2.0a5", stamp_version=False)
+    with engine_plist.open("rb") as fh:
+        engine_branded = plistlib.load(fh)
+    assert engine_branded["CFBundleShortVersionString"] == "158.0.7.78"
+    assert engine_branded["NSCameraUsageDescription"].startswith("MarkovStudio ")
+
+
+def test_package_macos_rejects_dev_profile(tmp_path):
+    module = load_module()
+    with pytest.raises(RuntimeError, match="not dev"):
+        module.package_macos(
+            desktop=tmp_path,
+            work=tmp_path,
+            output=tmp_path,
+            target_dir=tmp_path,
+            pin={"sdk_version": "2.6.7"},
+            markov_ver="0.2.0a5",
+            channel="local",
+            profile="dev",
+            targets=["tar.zst"],
+            cli_binary=tmp_path / "cli",
+            sidecar_root=tmp_path / "sidecar",
+            engine_bundle=tmp_path / "engine",
+            verify=False,
+        )
+
+
+def test_build_desktop_rejects_rune_flags_on_electron_pin():
+    res = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/build_desktop.py"), "--profile", "release-thin"],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode != 0
+    assert "require a Rune --pin" in res.stderr
+
+
+@pytest.mark.skipif(not IS_LINUX_X64, reason="POSIX executable smoke test runs on Linux x64")
+def test_verify_packaged_smoke_checks_version_cli_revocation_and_ignores_http_proxy(
+    tmp_path, monkeypatch
 ):
     module = load_module()
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+
     desktop_bin = tmp_path / "markovstudio"
-    desktop_bin.write_text('#!/bin/sh\necho "opencode-rune 2.6.7 (local)"\n', encoding="utf-8")
+    desktop_bin.write_text(
+        '#!/bin/sh\necho "opencode-rune 0.2.0-alpha.5 (local)"\n', encoding="utf-8"
+    )
     desktop_bin.chmod(0o755)
 
     cli_bin = tmp_path / "opencode-cli"
@@ -159,14 +256,15 @@ def test_verify_packaged_smoke_checks_version_cli_and_real_markov_core_under_all
         markov_core_bin=core_wrapper,
         browser_engine_bundle=engine_dir,
         target_platform="linux-x64",
+        studio_semver="0.2.0-alpha.5",
         upstream_version="2.6.7",
         channel="local",
     )
 
 
 @pytest.mark.skipif(
-    sys.platform != "linux" or shutil.which("zstd") is None,
-    reason="requires Linux with zstd CLI",
+    not IS_LINUX_X64 or shutil.which("zstd") is None,
+    reason="requires Linux x64 with zstd CLI",
 )
 def test_create_tar_zst_round_trips_stage_tree(tmp_path):
     module = load_module()
@@ -203,12 +301,18 @@ def test_desktop_rune_workflow_is_valid_zero_zip_three_platform_x64_and_sha_pinn
     matrix = parsed["jobs"]["package"]["strategy"]["matrix"]["include"]
     platforms = {item["platform"]: item for item in matrix}
     assert set(platforms) == {"linux-x64", "windows-x64", "macos-x64"}
+    assert platforms["linux-x64"]["runner"] == "ubuntu-22.04"
     for item in matrix:
         assert "--target zip" not in item["targets"]
         assert "arm64" not in item["platform"]
     assert "--target setup.exe" in platforms["windows-x64"]["targets"]
     assert "--target AppImage" in platforms["linux-x64"]["targets"]
     assert "--target dmg" in platforms["macos-x64"]["targets"]
+
+    assert "~/.cargo/bin" not in raw
+    assert "scripts/versions.py --tag" in raw
+    assert "-NoLaunch" not in raw
+    assert "--method appimage" in raw
 
     for step in parsed["jobs"]["package"]["steps"]:
         uses = step.get("uses")

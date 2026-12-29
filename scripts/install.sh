@@ -1,20 +1,5 @@
 #!/bin/sh
 # MarkovStudio one-line native installer for Linux x64 and macOS x64 (zero-ZIP).
-#
-# Usage:
-#   curl -fsSL https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.sh | sh -s -- --version v0.2.0
-#
-# Options:
-#   --version <tag>          Release version/tag (default: latest release)
-#   --repo <owner/name>      GitHub repository (default: cshjin/markov)
-#   --method <native|appimage>
-#                            Linux install format: unpacked .tar.zst (default) or single-file .AppImage
-#   --install-dir <dir>      Target application directory (Linux native or macOS .app parent)
-#   --bin-dir <dir>          Directory for the `markovstudio` command symlink (default: $HOME/.local/bin)
-#   --base-url <url>         Override release download base URL (https:// or file://)
-#   --dry-run                Print resolved asset URLs and install paths without modifying disk
-#   -h, --help               Show this help text
 
 set -eu
 
@@ -32,7 +17,7 @@ MarkovStudio one-line native installer for Linux x64 and macOS x64 (zero-ZIP).
 
 Usage:
   curl -fsSL https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.sh | sh
-  curl -fsSL https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.sh | sh -s -- --version v0.2.0
+  curl -fsSL https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.sh | sh -s -- --version v0.2.0a5
 
 Options:
   --version <tag>            Release version/tag (default: latest release)
@@ -53,6 +38,55 @@ die() {
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
+}
+
+validate_repo() {
+  case "$1" in
+    *..*|*/*/*|/*|*/) die "invalid --repo '$1' (expected owner/name)" ;;
+  esac
+  printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' \
+    || die "invalid --repo '$1' (expected owner/name)"
+}
+
+validate_tag() {
+  case "$1" in
+    ""|*/*|*\\*|*..*) die "invalid --version '$1'" ;;
+  esac
+  printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._+-]+$' || die "invalid --version '$1'"
+}
+
+# Normalize PEP 440 tags (`v0.2.0a5`, `v0.2.0a5-preview.1`) and npm semver tags (`v0.2.0-alpha.5`)
+# to the asset filename semver (`0.2.0-alpha.5`), matching `scripts/versions.py::npm_version`.
+tag_to_semver() {
+  raw="${1#v}"
+  # Already canonical npm semver (`X.Y.Z` or `X.Y.Z-(alpha|beta|rc).N`).
+  if printf '%s' "$raw" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'; then
+    printf '%s' "$raw"
+    return 0
+  fi
+  # Strip optional release-channel suffix (`0.2.0a5-preview.1` -> `0.2.0a5`, `0.2.0-rc.1` stays handled above).
+  core="${raw%%-*}"
+  if printf '%s' "$core" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(a|b|rc)[0-9]+$'; then
+    printf '%s' "$core" | awk '
+      {
+        if (match($0, /^([0-9]+\.[0-9]+\.[0-9]+)(rc)([0-9]+)$/)) {
+          sub(/rc/, "-rc.", $0); print; exit
+        }
+        if (match($0, /^([0-9]+\.[0-9]+\.[0-9]+)a([0-9]+)$/)) {
+          sub(/a/, "-alpha.", $0); print; exit
+        }
+        if (match($0, /^([0-9]+\.[0-9]+\.[0-9]+)b([0-9]+)$/)) {
+          sub(/b/, "-beta.", $0); print; exit
+        }
+        print
+      }'
+    return 0
+  fi
+  if printf '%s' "$core" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+    printf '%s' "$core"
+    return 0
+  fi
+  printf '%s' "$raw"
 }
 
 while [ $# -gt 0 ]; do
@@ -125,6 +159,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+validate_repo "$REPO"
+if [ "$VERSION" != "latest" ]; then
+  validate_tag "$VERSION"
+fi
+
 OS_RAW="$(uname -s)"
 ARCH_RAW="$(uname -m)"
 
@@ -157,24 +196,36 @@ fi
 
 if [ -n "$BASE_URL" ]; then
   case "$BASE_URL" in
-    https://*|file://*) ;;
-    *) die "--base-url must use https:// or file://" ;;
+    https://*|file:///*|file://localhost/*) ;;
+    file://*) die "remote file:// hosts are not allowed (use file:///path)" ;;
+    *) die "--base-url must use https:// or file:///" ;;
   esac
 fi
+
+decode_file_uri() {
+  uri="$1"
+  case "$uri" in
+    file://localhost/*) rest="/${uri#file://localhost/}" ;;
+    file:///*) rest="/${uri#file:///}" ;;
+    *) die "invalid local file URI: $uri" ;;
+  esac
+  # Decode %20 spaces commonly emitted by URI formatters.
+  printf '%s' "$rest" | awk '{ gsub(/%20/, " "); print }'
+}
 
 fetch_file() {
   src="$1"
   dst="$2"
   case "$src" in
     file://*)
-      local_path="${src#file://}"
+      local_path="$(decode_file_uri "$src")"
       [ -f "$local_path" ] || die "local asset not found: $local_path"
       cp "$local_path" "$dst"
       ;;
     https://*)
       need_cmd curl
-      curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
-        -o "$dst" "$src"
+      curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        --tlsv1.2 --retry 3 -o "$dst" "$src"
       ;;
     *)
       die "refusing non-HTTPS download URL: $src"
@@ -190,11 +241,12 @@ resolve_version() {
   [ -z "$BASE_URL" ] || die "--version must be specified when using --base-url"
   need_cmd curl
   api_url="https://api.github.com/repos/$REPO/releases/latest"
-  tag="$(curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+  tag="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
     -H 'Accept: application/vnd.github+json' "$api_url" \
     | sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
     | head -n 1)"
   [ -n "$tag" ] || die "could not resolve latest release tag from $api_url (pass --version <tag>)"
+  validate_tag "$tag"
   printf '%s' "$tag"
 }
 
@@ -212,34 +264,75 @@ sha256_file() {
 verify_sha256() {
   artifact_path="$1"
   sum_path="$2"
-  expected="$(tr -d '\r' < "$sum_path" | awk 'NR==1 {print $1}')"
+  expected_name="$(basename "$artifact_path")"
+  line="$(tr -d '\r' < "$sum_path" | awk 'NR==1 {print}')"
+  expected="$(printf '%s\n' "$line" | awk '{print $1}')"
+  recorded_name="$(printf '%s\n' "$line" | awk '{ $1=""; sub(/^[[:space:]]+\*?/, ""); print }')"
   case "$expected" in
     *[!0-9a-fA-F]*|"")
       die "invalid SHA-256 checksum file: $sum_path"
       ;;
   esac
   [ "${#expected}" -eq 64 ] || die "invalid SHA-256 digest length in $sum_path"
+  if [ -n "$recorded_name" ] && [ "$(basename "$recorded_name")" != "$expected_name" ]; then
+    die "SHA-256 checksum filename mismatch: expected $expected_name, got $recorded_name"
+  fi
   actual="$(sha256_file "$artifact_path")"
   expected_lc="$(printf '%s' "$expected" | tr 'A-F' 'a-f')"
   actual_lc="$(printf '%s' "$actual" | tr 'A-F' 'a-f')"
-  [ "$actual_lc" = "$expected_lc" ] || die "SHA-256 mismatch for $(basename "$artifact_path"): expected $expected_lc, got $actual_lc"
+  [ "$actual_lc" = "$expected_lc" ] \
+    || die "SHA-256 mismatch for $expected_name: expected $expected_lc, got $actual_lc"
 }
 
 extract_tar_zst() {
   archive="$1"
   dest="$2"
+  tmp_tar="$3"
   mkdir -p "$dest"
   if command -v zstd >/dev/null 2>&1; then
-    zstd -dc "$archive" | tar -xf - -C "$dest"
+    # Decompress to a temp tar file so zstd failures are never masked by a POSIX pipe.
+    zstd -dc "$archive" > "$tmp_tar"
+    if tar --help 2>/dev/null | grep -q -- '--no-same-owner'; then
+      tar --no-same-owner --no-same-permissions -xf "$tmp_tar" -C "$dest"
+    else
+      tar -o -xf "$tmp_tar" -C "$dest"
+    fi
+    rm -f "$tmp_tar"
   elif tar --help 2>/dev/null | grep -q -- '--zstd'; then
-    tar --zstd -xf "$archive" -C "$dest"
+    if tar --help 2>/dev/null | grep -q -- '--no-same-owner'; then
+      tar --zstd --no-same-owner --no-same-permissions -xf "$archive" -C "$dest"
+    else
+      tar --zstd -o -xf "$archive" -C "$dest"
+    fi
   else
     die "zstd (or tar with --zstd) is required to unpack $(basename "$archive")"
   fi
 }
 
+# Rewrite the `Exec=` line of a freedesktop .desktop file without `sed` delimiter/metachar injection,
+# quoting the executable path per the Desktop Entry specification when it contains special characters.
+write_desktop_entry() {
+  src="$1"
+  dst="$2"
+  exec_bin="$3"
+  awk -v bin="$exec_bin" '
+    BEGIN {
+      needs_quote = (bin ~ /[ \t\n"\047\\><~|&;$*?\#()`]/)
+      q = bin
+      gsub(/\\/, "\\\\", q)
+      gsub(/"/, "\\\"", q)
+      gsub(/\$/, "\\$", q)
+      gsub(/`/, "\\`", q)
+      exec_val = needs_quote ? ("\"" q "\"") : bin
+    }
+    /^Exec=/ { print "Exec=" exec_val " %u"; next }
+    { print }
+  ' "$src" > "$dst"
+  chmod 0644 "$dst"
+}
+
 TAG="$(resolve_version)"
-SEMVER="${TAG#v}"
+SEMVER="$(tag_to_semver "$TAG")"
 
 case "$PLATFORM:$METHOD" in
   linux-x64:native)
@@ -276,12 +369,24 @@ ASSET_URL="$DOWNLOAD_ROOT/$ASSET"
 SUM_URL="$DOWNLOAD_ROOT/$ASSET.sha256"
 
 if [ "$DRY_RUN" -eq 1 ]; then
-  printf 'platform=%s\nmethod=%s\nversion=%s\nasset_url=%s\nsha256_url=%s\ninstall_dir=%s\nbin_dir=%s\n' \
-    "$PLATFORM" "$METHOD" "$SEMVER" "$ASSET_URL" "$SUM_URL" "$TARGET_DIR" "$BIN_DIR"
+  printf 'platform=%s\nmethod=%s\ntag=%s\nversion=%s\nasset_url=%s\nsha256_url=%s\ninstall_dir=%s\nbin_dir=%s\n' \
+    "$PLATFORM" "$METHOD" "$TAG" "$SEMVER" "$ASSET_URL" "$SUM_URL" "$TARGET_DIR" "$BIN_DIR"
   exit 0
 fi
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/markovstudio-install.XXXXXX")"
+# Stage inside the same filesystem as TARGET_DIR so final `mv` is atomic (never cross-FS copy).
+mkdir -p "$BIN_DIR"
+if [ "$PLATFORM" = "linux-x64" ] && [ "$METHOD" = "appimage" ]; then
+  STAGE_PARENT="$BIN_DIR"
+elif [ "$PLATFORM" = "linux-x64" ]; then
+  STAGE_PARENT="$(dirname "$TARGET_DIR")"
+  mkdir -p "$STAGE_PARENT"
+else
+  STAGE_PARENT="$TARGET_DIR"
+  mkdir -p "$STAGE_PARENT"
+fi
+
+WORK="$(mktemp -d "$STAGE_PARENT/.markovstudio-install.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
 printf 'Downloading %s...\n' "$ASSET"
@@ -290,25 +395,22 @@ fetch_file "$SUM_URL" "$WORK/$ASSET.sha256"
 verify_sha256 "$WORK/$ASSET" "$WORK/$ASSET.sha256"
 printf 'Verified SHA-256 checksum for %s.\n' "$ASSET"
 
-mkdir -p "$BIN_DIR"
-
 if [ "$PLATFORM" = "linux-x64" ] && [ "$METHOD" = "appimage" ]; then
-  cp "$WORK/$ASSET" "$BIN_DIR/markovstudio.new"
-  chmod 0755 "$BIN_DIR/markovstudio.new"
-  mv -f "$BIN_DIR/markovstudio.new" "$BIN_DIR/markovstudio"
+  cp "$WORK/$ASSET" "$WORK/markovstudio.bin"
+  chmod 0755 "$WORK/markovstudio.bin"
+  mv -f "$WORK/markovstudio.bin" "$BIN_DIR/markovstudio"
   INSTALLED_BIN="$BIN_DIR/markovstudio"
 elif [ "$PLATFORM" = "linux-x64" ]; then
   STAGE="$WORK/stage"
-  extract_tar_zst "$WORK/$ASSET" "$STAGE"
+  extract_tar_zst "$WORK/$ASSET" "$STAGE" "$WORK/payload.tar"
   [ -x "$STAGE/bin/markovstudio" ] || die "archive did not contain bin/markovstudio"
-  PARENT="$(dirname "$TARGET_DIR")"
-  mkdir -p "$PARENT"
   BACKUP="${TARGET_DIR}.prev.$$"
   rm -rf "$BACKUP"
   if [ -e "$TARGET_DIR" ]; then
     mv "$TARGET_DIR" "$BACKUP"
   fi
   if ! mv "$STAGE" "$TARGET_DIR"; then
+    rm -rf "$TARGET_DIR"
     [ -e "$BACKUP" ] && mv "$BACKUP" "$TARGET_DIR" || true
     die "failed to move staged installation into $TARGET_DIR"
   fi
@@ -324,19 +426,18 @@ elif [ "$PLATFORM" = "linux-x64" ]; then
   DESKTOP_SRC="$TARGET_DIR/share/applications/org.markovstudio.desktop.desktop"
   if [ -f "$DESKTOP_SRC" ]; then
     mkdir -p "$XDG_DATA/applications"
-    sed "s|^Exec=.*|Exec=$TARGET_DIR/bin/markovstudio %u|" "$DESKTOP_SRC" \
-      > "$XDG_DATA/applications/org.markovstudio.desktop.desktop"
-    chmod 0644 "$XDG_DATA/applications/org.markovstudio.desktop.desktop"
+    write_desktop_entry "$DESKTOP_SRC" \
+      "$XDG_DATA/applications/org.markovstudio.desktop.desktop" \
+      "$TARGET_DIR/bin/markovstudio"
     if command -v update-desktop-database >/dev/null 2>&1; then
       update-desktop-database -q "$XDG_DATA/applications" 2>/dev/null || true
     fi
   fi
 else
   STAGE="$WORK/stage"
-  extract_tar_zst "$WORK/$ASSET" "$STAGE"
+  extract_tar_zst "$WORK/$ASSET" "$STAGE" "$WORK/payload.tar"
   [ -x "$STAGE/MarkovStudio.app/Contents/MacOS/MarkovStudio" ] \
     || die "archive did not contain MarkovStudio.app/Contents/MacOS/MarkovStudio"
-  mkdir -p "$TARGET_DIR"
   DEST_APP="$TARGET_DIR/MarkovStudio.app"
   BACKUP="${DEST_APP}.prev.$$"
   rm -rf "$BACKUP"
@@ -344,6 +445,7 @@ else
     mv "$DEST_APP" "$BACKUP"
   fi
   if ! mv "$STAGE/MarkovStudio.app" "$DEST_APP"; then
+    rm -rf "$DEST_APP"
     [ -e "$BACKUP" ] && mv "$BACKUP" "$DEST_APP" || true
     die "failed to install MarkovStudio.app into $TARGET_DIR"
   fi

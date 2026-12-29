@@ -17,11 +17,16 @@ import hashlib
 import json
 import os
 import platform
+import plistlib
+import queue
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tomllib
 import urllib.request
 from pathlib import Path
@@ -41,6 +46,9 @@ DEFAULT_TARGETS: dict[str, tuple[str, ...]] = {
 }
 APPIMAGE_RUNTIME_URL = (
     "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+)
+APPIMAGE_RUNTIME_API_URL = (
+    "https://api.github.com/repos/AppImage/type2-runtime/releases/assets/326011592"
 )
 APPIMAGE_RUNTIME_SHA256 = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
 # Exact 12-key allowlist matching `markov_home.rs::PERSONAL_ENV_ALLOWLIST` (no USERNAME/USER).
@@ -188,6 +196,17 @@ def build_web_dist() -> Path:
     return dist
 
 
+def cli_dist_binary(source: Path, target_platform: str) -> Path:
+    """Resolve the patched CLI binary produced by `packages/cli/script/build.ts` (`cli-<target>`)."""
+    cli_map = {
+        "windows-x64": ("windows-x64-baseline", "opencode.exe"),
+        "linux-x64": ("linux-x64-baseline", "opencode"),
+        "macos-x64": ("darwin-x64-baseline", "opencode"),
+    }
+    cli_target, bin_name = cli_map[target_platform]
+    return source / "packages/cli/dist" / f"cli-{cli_target}" / "bin" / bin_name
+
+
 def build_patched_cli(source: Path, pin: dict, target_platform: str) -> Path:
     bun = shutil.which("bun")
     if (
@@ -197,12 +216,11 @@ def build_patched_cli(source: Path, pin: dict, target_platform: str) -> Path:
         raise RuntimeError(f"Put the pinned Bun {pin['bun_version']} on PATH before building.")
     run([bun, "install", "--frozen-lockfile"], source)
     version = pin["sdk_version"]
-    cli_map = {
-        "windows-x64": ("windows-x64-baseline", "opencode.exe"),
-        "linux-x64": ("linux-x64-baseline", "opencode"),
-        "macos-x64": ("darwin-x64-baseline", "opencode"),
-    }
-    cli_target, bin_name = cli_map[target_platform]
+    cli_target = {
+        "windows-x64": "windows-x64-baseline",
+        "linux-x64": "linux-x64-baseline",
+        "macos-x64": "darwin-x64-baseline",
+    }[target_platform]
     env = {
         **os.environ,
         "OPENCODE_CHANNEL": "latest",
@@ -210,7 +228,7 @@ def build_patched_cli(source: Path, pin: dict, target_platform: str) -> Path:
         "OPENCODE_TARGET": cli_target,
     }
     run([bun, "run", "script/build.ts", "--skip-web-ui"], source / "packages/cli", env)
-    binary = source / "packages/cli/dist" / f"opencode-{cli_target}" / "bin" / bin_name
+    binary = cli_dist_binary(source, target_platform)
     if not binary.is_file():
         raise RuntimeError(f"The pinned patched CLI build did not produce {binary}.")
     return binary
@@ -256,9 +274,7 @@ def build_markov_core(work: Path, web_dist: Path, target_platform: str) -> Path:
     return sidecar_root
 
 
-def build_browser_engine(
-    desktop: Path, work: Path, target_dir: Path, target_platform: str
-) -> Path:
+def build_browser_engine(desktop: Path, work: Path, target_dir: Path, target_platform: str) -> Path:
     engine_out = work / "browser-engine"
     engine_out.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "CARGO_TARGET_DIR": str(target_dir)}
@@ -341,16 +357,22 @@ def verify_packaged_smoke(
     markov_core_bin: Path,
     browser_engine_bundle: Path,
     target_platform: str,
+    studio_semver: str,
     upstream_version: str,
     channel: str,
 ) -> None:
-    """Run fresh-MARKOV_HOME isolation and sidecar handshake checks on staged binaries."""
+    """Run fresh-MARKOV_HOME isolation, sidecar handshake, and credential revocation checks."""
     verify_browser_engine_bundle(browser_engine_bundle, target_platform)
 
-    reported = subprocess.check_output([str(desktop_bin), "--version"], text=True).strip()
-    expected = f"opencode-rune {upstream_version} ({channel})"
+    reported = subprocess.check_output(
+        [str(desktop_bin), "--version"], text=True, timeout=30
+    ).strip()
+    expected = f"opencode-rune {studio_semver} ({channel})"
     if reported != expected:
         raise RuntimeError(f"Packaged Rune reported {reported!r}; expected {expected!r}.")
+
+    # Bypass any ambient HTTP_PROXY/HTTPS_PROXY when probing loopback 127.0.0.1.
+    direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     with tempfile.TemporaryDirectory(
         prefix="markov-rune-smoke-",
@@ -375,7 +397,8 @@ def verify_packaged_smoke(
             )
 
         # 2. Verify bundled markov-core starts under the exact 12-key allowlisted environment
-        # (no USERNAME/USER/MARKOV_*), completes handshake, serves /v1/me, and shuts down on EOF.
+        # (no USERNAME/USER/MARKOV_*), completes handshake within timeout, serves /v1/me,
+        # exits cleanly on stdin EOF, and revokes its issued credential in SQLite.
         proc = subprocess.Popen(
             [str(markov_core_bin), "desktop-service", "--data-dir", str(personal_dir)],
             stdin=subprocess.PIPE,
@@ -384,12 +407,37 @@ def verify_packaged_smoke(
             env=allowlisted_personal_env(),
             text=True,
         )
+        assert proc.stdout is not None and proc.stdin is not None and proc.stderr is not None
+        stdout_q: queue.Queue[str] = queue.Queue()
+        stderr_chunks: list[str] = []
+
+        def drain_stdout() -> None:
+            assert proc.stdout is not None
+            stdout_q.put(proc.stdout.readline())
+
+        def drain_stderr() -> None:
+            assert proc.stderr is not None
+            stderr_chunks.append(proc.stderr.read(8192))
+
+        t_out = threading.Thread(target=drain_stdout, daemon=True)
+        t_err = threading.Thread(target=drain_stderr, daemon=True)
+        t_out.start()
+        t_err.start()
+
         try:
-            assert proc.stdout is not None and proc.stdin is not None and proc.stderr is not None
-            line = proc.stdout.readline()
+            try:
+                line = stdout_q.get(timeout=25)
+            except queue.Empty:
+                proc.kill()
+                t_err.join(timeout=2)
+                raise RuntimeError(
+                    f"Bundled markov-core handshake timed out: {''.join(stderr_chunks)}"
+                ) from None
             if not line:
-                err = proc.stderr.read(4000)
-                raise RuntimeError(f"Bundled markov-core failed to start: {err}")
+                t_err.join(timeout=2)
+                raise RuntimeError(
+                    f"Bundled markov-core exited before ready handshake: {''.join(stderr_chunks)}"
+                )
             ready = json.loads(line)
             if ready.get("protocol") != "markov.desktop/1":
                 raise RuntimeError(f"Unexpected markov-core protocol: {ready.get('protocol')!r}")
@@ -400,7 +448,7 @@ def verify_packaged_smoke(
                     "X-Markov-Client": "markovstudio",
                 },
             )
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with direct_opener.open(req, timeout=10) as resp:
                 me = json.loads(resp.read().decode("utf-8"))
             if me.get("user", {}).get("id") != ready.get("user_id"):
                 raise RuntimeError("Bundled markov-core /v1/me identity mismatch.")
@@ -412,10 +460,24 @@ def verify_packaged_smoke(
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
-                raise RuntimeError("Bundled markov-core did not exit cleanly on stdin EOF.") from None
+                raise RuntimeError(
+                    "Bundled markov-core did not exit cleanly on stdin EOF."
+                ) from None
+            t_err.join(timeout=2)
         if proc.returncode != 0:
-            err = proc.stderr.read(4000) if proc.stderr else ""
-            raise RuntimeError(f"Bundled markov-core exited with code {proc.returncode}: {err}")
+            raise RuntimeError(
+                f"Bundled markov-core exited with code {proc.returncode}: {''.join(stderr_chunks)}"
+            )
+
+        db_path = personal_dir / "personal.sqlite3"
+        if not db_path.is_file():
+            raise RuntimeError("Bundled markov-core did not create personal.sqlite3.")
+        with sqlite3.connect(db_path) as conn:
+            rows = conn.execute("SELECT revoked_at FROM credentials").fetchall()
+        if not rows or any(row[0] is None for row in rows):
+            raise RuntimeError(
+                "Bundled markov-core did not revoke its temporary credential on stdin EOF shutdown."
+            )
 
 
 def fetch_appimage_runtime(dest: Path) -> Path:
@@ -429,16 +491,45 @@ def fetch_appimage_runtime(dest: Path) -> Path:
     if cache_file.is_file() and sha256(cache_file) == APPIMAGE_RUNTIME_SHA256:
         shutil.copyfile(cache_file, dest)
         return dest
-    urllib.request.urlretrieve(APPIMAGE_RUNTIME_URL, dest)
-    if sha256(dest) != APPIMAGE_RUNTIME_SHA256:
-        dest.unlink(missing_ok=True)
-        raise RuntimeError("AppImage type2 runtime SHA-256 verification failed.")
-    try:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(dest, cache_file)
-    except OSError:
-        pass
-    return dest
+
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    candidates: list[tuple[str, dict[str, str]]] = [
+        (APPIMAGE_RUNTIME_URL, {"User-Agent": "markovstudio-rune-packager"}),
+        (
+            APPIMAGE_RUNTIME_API_URL,
+            {
+                "User-Agent": "markovstudio-rune-packager",
+                "Accept": "application/octet-stream",
+                **({"Authorization": f"Bearer {token}"} if token else {}),
+            },
+        ),
+    ]
+    last_error: Exception | None = None
+    tmp = dest.with_suffix(".part")
+    for url, headers in candidates:
+        for attempt in range(1, 4):
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=30) as resp, tmp.open("wb") as out_fh:
+                    shutil.copyfileobj(resp, out_fh)
+                if sha256(tmp) != APPIMAGE_RUNTIME_SHA256:
+                    tmp.unlink(missing_ok=True)
+                    raise RuntimeError("AppImage type2 runtime SHA-256 verification failed.")
+                os.replace(tmp, dest)
+                try:
+                    cache_file.parent.mkdir(parents=True, exist_ok=True)
+                    cache_tmp = cache_file.with_suffix(f".{os.getpid()}.tmp")
+                    shutil.copyfile(dest, cache_tmp)
+                    os.replace(cache_tmp, cache_file)
+                except OSError:
+                    pass
+                return dest
+            except Exception as err:  # noqa: BLE001
+                last_error = err
+                tmp.unlink(missing_ok=True)
+                if attempt < 3:
+                    time.sleep(attempt)
+    raise RuntimeError(f"Failed to download verified AppImage runtime: {last_error}")
 
 
 def create_tar_zst(stage_dir: Path, entries: list[str], dest: Path, *, level: int = 9) -> Path:
@@ -481,6 +572,8 @@ def create_tar_zst(stage_dir: Path, entries: list[str], dest: Path, *, level: in
                 f"--mtime=@{os.environ.get('SOURCE_DATE_EPOCH', '0')}",
             ]
         )
+    elif sys.platform == "darwin":
+        tar_cmd.extend(["--no-xattrs", "--uid", "0", "--gid", "0"])
     tar_cmd.extend(["-C", str(stage_dir), "-cf", "-", *entries])
     env = {**os.environ, "LC_ALL": "C"}
     if sys.platform == "darwin":
@@ -561,20 +654,27 @@ def package_windows(
     if not powershell:
         raise RuntimeError("PowerShell is required to package Windows Rune installers.")
     upstream_version = pin["sdk_version"]
+    studio_semver = npm_semver(markov_ver)
     package_out = work / "desktop-package"
+    # Stamp MarkovStudio's version into `OPENCODE_RUNE_VERSION` and `MARKOV_STUDIO_VERSION` so PE
+    # metadata, the setup wizard, and Windows Apps & Features `DisplayVersion` show MarkovStudio's
+    # version, while `OPENCODE_ENGINE_VERSION` and `OPENCODE_CLI_VERSION` keep the OpenCode engine
+    # version (`2.6.7`) for About attribution and bundled CLI verification.
     package_env = {
         **os.environ,
         "CARGO_TARGET_DIR": str(target_dir),
-        "OPENCODE_RUNE_VERSION": upstream_version,
+        "OPENCODE_RUNE_VERSION": studio_semver,
         "OPENCODE_RUNE_BUILD_CHANNEL": channel,
         "OPENCODE_RUNE_PACKAGED": "1",
+        "OPENCODE_RUNE_APP_NAME": "MarkovStudio",
         "OPENCODE_RUNE_WINDOW_TITLE": "MarkovStudio",
         "OPENCODE_RUNE_BUNDLE_ID": "org.markovstudio.desktop",
         "OPENCODE_RUNE_URL_SCHEME": "markovstudio",
         "OPENCODE_RUNE_CLI_BIN": str(cli_binary),
         "OPENCODE_CLI_VERSION": upstream_version,
+        "OPENCODE_ENGINE_VERSION": upstream_version,
         "OPENCODE_RUNE_BUNDLE_CLI": "1",
-        "MARKOV_STUDIO_VERSION": markov_ver,
+        "MARKOV_STUDIO_VERSION": studio_semver,
     }
     ps_args = [
         powershell,
@@ -613,6 +713,7 @@ def package_windows(
             markov_core_bin=staged_core,
             browser_engine_bundle=stage / "OpenCode Browser Engine",
             target_platform="windows-x64",
+            studio_semver=studio_semver,
             upstream_version=upstream_version,
             channel=channel,
         )
@@ -687,12 +788,16 @@ def package_linux(
     verify: bool,
 ) -> list[Path]:
     upstream_version = pin["sdk_version"]
+    studio_semver = npm_semver(markov_ver)
     cargo = shutil.which("cargo")
     if not cargo:
         raise RuntimeError("`cargo` is required on PATH to build the Linux Rune desktop binary.")
 
     profile_dir = {"release": "release", "release-thin": "release-thin", "dev": "debug"}[profile]
     cargo_cmd = [cargo, "build", "--locked", "-p", "opencode-desktop"]
+    if profile != "dev":
+        # Omit internal dev storybook/knobs/perf-monitor modules from packaged builds.
+        cargo_cmd.extend(["--no-default-features", "--features", "embed-plugins,office"])
     if profile == "release":
         cargo_cmd.append("--release")
     elif profile == "release-thin":
@@ -701,7 +806,7 @@ def package_linux(
     build_env = {
         **os.environ,
         "CARGO_TARGET_DIR": str(target_dir),
-        "OPENCODE_RUNE_VERSION": upstream_version,
+        "OPENCODE_RUNE_VERSION": studio_semver,
         "OPENCODE_RUNE_BUILD_CHANNEL": channel,
         "OPENCODE_RUNE_PACKAGED": "1",
         "OPENCODE_RUNE_BUNDLE_ASSETS": "1",
@@ -709,7 +814,8 @@ def package_linux(
         "OPENCODE_RUNE_WINDOW_TITLE": "MarkovStudio",
         "OPENCODE_RUNE_BUNDLE_ID": "org.markovstudio.desktop",
         "OPENCODE_RUNE_URL_SCHEME": "markovstudio",
-        "MARKOV_STUDIO_VERSION": markov_ver,
+        "OPENCODE_ENGINE_VERSION": upstream_version,
+        "MARKOV_STUDIO_VERSION": studio_semver,
     }
     run(cargo_cmd, desktop, build_env)
 
@@ -736,15 +842,36 @@ def package_linux(
     staged_cli = share / "opencode-cli"
     shutil.copyfile(cli_binary, staged_cli)
     staged_cli.chmod(0o755)
-    (share / "opencode-cli.version").write_text(f"{upstream_version}\n", encoding="utf-8", newline="\n")
+    (share / "opencode-cli.version").write_text(
+        f"{upstream_version}\n", encoding="utf-8", newline="\n"
+    )
 
     i18n_src = bin_dir / "i18n"
-    if i18n_src.is_dir():
-        shutil.copytree(i18n_src, share / "i18n")
+    txt_stems = sorted(p.stem for p in i18n_src.glob("*.txt")) if i18n_src.is_dir() else []
+    span_stems = sorted(p.stem for p in i18n_src.glob("*.spans")) if i18n_src.is_dir() else []
+    if not txt_stems or txt_stems != span_stems:
+        raise RuntimeError(
+            f"Missing or mismatched externalized i18n catalogs in {i18n_src} "
+            f"(txt={len(txt_stems)}, spans={len(span_stems)})."
+        )
+    shutil.copytree(i18n_src, share / "i18n")
 
-    shutil.copytree(sidecar_root, share / "markov")
+    shutil.copytree(sidecar_root, share / "markov", symlinks=True)
     (share / "browser-engine").mkdir(parents=True, exist_ok=True)
-    shutil.copytree(engine_bundle, share / "browser-engine/OpenCode Browser Engine")
+    shutil.copytree(engine_bundle, share / "browser-engine/OpenCode Browser Engine", symlinks=True)
+
+    # Ship an AppArmor 4.0 userns profile for Ubuntu 24.04+ so Chromium's Linux sandbox works.
+    apparmor_profile = share / "apparmor-profile"
+    apparmor_profile.write_text(
+        "abi <abi/4.0>,\n"
+        "include <tunables/global>\n\n"
+        'profile markovstudio-browser-engine "/usr/share/markovstudio/browser-engine/OpenCode Browser Engine/opencode-browser-engine{,-helper}" flags=(unconfined) {\n'
+        "  userns,\n"
+        "  include if exists <local/markovstudio-browser-engine>\n"
+        "}\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
     icon_assets = desktop / "apps/desktop/assets/icon-prod"
     for size in (16, 22, 24, 32, 48, 64, 128, 256):
@@ -791,6 +918,7 @@ def package_linux(
             markov_core_bin=staged_core,
             browser_engine_bundle=share / "browser-engine/OpenCode Browser Engine",
             target_platform="linux-x64",
+            studio_semver=studio_semver,
             upstream_version=upstream_version,
             channel=channel,
         )
@@ -809,7 +937,6 @@ def package_linux(
         json.dumps(stage_manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
 
-    # Normalize directory permissions under usr/.
     for dirpath, _, _ in os.walk(usr):
         Path(dirpath).chmod(0o755)
 
@@ -873,7 +1000,7 @@ def package_linux(
                 text=True,
                 timeout=60,
             ).strip()
-            expected = f"opencode-rune {upstream_version} ({channel})"
+            expected = f"opencode-rune {studio_semver} ({channel})"
             if ver_out != expected:
                 raise RuntimeError(f"AppImage reported {ver_out!r}; expected {expected!r}.")
         emitted.append(appimage)
@@ -901,11 +1028,144 @@ def package_linux(
             encoding="utf-8",
             newline="\n",
         )
+        postinst = debian / "postinst"
+        postinst.write_text(
+            "#!/bin/sh\n"
+            "set -e\n"
+            'if [ "${1:-}" = "configure" ]; then\n'
+            f"  SRC=/usr/share/{slug}/apparmor-profile\n"
+            "  DST=/etc/apparmor.d/markovstudio-browser-engine\n"
+            '  if [ -f "$SRC" ] && command -v apparmor_status >/dev/null 2>&1 && apparmor_status --enabled >/dev/null 2>&1; then\n'
+            '    if command -v apparmor_parser >/dev/null 2>&1 && apparmor_parser --skip-kernel-load --debug "$SRC" >/dev/null 2>&1; then\n'
+            '      install -Dm644 "$SRC" "$DST"\n'
+            "      if ! { [ -x /usr/bin/ischroot ] && /usr/bin/ischroot; }; then\n"
+            '        apparmor_parser --replace --write-cache --skip-read-cache "$DST" || true\n'
+            "      fi\n"
+            "    fi\n"
+            "  fi\n"
+            "  if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database -q /usr/share/applications || true; fi\n"
+            "  if [ -d /usr/share/icons/hicolor ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then\n"
+            "    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true\n"
+            "  fi\n"
+            "fi\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        postinst.chmod(0o755)
+        postrm = debian / "postrm"
+        postrm.write_text(
+            "#!/bin/sh\n"
+            "set -e\n"
+            'if [ "${1:-}" = "remove" ] || [ "${1:-}" = "purge" ]; then\n'
+            "  DST=/etc/apparmor.d/markovstudio-browser-engine\n"
+            '  if [ -f "$DST" ]; then\n'
+            "    if command -v apparmor_parser >/dev/null 2>&1 && ! { [ -x /usr/bin/ischroot ] && /usr/bin/ischroot; }; then\n"
+            '      apparmor_parser --remove "$DST" >/dev/null 2>&1 || true\n'
+            "    fi\n"
+            '    rm -f "$DST"\n'
+            "  fi\n"
+            "  if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database -q /usr/share/applications || true; fi\n"
+            "  if [ -d /usr/share/icons/hicolor ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then\n"
+            "    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true\n"
+            "  fi\n"
+            "fi\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        postrm.chmod(0o755)
         deb_path = output / f"{stem}.deb"
         run([dpkg_deb, "--root-owner-group", "-Zxz", "-b", str(deb_root), str(deb_path)], work)
         emitted.append(deb_path)
 
     return emitted
+
+
+def _sign_macos_bundle_inside_out(app_bundle: Path, entitlements: Path, work: Path) -> None:
+    """Ad-hoc sign nested CEF/helper Mach-O binaries inside-out with required CEF entitlements."""
+    browser_app = app_bundle / "Contents/Frameworks/OpenCode Browser Engine.app"
+    cef_fw = browser_app / "Contents/Frameworks/Chromium Embedded Framework.framework"
+    if cef_fw.is_dir():
+        for file_path in sorted(cef_fw.rglob("*")):
+            if not file_path.is_file() or file_path.is_symlink():
+                continue
+            if file_path.name == "Chromium Embedded Framework":
+                continue
+            info = subprocess.check_output(["file", "-b", str(file_path)], text=True)
+            if "Mach-O" in info:
+                cmd = ["codesign", "--force", "--sign", "-"]
+                if "executable" in info:
+                    cmd.extend(["--entitlements", str(entitlements)])
+                cmd.append(str(file_path))
+                run(cmd, work)
+        run(["codesign", "--force", "--sign", "-", str(cef_fw)], work)
+
+    if browser_app.is_dir():
+        for helper_app in sorted((browser_app / "Contents/Frameworks").glob("*.app")):
+            run(
+                [
+                    "codesign",
+                    "--force",
+                    "--sign",
+                    "-",
+                    "--entitlements",
+                    str(entitlements),
+                    str(helper_app),
+                ],
+                work,
+            )
+        run(
+            [
+                "codesign",
+                "--force",
+                "--sign",
+                "-",
+                "--entitlements",
+                str(entitlements),
+                str(browser_app),
+            ],
+            work,
+        )
+
+    markov_dir = app_bundle / "Contents/Resources/markov"
+    if markov_dir.is_dir():
+        for file_path in sorted(markov_dir.rglob("*")):
+            if not file_path.is_file() or file_path.is_symlink():
+                continue
+            info = subprocess.check_output(["file", "-b", str(file_path)], text=True)
+            if "Mach-O" in info:
+                run(["codesign", "--force", "--sign", "-", str(file_path)], work)
+
+    cli_path = app_bundle / "Contents/Resources/opencode-cli"
+    if cli_path.is_file():
+        run(["codesign", "--force", "--sign", "-", str(cli_path)], work)
+
+    run(["codesign", "--force", "--sign", "-", str(app_bundle)], work)
+    run(["codesign", "--verify", "--deep", "--strict", str(app_bundle)], work)
+
+
+def _brand_macos_info_plist(
+    plist_path: Path, markov_ver: str, *, stamp_version: bool = True
+) -> None:
+    """Stamp MarkovStudio's version, copyright, and TCC usage descriptions in Info.plist."""
+    with plist_path.open("rb") as fh:
+        plist = plistlib.load(fh)
+    if stamp_version:
+        semver = npm_semver(markov_ver)
+        plist["CFBundleShortVersionString"] = semver
+        core = semver.split("-", 1)[0].split(".")
+        if len(core) == 3 and all(part.isdigit() for part in core):
+            plist["CFBundleVersion"] = str(int(core[0]) * 10000 + int(core[1]) * 100 + int(core[2]))
+        plist["NSHumanReadableCopyright"] = (
+            "Copyright © MarkovStudio Contributors (includes OpenCode, MIT)"
+        )
+    for key, value in list(plist.items()):
+        if key.startswith("NS") and key.endswith("UsageDescription") and isinstance(value, str):
+            updated = value
+            for needle in ("OpenCode (Rune) Beta", "OpenCode Dev", "OpenCode"):
+                updated = updated.replace(needle, "MarkovStudio")
+            plist[key] = updated
+    with plist_path.open("wb") as fh:
+        plistlib.dump(plist, fh, fmt=plistlib.FMT_XML)
 
 
 def package_macos(
@@ -924,13 +1184,19 @@ def package_macos(
     engine_bundle: Path,
     verify: bool,
 ) -> list[Path]:
+    if profile == "dev":
+        raise RuntimeError(
+            "macOS packaging uses build-app.sh and supports --profile release or release-thin (not dev)."
+        )
     upstream_version = pin["sdk_version"]
+    studio_semver = npm_semver(markov_ver)
     app_out = work / "macos-app"
     app_out.mkdir(parents=True, exist_ok=True)
+    prod_icon = desktop / "apps/desktop/assets/icon-prod/icon.icns"
     build_env = {
         **os.environ,
         "CARGO_TARGET_DIR": str(target_dir),
-        "OPENCODE_RUNE_VERSION": upstream_version,
+        "OPENCODE_RUNE_VERSION": studio_semver,
         "OPENCODE_RUNE_BUILD_CHANNEL": channel,
         "OPENCODE_RUNE_PACKAGED": "1",
         "OPENCODE_RUNE_APP_NAME": "MarkovStudio",
@@ -938,18 +1204,24 @@ def package_macos(
         "OPENCODE_RUNE_WINDOW_TITLE": "MarkovStudio",
         "OPENCODE_RUNE_BUNDLE_ID": "org.markovstudio.desktop",
         "OPENCODE_RUNE_URL_SCHEME": "markovstudio",
+        "OPENCODE_RUNE_ICON": str(prod_icon),
         "OPENCODE_RUNE_TARGET": "x86_64-apple-darwin",
-        "OPENCODE_RUNE_PROFILE": "release" if profile == "release" else "release-thin",
+        "OPENCODE_RUNE_PROFILE": profile,
         "OPENCODE_RUNE_PGO_USE": "0",
         "OPENCODE_RUNE_LAYERS": "0",
         "OPENCODE_RUNE_SQUIRREL_BRIDGE": "0",
         "OPENCODE_RUNE_LEGACY_MACOS_TRAMPOLINE": "0",
         "OPENCODE_RUNE_CLI_BIN": str(cli_binary),
         "OPENCODE_CLI_VERSION": upstream_version,
+        "OPENCODE_ENGINE_VERSION": upstream_version,
         "OPENCODE_RUNE_BUNDLE_CLI": "1",
-        "MARKOV_STUDIO_VERSION": markov_ver,
+        "MARKOV_STUDIO_VERSION": studio_semver,
     }
-    run(["bash", str(desktop / "apps/desktop/scripts/build-app.sh"), str(app_out)], desktop, build_env)
+    run(
+        ["bash", str(desktop / "apps/desktop/scripts/build-app.sh"), str(app_out)],
+        desktop,
+        build_env,
+    )
 
     app_bundle = app_out / "MarkovStudio.app"
     if not app_bundle.is_dir():
@@ -959,13 +1231,22 @@ def package_macos(
         apps[0].rename(app_bundle)
 
     resources = app_bundle / "Contents/Resources"
-    shutil.copytree(sidecar_root, resources / "markov")
-    shutil.copytree(engine_bundle, resources / "OpenCode Browser Engine.app", symlinks=True)
+    frameworks = app_bundle / "Contents/Frameworks"
+    frameworks.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(sidecar_root, resources / "markov", symlinks=True)
+    # Place OpenCode Browser Engine.app inside Contents/Frameworks/ (discovered by bundled.rs:53)
+    # so codesign treats nested Mach-O code cleanly outside Contents/Resources/.
+    shutil.copytree(engine_bundle, frameworks / "OpenCode Browser Engine.app", symlinks=True)
     shutil.copyfile(ROOT / "LICENSE", resources / "MARKOV-LICENSE")
     shutil.copyfile(ROOT / "desktop/UPSTREAM-LICENSE", resources / "OPENCODE-LICENSE")
 
+    _brand_macos_info_plist(app_bundle / "Contents/Info.plist", markov_ver)
+    engine_plist = frameworks / "OpenCode Browser Engine.app/Contents/Info.plist"
+    if engine_plist.is_file():
+        _brand_macos_info_plist(engine_plist, markov_ver, stamp_version=False)
+
     engine_binary = verify_browser_engine_bundle(
-        resources / "OpenCode Browser Engine.app", "macos-x64"
+        frameworks / "OpenCode Browser Engine.app", "macos-x64"
     )
     staged_cli = resources / "opencode-cli"
     staged_core = resources / "markov/markov-core"
@@ -985,14 +1266,16 @@ def package_macos(
         json.dumps(stage_manifest, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
 
-    run(["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)], work)
+    entitlements = desktop / "apps/browser-engine/entitlements.plist"
+    _sign_macos_bundle_inside_out(app_bundle, entitlements, work)
     if verify:
         verify_packaged_smoke(
             desktop_bin=staged_bin,
             cli_bin=staged_cli,
             markov_core_bin=staged_core,
-            browser_engine_bundle=resources / "OpenCode Browser Engine.app",
+            browser_engine_bundle=frameworks / "OpenCode Browser Engine.app",
             target_platform="macos-x64",
+            studio_semver=studio_semver,
             upstream_version=upstream_version,
             channel=channel,
         )
@@ -1069,7 +1352,9 @@ def build(
         web_dist = build_web_dist()
         sidecar_root = build_markov_core(work, web_dist, target_platform)
         resolved_cli = (
-            cli_bin.resolve() if cli_bin is not None else build_patched_cli(source, pin, target_platform)
+            cli_bin.resolve()
+            if cli_bin is not None
+            else build_patched_cli(source, pin, target_platform)
         )
         if not resolved_cli.is_file():
             raise RuntimeError(f"Patched CLI binary does not exist: {resolved_cli}")
@@ -1078,7 +1363,11 @@ def build(
             engine_bundle = browser_engine_dir.resolve()
             verify_browser_engine_bundle(engine_bundle, target_platform)
         else:
-            engine_bundle = build_browser_engine(desktop, work, target_dir, target_platform)
+            cef_target = Path(
+                os.environ.get("MARKOV_CEF_TARGET_DIR") or (work / "cef-target")
+            ).resolve()
+            cef_target.mkdir(parents=True, exist_ok=True)
+            engine_bundle = build_browser_engine(desktop, work, cef_target, target_platform)
 
         common = dict(
             desktop=desktop,

@@ -19,16 +19,15 @@ on:
         options:
           - release-thin
           - release
-          - dev
       channel:
         description: Build channel stamp
         type: choice
-        default: local
+        default: stable
         options:
-          - local
-          - dev
-          - beta
           - stable
+          - beta
+          - dev
+          - local
   push:
     tags:
       - 'v*'
@@ -54,7 +53,7 @@ jobs:
       matrix:
         include:
           - platform: linux-x64
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
             targets: '--target tar.zst --target AppImage --target deb'
             engine_bundle: 'OpenCode Browser Engine'
             cli_name: 'opencode'
@@ -162,28 +161,30 @@ jobs:
           if [ "${{ matrix.platform }}" = "windows-x64" ]; then
             echo "source=C:/m-src" >> "$GITHUB_OUTPUT"
             echo "target=C:/m-t" >> "$GITHUB_OUTPUT"
+            echo "cef_target=C:/m-ct" >> "$GITHUB_OUTPUT"
             echo "cef_cache=C:/m-cef" >> "$GITHUB_OUTPUT"
             echo "cli_cache=C:/m-cli" >> "$GITHUB_OUTPUT"
             echo "out=C:/m-out" >> "$GITHUB_OUTPUT"
           else
             echo "source=$RUNNER_TEMP/markov-rune-source" >> "$GITHUB_OUTPUT"
             echo "target=$RUNNER_TEMP/markov-rune-target" >> "$GITHUB_OUTPUT"
+            echo "cef_target=$RUNNER_TEMP/markov-rune-cef-target" >> "$GITHUB_OUTPUT"
             echo "cef_cache=$RUNNER_TEMP/markov-rune-cef" >> "$GITHUB_OUTPUT"
             echo "cli_cache=$RUNNER_TEMP/markov-rune-cli" >> "$GITHUB_OUTPUT"
             echo "out=$RUNNER_TEMP/markov-rune-out" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Cache Cargo registry and target
+      - name: Cache Cargo registry and desktop target
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/bin
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ${{ steps.paths.outputs.target }}
-          key: rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-${{ inputs.profile || 'release' }}-${{ hashFiles('desktop/overlay.rune.json', 'desktop/upstream.rune.lock.json') }}
+          key: rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-${{ inputs.profile || 'release-thin' }}-${{ inputs.channel || 'stable' }}-${{ hashFiles('pyproject.toml', 'desktop/overlay.rune.json', 'desktop/upstream.rune.lock.json', 'desktop/upstream-rune/**', 'desktop/rune-plugin/**') }}
           restore-keys: |
+            rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-${{ inputs.profile || 'release-thin' }}-
             rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-
 
       - name: Cache CEF browser engine bundle
@@ -191,17 +192,22 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.paths.outputs.cef_cache }}
-          key: rune-cef-${{ matrix.platform }}-${{ steps.pin.outputs.cef_version }}-rev${{ steps.pin.outputs.cef_engine_revision }}-${{ hashFiles('desktop/overlay.rune.json', 'desktop/upstream-rune/**/engine-inputs.txt', 'desktop/upstream-rune/**/markov_embed.rs') }}
+          key: rune-cef-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.cef_version }}-rev${{ steps.pin.outputs.cef_engine_revision }}-${{ hashFiles('scripts/build_rune_desktop.py', 'desktop/overlay.rune.json', 'desktop/upstream-rune/packages/desktop/apps/browser-engine/**', 'desktop/upstream-rune/packages/desktop/crates/browser-policy/**', 'desktop/upstream-rune/packages/desktop/scripts/guardrails/engine-inputs.txt') }}
 
       - name: Cache patched OpenCode CLI binary
         id: cli-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.paths.outputs.cli_cache }}
-          key: rune-cli-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('desktop/overlay.rune.json', 'desktop/upstream-rune/packages/util/**') }}
+          key: rune-cli-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.bun_version }}-${{ steps.pin.outputs.sdk_version }}-${{ hashFiles('scripts/build_rune_desktop.py', 'desktop/overlay.rune.json', 'desktop/upstream-rune/packages/util/**', 'desktop/upstream-rune/packages/cli/**') }}
 
       - name: Install Python build environment
         run: uv sync --frozen --all-extras --all-groups --python 3.12
+
+      - name: Verify release tag matches repository version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: uv run --no-sync python scripts/versions.py --tag "${GITHUB_REF_NAME}"
 
       - name: Test build and installer contracts
         run: uv run --no-sync pytest tests/test_desktop_prepare.py tests/test_desktop_service.py tests/test_opencode_contract.py tests/test_rune_desktop_build.py tests/test_install_scripts.py
@@ -209,7 +215,7 @@ jobs:
       - name: Prepare Rune upstream and build missing cached base components
         shell: bash
         env:
-          CARGO_TARGET_DIR: ${{ steps.paths.outputs.target }}
+          CARGO_TARGET_DIR: ${{ steps.paths.outputs.cef_target }}
           SRC: ${{ steps.paths.outputs.source }}
           CEF_CACHE: ${{ steps.paths.outputs.cef_cache }}
           CLI_CACHE: ${{ steps.paths.outputs.cli_cache }}
@@ -258,7 +264,7 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ steps.paths.outputs.target }}
         run: |
-          PROFILE="${{ inputs.profile || 'release' }}"
+          PROFILE="${{ inputs.profile || 'release-thin' }}"
           CHANNEL="${{ inputs.channel || 'stable' }}"
           uv run --no-sync python scripts/build_rune_desktop.py \
             --pin desktop/upstream.rune.json \
@@ -274,24 +280,40 @@ jobs:
         if: matrix.platform != 'windows-x64'
         shell: bash
         run: |
-          SEMVER="$(node -p "require('./desktop/package.json').version")"
+          TAG="v$(uv run --no-sync python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
           TEST_HOME="$RUNNER_TEMP/install-smoke-home"
           mkdir -p "$TEST_HOME"
           HOME="$TEST_HOME" sh scripts/install.sh \
-            --version "v$SEMVER" \
+            --version "$TAG" \
             --base-url "file://${{ steps.paths.outputs.out }}" \
             --install-dir "$TEST_HOME/app" \
             --bin-dir "$TEST_HOME/bin"
           "$TEST_HOME/bin/markovstudio" --version
+          if [ "${{ matrix.platform }}" = "linux-x64" ]; then
+            TEST_HOME_AI="$RUNNER_TEMP/install-smoke-appimage"
+            mkdir -p "$TEST_HOME_AI"
+            HOME="$TEST_HOME_AI" sh scripts/install.sh \
+              --version "$TAG" \
+              --method appimage \
+              --base-url "file://${{ steps.paths.outputs.out }}" \
+              --bin-dir "$TEST_HOME_AI/bin"
+            "$TEST_HOME_AI/bin/markovstudio" --appimage-extract-and-run --version
+          fi
 
-      - name: Verify install.ps1 contract on Windows x64
+      - name: Verify install.ps1 and silent setup.exe end-to-end on Windows x64
         if: matrix.platform == 'windows-x64'
         shell: pwsh
         run: |
-          $semver = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
+          $tag = 'v' + (uv run --no-sync python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
           $out = "${{ steps.paths.outputs.out }}"
           $uri = ([Uri]$out).AbsoluteUri
-          pwsh -NoProfile -File scripts/install.ps1 -Version "v$semver" -BaseUrl $uri -NoLaunch
+          $installDir = Join-Path $env:RUNNER_TEMP 'markov-install-smoke'
+          pwsh -NoProfile -File scripts/install.ps1 -Version $tag -BaseUrl $uri -InstallDir $installDir
+          foreach ($rel in 'opencode-desktop.exe', 'opencode-cli.exe', 'markov\markov-core.exe', 'OpenCode Browser Engine\opencode-browser-engine.exe', 'markovstudio-build.json') {
+            $p = Join-Path $installDir $rel
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing installed file: $p" }
+          }
+          & (Join-Path $installDir 'opencode-desktop.exe') --version
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

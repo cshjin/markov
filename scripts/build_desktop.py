@@ -212,8 +212,8 @@ def build(source: Path, output: Path, targets: list[str] | None = None) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, default=ROOT / ".markov/opencode-source")
-    parser.add_argument("--output", type=Path, default=ROOT / ".markov/releases/native")
+    parser.add_argument("--source", type=Path, default=None)
+    parser.add_argument("--output", type=Path, default=None)
     parser.add_argument(
         "--pin",
         type=Path,
@@ -225,8 +225,8 @@ def main() -> None:
         action="append",
         help="Repeatable output target (Electron: tar.gz, AppImage, zip; Rune: setup.exe, dmg, AppImage, deb, tar.zst).",
     )
-    parser.add_argument("--profile", choices=["release", "release-thin", "dev"], default="release-thin")
-    parser.add_argument("--channel", choices=["local", "dev", "beta", "stable"], default="local")
+    parser.add_argument("--profile", choices=["release", "release-thin", "dev"], default=None)
+    parser.add_argument("--channel", choices=["local", "dev", "beta", "stable"], default=None)
     parser.add_argument("--browser-engine-dir", type=Path, default=None)
     parser.add_argument("--cli-bin", type=Path, default=None)
     parser.add_argument("--skip-smoke", action="store_true")
@@ -235,19 +235,37 @@ def main() -> None:
     if pin.get("desktop_runtime") == "rune":
         import build_rune_desktop
 
+        source = (args.source or (ROOT / ".markov/opencode-rune-source")).resolve()
+        output = (args.output or (ROOT / ".markov/releases/rune")).resolve()
         build_rune_desktop.build(
-            args.source.resolve(),
-            args.output.resolve(),
+            source,
+            output,
             pin_path=args.pin,
             targets=args.target,
-            profile=args.profile,
-            channel=args.channel,
+            profile=args.profile or "release-thin",
+            channel=args.channel or "local",
             browser_engine_dir=args.browser_engine_dir,
             cli_bin=args.cli_bin,
             verify=not args.skip_smoke,
         )
         return
-    build(args.source.resolve(), args.output.resolve(), args.target)
+    if any(
+        [
+            args.profile is not None,
+            args.channel is not None,
+            args.browser_engine_dir is not None,
+            args.cli_bin is not None,
+            args.skip_smoke,
+        ]
+    ):
+        parser.error(
+            "--profile, --channel, --browser-engine-dir, --cli-bin, and --skip-smoke require a Rune --pin."
+        )
+    if args.pin != Path(DEFAULT_PIN):
+        parser.error("Custom --pin is only supported for Rune pins (desktop/upstream.rune.json).")
+    source = (args.source or (ROOT / ".markov/opencode-source")).resolve()
+    output = (args.output or (ROOT / ".markov/releases/native")).resolve()
+    build(source, output, args.target)
 
 
 if __name__ == "__main__":
