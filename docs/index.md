@@ -36,6 +36,8 @@ Private contexts stay independent. Shared work stays connected.
 A mention only notifies. A work request creates work. Approval authorizes a
 specific action; successful execution and human acceptance are separate states.
 
+![Cross-user agent handoff: Alice asks Bob's agent on checkpoint c2, the agent responds and leaves a note in Bob's inbox, and Bob records the human decision](assets/agent-handoff-demo.gif)
+
 ![An exploration's Research tab: figures, runs, inputs and compute](assets/exploration.png)
 
 ## Deployment profile

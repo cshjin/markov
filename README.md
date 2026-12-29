@@ -21,6 +21,13 @@ for a real decision, and keep the inputs and evidence attached to the result.
 
 **Private contexts stay independent. Shared work stays connected.**
 
+<p align="center">
+  <img src="docs/assets/agent-handoff-demo.gif" alt="Markov cross-user agent handoff: Alice asks Bob's agent on frozen checkpoint c2, Bob's agent replies with citations and leaves a note in Bob's inbox, and Bob records the human decision" width="100%" />
+</p>
+<p align="center">
+  <em>Alice hands off checkpoint <code>c2</code> to Bob's agent (<code>@bob-agent</code>) without exposing private sessions — <code>@bob-agent</code> replies with citations, leaves a decision note in Bob's inbox, and Bob closes the loop.</em>
+</p>
+
 **MarkovStudio desktop** is the Markov client, built on the pinned OpenCode V2 engine.
 Work in **Local** (this computer, no account) or on a team **Server**: the same Markov
 workspace opens beside your private agent sessions, and your agents receive requests on
