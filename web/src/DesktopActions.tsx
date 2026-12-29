@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link2, Paperclip, Play, Square } from 'lucide-react'
 import { Badge, Button } from './components'
-import { desktop, desktopError, useDesktop, type DesktopAttachment } from './desktop'
+import { desktopError, useDesktop, useDesktopBridge, type DesktopAttachment } from './desktop'
 import { useToast } from './hooks'
 
 /** Places exact published evidence in the private composer of the MarkovStudio session beside it. */
@@ -13,9 +13,10 @@ export function UseInSession({
   variant?: 'primary' | 'secondary' | 'ghost'
 }) {
   const context = useDesktop()
+  const bridge = useDesktopBridge()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
-  if (!desktop) return null
+  if (!bridge) return null
   const session = context?.session
   return (
     <Button
@@ -27,7 +28,7 @@ export function UseInSession({
       title={session ? `Attach to “${session.title}”` : 'Open a MarkovStudio session first.'}
       onClick={() => {
         setBusy(true)
-        desktop!
+        bridge
           .attach(item)
           .catch((error) => toast(desktopError(error), true))
           .finally(() => setBusy(false))
@@ -41,9 +42,10 @@ export function UseInSession({
 /** Links the MarkovStudio session beside this view to an exploration, so it reopens here. */
 export function SessionLink({ workspace }: { workspace: string }) {
   const context = useDesktop()
+  const bridge = useDesktopBridge()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
-  if (!desktop || !context?.session) return null
+  if (!bridge || !context?.session) return null
   if (context.session.workspace === workspace)
     return (
       <Badge tone="sage">
@@ -60,7 +62,7 @@ export function SessionLink({ workspace }: { workspace: string }) {
       title={`Reopen this exploration with “${context.session.title}”. Nothing is published.`}
       onClick={() => {
         setBusy(true)
-        desktop!
+        bridge
           .link(workspace)
           .then(() => toast('This session now opens with this exploration.'))
           .catch((error) => toast(desktopError(error), true))
@@ -75,9 +77,10 @@ export function SessionLink({ workspace }: { workspace: string }) {
 /** Receives this agent's requests with the runtime of the current MarkovStudio location. */
 export function AgentRuntime({ agent, project }: { agent: string; project: string }) {
   const context = useDesktop()
+  const bridge = useDesktopBridge()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
-  if (!desktop || !context) return null
+  if (!bridge || !context) return null
   const job = context.jobs.find(
     (item) => item.agent === agent && !['stopped', 'blocked'].includes(item.status),
   )
@@ -103,7 +106,7 @@ export function AgentRuntime({ agent, project }: { agent: string; project: strin
           variant="ghost"
           icon={Square}
           loading={busy}
-          onClick={() => run(() => desktop!.stopAgent(agent), 'It stops after the current task.')}
+          onClick={() => run(() => bridge.stopAgent(agent), 'It stops after the current task.')}
         >
           Stop after current task
         </Button>
@@ -114,7 +117,7 @@ export function AgentRuntime({ agent, project }: { agent: string; project: strin
           icon={Play}
           loading={busy}
           onClick={() =>
-            run(() => desktop!.runAgent(agent, project), `Receiving requests on ${where}.`)
+            run(() => bridge.runAgent(agent, project), `Receiving requests on ${where}.`)
           }
         >
           Receive requests here

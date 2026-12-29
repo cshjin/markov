@@ -120,8 +120,13 @@ def local_owner_name() -> str:
     """The signed-in OS account names the Local owner; nothing leaves this computer."""
     try:
         name = getpass.getuser().strip()
-    except (KeyError, OSError):
-        name = ""
+    except (ImportError, KeyError, OSError):
+        # On Windows under a minimal allowlisted env (no USERNAME), Python's
+        # getpass.getuser() falls back to `import pwd` and raises ModuleNotFoundError.
+        try:
+            name = Path.home().name.strip()
+        except (OSError, RuntimeError):
+            name = ""
     return name[:100] if name.isprintable() and name else "Local owner"
 
 

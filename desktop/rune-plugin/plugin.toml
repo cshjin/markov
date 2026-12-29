@@ -1,0 +1,59 @@
+id = "markovstudio"
+name = "MarkovStudio"
+version = "0.2.0-alpha.5"
+contract = "1.23"
+description = "MarkovStudio Research Studio side panel, MarkovStudio settings, personal markov-core sidecar supervision, and stateless native agent worker"
+entry = "init.js"
+app = "app.js"
+os = ["windows", "macos", "linux"]
+license = "MIT"
+capabilities = [
+    "process",
+    "network",
+    "server-write",
+    "secrets",
+    "embeds",
+]
+
+[[stores]]
+name = "research"
+scope = "global"
+
+[[stores]]
+name = "workspace-links"
+scope = "session"
+
+[[settings_search]]
+id = "local-status"
+page = "local-servers"
+title = "Personal research service"
+description = "Personal research service, team locations, worker status and saved receipts."
+keywords = "markov local sidecar personal"
+
+[[settings_search]]
+id = "team-servers"
+page = "local-servers"
+title = "Team servers"
+description = "Connect a Markov team server with device-code sign-in."
+keywords = "markov device code sign in team hub"
+
+[[settings_search]]
+id = "credential-storage"
+page = "local-servers"
+title = "Credential storage"
+description = "Encrypted OS keyring or memory-only session credential status."
+keywords = "markov secrets keyring credentials memory"
+
+[[settings_search]]
+id = "native-workers"
+page = "local-servers"
+title = "Agent work on this computer"
+description = "Stateless native generation workers bound to this computer."
+keywords = "markov worker runtime"
+
+[[settings_search]]
+id = "saved-results"
+page = "local-servers"
+title = "Saved result deliveries"
+description = "Atomic outbox receipts awaiting server confirmation or reconciliation."
+keywords = "markov outbox reconcile"

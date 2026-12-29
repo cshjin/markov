@@ -324,7 +324,12 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     commit = commit_upstream(
         module,
         source,
-        {"packages/desktop/src/main.rs": b'const APP: &str = "OpenCode";\n'},
+        {
+            "packages/desktop/src/main.rs": b'const APP: &str = "OpenCode";\n',
+            "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json": (
+                b'{"version":4,"plugins":{"updater":{"hash":"0","locale":"en","window":{"title":"OpenCode Updates"}}}}\n'
+            ),
+        },
     )
     rune_overlay = module.ROOT / "desktop/overlay.rune.json"
     rune_overlay.write_text(
@@ -333,7 +338,11 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
                 {
                     "path": "packages/desktop/src/main.rs",
                     "replacements": [['"OpenCode"', '"MarkovStudio"']],
-                }
+                },
+                {
+                    "path": "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json",
+                    "replacements": [['"OpenCode Updates"', '"MarkovStudio Updates"']],
+                },
             ]
         ),
         encoding="utf-8",
@@ -350,6 +359,20 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     plugin_dir.mkdir(parents=True, exist_ok=True)
     (plugin_dir / "plugin.toml").write_text('id = "markovstudio"\n', encoding="utf-8")
     (plugin_dir / "init.js").write_text("module.exports = {};\n", encoding="utf-8")
+    (plugin_dir / "dormant-record.json").write_text(
+        json.dumps({"locale": "en", "window": {}, "app": {}, "events": [], "signals": []}),
+        encoding="utf-8",
+    )
+    (plugin_dir / "tsconfig.json").write_text("{}\n", encoding="utf-8")
+    plugin_types = plugin_dir / "types"
+    plugin_types.mkdir()
+    (plugin_types / "opencode.d.ts").write_text("declare interface SDK {}\n", encoding="utf-8")
+    (plugin_types / "plugin.d.ts").write_text("declare const p: any;\n", encoding="utf-8")
+    (plugin_types / "ui.d.ts").write_text("declare const u: any;\n", encoding="utf-8")
+    (plugin_types / "markov.d.ts").write_text(
+        "interface AppService { RegisterMarkovEmbedAuth(o: string, t: string): string }\n",
+        encoding="utf-8",
+    )
     rune_pin = module.ROOT / "desktop/upstream.rune.json"
     rune_pin.write_text(
         json.dumps(
@@ -381,6 +404,27 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     ) == 'id = "markovstudio"\n'
     assert not (source / "packages/gui-plugins/src/markovstudio").exists()
     assert not (source / "packages/desktop/markov.config.ts").exists()
+    assert not (source / "packages/desktop/plugins/markovstudio/tsconfig.json").exists()
+    assert not (source / "packages/desktop/plugins/markovstudio/types/opencode.d.ts").exists()
+    assert not (source / "packages/desktop/plugins/markovstudio/types/plugin.d.ts").exists()
+    assert not (source / "packages/desktop/plugins/markovstudio/types/ui.d.ts").exists()
+    assert (source / "packages/desktop/plugins/markovstudio/types/markov.d.ts").is_file()
+    assert not (source / "packages/desktop/plugins/markovstudio/dormant-record.json").exists()
+    prebaked = json.loads(
+        (
+            source / "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json"
+        ).read_text(encoding="utf-8")
+    )
+    assert prebaked["plugins"]["updater"]["window"]["title"] == "MarkovStudio Updates"
+    record = prebaked["plugins"]["markovstudio"]
+    assert record["locale"] == "en"
+    plugin_root = source / "packages/desktop/plugins/markovstudio"
+    staged_files = {
+        path.relative_to(plugin_root).as_posix(): path.read_bytes()
+        for path in plugin_root.rglob("*")
+        if path.is_file()
+    }
+    assert record["hash"] == module.rune_plugin_hash(staged_files)
 
 
 def test_rune_pin_layout_rejects_missing_required_fields_and_unknown_runtime(prepared_source):
@@ -409,7 +453,7 @@ def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
     assert rune_pin["desktop_runtime"] == "rune"
     assert rune_pin["tag"] == "v2.6.7"
     assert rune_pin["commit"] == "e78283a2217c8c7501c5b45a4687ab1781f8e8c2"
-    assert rune_pin["cef_engine_revision"] == 77
+    assert rune_pin["cef_engine_revision"] == 78
     assert rune_pin["plugin_contract"] == "1.23"
 
     lock = json.loads((repo / rune_pin["lockfile"]).read_text(encoding="utf-8"))
@@ -422,19 +466,50 @@ def test_repo_rune_candidate_pin_metadata_and_lock_consistency():
     engine_inputs = (
         upstream_dir / "packages/desktop/scripts/guardrails/engine-inputs.txt"
     ).read_text(encoding="utf-8")
-    assert "\nrevision 77\n" in engine_inputs
+    assert "\nrevision 78\n" in engine_inputs
     assert "crates/browser-policy/src/markov_embed.rs" in engine_inputs
 
     overlay = json.loads((repo / rune_pin["overlay"]).read_text(encoding="utf-8"))
-    by_path = {entry["path"]: entry["replacements"] for entry in overlay if "path" in entry}
+    by_path = {}
+    for entry in overlay:
+        if "path" in entry:
+            by_path.setdefault(entry["path"], []).extend(entry["replacements"])
     rebrand_entries = [entry for entry in overlay if "rebrand_json" in entry]
     assert len(rebrand_entries) == 2
     assert any(
         "features/markov-import" in after for _, after in by_path["packages/desktop/Cargo.toml"]
     )
     assert any(
-        "ENGINE_REVISION: u32 = 77" in after
+        "ENGINE_REVISION: u32 = 78" in after
         for _, after in by_path["packages/desktop/crates/browser-pane/src/installer.rs"]
+    )
+    assert any(
+        '"--cached", "--others", "--exclude-standard"' in after
+        for _, after in by_path["packages/desktop/scripts/guardrails/engine-revision.mjs"]
+    )
+    assert any(
+        after.count("None,") == 2
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/extensions.rs"]
+    )
+    assert any(
+        "embed_scope: Option<Arc<browser_policy::EmbedScope>>" in after
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine.rs"]
+    )
+    assert any(
+        "embed_scope: embed_scope.clone()" in after
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/open_tab.rs"]
+    )
+    assert any(
+        "TabLifeSpanHandler::new" in after and "embed_scope.clone()" in after
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/open_tab.rs"]
+    )
+    assert any(
+        "tab.embed_scope.as_ref().map(|scope| scope.to_value())" in after
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/software_mode.rs"]
+    )
+    assert any(
+        "tab.is_popup" in after and "embed_scope," in after
+        for _, after in by_path["packages/desktop/apps/browser-engine/src/engine/software_mode.rs"]
     )
     assert any(
         "MARKOV_PROTECTED_ENV_KEYS" in after

@@ -105,6 +105,15 @@ def recorded_versions(root: Path) -> list[tuple[str, str, bool]]:
         found.append(
             (f"{package}/package-lock.json root package", locked["packages"][""]["version"], True)
         )
+    rune_manifest = root / "desktop/rune-plugin/plugin.toml"
+    if rune_manifest.exists():
+        found.append(
+            (
+                "desktop/rune-plugin/plugin.toml",
+                str(tomllib.loads(read(root, "desktop/rune-plugin/plugin.toml"))["version"]),
+                True,
+            )
+        )
     for guide in sample_guides(root):
         for shown in SERVING.findall(read(root, guide)):
             found.append((f"{guide} sample output", shown, False))
@@ -168,6 +177,18 @@ def set_version(root: Path, version: str) -> None:
             root,
             f"{package}/package-lock.json",
             json.dumps(locked, indent=2, ensure_ascii=False) + "\n",
+        )
+    rune_manifest = root / "desktop/rune-plugin/plugin.toml"
+    if rune_manifest.exists():
+        write(
+            root,
+            "desktop/rune-plugin/plugin.toml",
+            re.sub(
+                r'(?m)^version = "[^"]*"',
+                f'version = "{npm}"',
+                read(root, "desktop/rune-plugin/plugin.toml"),
+                count=1,
+            ),
         )
     for guide in sample_guides(root):
         if SERVING.search(read(root, guide)):

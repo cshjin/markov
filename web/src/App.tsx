@@ -54,7 +54,7 @@ import {
   Logo,
 } from './components'
 import { useAction } from './hooks'
-import { desktop } from './desktop'
+import { useDesktopBridge } from './desktop'
 import { AppContext, useApp } from './context'
 import type { InboxItem, Me, Project, ProjectState, PublicConfig, SearchResult } from './types'
 const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })))
@@ -377,6 +377,7 @@ function Shell({ me }: { me: Me }) {
     setSelected(id)
   }
   const unread = inbox.data?.filter((item) => !item.read_at).length ?? 0
+  const desktopBridge = useDesktopBridge()
   const logout = useAction(
     () => post('/auth/logout'),
     () => {
@@ -534,7 +535,7 @@ function Shell({ me }: { me: Me }) {
               <small>@{me.user.handle}</small>
             </div>
             {/* MarkovStudio owns this credential; it signs out from its own location settings. */}
-            {!desktop && (
+            {!desktopBridge && (
               <IconButton
                 label="Sign out"
                 icon={LogOut}
