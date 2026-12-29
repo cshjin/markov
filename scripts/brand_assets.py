@@ -1,7 +1,7 @@
 """Generate MarkovStudio brand assets for the pinned desktop fork (a maintainer tool).
 
 The Markov mark is drawn from the same geometry as ``web/public/markov.svg``. Every
-upstream app icon, favicon and identity mark is regenerated at its original size and
+upstream Rune app icon and identity mark is regenerated at its original size and
 format under ``desktop/upstream/``. Record the replaced originals afterwards:
 
     uv run --with pillow python scripts/brand_assets.py --source .markov/opencode-source
@@ -21,10 +21,12 @@ STROKE = (213, 243, 211, 255)  # #d5f3d3
 DOT = (194, 235, 142, 255)  # #c2eb8e
 CANVAS = (250, 251, 248, 255)  # #fafbf8, the web canvas
 SVG = (ROOT / "web/public/markov.svg").read_text(encoding="utf-8")
-# Whole channel icon trees, and the direct contents of the public/identity folders.
-TREES = ("packages/desktop/icons/prod/", "packages/desktop/icons/dev/")
-# packages/app/public links into packages/ui/src/assets, which holds the real files.
-FOLDERS = ("packages/ui/src/assets/favicon", "packages/ui/src/assets/images", "packages/identity")
+# Whole Rune channel icon trees, and the direct contents of the identity folder.
+TREES = (
+    "packages/desktop/apps/desktop/assets/icon-prod/",
+    "packages/desktop/apps/desktop/assets/icon-dev/",
+)
+FOLDERS = ("packages/identity",)
 IMAGES = {".png", ".ico", ".icns", ".svg"}
 # macOS draws dock/ICNS artwork inside a transparent margin; other platforms are full bleed.
 INSET = 22 / 256

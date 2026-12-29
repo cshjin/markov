@@ -4,12 +4,7 @@ Windows 便携版面向 Intel / AMD 的 Windows x64 电脑，包含 MarkovStudio
 内置的 OpenCode 2.2.5 引擎、个人研究服务和 Markov 工作区页面。解压后运行
 `MarkovStudio.exe`，无需另装 Python、Node 或 Bun。
 
-> `main` 已升至 OpenCode 2.5.1（Electron 线的最后一个 OpenCode V2 稳定版；此前在
-> [#65](https://github.com/cshjin/markov/pull/65) 升至 2.4.2）。下面的 alpha.5 下载仍内置
-> 2.2.5；2.5.1 的 Windows 构建尚待在 Windows 上验证
-> （[#48](https://github.com/cshjin/markov/issues/48)）。从 2.2.5（alpha.5）或 2.4.2 试用
-> 2.5.1 构建前请先备份 `%USERPROFILE%\.markov`：2.4.2 与 2.5.1（较 2.4.2 再新增 11 个向前
-> SQLite 迁移）都会把引擎数据库向前迁移，旧版引擎之后可能无法再打开。
+> `main` 已完成向 **OpenCode 2.6.7 Rust/Rune** 原生桌面端的迁移（[#116](https://github.com/cshjin/markov/issues/116)），不再采用手工解压的大体积 `.zip`，改为原生 `setup.exe` 安装程序与一行 PowerShell 安装命令（`irm https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.ps1 | iex`），三端构建由 [Desktop Rune x64 installers 工作流](https://github.com/cshjin/markov/actions/workflows/desktop-rune.yml) 负责。下方保留历史 `v0.2.0a5-windows-preview.1`（Electron / OpenCode 2.2.5）的试用说明。从旧版 Electron 升级前请先备份 `%USERPROFILE%\.markov`。
 
 ## 下载并打开
 
@@ -18,9 +13,8 @@ Windows 便携版面向 Intel / AMD 的 Windows x64 电脑，包含 MarkovStudio
 （约 324.5 MiB）。[发行页](https://github.com/cshjin/markov/releases/tag/v0.2.0a5-windows-preview.1)
 提供校验文件、构建来源和截图，改动说明见 [v0.2.0-alpha.5 发行说明](releases/v0.2.0a5.md)。
 
-Windows 构建和原生窗口检查由
-[Windows desktop preview 工作流](https://github.com/cshjin/markov/actions/workflows/desktop-windows.yml)
-执行，试用反馈和交付记录见 [#48](https://github.com/cshjin/markov/issues/48)。
+历史上 alpha.5（Electron）Windows 构建由已退役的 `desktop-windows.yml` 执行；`main` 现改为三端 x64 无 ZIP 构建工作流
+[Desktop Rune x64 installers](https://github.com/cshjin/markov/actions/workflows/desktop-rune.yml)，试用反馈和交付记录见 [#48](https://github.com/cshjin/markov/issues/48) 与 [#116](https://github.com/cshjin/markov/issues/116)。
 [Windows 验证运行 43633752087](https://github.com/cshjin/markov/actions/runs/43633752087) 在
 Windows 上从固定源码构建引擎，把最终 ZIP 解压到带空格的目录，跑通完整的 MarkovStudio 窗口
 流程，并在新的生产数据目录中确认应用 profile、引擎服务注册和引擎数据库都在
@@ -115,18 +109,18 @@ home。引擎会在自己的配置中选一个空闲服务端口，可以和正�
 数据库开始，原有 OpenCode 项目请在首页用 **Import from another agent** 选择。备份时保留
 整个 `.markov` 目录。任务执行结果与人的接受仍分别记录。
 
-## 从源码构建
+## 从源码构建（`main` Rust/Rune x64 无 ZIP 安装程序）
 
-需要 Windows x64、Git、uv、Python 3.12、Node 24 和 Bun 1.4.4。在包含桌面代码的
-分支根目录运行：
+在 `main` 上构建 Windows x64 原生 `setup.exe` 与 `.tar.zst` 需要 Windows x64、Git、uv、
+Python 3.12、Node 24、Rust 1.99.1、Bun 1.4.4、CMake 和 Ninja（不再支持 `--target zip`；
+如需复现历史 `v0.2.0a5-windows-preview.1` 的 Electron ZIP，请先 `git checkout v0.2.0a5-windows-preview.1`）：
 
 ```powershell
 uv sync --frozen --all-extras --all-groups --python 3.12
-uv run --no-sync python scripts/build_desktop.py --source C:\markov-opencode --target zip
+uv run --no-sync python scripts/build_desktop.py --source C:\markov-opencode
 ```
 
-输出位于 `.markov\releases\native\`。构建过程分别校验 Windows CLI 的 ZIP 与
-PE 可执行文件哈希，并在 Windows 上冻结个人研究服务。源码准备会保护手工改动，
-实际原生交互由工作流使用隔离 profile 和受控本机模型验证。
+输出位于 `.markov\releases\rune\`，包含 `MarkovStudio-*-windows-x64-setup.exe`、`.tar.zst`、
+`.sha256` 与 `build.json`（内置 CEF 浏览器引擎、补丁版 `opencode-cli` 和冻结版 `markov-core`）。
 
 详细的位置模型、协作边界和恢复流程见 [MarkovStudio 桌面端指南](opencode-desktop.zh-CN.md)。

@@ -83,7 +83,7 @@ jobs:
           PY="$(command -v python3 || command -v python)"
           "$PY" - <<'PY' >> "$GITHUB_OUTPUT"
           import json
-          pin = json.load(open("desktop/upstream.rune.json"))
+          pin = json.load(open("desktop/upstream.json"))
           for key in ("commit", "sdk_version", "bun_version", "rust_version", "cef_version", "cef_engine_revision"):
               print(f"{key}={pin[key]}")
           PY
@@ -182,7 +182,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             ${{ steps.paths.outputs.target }}
-          key: rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-${{ inputs.profile || 'release-thin' }}-${{ inputs.channel || 'stable' }}-${{ hashFiles('pyproject.toml', 'desktop/overlay.rune.json', 'desktop/upstream.rune.lock.json', 'desktop/upstream-rune/**', 'desktop/rune-plugin/**') }}
+          key: rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-${{ inputs.profile || 'release-thin' }}-${{ inputs.channel || 'stable' }}-${{ hashFiles('pyproject.toml', 'desktop/overlay.json', 'desktop/upstream.lock.json', 'desktop/upstream/**', 'desktop/rune-plugin/**') }}
           restore-keys: |
             rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-${{ inputs.profile || 'release-thin' }}-
             rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-
@@ -192,14 +192,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.paths.outputs.cef_cache }}
-          key: rune-cef-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.cef_version }}-rev${{ steps.pin.outputs.cef_engine_revision }}-${{ hashFiles('scripts/build_rune_desktop.py', 'desktop/overlay.rune.json', 'desktop/upstream-rune/packages/desktop/apps/browser-engine/**', 'desktop/upstream-rune/packages/desktop/crates/browser-policy/**', 'desktop/upstream-rune/packages/desktop/scripts/guardrails/engine-inputs.txt') }}
+          key: rune-cef-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.cef_version }}-rev${{ steps.pin.outputs.cef_engine_revision }}-${{ hashFiles('scripts/build_rune_desktop.py', 'desktop/overlay.json', 'desktop/upstream/packages/desktop/apps/browser-engine/**', 'desktop/upstream/packages/desktop/crates/browser-policy/**', 'desktop/upstream/packages/desktop/scripts/guardrails/engine-inputs.txt') }}
 
       - name: Cache patched OpenCode CLI binary
         id: cli-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.paths.outputs.cli_cache }}
-          key: rune-cli-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.bun_version }}-${{ steps.pin.outputs.sdk_version }}-${{ hashFiles('scripts/build_rune_desktop.py', 'desktop/overlay.rune.json', 'desktop/upstream-rune/packages/util/**', 'desktop/upstream-rune/packages/cli/**') }}
+          key: rune-cli-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.bun_version }}-${{ steps.pin.outputs.sdk_version }}-${{ hashFiles('scripts/build_rune_desktop.py', 'desktop/overlay.json', 'desktop/upstream/packages/util/**', 'desktop/upstream/packages/cli/**') }}
 
       - name: Install Python build environment
         run: uv sync --frozen --all-extras --all-groups --python 3.12
@@ -209,8 +209,12 @@ jobs:
         shell: bash
         run: uv run --no-sync python scripts/versions.py --tag "${GITHUB_REF_NAME}"
 
-      - name: Test build and installer contracts
-        run: uv run --no-sync pytest tests/test_desktop_prepare.py tests/test_desktop_service.py tests/test_opencode_contract.py tests/test_rune_desktop_build.py tests/test_install_scripts.py
+      - name: Test desktop Rune plugin, build, and installer contracts
+        run: |
+          npm --prefix desktop ci --no-audit --no-fund
+          npm --prefix desktop run typecheck
+          npm --prefix desktop test
+          uv run --no-sync pytest tests/test_desktop_prepare.py tests/test_desktop_service.py tests/test_opencode_contract.py tests/test_rune_desktop_build.py tests/test_install_scripts.py
 
       - name: Prepare Rune upstream and build missing cached base components
         shell: bash
@@ -221,7 +225,7 @@ jobs:
           CLI_CACHE: ${{ steps.paths.outputs.cli_cache }}
         run: |
           uv run --no-sync python scripts/prepare_opencode.py \
-            --pin desktop/upstream.rune.json \
+            --pin desktop/upstream.json \
             --source "$SRC"
           mkdir -p "$CEF_CACHE" "$CLI_CACHE"
           if [ ! -d "$CEF_CACHE/${{ matrix.engine_bundle }}" ]; then
@@ -252,7 +256,7 @@ jobs:
           import build_rune_desktop as b
           from prepare_opencode import load_pin
           source = Path(os.environ["SRC"])
-          pin = load_pin(Path("desktop/upstream.rune.json"))
+          pin = load_pin(Path("desktop/upstream.json"))
           built = b.build_patched_cli(source, pin, b.rune_host_target())
           dest = Path(os.environ["CLI_CACHE"]) / built.name
           shutil.copy2(built, dest)
@@ -267,7 +271,7 @@ jobs:
           PROFILE="${{ inputs.profile || 'release-thin' }}"
           CHANNEL="${{ inputs.channel || 'stable' }}"
           uv run --no-sync python scripts/build_rune_desktop.py \
-            --pin desktop/upstream.rune.json \
+            --pin desktop/upstream.json \
             --source "${{ steps.paths.outputs.source }}" \
             --output "${{ steps.paths.outputs.out }}" \
             --profile "$PROFILE" \

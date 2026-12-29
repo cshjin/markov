@@ -23,6 +23,9 @@ RECORDS = (
     "web/package-lock.json",
     "desktop/package.json",
     "desktop/package-lock.json",
+    "desktop/rune-plugin/plugin.toml",
+    "desktop/overlay.json",
+    versions.ENGINE_INPUTS,
     "docs/adapters/runtime-capabilities.md",
     "docs/tutorial.md",
     "desktop/upstream.json",
@@ -67,7 +70,10 @@ def test_setting_a_version_records_it_everywhere(tree):
     locked = json.loads((tree / "web/package-lock.json").read_text())
     assert locked["version"] == locked["packages"][""]["version"] == "0.3.0-rc.1"
     assert "Markov 0.3.0rc1 is serving" in (tree / "docs/tutorial.md").read_text()
-    assert "MarkovStudio-0.3.0-rc.1-linux-x64.tar.gz" in (tree / versions.GUIDES[0]).read_text()
+    assert "MarkovStudio-0.3.0-rc.1-linux-x64.tar.zst" in (tree / versions.GUIDES[0]).read_text()
+    assert "install.sh --version v0.3.0rc1" in (tree / versions.GUIDES[0]).read_text()
+    assert "install.sh --version v0.3.0rc1" in (tree / versions.GUIDES[1]).read_text()
+    assert 'version = "0.3.0-rc.1"' in (tree / "desktop/rune-plugin/plugin.toml").read_text()
     # Nothing else in a lock file changes.
     original = json.loads((versions.ROOT / "web/package-lock.json").read_text())
     locked["version"] = locked["packages"][""]["version"] = original["version"]
@@ -99,15 +105,14 @@ def test_a_stale_opencode_reference_is_named(tree):
     pin = json.loads((tree / "desktop/upstream.json").read_text())
     sdk = pin["sdk_version"]
     about = tree / versions.ABOUT
-    about.write_text(about.read_text().replace(f'?? "{sdk}"', '?? "2.0.0"'))
+    about.write_text(about.read_text().replace("OPENCODE_ENGINE_VERSION", "OTHER_VERSION"))
     guide = tree / versions.GUIDES[0]
     guide.write_text(guide.read_text() + "\nThe bundled OpenCode 2.0.0 engine.\n")
     manifest = json.loads((tree / "desktop/package.json").read_text())
-    manifest["dependencies"]["@opencode/client"] = "2.0.0"
     manifest["description"] = manifest["description"].replace(f"v{sdk}", "v2.0.0")
     (tree / "desktop/package.json").write_text(json.dumps(manifest))
     testing = tree / "docs/testing.md"
-    testing.write_text(testing.read_text().replace(f"OpenCode {sdk} service", "OpenCode service"))
+    testing.write_text(testing.read_text().replace(f"OpenCode {sdk} Rune", "OpenCode Rune"))
     # A mention that wraps onto the next line is still found.
     runtimes = tree / "docs/adapters/runtime-capabilities.md"
     runtimes.write_text(
@@ -119,11 +124,22 @@ def test_a_stale_opencode_reference_is_named(tree):
     engine.write_text(
         engine.read_text().replace(f'ENGINE_VERSION = "{sdk}"', 'ENGINE_VERSION = "2.0.0"')
     )
+    plugin_toml = tree / "desktop/rune-plugin/plugin.toml"
+    plugin_toml.write_text(
+        plugin_toml.read_text().replace(
+            f'contract = "{pin["plugin_contract"]}"', 'contract = "0.1"'
+        )
+    )
+    engine_inputs = tree / versions.ENGINE_INPUTS
+    engine_inputs.write_text(
+        engine_inputs.read_text().replace(f"revision {pin['cef_engine_revision']}", "revision 999")
+    )
     assert versions.pin_problems(tree) == [
-        f"desktop/package.json @opencode/client: 2.0.0 (expected {sdk})",
         f"desktop/package.json description: 2.0.0 (expected {sdk})",
-        f"{versions.ABOUT} fallback: 2.0.0 (expected {sdk})",
+        f"{versions.ABOUT}: missing OPENCODE_ENGINE_VERSION reference",
         f"{versions.ENGINE} ENGINE_VERSION: 2.0.0 (expected {sdk})",
+        f"desktop/rune-plugin/plugin.toml contract: 0.1 (expected {pin['plugin_contract']})",
+        f"{versions.ENGINE_INPUTS} revision: 999 (expected {pin['cef_engine_revision']})",
         f"{versions.GUIDES[0]}: 2.0.0 (expected {sdk})",
         f"docs/testing.md: missing (expected {sdk})",
         f"docs/adapters/runtime-capabilities.md: 2.0.0 (expected {sdk})",
@@ -138,11 +154,9 @@ def test_a_missing_engine_mention_is_named(tree):
 def test_a_missing_required_pin_reference_in_a_guide_is_named(tree):
     pin = json.loads((tree / "desktop/upstream.json").read_text())
     guide = tree / versions.GUIDES[0]
-    guide.write_text(
-        guide.read_text().replace(f"Electron is pinned to {pin['electron_version']}", "Electron")
-    )
+    guide.write_text(guide.read_text().replace(f"Rust {pin['rust_version']}", "Rust"))
     assert versions.pin_problems(tree) == [
-        f"{versions.GUIDES[0]}: missing (expected {pin['electron_version']})"
+        f"{versions.GUIDES[0]}: missing (expected {pin['rust_version']})"
     ]
 
 
@@ -150,7 +164,7 @@ def test_a_backticked_stale_opencode_pin_in_a_guide_is_named(tree):
     pin = json.loads((tree / "desktop/upstream.json").read_text())
     sdk = pin["sdk_version"]
     guide = tree / versions.GUIDES[0]
-    guide.write_text(guide.read_text().replace(f"**v{sdk}**", "`v2.4.2`"))
+    guide.write_text(guide.read_text().replace(f"**v{sdk}**", "`v2.4.2`", 1))
     assert versions.pin_problems(tree) == [f"{versions.GUIDES[0]}: 2.4.2 (expected {sdk})"]
 
 
@@ -344,7 +358,7 @@ def test_fetch_releases_follows_github_pagination_and_rejects_invalid_pages(monk
 
 
 def test_main_upstream_exit_codes_and_streams(monkeypatch, capsys):
-    # Current pin with only Rune releases newer: exits 0 and prints notice to stdout.
+    # Current Rune pin at latest stable 2.x release: exits 0 and prints notice to stdout.
     monkeypatch.setattr(
         versions,
         "fetch_releases",
@@ -355,24 +369,23 @@ def test_main_upstream_exit_codes_and_streams(monkeypatch, capsys):
     )
     versions.main(["--upstream"])
     captured = capsys.readouterr()
-    assert "v2.5.1 is pinned and is the newest compatible OpenCode V2 release." in captured.out
-    assert "v2.6.7 is on the Rust/Rune desktop line" in captured.out
+    assert "v2.6.7 is pinned and is the newest stable OpenCode V2 release." in captured.out
     assert captured.err == ""
 
-    # Newer compatible Electron-line release: exits 1 and writes to stderr.
+    # Newer stable Rune-line 2.x release: exits 1 and writes to stderr.
     monkeypatch.setattr(
         versions,
         "fetch_releases",
         lambda: [
             {"tag_name": tag, "draft": False, "prerelease": False}
-            for tag in ("v2.5.1", "v2.5.2", "v2.6.7")
+            for tag in ("v2.5.1", "v2.6.7", "v2.6.8")
         ],
     )
     with pytest.raises(SystemExit) as exc:
         versions.main(["--upstream"])
     assert exc.value.code == 1
     captured = capsys.readouterr()
-    assert "v2.5.2 is the newest compatible OpenCode V2 release" in captured.err
+    assert "v2.6.8 is the newest stable OpenCode V2 release" in captured.err
     assert captured.out == ""
 
     # Malformed upstream JSON produces a clean SystemExit message rather than a traceback.

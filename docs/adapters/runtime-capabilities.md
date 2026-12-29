@@ -10,7 +10,7 @@ an active desktop session.
 | MCP stdio | Authorized scientific and collaboration objects | Analysis, definitions, annotations, campaign proposals | No approval or scheduler tool | Delegated MCP client |
 | Hosted OpenAI-compatible runtime | Bounded published task package | Bounded existing collaboration loop | Shared analysis only | `shared_context`; fixture mode is `synthetic` |
 | OpenAI outbound connector | Same frozen task package | Existing task protocol | Shared analysis only | Self-reported model output |
-| Native OpenCode 2.5.1 desktop worker | Frozen shared prompt; private native sessions excluded | Existing task protocol | Stateless generation on a selected native runtime | `self_reported`, validation `not_run`; native provider token policy |
+| Native OpenCode 2.6.7 desktop worker | Frozen shared prompt; private native sessions excluded | Existing task protocol | Stateless generation on a selected native runtime | `self_reported`, validation `not_run`; native provider token policy |
 | Named recipe runner | Selected sources and enrolled argv | Existing approved task protocol | Owner-managed named commands | Self-reported execution |
 | Science runner | Fixed problem/candidate/metric/spec package | Receives finite approved plans | Installed bounded decay plugin | `owner_managed`; analytic check is separate |
 | Slurm runner | Own paired job manifests | Receives approved plans | Reviewed local facility profile | Owner-managed scheduler observations |
@@ -31,9 +31,9 @@ credential sharing across researchers is not provided by this preview.
 | Windows Slurm execution endpoint | Unsupported; use a Linux facility endpoint with Windows Web/CLI interaction |
 | macOS Slurm execution endpoint | Experimental only with an actual supported site installation |
 | Arbitrary private-session resumption | Unsupported |
-| Linux MarkovStudio desktop (OpenCode V2 engine) | Pinned source/SDK, native IPC, personal service and controlled-model integration; [build and verification](../opencode-desktop.md) |
-| Windows x64 MarkovStudio desktop | Through alpha.5 (OpenCode 2.2.5): Windows-runner build, extracted-ZIP native UI, personal service, IPC and controlled native transport verified; [trial guide](../windows-client.zh-CN.md). The OpenCode 2.4.2 build was cross-built on Linux and only started under Wine; `main` now pins OpenCode 2.5.1 and a native Windows build/test is pending ([#48](https://github.com/cshjin/markov/issues/48)) |
-| macOS MarkovStudio desktop | Packaging and OS-specific credential/process behavior await actual platform validation |
+| Linux x64 MarkovStudio desktop (OpenCode V2 Rust/Rune) | Pinned source, Rune plugin contracts, personal service, zero-ZIP `.tar.zst`/`.AppImage`/`.deb` packaging and `install.sh` verified on Linux x64; [build and verification](../opencode-desktop.md) |
+| Windows x64 MarkovStudio desktop (OpenCode V2 Rust/Rune) | Live Windows x64 Rune build verified (Research Studio CEF embed, Settings, personal service); native `setup.exe` + `install.ps1` zero-ZIP workflow in `.github/workflows/desktop-rune.yml` ([#116](https://github.com/cshjin/markov/issues/116)); historical alpha.5 Electron preview notes in [trial guide](../windows-client.zh-CN.md) |
+| macOS x64 MarkovStudio desktop (OpenCode V2 Rust/Rune) | Native `.dmg`/`.tar.zst` packaging, inside-out CEF signing, and `install.sh` wired in `.github/workflows/desktop-rune.yml`; Apple Developer ID notarization and live macOS human acceptance pending |
 | OS/container-enforced isolated runner | Not shipped; owner-managed mode only |
 
 The [cross-platform candidate run](https://github.com/cshjin/markov/actions/runs/42560171335)
@@ -60,7 +60,9 @@ fail immediately. No approval, cancellation or compute submission is silently
 replayed after reconnect. Numerical uploads have a private durable outbox;
 retrying it never re-executes computation.
 
-The native OpenCode worker also has a main-process durable result outbox. Explicit
-delivery retries reuse the original attempt and payload. Missing memory-only runner
-credentials or expired leases require hub reconciliation; local archival preserves
-the saved result. Native sessions and personal research do not require a team hub.
+The native OpenCode worker also maintains a durable file-backed result outbox in the
+plugin app-half (`desktop/plugin-data/markovstudio/outbox/`). Explicit delivery retries
+reuse the original attempt and payload. Missing memory-only runner credentials or expired
+leases require hub reconciliation; once the hub records a terminal outcome, **Archive**
+removes the reconciled local outbox receipt and unblocks subsequent work. Native sessions
+and personal research do not require a team hub.

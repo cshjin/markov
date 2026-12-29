@@ -136,7 +136,9 @@ def test_local_owner_name_survives_missing_pwd_on_windows_allowlisted_env(monkey
     from pathlib import Path
 
     monkeypatch.setattr(
-        getpass, "getuser", lambda: (_ for _ in ()).throw(ModuleNotFoundError("No module named 'pwd'"))
+        getpass,
+        "getuser",
+        lambda: (_ for _ in ()).throw(ModuleNotFoundError("No module named 'pwd'")),
     )
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "jinh"))
     assert local_owner_name() == "jinh"

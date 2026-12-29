@@ -3,41 +3,21 @@
   "version": "0.2.0-alpha.5",
   "private": true,
   "type": "module",
-  "description": "MarkovStudio desktop plugin and downstream overlay for the OpenCode v2.5.1 engine",
-  "exports": {
-    ".": "./dist/server.mjs",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
-  },
+  "description": "MarkovStudio Rust/Rune desktop plugin and downstream overlay for the OpenCode v2.6.7 engine",
   "files": [
-    "dist",
     "README.md",
     "UPSTREAM-LICENSE",
-    "upstream.json"
+    "upstream.json",
+    "rune-plugin"
   ],
   "scripts": {
-    "build": "vite build && node scripts/build-server.mjs",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p rune-plugin/tsconfig.json",
-    "test": "node --experimental-strip-types --test test/*.test.ts test/*.test.cjs",
-    "test:native": "node --experimental-strip-types scripts/verify-runtime.mjs",
-    "test:desktop": "node scripts/smoke-desktop.mjs",
-    "format": "prettier --write src test scripts *.json *.ts"
-  },
-  "dependencies": {
-    "@opencode/client": "2.5.1",
-    "@opencode/plugin": "2.5.1",
-    "effect": "4.1.0"
+    "typecheck": "tsc --noEmit -p rune-plugin/tsconfig.json",
+    "test": "node --test test/rune-plugin.test.cjs",
+    "format": "prettier --write \"rune-plugin/*.js\" \"rune-plugin/lib/*.js\" \"rune-plugin/types/markov.d.ts\" \"rune-plugin/*.json\" \"test/*.cjs\" package.json upstream.json overlay.json upstream.lock.json"
   },
   "devDependencies": {
     "@types/node": "24.12.2",
-    "electron": "44.9.1",
-    "esbuild": "0.28.2",
     "prettier": "3.6.2",
-    "solid-js": "1.9.17",
-    "typescript": "npm:@typescript/typescript6@6.0.2",
-    "vite": "7.3.7",
-    "vite-plugin-solid": "2.11.10"
-  },
-  "allowScripts": {
-    "esbuild@0.28.2": true
+    "typescript": "npm:@typescript/typescript6@6.0.2"
   }
 }

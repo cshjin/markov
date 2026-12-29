@@ -567,12 +567,15 @@ and [runtime matrix](adapters/runtime-capabilities.md) for precise capabilities.
 
 ## Native OpenCode workbench
 
-The desktop adds built-in GUI contributions to pinned OpenCode V2 source. Main-process
-IPC owns team credentials, per-window connection selection, private native-session
-bindings, runner credentials and the result outbox. The renderer receives typed scoped
-objects and never native endpoint passwords or team/runner tokens. The full research
-web view has a separate in-memory Electron partition and authenticates only to its
-hub's API origin.
+The desktop runs on the pinned OpenCode V2 Rust/Rune host (`opencode-desktop`) with the
+bundled `markovstudio` plugin split across its app-half (`init.js`) and window-half
+(`app.js`) VMs. The app-half and Rust host own team credentials (`Secrets`), per-window
+connection selection, private native-session bindings, runner credentials and the durable
+result outbox. The window-half receives typed scoped state and never native endpoint
+passwords or team/runner tokens. The embedded Markov Research Studio view runs in an
+isolated private CEF context (`browser-engine`) whose Rust host injects per-origin
+`Authorization` + `X-Markov-Client` headers via opaque `originAuthRef` handles only for
+its hub's `/v1/` API origin.
 
 A lazily started personal sidecar owns a loopback listener, local identity and database.
 A private stdio handshake gives its temporary credential to the parent; an OS lock

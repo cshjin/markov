@@ -462,6 +462,6 @@ upgrades and PostgreSQL are covered in [operations](operations.md).
 - [Start local, share with your group](local-to-group.md): promote local explorations to a
   team hub with explicit provenance (`markov share`).
 - [MarkovStudio desktop](opencode-desktop.md): the same interface beside your private
-  agent sessions on the pinned OpenCode V2 Electron engine.
+  agent sessions on the pinned OpenCode V2 Rust/Rune engine.
 - [Architecture](architecture.md) and [glossary](glossary.md): the exact meaning of each
   state.
