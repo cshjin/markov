@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 import httpx
 
-from markov.desktop_service import personal_identity
+from markov.desktop_service import local_owner_name, personal_identity
 
 
 @contextmanager
@@ -128,3 +128,20 @@ def test_unknown_database_is_preserved_and_interrupted_initialization_can_resume
     with personal_service(recover) as (http, ready, _):
         assert ready["user_id"] == marker.user_id
         assert http.get(f"/v1/projects/{marker.project_id}").status_code == 200
+
+
+def test_local_owner_name_survives_missing_pwd_on_windows_allowlisted_env(monkeypatch, tmp_path):
+    """Under Windows' allowlisted desktop env (no USERNAME), getpass.getuser() raises ModuleNotFoundError."""
+    import getpass
+    from pathlib import Path
+
+    monkeypatch.setattr(
+        getpass, "getuser", lambda: (_ for _ in ()).throw(ModuleNotFoundError("No module named 'pwd'"))
+    )
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "jinh"))
+    assert local_owner_name() == "jinh"
+
+    monkeypatch.setattr(
+        Path, "home", classmethod(lambda cls: (_ for _ in ()).throw(RuntimeError("no home")))
+    )
+    assert local_owner_name() == "Local owner"

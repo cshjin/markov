@@ -1,6 +1,15 @@
 const MAX_HANDSHAKE = 8192
-const MAX_STDERR = 1024
+const MAX_STDERR = 4096
 const DEFAULT_START_TIMEOUT_MS = 25000
+
+function summarizeStderr(text) {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (!lines.length) return ""
+  return lines.slice(-3).join(" | ").slice(-240)
+}
 
 function parseReadyLine(text) {
   if (typeof text !== "string" || text.length > MAX_HANDSHAKE) throw new Error("INVALID_PERSONAL_HANDSHAKE")
@@ -67,7 +76,7 @@ function startPersonal(Process, options = {}) {
     typeof options.timeoutMs === "number" && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_START_TIMEOUT_MS
   if (typeof setTimeout === "function" && options.timeoutMs !== 0) {
     timer = setTimeout(() => {
-      const detail = stderr.trim()
+      const detail = summarizeStderr(stderr)
       finish(false, new Error(detail ? `PERSONAL_SERVICE_TIMEOUT: ${detail}` : "PERSONAL_SERVICE_TIMEOUT"))
       try {
         handle.Write("", true)
@@ -78,7 +87,7 @@ function startPersonal(Process, options = {}) {
   const onOutput = (stream, chunk) => {
     const text = String(chunk || "")
     if (stream === "stderr") {
-      if (stderr.length < MAX_STDERR) stderr = (stderr + text).slice(0, MAX_STDERR)
+      stderr = (stderr + text).slice(-MAX_STDERR)
       return
     }
     if (stream !== "stdout" || settled) return
@@ -101,9 +110,9 @@ function startPersonal(Process, options = {}) {
       if (!settled) {
         const reason =
           (exit && exit.error) ||
-          stderr.trim() ||
+          summarizeStderr(stderr) ||
           (exit && exit.code !== undefined && exit.code !== null ? `exit code ${exit.code}` : "exited")
-        finish(false, new Error(`PERSONAL_SERVICE_EXITED: ${String(reason).slice(0, 240)}`))
+        finish(false, new Error(`PERSONAL_SERVICE_EXITED: ${String(reason).slice(-240)}`))
       }
       if (typeof options.onExit === "function") {
         try {

@@ -626,14 +626,19 @@ module.exports = plugin.defineWindow((ctx) => {
 
           const children = [
             ui.text("MarkovStudio · Local & team servers (OpenCode Rune 2.6.7)", {
+              key: "settings-heading",
               size: 16,
               weight: "semibold",
             }),
             localError
-              ? ui.text(`Personal service error: ${localError}`, { color: "status-danger", wrap: true })
+              ? ui.text(`Personal service error: ${localError}`, {
+                  key: "settings-local-error",
+                  color: "status-danger",
+                  wrap: true,
+                })
               : null,
             ui.settingsList({ key: "markov-locations-list" }, locationRows),
-            ui.row({ gap: 8 }, [
+            ui.row({ key: "settings-personal-actions", gap: 8 }, [
               ui.button({
                 key: "start-personal-btn",
                 text: local.status === "ready" ? "Open Research Studio" : "Start personal service",
@@ -665,9 +670,10 @@ module.exports = plugin.defineWindow((ctx) => {
                   }),
               }),
             ]),
-            ui.divider(),
+            ui.divider({ key: "settings-divider-team" }),
             ui.settingsRow(
               {
+                key: "settings-team-header",
                 id: "team-servers",
                 title: "Connect a Markov team server",
                 description:
@@ -689,7 +695,7 @@ module.exports = plugin.defineWindow((ctx) => {
               placeholder: "Research team",
               clearable: true,
             }),
-            ui.row({ gap: 8 }, [
+            ui.row({ key: "settings-team-actions", gap: 8 }, [
               ui.button({
                 key: "start-team-signin",
                 text: deviceInfo ? `Device code: ${deviceInfo.user_code} · Open sign-in page` : "Start team sign-in",
@@ -740,7 +746,7 @@ module.exports = plugin.defineWindow((ctx) => {
                   })
                 : null,
             ]),
-            ui.divider(),
+            ui.divider({ key: "settings-divider-summary" }),
             ui.settingsList({ key: "markov-summary-list" }, summaryRows),
           ]
 
