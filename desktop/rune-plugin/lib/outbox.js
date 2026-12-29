@@ -9,6 +9,8 @@ function pathFor(id, root = "outbox") {
   return `${root}/${id}.json`
 }
 
+const CANONICAL_RESULT_ROUTE_RE = /^\/tasks\/[a-f0-9]{32}\/attempts\/[a-f0-9]{32}\/result$/
+
 function normalizeReceipt(raw, expectedId, relPath) {
   if (!raw || typeof raw !== "object") throw new Error("OUTBOX_RECEIPT_INVALID")
   const id = typeof raw.id === "string" ? raw.id : typeof raw.attemptId === "string" ? raw.attemptId : ""
@@ -16,12 +18,13 @@ function normalizeReceipt(raw, expectedId, relPath) {
   if (!safeId(id) || (expectedId && id !== expectedId) || !raw.payload || typeof raw.payload !== "object") {
     throw new Error("OUTBOX_RECEIPT_INVALID")
   }
+  const canonical = safeId(task) ? `/tasks/${task}/attempts/${id}/result` : ""
   const route =
-    typeof raw.route === "string" && raw.route.startsWith("/tasks/")
+    typeof raw.route === "string" &&
+    CANONICAL_RESULT_ROUTE_RE.test(raw.route) &&
+    (!canonical || raw.route === canonical)
       ? raw.route
-      : safeId(task)
-        ? `/tasks/${task}/attempts/${id}/result`
-        : ""
+      : canonical
   if (!route) throw new Error("OUTBOX_RECEIPT_INVALID")
   return {
     id,

@@ -51,6 +51,7 @@ interface MarkovBridgeContract {
     jobs: any[]
     workers: any[]
     outbox: any[]
+    bindings: Array<{ nativeSession: string; connection: string; workspace: string }>
     credentialStorage: string
     memoryAuth: boolean
     pendingDevice: MarkovPendingDeviceInfo | null

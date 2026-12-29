@@ -16,11 +16,15 @@ function utf8Bytes(value) {
   const out = []
   for (let i = 0; i < str.length; i++) {
     let cp = str.charCodeAt(i)
-    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < str.length) {
-      const next = str.charCodeAt(i + 1)
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00)
-        i += 1
+    if (cp >= 0xd800 && cp <= 0xdbff) {
+      if (i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00)
+          i += 1
+        } else {
+          cp = 0xfffd
+        }
       } else {
         cp = 0xfffd
       }

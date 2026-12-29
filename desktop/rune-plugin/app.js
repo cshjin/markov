@@ -11,6 +11,7 @@ const TERMINAL_TASK_STATUSES = new Set(["succeeded", "failed", "cancelled"])
 const DEFAULT_STATE = {
   selected: "personal",
   connections: [],
+  bindings: [],
   runners: [],
   workers: [],
   outbox: [],
@@ -41,6 +42,7 @@ module.exports = plugin.defineApp((ctx) => {
   const state = {
     selected: typeof loaded.selected === "string" && loaded.selected ? loaded.selected : "personal",
     connections: Array.isArray(loaded.connections) ? loaded.connections.map((c) => ({ ...c })) : [],
+    bindings: Array.isArray(loaded.bindings) ? loaded.bindings.map((b) => ({ ...b })) : [],
     runners: Array.isArray(loaded.runners) ? loaded.runners.map((r) => ({ ...r })) : [],
     workers: [],
     outbox: [],
@@ -53,12 +55,14 @@ module.exports = plugin.defineApp((ctx) => {
   const embedAuth = new Map()
   const runnerProfiles = new Map()
   const workerHandles = new Map()
+  const startingWorkers = new Map()
   const jobs = new Map()
   const results = {}
   const resultOrder = []
   let callSeq = 0
   let personal = null
   let personalReady = null
+  let personalPending = null
   let localStatus = "stopped"
   let localError = null
   let pendingDevice = null
@@ -81,6 +85,7 @@ module.exports = plugin.defineApp((ctx) => {
     saved.Set({
       selected: state.selected,
       connections: state.connections,
+      bindings: state.bindings,
       runners: state.runners,
       workers: [],
       outbox: state.outbox,
@@ -117,14 +122,16 @@ module.exports = plugin.defineApp((ctx) => {
         : locations.connections.find((c) => c.id === locations.selected) || locations.personal
     const workerList = (state.workers || []).map(({ token: _token, ...worker }) => ({ ...worker }))
     const storage = secrets.storage()
+    const runtime = (selected && selected.runtime) || "sidecar"
+    const runtimeName = runtime === "sidecar" ? null : (selected && selected.runtimeName) || runtime
     const hasMemoryAuth =
       storage !== "system" || locations.connections.some((c) => c.status === "ready" && c.persistentAuth === false)
     return {
       engineVersion: ENGINE_VERSION,
       location: selected,
       workspaceUrl: (selected && selected.url) || (personalReady && personalReady.url) || null,
-      runtime: (selected && selected.runtime) || "sidecar",
-      runtimeName: (selected && selected.runtimeName) || null,
+      runtime,
+      runtimeName,
       user:
         (selected && selected.user) ||
         (personalReady ? { id: personalReady.user_id, handle: "local-owner", name: "Local owner" } : null),
@@ -132,6 +139,11 @@ module.exports = plugin.defineApp((ctx) => {
       jobs: workerList,
       workers: workerList,
       outbox: (state.outbox || []).map(({ payload: _payload, ...item }) => ({ ...item })),
+      bindings: (state.bindings || [])
+        .filter(
+          (b) => b && typeof b.nativeSession === "string" && typeof b.connection === "string" && safeId(b.workspace),
+        )
+        .map((b) => ({ nativeSession: b.nativeSession, connection: b.connection, workspace: b.workspace })),
       credentialStorage: storage,
       memoryAuth: hasMemoryAuth,
       pendingDevice: pendingDevice
@@ -201,71 +213,65 @@ module.exports = plugin.defineApp((ctx) => {
       localError = null
       return publicContext()
     }
-    if (!personal) {
-      localStatus = "starting"
-      localError = null
-      publish()
-      const current = startPersonal(Process, {
-        dataDir: "personal",
-        onExit: () => {
-          if (personal === current) {
-            personal = null
-            personalReady = null
-            if (!disposed) {
-              if (localStatus === "ready") localStatus = "stopped"
-              publish()
-            }
+    if (personalPending) {
+      return personalPending
+    }
+    localStatus = "starting"
+    localError = null
+    publish()
+    const current = startPersonal(Process, {
+      dataDir: "personal",
+      onExit: () => {
+        if (personal === current) {
+          personal = null
+          personalReady = null
+          if (!disposed) {
+            if (localStatus === "ready") localStatus = "stopped"
+            publish()
           }
-        },
-      })
-      personal = current
-      current.ready
-        .then((ready) => {
-          if (disposed || personal !== current) {
-            current.stop()
-            return
-          }
-          personalReady = ready
-        })
-        .catch((error) => {
+        }
+      },
+    })
+    personal = current
+    const pending = (async () => {
+      try {
+        const ready = await current.ready
+        if (disposed || personal !== current) {
           current.stop()
-          if (personal === current) {
-            personal = null
-            personalReady = null
-          }
+          throw new Error("DESKTOP_CLOSED")
+        }
+        const me = await createHubClient(ready.url, ready.token, fetchAsync).request("/v1/me")
+        if (disposed || personal !== current) {
+          current.stop()
+          throw new Error("DESKTOP_CLOSED")
+        }
+        if (!me || !me.user || me.user.id !== ready.user_id) {
+          throw new Error("PERSONAL_IDENTITY_MISMATCH")
+        }
+        personalReady = ready
+        localStatus = "ready"
+        localError = null
+        publish()
+        return publicContext()
+      } catch (error) {
+        current.stop()
+        if (personal === current) {
+          personal = null
+          personalReady = null
+        }
+        if (!disposed) {
           localStatus = "failed"
           localError = String((error && error.message) || error).slice(0, 240)
           logError(`personal service failed: ${localError}`)
           publish()
-        })
-    }
-    const current = personal
-    const ready = await current.ready
-    if (disposed || personal !== current) {
-      current.stop()
-      throw new Error("DESKTOP_CLOSED")
-    }
-    try {
-      const me = await createHubClient(ready.url, ready.token, fetchAsync).request("/v1/me")
-      if (!me || !me.user || me.user.id !== ready.user_id) {
-        throw new Error("PERSONAL_IDENTITY_MISMATCH")
+        }
+        throw error
+      } finally {
+        if (personalPending === pending) personalPending = null
       }
-    } catch (error) {
-      current.stop()
-      if (personal === current) {
-        personal = null
-        personalReady = null
-      }
-      localStatus = "failed"
-      localError = String((error && error.message) || error).slice(0, 240)
-      publish()
-      throw error
-    }
-    personalReady = ready
-    localStatus = "ready"
-    localError = null
-    publish()
-    return publicContext()
+    })()
+    personalPending = pending
+    return pending
   }
 
   function connectionFor(id) {
@@ -347,6 +353,7 @@ module.exports = plugin.defineApp((ctx) => {
         if (!response.ok) {
           const body = response.json
           const errTag =
+            (body && (body._tag || body.code || body.name)) ||
             (body && body.error && (body.error._tag || body.error.code || body.error.name)) ||
             response.error ||
             `ENGINE_HTTP_${response.status}`
@@ -388,10 +395,17 @@ module.exports = plugin.defineApp((ctx) => {
       throw new Error("INVALID_AGENT_REQUEST")
     }
     const connectionId = state.selected || "personal"
-    if (connectionId === "personal") await ensurePersonal()
-    const { info, client } = hubFor(connectionId)
-    const runtime = info.runtime || "sidecar"
     const wKey = workerKey(connectionId, agentId)
+    const connMeta =
+      connectionId === "personal" ? null : (state.connections || []).find((c) => c.id === connectionId) || null
+    const initialRuntime = (connMeta && connMeta.runtime) || "sidecar"
+
+    const inFlight = startingWorkers.get(wKey)
+    if (inFlight) {
+      if (inFlight.project !== projectId) throw new Error("NATIVE_AGENT_SCOPE_MISMATCH")
+      if (inFlight.runtime !== initialRuntime) throw new Error("WORKER_ALREADY_RUNNING_ON_ANOTHER_RUNTIME")
+      return inFlight.promise
+    }
 
     const activeWorker = (state.workers || []).find(
       (item) =>
@@ -402,78 +416,13 @@ module.exports = plugin.defineApp((ctx) => {
     )
     if (activeWorker) {
       if (activeWorker.project !== projectId) throw new Error("NATIVE_AGENT_SCOPE_MISMATCH")
-      if (activeWorker.runtime && activeWorker.runtime !== runtime) {
+      if (activeWorker.runtime && activeWorker.runtime !== initialRuntime) {
         throw new Error("WORKER_ALREADY_RUNNING_ON_ANOTHER_RUNTIME")
       }
       return { id: activeWorker.id, status: activeWorker.status }
     }
 
-    const project = await client.request(`/v1/projects/${projectId}`)
-    const agent = (project.agents || []).find((item) => item.id === agentId)
-    if (!agent || agent.owner_id !== (info.user && info.user.id) || agent.execution_mode !== "opencode") {
-      throw new Error("NATIVE_AGENT_SCOPE_MISMATCH")
-    }
-
-    const runnerKey = runnerCompositeKey(connectionId, agentId, runtime)
-    let profile = (state.runners || []).find((item) => item.key === runnerKey)
-    let runnerId
-    let runnerToken =
-      runnerProfiles.get(`runner:${runnerKey}`) ||
-      (profile && profile.credentialKey ? await secrets.get(profile.credentialKey) : null)
-
-    const diskReceipts = (await outbox.readAll()).filter((item) => !item.archived)
-    const hasPendingForRunner = diskReceipts.some(
-      (item) =>
-        item.runnerKey === runnerKey ||
-        (profile && profile.runner && item.runnerId && item.runnerId === profile.runner),
-    )
-    if (hasPendingForRunner && !runnerToken) {
-      throw new Error("RESULT_RECONCILIATION_REQUIRED")
-    }
-
-    if (!profile || !runnerToken) {
-      const enrollment = await client.request(`/v1/agents/${agentId}/enrollments`, { method: "POST", data: {} })
-      if (!enrollment || typeof enrollment.enrollment_token !== "string") throw new Error("ENROLLMENT_FAILED")
-      const registered = await client.request("/v1/runners/enroll", {
-        method: "POST",
-        data: {
-          enrollment_token: enrollment.enrollment_token,
-          name: "MarkovStudio Rune agent runtime",
-          platform: `MarkovStudio Rune (OpenCode ${ENGINE_VERSION})`,
-          adapter: "opencode",
-        },
-      })
-      if (
-        !registered ||
-        !registered.runner ||
-        typeof registered.runner.id !== "string" ||
-        typeof registered.token !== "string"
-      ) {
-        throw new Error("RUNNER_ENROLLMENT_FAILED")
-      }
-      const credentialKey = profileKey(profileDir, "runner", runnerKey)
-      const stored = await secrets.set(credentialKey, registered.token)
-      runnerId = registered.runner.id
-      runnerToken = registered.token
-      profile = {
-        key: runnerKey,
-        connection: connectionId,
-        agent: agentId,
-        runtime,
-        runner: runnerId,
-        credentialKey: stored.storage === "system" ? credentialKey : null,
-      }
-      state.runners = [...(state.runners || []).filter((item) => item.key !== runnerKey), profile]
-      runnerProfiles.set(`runner:${runnerKey}`, runnerToken)
-      persist()
-    } else {
-      runnerId = profile.runner
-      runnerProfiles.set(`runner:${runnerKey}`, runnerToken)
-    }
-
-    const runnerClient = createHubClient(info.url, runnerToken, fetchAsync)
-    const server = makeEngineServer(runtime, runnerClient)
-
+    const startState = { project: projectId, runtime: initialRuntime, cancelled: false, promise: null }
     const updateWorker = (patch) => {
       state.workers = (state.workers || []).map((item) =>
         item.location === connectionId && item.agent === agentId ? { ...item, ...patch } : item,
@@ -481,53 +430,158 @@ module.exports = plugin.defineApp((ctx) => {
       publish()
     }
 
-    const runnerJobs = createJobs({
-      server,
-      outbox,
-      connection: connectionId,
-      runnerKey,
-      runnerId,
-      owner: (info.user && info.user.id) || "",
-      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-      onOutboxChange: refreshOutbox,
-      onStatusChange: updateWorker,
-    })
-
-    const worker = {
-      id: runnerId,
-      agent: agentId,
-      project: projectId,
-      location: connectionId,
-      runtime,
-      status: "starting",
-      task: null,
-      error: null,
-    }
     state.workers = [
       ...(state.workers || []).filter((item) => !(item.location === connectionId && item.agent === agentId)),
-      worker,
+      {
+        id: "",
+        agent: agentId,
+        project: projectId,
+        location: connectionId,
+        runtime: initialRuntime,
+        status: "starting",
+        task: null,
+        error: null,
+      },
     ]
     publish()
 
-    try {
-      await runnerJobs.replayOutbox()
-      const handle = await runnerJobs.start(runnerId, async () =>
-        runnerClient.request(`/v1/runners/${runnerId}/claim`, { method: "POST", data: {} }),
-      )
-      jobs.set(wKey, runnerJobs)
-      workerHandles.set(wKey, handle)
-      updateWorker({ status: "waiting", error: null })
-      return { id: runnerId, status: "waiting" }
-    } catch (error) {
-      const code = (error && error.message) || "NATIVE_RUNTIME_UNAVAILABLE"
-      updateWorker({ status: "blocked", error: code })
-      throw error
-    }
+    const runStart = (async () => {
+      try {
+        if (connectionId === "personal") await ensurePersonal()
+        if (disposed || startState.cancelled) throw new Error("WORKER_STOPPED")
+        const { info, client } = hubFor(connectionId)
+        const runtime = info.runtime || "sidecar"
+        startState.runtime = runtime
+
+        const project = await client.request(`/v1/projects/${projectId}`)
+        if (disposed || startState.cancelled) throw new Error("WORKER_STOPPED")
+        const agent = (project.agents || []).find((item) => item.id === agentId)
+        if (!agent || agent.owner_id !== (info.user && info.user.id) || agent.execution_mode !== "opencode") {
+          throw new Error("NATIVE_AGENT_SCOPE_MISMATCH")
+        }
+
+        const runnerKey = runnerCompositeKey(connectionId, agentId, runtime)
+        let profile = (state.runners || []).find((item) => item.key === runnerKey)
+        let runnerId
+        let runnerToken =
+          runnerProfiles.get(`runner:${runnerKey}`) ||
+          (profile && profile.credentialKey ? await secrets.get(profile.credentialKey) : null)
+        if (disposed || startState.cancelled) throw new Error("WORKER_STOPPED")
+
+        const diskReceipts = (await outbox.readAll()).filter((item) => !item.archived)
+        if (disposed || startState.cancelled) throw new Error("WORKER_STOPPED")
+        const hasPendingForRunner = diskReceipts.some(
+          (item) =>
+            item.runnerKey === runnerKey ||
+            (profile && profile.runner && item.runnerId && item.runnerId === profile.runner),
+        )
+        if (hasPendingForRunner && !runnerToken) {
+          throw new Error("RESULT_RECONCILIATION_REQUIRED")
+        }
+
+        if (!profile || !runnerToken) {
+          const enrollment = await client.request(`/v1/agents/${agentId}/enrollments`, { method: "POST", data: {} })
+          if (disposed || startState.cancelled) throw new Error("WORKER_STOPPED")
+          if (!enrollment || typeof enrollment.enrollment_token !== "string") throw new Error("ENROLLMENT_FAILED")
+          const registered = await client.request("/v1/runners/enroll", {
+            method: "POST",
+            data: {
+              enrollment_token: enrollment.enrollment_token,
+              name: "MarkovStudio Rune agent runtime",
+              platform: `MarkovStudio Rune (OpenCode ${ENGINE_VERSION})`,
+              adapter: "opencode",
+            },
+          })
+          if (
+            !registered ||
+            !registered.runner ||
+            !safeId(registered.runner.id) ||
+            typeof registered.token !== "string"
+          ) {
+            throw new Error("RUNNER_ENROLLMENT_FAILED")
+          }
+          const credentialKey = profileKey(profileDir, "runner", runnerKey)
+          const stored = await secrets.set(credentialKey, registered.token)
+          runnerId = registered.runner.id
+          runnerToken = registered.token
+          profile = {
+            key: runnerKey,
+            connection: connectionId,
+            agent: agentId,
+            runtime,
+            runner: runnerId,
+            credentialKey: stored.storage === "system" ? credentialKey : null,
+          }
+          state.runners = [...(state.runners || []).filter((item) => item.key !== runnerKey), profile]
+          runnerProfiles.set(`runner:${runnerKey}`, runnerToken)
+          persist()
+          if (disposed || startState.cancelled) throw new Error("WORKER_STOPPED")
+        } else {
+          if (!safeId(profile.runner)) throw new Error("INVALID_RUNNER_ID")
+          runnerId = profile.runner
+          runnerProfiles.set(`runner:${runnerKey}`, runnerToken)
+        }
+
+        updateWorker({ id: runnerId, runtime })
+        const runnerClient = createHubClient(info.url, runnerToken, fetchAsync)
+        const server = makeEngineServer(runtime, runnerClient)
+
+        const runnerJobs = createJobs({
+          server,
+          outbox,
+          connection: connectionId,
+          runnerKey,
+          runnerId,
+          owner: (info.user && info.user.id) || "",
+          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          onOutboxChange: refreshOutbox,
+          onStatusChange: updateWorker,
+        })
+
+        await runnerJobs.replayOutbox()
+        if (disposed || startState.cancelled) throw new Error("WORKER_STOPPED")
+        const handle = await runnerJobs.start(runnerId, async () =>
+          runnerClient.request(`/v1/runners/${runnerId}/claim`, { method: "POST", data: {} }),
+        )
+        if (disposed || startState.cancelled) {
+          await handle.stop()
+          throw new Error("WORKER_STOPPED")
+        }
+        jobs.set(wKey, runnerJobs)
+        workerHandles.set(wKey, handle)
+        updateWorker({ id: runnerId, status: "waiting", error: null })
+        return { id: runnerId, status: "waiting" }
+      } catch (error) {
+        if (startState.cancelled || disposed) {
+          state.workers = (state.workers || []).filter(
+            (item) => !(item.location === connectionId && item.agent === agentId),
+          )
+          publish()
+        } else {
+          const code = (error && error.message) || "NATIVE_RUNTIME_UNAVAILABLE"
+          updateWorker({ status: "blocked", error: code })
+        }
+        throw error
+      } finally {
+        if (startingWorkers.get(wKey) === startState) startingWorkers.delete(wKey)
+      }
+    })()
+
+    startState.promise = runStart
+    startingWorkers.set(wKey, startState)
+    return runStart
   }
 
   async function stopWorker(agentId, connectionId) {
     const targetConn = connectionId || state.selected || "personal"
     const wKey = workerKey(targetConn, agentId)
+    const starting = startingWorkers.get(wKey)
+    if (starting) {
+      starting.cancelled = true
+      try {
+        await starting.promise
+      } catch {}
+    }
     const handle = workerHandles.get(wKey)
     if (handle) await handle.stop()
     workerHandles.delete(wKey)
@@ -613,9 +667,9 @@ module.exports = plugin.defineApp((ctx) => {
         if (!safeId(workspace)) throw new Error("INVALID_WORKSPACE_ID")
         const targetId = input.location || state.selected || "personal"
         if (targetId === "personal") await ensurePersonal()
-        const { client } = hubFor(targetId)
+        const { info, client } = hubFor(targetId)
         await client.request(`/v1/workspaces/${workspace}`)
-        return { ok: true, workspace, location: targetId }
+        return { ok: true, workspace, location: targetId, origin: parseHttpUrl(info.url).origin }
       }
       case "addTeamServer": {
         const existing =
@@ -672,10 +726,21 @@ module.exports = plugin.defineApp((ctx) => {
         }
         pending.nextPoll = Date.now() + pending.interval * 1000
         const client = createHubClient(pending.url, "", fetchAsync)
-        const result = await client.request("/v1/auth/device/token", {
-          method: "POST",
-          data: { device_code: pending.device },
-        })
+        let result
+        try {
+          result = await client.request("/v1/auth/device/token", {
+            method: "POST",
+            data: { device_code: pending.device },
+          })
+        } catch (error) {
+          const code = (error && error.message) || ""
+          if (code === "EXPIRED_DEVICE_CODE" || code === "INVALID_DEVICE_CODE") {
+            pendingDevice = null
+            publish()
+            return { status: "expired" }
+          }
+          throw error
+        }
         if (!result || result.status !== "approved" || typeof result.token !== "string") {
           const st = (result && result.status) || "pending"
           if (st === "expired" || st === "denied") {
@@ -743,6 +808,14 @@ module.exports = plugin.defineApp((ctx) => {
           } catch {}
           embedAuth.delete(id)
         }
+        for (const [wKey, starting] of Array.from(startingWorkers.entries())) {
+          if (wKey.startsWith(`${id}:`)) {
+            starting.cancelled = true
+            try {
+              await starting.promise
+            } catch {}
+          }
+        }
         for (const worker of (state.workers || []).filter((w) => w.location === id)) {
           const wKey = workerKey(id, worker.agent)
           const handle = workerHandles.get(wKey)
@@ -770,7 +843,17 @@ module.exports = plugin.defineApp((ctx) => {
           }
         }
         state.runners = keptRunners
-        state.connections = (state.connections || []).filter((c) => c.id !== id)
+        const hasPendingConnectionReceipts =
+          pendingReceipts.some((r) => r.connection === id) || keptRunners.some((r) => r.connection === id)
+        if (hasPendingConnectionReceipts) {
+          // Retain the connection in auth_required while unarchived receipts exist so
+          // Retry/Archive and in-place re-sign-in preserve reconciliation continuity.
+          state.connections = (state.connections || []).map((c) =>
+            c.id === id ? { ...c, status: "auth_required", persistentAuth: false, credentialKey: null } : c,
+          )
+        } else {
+          state.connections = (state.connections || []).filter((c) => c.id !== id)
+        }
         if (state.selected === id) {
           state.selected = "personal"
           revokeAllEmbedAuths()
@@ -822,7 +905,10 @@ module.exports = plugin.defineApp((ctx) => {
   function shutdown() {
     disposed = true
     revokeAllEmbedAuths()
+    for (const starting of startingWorkers.values()) starting.cancelled = true
+    startingWorkers.clear()
     for (const runnerJobs of jobs.values()) runnerJobs.stopAll()
+    personalPending = null
     if (personal) {
       personal.stop()
       personal = null

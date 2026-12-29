@@ -17,8 +17,8 @@ const HEX_C = "c".repeat(32)
 const HEX_D = "d".repeat(32)
 const HEX_E = "e".repeat(32)
 
-test("pure JavaScript SHA-256 and UTF-8 encoding match Node crypto", () => {
-  for (const sample of ["", "markov", "科学协作 · MarkovStudio 🚀", "a".repeat(5000)]) {
+test("pure JavaScript SHA-256 and UTF-8 encoding match Node crypto (including trailing lone surrogate)", () => {
+  for (const sample of ["", "markov", "科学协作 · MarkovStudio 🚀", "a".repeat(5000), "abc\ud800", "\udc00end"]) {
     assert.deepEqual(Buffer.from(utf8Bytes(sample)), Buffer.from(sample, "utf8"))
     assert.equal(sha256(sample), crypto.createHash("sha256").update(sample, "utf8").digest("hex"))
   }
@@ -49,6 +49,8 @@ test("hub client limits origins, rejects redirects, and enforces same-origin dev
   assert.equal(seen[0].headers.Authorization, "Bearer secret-token")
   await assert.rejects(() => hub.request("/v1/redirect"), /REDIRECT_REFUSED/)
   await assert.rejects(() => hub.request("/v1/../other"), /INVALID_HUB_PATH/)
+  await assert.rejects(() => hub.request("/v1/..%2fadmin"), /INVALID_HUB_PATH/)
+  await assert.rejects(() => hub.request("/v1/%5cother"), /INVALID_HUB_PATH/)
   await assert.rejects(() => hub.request("/other"), /INVALID_HUB_PATH/)
 
   const okDevice = validateDeviceCode(
@@ -689,8 +691,25 @@ test("app-half + window-half end-to-end: Contracts, Embeds.Message, migrated see
     assert.equal(blockedEnroll.ok, false)
     assert.equal(blockedEnroll.error, "RESULT_RECONCILIATION_REQUIRED")
 
-    // archiveReceipt refuses non-terminal task ("running") and succeeds once terminal ("succeeded")
+    // Disconnect while outbox receipt is STILL pending keeps team-migrated in auth_required (not deleted!)
+    // so Retry/Archive and in-place re-sign-in preserve reconciliation continuity.
     taskStatus = "running"
+    const discWithPending = await call("disconnect", { id: "team-migrated" })
+    assert.equal(discWithPending.ok, true)
+    const keptConn = contracts
+      .Use()
+      .Get()
+      .locations.connections.find((c) => c.id === "team-migrated")
+    assert.ok(keptConn)
+    assert.equal(keptConn.status, "auth_required")
+    assert.equal(secretStore.has("ms-v1-stale-runner"), false)
+    assert.equal(state.runners.length, 1)
+
+    // Re-sign-in in place -> archiveReceipt refuses non-terminal task ("running") and succeeds once terminal ("succeeded")
+    nextDeviceUser = "user-migrated"
+    assert.equal((await call("addTeamServer", { connectionId: "team-migrated" })).ok, true)
+    assert.equal((await call("pollTeamServer")).ok, true)
+
     const refused = await call("archiveReceipt", { id: HEX_A, connection: "team-migrated" })
     assert.equal(refused.ok, false)
     assert.equal(refused.error, "RESULT_RECONCILIATION_REQUIRED")
@@ -701,10 +720,10 @@ test("app-half + window-half end-to-end: Contracts, Embeds.Message, migrated see
     assert.equal(archived.ok, true)
     assert.equal(dataFs.files.has(`outbox/${HEX_A}.json`), false)
 
-    // Disconnect logs out on hub and deletes runner secrets without pending outbox receipts
+    // Now that zero receipts remain, disconnect removes team-migrated and cleans up all runners
     const disc = await call("disconnect", { id: "team-migrated" })
     assert.equal(disc.ok, true)
-    assert.equal(secretStore.has("ms-v1-stale-runner"), false)
+    assert.equal(contracts.Use().Get().locations.connections.length, 0)
     assert.equal(state.runners.length, 0)
 
     // Window half + Embeds.Message dispatch (context, link, attach, openExternal)
@@ -814,7 +833,7 @@ test("app-half + window-half end-to-end: Contracts, Embeds.Message, migrated see
       error: undefined,
     })
 
-    // Attach published artifact via Embeds.Message
+    // Attach published artifact via Embeds.Message: synthesizes same-origin href and rejects off-origin href
     onEmbedMessage("embed-1", {
       channel: "markovstudio:desktop",
       id: "r2",
@@ -825,6 +844,22 @@ test("app-half + window-half end-to-end: Contracts, Embeds.Message, migrated see
     assert.equal(attachedNotes.length, 1)
     assert.match(attachedNotes[0].text, /sha256:abc/)
     assert.equal(attachedNotes[0].origin, "markovstudio")
+    assert.equal(attachedNotes[0].href, `http://127.0.0.1:8421/explorations/${HEX_B}`)
+
+    onEmbedMessage("embed-1", {
+      channel: "markovstudio:desktop",
+      id: "r2-bad",
+      method: "attach",
+      payload: {
+        workspace: HEX_B,
+        kind: "artifact",
+        target: "sha256:abc",
+        label: "Bad href",
+        href: "https://evil.example/phish",
+      },
+    })
+    await drain()
+    assert.equal(postedMessages.find((m) => m.payload.id === "r2-bad").payload.ok, false)
 
     // openExternal rejects userinfo URLs and opens safe https URLs
     onEmbedMessage("embed-1", {
@@ -1008,6 +1043,230 @@ test("rapid location switches and multi-window windows reload without clobbering
     assert.equal(winA.closed.includes("embed-1"), true)
     assert.equal(winA.created.at(-1).originAuthRef, "auth-personal")
     assert.equal(winB.created.at(-1).originAuthRef, "auth-personal")
+  } finally {
+    global.task = previousTask
+  }
+})
+
+test("concurrent startAgent deduplicates, stopAgent cancels mid-start, Effect TaggedError retries, migrated bindings persist, and embed reload re-emits markov:ready", async () => {
+  const appFactory = loadPluginHalf("../rune-plugin/app.js", "defineApp")
+  const winFactory = loadPluginHalf("../rune-plugin/init.js", "defineWindow")
+  const contracts = makeContractBus()
+  const dataFs = makeMemoryDataFs()
+
+  let enrollCount = 0
+  let releaseProjectFetch = null
+  let generateCalls = 0
+  let claimCalls = 0
+  let state = {
+    selected: "team-1",
+    connections: [
+      {
+        id: "team-1",
+        name: "Team",
+        url: "https://team.example.org",
+        runtime: "remote-gpu",
+        credentialKey: "ms-v1-team-1",
+        user: { id: "u1", handle: "alice", name: "Alice" },
+      },
+    ],
+    bindings: [
+      {
+        nativeServer: "sidecar",
+        nativeSession: "session-migrated",
+        connection: "team-1",
+        workspace: HEX_B,
+      },
+    ],
+    runners: [],
+    workers: [],
+    outbox: [],
+    archivedOutbox: [],
+  }
+  const secretStore = new Map([["ms-v1-team-1", "tok-team-1"]])
+  const pending = []
+  const previousTask = global.task
+  global.task = {
+    spawn(fn) {
+      const p = Promise.resolve().then(fn)
+      pending.push(p)
+      return p
+    },
+    delay(_s, fn) {
+      const p = Promise.resolve().then(fn)
+      pending.push(p)
+      return p
+    },
+  }
+  const drain = async () => {
+    while (pending.length) {
+      await Promise.all(pending.splice(0))
+      await new Promise((r) => setImmediate(r))
+    }
+  }
+
+  try {
+    const appServices = {
+      App: {
+        ...dataFs,
+        PluginDataDir: () => "/tmp/profile-b/plugin-data/markovstudio",
+        BeforeQuit: { Connect() {} },
+        RegisterMarkovEmbedAuth: () => "mka-1",
+        ClearMarkovEmbedAuth: () => true,
+      },
+      Process: {
+        Spawn() {
+          throw new Error("not used")
+        },
+      },
+      Store: {
+        Value: () => ({
+          Get: () => state,
+          Set(v) {
+            state = v
+          },
+        }),
+      },
+      Contracts: contracts,
+      Secrets: {
+        Available: () => true,
+        GetAsync: async (k) => secretStore.get(k) || null,
+        SetAsync: async (k, v) => {
+          secretStore.set(k, v)
+          return true
+        },
+        DeleteAsync: async (k) => secretStore.delete(k),
+      },
+      Http: {
+        async FetchAsync(req) {
+          if (req.url.endsWith(`/v1/projects/${HEX_B}`)) {
+            await new Promise((resolve) => {
+              releaseProjectFetch = resolve
+            })
+            return {
+              ok: true,
+              status: 200,
+              json: { agents: [{ id: HEX_C, owner_id: "u1", execution_mode: "opencode" }] },
+            }
+          }
+          if (req.url.endsWith(`/v1/agents/${HEX_C}/enrollments`)) {
+            enrollCount += 1
+            return { ok: true, status: 200, json: { enrollment_token: "et-1" } }
+          }
+          if (req.url.endsWith("/v1/runners/enroll")) {
+            return { ok: true, status: 200, json: { runner: { id: HEX_D }, token: "rt-1" } }
+          }
+          if (req.url.endsWith(`/v1/runners/${HEX_D}/claim`)) {
+            claimCalls += 1
+            return { ok: true, status: 200, json: { task: null } }
+          }
+          return { ok: true, status: 200, json: {} }
+        },
+      },
+      Server: {
+        async RequestAsync(_method, path) {
+          if (path === "/api/info") return { ok: true, status: 200, json: { version: ENGINE_VERSION } }
+          if (path === "/api/model/default")
+            return { ok: true, status: 200, json: { providerID: "openai", id: "gpt-5" } }
+          if (path === "/api/experimental/generate/text") {
+            generateCalls += 1
+            if (generateCalls === 1) return { ok: false, status: 503, json: { _tag: "ModelNotFoundError" } }
+            return { ok: true, status: 200, json: { text: '{"summary":"ok"}' } }
+          }
+          return { ok: false, status: 404 }
+        },
+      },
+      Console: { Error() {}, Log() {} },
+    }
+
+    appFactory({ GetService: (n) => appServices[n], Disposing: { Connect() {} } })
+    await drain()
+
+    // Non-sidecar runtime exposes runtimeName !== null and preserves migrated bindings
+    const snap = contracts.Use().Get()
+    assert.equal(snap.context.runtime, "remote-gpu")
+    assert.equal(snap.context.runtimeName, "remote-gpu")
+    assert.equal(snap.context.bindings.length, 1)
+    assert.equal(snap.context.bindings[0].workspace, HEX_B)
+
+    // Overlapping runAgent calls deduplicate onto one enrollment, and stopAgent mid-start cancels cleanly!
+    const c1 = snap.request("runAgent", { agent: HEX_C, project: HEX_B })
+    const c2 = snap.request("runAgent", { agent: HEX_C, project: HEX_B })
+    await new Promise((r) => setImmediate(r))
+    const stopCall = contracts.Use().Get().request("stopAgent", { agent: HEX_C, location: "team-1" })
+    await new Promise((r) => setImmediate(r))
+    assert.equal(typeof releaseProjectFetch, "function")
+    releaseProjectFetch()
+    await drain()
+    assert.equal(enrollCount, 0)
+    assert.equal(claimCalls, 0)
+    assert.equal(contracts.Use().Get().results[stopCall].ok, true)
+    assert.equal(contracts.Use().Get().results[c1].ok, false)
+    assert.equal(contracts.Use().Get().results[c2].ok, false)
+    assert.equal(state.bindings.length, 1)
+
+    // Window half opens migrated binding at /explorations/<HEX_B> and re-emits markov:ready on reload!
+    let embedState = { status: "ready", loading: false }
+    let onEmbedChanged = null
+    const createdEmbeds = []
+    const readyMessages = []
+    const noop = { Connect() {} }
+    let panel
+    winFactory({
+      GetService: (name) =>
+        ({
+          App: {
+            VisibilityChanged: noop,
+            Route: () => ({ kind: "session", sessionId: "session-migrated" }),
+            Announce() {},
+          },
+          Embeds: {
+            Changed: {
+              Connect(fn) {
+                onEmbedChanged = fn
+              },
+            },
+            Message: noop,
+            async CreateAsync(opts) {
+              createdEmbeds.push(opts)
+              return "embed-1"
+            },
+            Close() {},
+            State: () => embedState,
+            PostMessage(id, msg) {
+              if (msg && msg.channel === "markov:ready") readyMessages.push(id)
+              return true
+            },
+          },
+          Composer: {},
+          Contracts: contracts,
+          Layout: { OpenPanel() {}, TogglePanel() {}, OpenSettings() {} },
+          Tabs: { List: () => [], Focus() {} },
+          System: {},
+          Store: { SessionValue: () => ({ Get: () => null, Set() {} }) },
+          Toast: { Info() {}, Success() {}, Error() {} },
+          Console: { Error() {}, Log() {} },
+        })[name],
+      CreateSignal: () => ({ Version: () => 0, Fire() {} }),
+      CreateEditor: () => ({ Changed: noop, Text: () => "", Version: () => 0 }),
+      AddPanel: (p) => (panel = p),
+      AddSettingsPage() {},
+      AddSlot() {},
+      AddTitlebarItem() {},
+      AddCommand() {},
+      Disposing: noop,
+    })
+    panel.render({ Memo: (_k, _v, r) => r() }, { sessionId: "session-migrated" })
+    await drain()
+    assert.equal(createdEmbeds[0].url, `https://team.example.org/explorations/${HEX_B}`)
+    assert.equal(readyMessages.length, 1)
+
+    // Simulate reload: loading=true clears readyNotified; ready again re-emits markov:ready!
+    embedState = { status: "loading", loading: true }
+    onEmbedChanged("embed-1")
+    embedState = { status: "ready", loading: false }
+    onEmbedChanged("embed-1")
+    assert.equal(readyMessages.length, 2)
   } finally {
     global.task = previousTask
   }

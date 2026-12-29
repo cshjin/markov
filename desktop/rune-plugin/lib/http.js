@@ -35,8 +35,11 @@ function validateApiPath(path) {
     throw new Error("INVALID_HUB_PATH")
   }
   const [pathname] = path.split(/[?#]/, 1)
+  if (/%(?:2e|2f|5c)/i.test(pathname)) {
+    throw new Error("INVALID_HUB_PATH")
+  }
   const segments = pathname.split("/")
-  if (segments.some((seg) => seg === ".." || seg === "." || /%2e/i.test(seg))) {
+  if (segments.some((seg) => seg === ".." || seg === ".")) {
     throw new Error("INVALID_HUB_PATH")
   }
 }

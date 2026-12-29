@@ -1,5 +1,6 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
+const { ENGINE_VERSION } = require("./lib/jobs.js")
 const { safeId } = require("./lib/outbox.js")
 const { parseHttpUrl } = require("./lib/url.js")
 
@@ -198,7 +199,9 @@ module.exports = plugin.defineWindow((ctx) => {
   Embeds.Changed.Connect((id) => {
     if (!sessionByEmbed.has(id)) return
     const status = Embeds.State(id)
-    if (status && status.status === "ready" && !readyNotified.has(id)) {
+    if (!status || status.status !== "ready" || status.loading === true) {
+      readyNotified.delete(id)
+    } else if (!readyNotified.has(id)) {
       readyNotified.add(id)
       Embeds.PostMessage(id, { channel: "markov:ready" })
     }
@@ -210,7 +213,12 @@ module.exports = plugin.defineWindow((ctx) => {
     if (linked && typeof linked === "object" && linked.location === locationId && safeId(linked.workspace)) {
       return linked.workspace
     }
-    return null
+    const snap = snapshot()
+    const bindings = snap && snap.context && Array.isArray(snap.context.bindings) ? snap.context.bindings : []
+    const migrated = bindings.find(
+      (b) => b && b.nativeSession === sid && b.connection === locationId && safeId(b.workspace),
+    )
+    return migrated ? migrated.workspace : null
   }
 
   async function ensureEmbed(sessionId) {
@@ -400,12 +408,27 @@ module.exports = plugin.defineWindow((ctx) => {
             ) {
               throw new Error("INVALID_ATTACHMENT")
             }
-            await callApp("verifyWorkspace", { workspace: item.workspace })
+            const verified = await callApp("verifyWorkspace", { workspace: item.workspace })
+            const origin = verified && typeof verified.origin === "string" ? verified.origin : null
+            let href = origin ? `${origin}/explorations/${item.workspace}` : undefined
+            if (item.href !== undefined && item.href !== null && item.href !== "") {
+              if (typeof item.href !== "string") throw new Error("INVALID_ATTACHMENT")
+              let parsedHref
+              try {
+                parsedHref = parseHttpUrl(item.href)
+              } catch {
+                throw new Error("INVALID_ATTACHMENT")
+              }
+              if (parsedHref.hasUserinfo || (origin && parsedHref.origin !== origin)) {
+                throw new Error("INVALID_ATTACHMENT")
+              }
+              href = parsedHref.href
+            }
             const note = {
               title: item.label.trim(),
               text: `Markov ${item.kind}: ${item.label.trim()}\nExploration: ${item.workspace}\nReference: ${item.target.trim()}`,
               origin: "markovstudio",
-              ...(typeof item.href === "string" && item.href ? { href: item.href } : {}),
+              ...(href ? { href } : {}),
             }
             const attached = Composer.AttachNote(note)
             if (!attached) throw new Error("SESSION_NOT_AVAILABLE")
@@ -501,6 +524,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 text: "Retry",
                 onPress: () => {
                   if (status && status.status === "error") {
+                    readyNotified.delete(embedId)
                     Embeds.Reload(embedId)
                     rev.Fire()
                   } else {
@@ -573,7 +597,7 @@ module.exports = plugin.defineWindow((ctx) => {
             selected: "personal",
           }
           const context = (snap && snap.context) || {
-            engineVersion: "2.6.7",
+            engineVersion: ENGINE_VERSION,
             credentialStorage: "unavailable",
             memoryAuth: true,
             workers: [],
@@ -786,7 +810,7 @@ module.exports = plugin.defineWindow((ctx) => {
           ]
 
           const children = [
-            ui.text(`MarkovStudio · Local & team servers (OpenCode Rune ${context.engineVersion || "2.6.7"})`, {
+            ui.text(`MarkovStudio · Local & team servers (OpenCode Rune ${context.engineVersion || ENGINE_VERSION})`, {
               key: "settings-heading",
               size: 16,
               weight: "semibold",
@@ -904,7 +928,13 @@ module.exports = plugin.defineWindow((ctx) => {
                           rev.Fire()
                         } catch (e) {
                           const msg = (e && e.message) || String(e)
-                          if (msg === "CONNECTION_ACCOUNT_MISMATCH") deviceInfo = null
+                          if (
+                            msg === "CONNECTION_ACCOUNT_MISMATCH" ||
+                            msg === "EXPIRED_DEVICE_CODE" ||
+                            msg === "INVALID_DEVICE_CODE"
+                          ) {
+                            deviceInfo = null
+                          }
                           logError(`pollTeamServer failed: ${msg}`)
                           showToast("error", "Team sign-in failed", msg)
                           App.Announce(`Team sign-in failed: ${msg}`)
