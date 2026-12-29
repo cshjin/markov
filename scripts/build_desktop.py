@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from prepare_opencode import ROOT, host_target, prepare
+from prepare_opencode import DEFAULT_PIN, ROOT, host_target, load_pin, prepare
 
 
 def run(command: list[str], directory: Path, env: dict[str, str] | None = None) -> None:
@@ -214,8 +214,39 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT / ".markov/opencode-source")
     parser.add_argument("--output", type=Path, default=ROOT / ".markov/releases/native")
-    parser.add_argument("--target", choices=["tar.gz", "AppImage", "zip"], action="append")
+    parser.add_argument(
+        "--pin",
+        type=Path,
+        default=Path(DEFAULT_PIN),
+        help="Upstream pin JSON (defaults to desktop/upstream.json; delegates Rune pins to build_rune_desktop.py).",
+    )
+    parser.add_argument(
+        "--target",
+        action="append",
+        help="Repeatable output target (Electron: tar.gz, AppImage, zip; Rune: setup.exe, dmg, AppImage, deb, tar.zst).",
+    )
+    parser.add_argument("--profile", choices=["release", "release-thin", "dev"], default="release-thin")
+    parser.add_argument("--channel", choices=["local", "dev", "beta", "stable"], default="local")
+    parser.add_argument("--browser-engine-dir", type=Path, default=None)
+    parser.add_argument("--cli-bin", type=Path, default=None)
+    parser.add_argument("--skip-smoke", action="store_true")
     args = parser.parse_args()
+    pin = load_pin(args.pin)
+    if pin.get("desktop_runtime") == "rune":
+        import build_rune_desktop
+
+        build_rune_desktop.build(
+            args.source.resolve(),
+            args.output.resolve(),
+            pin_path=args.pin,
+            targets=args.target,
+            profile=args.profile,
+            channel=args.channel,
+            browser_engine_dir=args.browser_engine_dir,
+            cli_bin=args.cli_bin,
+            verify=not args.skip_smoke,
+        )
+        return
     build(args.source.resolve(), args.output.resolve(), args.target)
 
 

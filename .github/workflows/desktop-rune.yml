@@ -1,0 +1,302 @@
+name: Desktop Rune x64 installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Target x64 platform(s)
+        type: choice
+        default: all
+        options:
+          - all
+          - linux-x64
+          - windows-x64
+          - macos-x64
+      profile:
+        description: Cargo build profile
+        type: choice
+        default: release-thin
+        options:
+          - release-thin
+          - release
+          - dev
+      channel:
+        description: Build channel stamp
+        type: choice
+        default: local
+        options:
+          - local
+          - dev
+          - beta
+          - stable
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-rune-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Rune / ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.platform == 'all' ||
+      inputs.platform == matrix.platform
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+            targets: '--target tar.zst --target AppImage --target deb'
+            engine_bundle: 'OpenCode Browser Engine'
+            cli_name: 'opencode'
+          - platform: windows-x64
+            runner: windows-2025
+            targets: '--target setup.exe --target tar.zst'
+            engine_bundle: 'OpenCode Browser Engine'
+            cli_name: 'opencode.exe'
+          - platform: macos-x64
+            runner: macos-15-intel
+            targets: '--target dmg --target tar.zst'
+            engine_bundle: 'OpenCode Browser Engine.app'
+            cli_name: 'opencode'
+    env:
+      PYTHONUTF8: '1'
+      PYTHON_DOTENV_DISABLED: '1'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read Rune pin metadata
+        id: pin
+        shell: bash
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "$PY" - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          pin = json.load(open("desktop/upstream.rune.json"))
+          for key in ("commit", "sdk_version", "bun_version", "rust_version", "cef_version", "cef_engine_revision"):
+              print(f"{key}={pin[key]}")
+          PY
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: '0.13.6'
+          enable-cache: true
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ steps.pin.outputs.bun_version }}
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install "${{ steps.pin.outputs.rust_version }}" --profile minimal
+          rustup default "${{ steps.pin.outputs.rust_version }}"
+          case "${{ matrix.platform }}" in
+            linux-x64) rustup target add x86_64-unknown-linux-gnu ;;
+            windows-x64) rustup target add x86_64-pc-windows-msvc ;;
+            macos-x64) rustup target add x86_64-apple-darwin ;;
+          esac
+
+      - name: Install Linux native build tools
+        if: matrix.platform == 'linux-x64'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config zstd squashfs-tools dpkg-dev jq \
+            libasound2-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
+            libnss3-dev libnspr4-dev libatk1.0-dev libatk-bridge2.0-dev libcups2-dev \
+            libdrm-dev libdbus-1-dev libxcomposite-dev libxdamage-dev libxfixes-dev \
+            libxrandr-dev libgbm-dev libpango1.0-dev libcairo2-dev
+
+      - name: Install macOS native build tools
+        if: matrix.platform == 'macos-x64'
+        shell: bash
+        run: brew install zstd cmake ninja jq
+
+      - name: Verify Windows CEF build tools
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if ((-not (Get-Command cmake -ErrorAction SilentlyContinue) -or -not (Get-Command ninja -ErrorAction SilentlyContinue)) -and (Test-Path -LiteralPath $vswhere)) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              foreach ($sub in 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin', 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja') {
+                $dir = Join-Path $vs $sub
+                if (Test-Path -LiteralPath $dir) {
+                  $env:PATH = "$dir;$env:PATH"
+                  $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+                }
+              }
+            }
+          }
+          foreach ($tool in 'cmake', 'ninja') {
+            if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "Missing required CEF build tool: $tool" }
+          }
+
+      - name: Configure short build paths
+        id: paths
+        shell: bash
+        run: |
+          if [ "${{ matrix.platform }}" = "windows-x64" ]; then
+            echo "source=C:/m-src" >> "$GITHUB_OUTPUT"
+            echo "target=C:/m-t" >> "$GITHUB_OUTPUT"
+            echo "cef_cache=C:/m-cef" >> "$GITHUB_OUTPUT"
+            echo "cli_cache=C:/m-cli" >> "$GITHUB_OUTPUT"
+            echo "out=C:/m-out" >> "$GITHUB_OUTPUT"
+          else
+            echo "source=$RUNNER_TEMP/markov-rune-source" >> "$GITHUB_OUTPUT"
+            echo "target=$RUNNER_TEMP/markov-rune-target" >> "$GITHUB_OUTPUT"
+            echo "cef_cache=$RUNNER_TEMP/markov-rune-cef" >> "$GITHUB_OUTPUT"
+            echo "cli_cache=$RUNNER_TEMP/markov-rune-cli" >> "$GITHUB_OUTPUT"
+            echo "out=$RUNNER_TEMP/markov-rune-out" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ steps.paths.outputs.target }}
+          key: rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-${{ inputs.profile || 'release' }}-${{ hashFiles('desktop/overlay.rune.json', 'desktop/upstream.rune.lock.json') }}
+          restore-keys: |
+            rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-
+
+      - name: Cache CEF browser engine bundle
+        id: cef-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.paths.outputs.cef_cache }}
+          key: rune-cef-${{ matrix.platform }}-${{ steps.pin.outputs.cef_version }}-rev${{ steps.pin.outputs.cef_engine_revision }}-${{ hashFiles('desktop/overlay.rune.json', 'desktop/upstream-rune/**/engine-inputs.txt', 'desktop/upstream-rune/**/markov_embed.rs') }}
+
+      - name: Cache patched OpenCode CLI binary
+        id: cli-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.paths.outputs.cli_cache }}
+          key: rune-cli-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('desktop/overlay.rune.json', 'desktop/upstream-rune/packages/util/**') }}
+
+      - name: Install Python build environment
+        run: uv sync --frozen --all-extras --all-groups --python 3.12
+
+      - name: Test build and installer contracts
+        run: uv run --no-sync pytest tests/test_desktop_prepare.py tests/test_desktop_service.py tests/test_opencode_contract.py tests/test_rune_desktop_build.py tests/test_install_scripts.py
+
+      - name: Prepare Rune upstream and build missing cached base components
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ steps.paths.outputs.target }}
+          SRC: ${{ steps.paths.outputs.source }}
+          CEF_CACHE: ${{ steps.paths.outputs.cef_cache }}
+          CLI_CACHE: ${{ steps.paths.outputs.cli_cache }}
+        run: |
+          uv run --no-sync python scripts/prepare_opencode.py \
+            --pin desktop/upstream.rune.json \
+            --source "$SRC"
+          mkdir -p "$CEF_CACHE" "$CLI_CACHE"
+          if [ ! -d "$CEF_CACHE/${{ matrix.engine_bundle }}" ]; then
+            uv run --no-sync python - <<'PY'
+          import os, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import build_rune_desktop as b
+          source = Path(os.environ["SRC"])
+          desktop = source / "packages/desktop"
+          target_dir = Path(os.environ["CARGO_TARGET_DIR"])
+          cache_dir = Path(os.environ["CEF_CACHE"])
+          work = Path(os.environ["RUNNER_TEMP"]) / "cef-work"
+          work.mkdir(parents=True, exist_ok=True)
+          bundle = b.build_browser_engine(desktop, work, target_dir, b.rune_host_target())
+          dest = cache_dir / bundle.name
+          if dest.exists():
+              shutil.rmtree(dest)
+          shutil.copytree(bundle, dest, symlinks=True)
+          shutil.rmtree(work, ignore_errors=True)
+          PY
+          fi
+          if [ ! -f "$CLI_CACHE/${{ matrix.cli_name }}" ]; then
+            uv run --no-sync python - <<'PY'
+          import os, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import build_rune_desktop as b
+          from prepare_opencode import load_pin
+          source = Path(os.environ["SRC"])
+          pin = load_pin(Path("desktop/upstream.rune.json"))
+          built = b.build_patched_cli(source, pin, b.rune_host_target())
+          dest = Path(os.environ["CLI_CACHE"]) / built.name
+          shutil.copy2(built, dest)
+          PY
+          fi
+
+      - name: Build zero-ZIP native x64 installers
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ steps.paths.outputs.target }}
+        run: |
+          PROFILE="${{ inputs.profile || 'release' }}"
+          CHANNEL="${{ inputs.channel || 'stable' }}"
+          uv run --no-sync python scripts/build_rune_desktop.py \
+            --pin desktop/upstream.rune.json \
+            --source "${{ steps.paths.outputs.source }}" \
+            --output "${{ steps.paths.outputs.out }}" \
+            --profile "$PROFILE" \
+            --channel "$CHANNEL" \
+            --browser-engine-dir "${{ steps.paths.outputs.cef_cache }}/${{ matrix.engine_bundle }}" \
+            --cli-bin "${{ steps.paths.outputs.cli_cache }}/${{ matrix.cli_name }}" \
+            ${{ matrix.targets }}
+
+      - name: Verify install.sh end-to-end on Linux/macOS x64
+        if: matrix.platform != 'windows-x64'
+        shell: bash
+        run: |
+          SEMVER="$(node -p "require('./desktop/package.json').version")"
+          TEST_HOME="$RUNNER_TEMP/install-smoke-home"
+          mkdir -p "$TEST_HOME"
+          HOME="$TEST_HOME" sh scripts/install.sh \
+            --version "v$SEMVER" \
+            --base-url "file://${{ steps.paths.outputs.out }}" \
+            --install-dir "$TEST_HOME/app" \
+            --bin-dir "$TEST_HOME/bin"
+          "$TEST_HOME/bin/markovstudio" --version
+
+      - name: Verify install.ps1 contract on Windows x64
+        if: matrix.platform == 'windows-x64'
+        shell: pwsh
+        run: |
+          $semver = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
+          $out = "${{ steps.paths.outputs.out }}"
+          $uri = ([Uri]$out).AbsoluteUri
+          pwsh -NoProfile -File scripts/install.ps1 -Version "v$semver" -BaseUrl $uri -NoLaunch
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MarkovStudio-Rune-${{ matrix.platform }}
+          path: ${{ steps.paths.outputs.out }}/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
