@@ -1,58 +1,73 @@
 import { expect, test } from '@playwright/test'
 
-test('Rune PostMessage bridge becomes ready lazily and Use in my session preserves published provenance', async ({
+test('Rune PostMessage bridge activates after post-load CDP injection, hides Sign out, and preserves published provenance', async ({
   page,
 }) => {
-  await page.addInitScript(() => {
-    const w = window as Window & {
-      opencode?: { postMessage(payload: unknown): void }
-      __markovRpc?: unknown[]
-    }
-    w.__markovRpc = []
-    w.opencode = {
-      postMessage(payload: unknown) {
-        const request = payload as {
-          channel?: string
-          id?: string
-          method?: string
-          payload?: unknown
+  const installRuneBridge = async () => {
+    await page.evaluate(() => {
+      const w = window as Window & {
+        opencode?: { postMessage(payload: unknown): void }
+        __markovRpc?: unknown[]
+      }
+      w.__markovRpc = []
+      // Simulate markov:ready arriving BEFORE BRIDGE_INSTALL_JS defines window.opencode.postMessage.
+      window.dispatchEvent(
+        new CustomEvent('opencode:message', { detail: { channel: 'markov:ready' } }),
+      )
+      window.setTimeout(() => {
+        w.opencode = {
+          postMessage(payload: unknown) {
+            const request = payload as {
+              channel?: string
+              id?: string
+              method?: string
+              payload?: unknown
+            }
+            if (request.channel !== 'markovstudio:desktop' || !request.id || !request.method) return
+            w.__markovRpc!.push({ method: request.method, payload: request.payload })
+            const data =
+              request.method === 'context'
+                ? {
+                    location: { id: 'personal', kind: 'personal', name: 'Local' },
+                    runtime: 'sidecar',
+                    runtimeName: null,
+                    session: { title: 'Rune session', workspace: null },
+                    jobs: [],
+                  }
+                : request.method === 'attach'
+                  ? { attached: true }
+                  : null
+            window.setTimeout(() => {
+              window.dispatchEvent(
+                new CustomEvent('opencode:message', {
+                  detail: {
+                    channel: 'markovstudio:desktop:reply',
+                    id: request.id,
+                    ok: true,
+                    data,
+                  },
+                }),
+              )
+            }, 10)
+          },
         }
-        if (request.channel !== 'markovstudio:desktop' || !request.id || !request.method) return
-        w.__markovRpc!.push({ method: request.method, payload: request.payload })
-        const data =
-          request.method === 'context'
-            ? {
-                location: { id: 'personal', kind: 'personal', name: 'Local' },
-                runtime: 'sidecar',
-                runtimeName: null,
-                session: { title: 'Rune session', workspace: null },
-                jobs: [],
-              }
-            : request.method === 'attach'
-              ? { attached: true }
-              : null
-        window.setTimeout(() => {
-          window.dispatchEvent(
-            new CustomEvent('opencode:message', {
-              detail: {
-                channel: 'markovstudio:desktop:reply',
-                id: request.id,
-                ok: true,
-                data,
-              },
-            }),
-          )
-        }, 10)
-      },
-    }
-    window.setTimeout(() => window.dispatchEvent(new Event('markov:ready')), 100)
-  })
+      }, 60)
+    })
+  }
 
   await page.goto('/')
   await page.getByRole('button', { name: 'Explore the demo workspace' }).click()
   await expect(
     page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }),
   ).toBeVisible()
+
+  // Before Rune injects its bridge, the standard web Sign out button is visible.
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible()
+  await installRuneBridge()
+  // Once Rune's CDP bridge arrives post-load, Shell reactively hides Sign out so the user
+  // cannot revoke the desktop-owned bearer token.
+  await expect(page.getByRole('button', { name: 'Sign out' })).toHaveCount(0)
+
   const headers = { 'X-Markov-Client': 'web' }
   const projectsResponse = await page.request.get('/v1/projects', { headers })
   expect(projectsResponse.ok()).toBeTruthy()
@@ -71,6 +86,9 @@ test('Rune PostMessage bridge becomes ready lazily and Use in my session preserv
   expect(task).toBeTruthy()
 
   await page.goto(`/explorations/${workspace.id}?tab=discussion&task=${task.id}`)
+  await installRuneBridge()
+  await expect(page.getByRole('button', { name: 'Sign out' })).toHaveCount(0)
+
   const drawer = page.getByRole('dialog', { name: 'The handoff, in detail.' })
   await expect(drawer).toBeVisible()
   const attach = drawer.getByRole('button', { name: 'Use in my session' })

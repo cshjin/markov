@@ -1,5 +1,4 @@
-// Small dependency-free SHA-256 implementation for Psychoscript (which has no node:crypto).
-// Input is a JavaScript string encoded as UTF-8; output is lowercase hexadecimal.
+// Small dependency-free SHA-256 + UTF-8 encoder for Psychoscript (pure ES2022, no DOM/Node APIs).
 const K = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
   0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
@@ -12,14 +11,37 @@ const K = [
 ]
 const rotr = (x, n) => (x >>> n) | (x << (32 - n))
 
-function utf8(value) {
-  if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(value)
-  const encoded = unescape(encodeURIComponent(value))
-  return Uint8Array.from(encoded, (c) => c.charCodeAt(0))
+function utf8Bytes(value) {
+  const str = String(value)
+  const out = []
+  for (let i = 0; i < str.length; i++) {
+    let cp = str.charCodeAt(i)
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00)
+        i += 1
+      } else {
+        cp = 0xfffd
+      }
+    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+      cp = 0xfffd
+    }
+    if (cp < 0x80) {
+      out.push(cp)
+    } else if (cp < 0x800) {
+      out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f))
+    } else if (cp < 0x10000) {
+      out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f))
+    } else {
+      out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f))
+    }
+  }
+  return new Uint8Array(out)
 }
 
 function sha256(value) {
-  const input = utf8(String(value))
+  const input = utf8Bytes(value)
   const bitLength = input.length * 8
   const total = Math.ceil((input.length + 9) / 64) * 64
   const bytes = new Uint8Array(total)
@@ -58,20 +80,20 @@ function sha256(value) {
       g = h6,
       h = h7
     for (let i = 0; i < 64; i++) {
-      const s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25),
-        ch = (e & f) ^ (~e & g)
-      const t1 = (h + s1 + ch + K[i] + w[i]) >>> 0
-      const s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22),
-        maj = (a & b) ^ (a & c) ^ (b & c)
-      const t2 = (s0 + maj) >>> 0
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
+      const ch = (e & f) ^ (~e & g)
+      const temp1 = (h + S1 + ch + K[i] + w[i]) >>> 0
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+      const maj = (a & b) ^ (a & c) ^ (b & c)
+      const temp2 = (S0 + maj) >>> 0
       h = g
       g = f
       f = e
-      e = (d + t1) >>> 0
+      e = (d + temp1) >>> 0
       d = c
       c = b
       b = a
-      a = (t1 + t2) >>> 0
+      a = (temp1 + temp2) >>> 0
     }
     h0 = (h0 + a) >>> 0
     h1 = (h1 + b) >>> 0
@@ -84,4 +106,5 @@ function sha256(value) {
   }
   return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, "0")).join("")
 }
-module.exports = { sha256 }
+
+module.exports = { sha256, utf8Bytes }

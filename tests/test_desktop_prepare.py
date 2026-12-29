@@ -326,7 +326,9 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
         source,
         {
             "packages/desktop/src/main.rs": b'const APP: &str = "OpenCode";\n',
-            "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json": b'{"version":4,"plugins":{}}\n',
+            "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json": (
+                b'{"version":4,"plugins":{"updater":{"hash":"0","locale":"en","window":{"title":"OpenCode Updates"}}}}\n'
+            ),
         },
     )
     rune_overlay = module.ROOT / "desktop/overlay.rune.json"
@@ -336,7 +338,11 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
                 {
                     "path": "packages/desktop/src/main.rs",
                     "replacements": [['"OpenCode"', '"MarkovStudio"']],
-                }
+                },
+                {
+                    "path": "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json",
+                    "replacements": [['"OpenCode Updates"', '"MarkovStudio Updates"']],
+                },
             ]
         ),
         encoding="utf-8",
@@ -361,6 +367,12 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     plugin_types = plugin_dir / "types"
     plugin_types.mkdir()
     (plugin_types / "opencode.d.ts").write_text("declare interface SDK {}\n", encoding="utf-8")
+    (plugin_types / "plugin.d.ts").write_text("declare const p: any;\n", encoding="utf-8")
+    (plugin_types / "ui.d.ts").write_text("declare const u: any;\n", encoding="utf-8")
+    (plugin_types / "markov.d.ts").write_text(
+        "interface AppService { RegisterMarkovEmbedAuth(o: string, t: string): string }\n",
+        encoding="utf-8",
+    )
     rune_pin = module.ROOT / "desktop/upstream.rune.json"
     rune_pin.write_text(
         json.dumps(
@@ -394,12 +406,16 @@ def test_rune_candidate_pin_uses_isolated_overlay_lock_and_plugin_dir(prepared_s
     assert not (source / "packages/desktop/markov.config.ts").exists()
     assert not (source / "packages/desktop/plugins/markovstudio/tsconfig.json").exists()
     assert not (source / "packages/desktop/plugins/markovstudio/types/opencode.d.ts").exists()
+    assert not (source / "packages/desktop/plugins/markovstudio/types/plugin.d.ts").exists()
+    assert not (source / "packages/desktop/plugins/markovstudio/types/ui.d.ts").exists()
+    assert (source / "packages/desktop/plugins/markovstudio/types/markov.d.ts").is_file()
     assert not (source / "packages/desktop/plugins/markovstudio/dormant-record.json").exists()
     prebaked = json.loads(
         (
             source / "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json"
         ).read_text(encoding="utf-8")
     )
+    assert prebaked["plugins"]["updater"]["window"]["title"] == "MarkovStudio Updates"
     record = prebaked["plugins"]["markovstudio"]
     assert record["locale"] == "en"
     plugin_root = source / "packages/desktop/plugins/markovstudio"

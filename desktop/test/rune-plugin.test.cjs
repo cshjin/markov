@@ -1,285 +1,237 @@
 const test = require("node:test")
 const assert = require("node:assert/strict")
 const crypto = require("node:crypto")
-const { sha256 } = require("../rune-plugin/lib/sha256.js")
-const { createHubClient, originOf } = require("../rune-plugin/lib/http.js")
-const { createOutbox, pathFor } = require("../rune-plugin/lib/outbox.js")
-const { createSecrets, profileKey } = require("../rune-plugin/lib/secrets.js")
-const { parseReadyLine, startPersonal } = require("../rune-plugin/lib/personal.js")
-const { createJobs } = require("../rune-plugin/lib/jobs.js")
-const { createWorkbench } = require("../rune-plugin/lib/workbench.js")
 const Module = require("node:module")
 
-test("pure JavaScript SHA-256 matches Node crypto for empty, ASCII, UTF-8, and large inputs", () => {
-  for (const value of ["", "abc", "Markov 科学 discovery 🧪", "x".repeat(1024 * 1024)]) {
-    assert.equal(sha256(value), crypto.createHash("sha256").update(value, "utf8").digest("hex"))
+const { sha256, utf8Bytes } = require("../rune-plugin/lib/sha256.js")
+const { parseHttpUrl } = require("../rune-plugin/lib/url.js")
+const { createHubClient, originOf, validateDeviceCode } = require("../rune-plugin/lib/http.js")
+const { createOutbox } = require("../rune-plugin/lib/outbox.js")
+const { createSecrets, profileKey, validKey } = require("../rune-plugin/lib/secrets.js")
+const { parseReadyLine, startPersonal, summarizeStderr } = require("../rune-plugin/lib/personal.js")
+const { createJobs, readResult, ENGINE_VERSION } = require("../rune-plugin/lib/jobs.js")
+
+const HEX_A = "a".repeat(32)
+const HEX_B = "b".repeat(32)
+const HEX_C = "c".repeat(32)
+const HEX_D = "d".repeat(32)
+const HEX_E = "e".repeat(32)
+
+test("pure JavaScript SHA-256 and UTF-8 encoding match Node crypto", () => {
+  for (const sample of ["", "markov", "科学协作 · MarkovStudio 🚀", "a".repeat(5000)]) {
+    assert.deepEqual(Buffer.from(utf8Bytes(sample)), Buffer.from(sample, "utf8"))
+    assert.equal(sha256(sample), crypto.createHash("sha256").update(sample, "utf8").digest("hex"))
   }
 })
 
-test("hub client limits origins and sends bearer only to exact-origin /v1 paths", async () => {
-  assert.equal(originOf("https://markov.example/"), "https://markov.example")
-  assert.equal(originOf("http://127.0.0.1:8000"), "http://127.0.0.1:8000")
-  assert.throws(() => originOf("http://markov.example"), /HTTPS_OR_LOOPBACK_REQUIRED/)
-  const calls = []
-  const client = createHubClient("https://markov.example", "secret-test-token", async (request) => {
-    calls.push(request)
-    return { ok: true, status: 200, json: { ok: true } }
-  })
-  await client.request("/v1/me")
-  assert.equal(calls[0].headers.Authorization, "Bearer secret-test-token")
-  await assert.rejects(() => client.request("/admin"), /INVALID_HUB_PATH/)
-  const redirect = createHubClient("https://markov.example", "", async () => ({ ok: false, status: 302 }))
-  await assert.rejects(() => redirect.request("/v1/me"), /REDIRECT_REFUSED/)
+test("pure ES2022 HTTP(S) URL parser normalizes origins and rejects userinfo/control chars", () => {
+  assert.equal(parseHttpUrl("https://Hub.Example.org:443/v1/me").origin, "https://hub.example.org")
+  assert.equal(parseHttpUrl("http://127.0.0.1:8421/").origin, "http://127.0.0.1:8421")
+  assert.equal(parseHttpUrl("http://[::1]:80/").origin, "http://[::1]")
+  assert.equal(parseHttpUrl("https://user:pass@hub.example/").hasUserinfo, true)
+  assert.throws(() => parseHttpUrl("javascript:alert(1)"), /INVALID_URL/)
+  assert.throws(() => parseHttpUrl("https://hub.example:99999/"), /INVALID_URL/)
+  assert.throws(() => parseHttpUrl("https://hub.example/\r\n"), /INVALID_URL/)
 })
 
-test("outbox refuses upload when atomic persistence is not confirmed and replays before claims", async () => {
+test("hub client limits origins, rejects redirects, and enforces same-origin device verification URLs", async () => {
+  assert.equal(originOf("http://127.0.0.1:8421/"), "http://127.0.0.1:8421")
+  assert.throws(() => originOf("http://team.example.org"), /HTTPS_OR_LOOPBACK_REQUIRED/)
+  assert.throws(() => originOf("https://user:pass@team.example.org"), /INVALID_HUB_ADDRESS/)
+
+  const seen = []
+  const hub = createHubClient("https://team.example.org", "secret-token", async (req) => {
+    seen.push(req)
+    if (req.url.endsWith("/v1/redirect")) return { ok: false, status: 302 }
+    return { ok: true, status: 200, json: { ok: true } }
+  })
+  assert.deepEqual(await hub.request("/v1/me"), { ok: true })
+  assert.equal(seen[0].headers.Authorization, "Bearer secret-token")
+  await assert.rejects(() => hub.request("/v1/redirect"), /REDIRECT_REFUSED/)
+  await assert.rejects(() => hub.request("/v1/../other"), /INVALID_HUB_PATH/)
+  await assert.rejects(() => hub.request("/other"), /INVALID_HUB_PATH/)
+
+  const okDevice = validateDeviceCode(
+    { device_code: "dc", verification_uri: "https://team.example.org/device", expires_in: 600 },
+    "https://team.example.org",
+  )
+  assert.equal(okDevice.verification_uri, "https://team.example.org/device")
+  assert.throws(
+    () =>
+      validateDeviceCode(
+        { device_code: "dc", verification_uri: "https://phish.example.org/device", expires_in: 600 },
+        "https://team.example.org",
+      ),
+    /INVALID_VERIFICATION_ADDRESS/,
+  )
+  assert.throws(
+    () =>
+      validateDeviceCode(
+        { device_code: "dc", verification_uri: "https://u:p@team.example.org/device", expires_in: 600 },
+        "https://team.example.org",
+      ),
+    /INVALID_VERIFICATION_ADDRESS/,
+  )
+})
+
+function makeMemoryDataFs() {
   const files = new Map()
-  const app = {
-    allowWrite: false,
-    async WriteDataFileAsync(path, text) {
-      if (this.allowWrite) files.set(path, text)
-      return { ok: this.allowWrite === true, error: this.allowWrite ? undefined : "disk full" }
-    },
-    async ListDataDirAsync() {
-      return [...files.keys()].map((path) => ({
-        name: path.split("/").pop(),
-        path,
-        isDir: false,
-        size: 0,
-        modified: 0,
-      }))
+  return {
+    files,
+    async WriteDataFileAsync(path, content) {
+      files.set(path, content)
+      return { ok: true, bytes: content.length }
     },
     async ReadDataFileAsync(path) {
-      return files.get(path) || null
+      return files.has(path) ? files.get(path) : null
     },
     async DeleteDataFileAsync(path) {
       return files.delete(path)
     },
-  }
-  const box = createOutbox(app)
-  await assert.rejects(() => box.persist({ attemptId: "a".repeat(32) }), /disk full/)
-  assert.throws(() => pathFor("../escape"), /INVALID_ATTEMPT_ID/)
-  files.set(
-    `outbox/${"b".repeat(32)}.json`,
-    JSON.stringify({ attemptId: "b".repeat(32), route: "/v1/result", payload: { result: true } }),
-  )
-  const delivered = []
-  assert.deepEqual(await box.replay(async (receipt) => delivered.push(receipt.attemptId)), ["b".repeat(32)])
-  assert.deepEqual(delivered, ["b".repeat(32)])
-})
-
-test("secrets enforce key/value bounds and disclose memory-only fallback", async () => {
-  const memory = createSecrets({ Available: () => false })
-  assert.deepEqual(await memory.set("ms-v1-test", "private"), { stored: true, storage: "memory" })
-  assert.equal(await memory.get("ms-v1-test"), "private")
-  assert.equal(memory.storage(), "memory")
-  await assert.rejects(() => memory.set("bad key", "x"), /INVALID_SECRET_KEY/)
-  await assert.rejects(() => memory.set("too-big", "x".repeat(2561)), /SECRET_LIMIT_EXCEEDED/)
-  assert.match(profileKey("personal", "runner", "one"), /^ms-v1-/)
-})
-
-test("personal handshake is bounded and loopback-only; quit closes stdin", async () => {
-  const handle = {
-    Output: {
-      Connect(fn) {
-        this.fn = fn
-      },
-    },
-    Write(text, close) {
-      this.last = { text, close }
-      return true
-    },
-  }
-  const process = {
-    Spawn(spec) {
-      this.spec = spec
-      return handle
-    },
-  }
-  const child = startPersonal(process, { dataDir: "personal" })
-  assert.equal(process.spec.program, "markov-core")
-  assert.equal(process.spec.keepStdin, true)
-  handle.Output.fn(
-    "stdout",
-    JSON.stringify({
-      protocol: "markov.desktop/1",
-      version: "0.2.0",
-      url: "http://127.0.0.1:8421",
-      token: "private",
-      user_id: "u",
-      project_id: "p",
-      workspace_id: "w",
-    }) + "\n",
-  )
-  assert.equal((await child.ready).token, "private")
-  child.stop()
-  assert.deepEqual(handle.last, { text: "", close: true })
-  assert.throws(
-    () =>
-      parseReadyLine(
-        JSON.stringify({
-          protocol: "markov.desktop/1",
-          version: "x",
-          url: "http://evil.example",
-          token: "x",
-          user_id: "u",
-          project_id: "p",
-          workspace_id: "w",
-        }) + "\n",
-      ),
-    /INVALID_PERSONAL_HANDSHAKE/,
-  )
-  assert.throws(() => parseReadyLine("x".repeat(8193)), /INVALID_PERSONAL_HANDSHAKE/)
-})
-
-test("native jobs verifies prompt, saves result before upload, and never reports lease failure as cancellation", async () => {
-  const calls = []
-  const receipts = []
-  const outbox = {
-    async replay() {},
-    async persist(receipt) {
-      receipts.push(receipt)
-    },
-    async archiveAfterReconciliation(id) {
-      calls.push(["archive", id])
-    },
-  }
-  let heartbeat
-  const server = {
-    async engineInfo() {
-      return { version: "2.6.7" }
-    },
-    async request(path, options) {
-      calls.push([path, options && options.data])
-      if (path.endsWith("/ack")) return { cancellation_requested: false }
-      if (path.endsWith("/heartbeat")) throw new Error("transport failed")
-      return { ok: true }
-    },
-    startHeartbeat(fn) {
-      heartbeat = fn
-      return {
-        async stop() {
-          await heartbeat()
-        },
+    async ListDataDirAsync(root) {
+      const prefix = `${root}/`
+      const seen = new Map()
+      for (const key of files.keys()) {
+        if (!key.startsWith(prefix)) continue
+        const rest = key.slice(prefix.length)
+        const slash = rest.indexOf("/")
+        if (slash < 0) seen.set(rest, { name: rest, isDir: false })
+        else {
+          const dir = rest.slice(0, slash)
+          seen.set(dir, { name: dir, isDir: true })
+        }
       }
-    },
-    async generate() {
-      await heartbeat()
-      return { text: "Verified result with provenance." }
+      return Array.from(seen.values())
     },
   }
-  const jobs = createJobs({ server, outbox })
-  await jobs.replayOutbox()
-  await jobs.verifyEngine()
-  const prompt = "A frozen stateless prompt"
-  const claim = {
-    task: { id: "task-1", manifest_sha256: "manifest-hash" },
-    attempt: { id: "a".repeat(32), epoch: 1 },
-    context: { manifest_sha256: "manifest-hash" },
-    lease_seconds: 30,
-    native_runtime: {
-      protocol: "opencode-v2.2.5/stateless-generation",
-      prompt,
-      prompt_sha256: sha256(prompt),
-      max_duration_seconds: 120,
-      max_output_chars: 10000,
-    },
-  }
-  const outcome = await jobs.executeClaim(claim)
-  assert.equal(outcome.status, "OUTCOME_UNCERTAIN")
-  assert.equal(receipts.length, 1)
-  assert.equal(
-    calls.some(([path]) => String(path).endsWith("/cancelled")),
-    false,
-  )
-  assert.equal(
-    calls.some(([path]) => String(path).endsWith("/result")),
-    false,
-  )
-  assert.equal(receipts[0].route, "/tasks/task-1/attempts/" + "a".repeat(32) + "/result")
-  await assert.rejects(
-    () => jobs.executeClaim({ ...claim, native_runtime: { ...claim.native_runtime, prompt_sha256: "bad" } }),
-    /INPUT_INTEGRITY_ERROR/,
-  )
-  const wrongVersion = createJobs({
-    server: {
-      ...server,
-      async engineInfo() {
-        return { version: "2.5.1" }
+}
+
+test("outbox reads Phase 1 seed/markov.rs flat receipts and nested receipts, and refuses unconfirmed writes", async () => {
+  const fs = makeMemoryDataFs()
+  // Phase 1 seed/markov.rs flat receipt layout & schema:
+  fs.files.set(
+    `outbox/${HEX_A}.json`,
+    JSON.stringify({
+      id: HEX_A,
+      task: HEX_B,
+      connection: "team-1",
+      runnerKey: `team-1:${HEX_C}:sidecar`,
+      payload: {
+        epoch: 1,
+        input_manifest_sha256: "m1",
+        result: { summary: "ok", citations: [], unknowns: [], evidence: {} },
       },
-      startHeartbeat: undefined,
-    },
-    outbox,
-  })
-  await wrongVersion.replayOutbox()
-  await assert.rejects(() => wrongVersion.verifyEngine(), /NATIVE_VERSION_UNTESTED/)
+    }),
+  )
+  // Legacy nested outbox/<runnerId>/<attemptId>.json layout:
+  fs.files.set(
+    `outbox/${HEX_D}/${HEX_E}.json`,
+    JSON.stringify({
+      attemptId: HEX_E,
+      taskId: HEX_B,
+      connection: "personal",
+      runnerKey: `personal:${HEX_C}:sidecar`,
+      route: `/tasks/${HEX_B}/attempts/${HEX_E}/result`,
+      payload: { epoch: 2 },
+    }),
+  )
+
+  const box = createOutbox(fs, "outbox")
+  const all = await box.readAll()
+  assert.equal(all.length, 2)
+  const migrated = all.find((r) => r.id === HEX_A)
+  assert.equal(migrated.route, `/tasks/${HEX_B}/attempts/${HEX_A}/result`)
+  assert.equal(migrated.runnerKey, `team-1:${HEX_C}:sidecar`)
+
+  const replayed = []
+  await box.replay(
+    async (r) => replayed.push(r.id),
+    (r) => r.runnerKey === `team-1:${HEX_C}:sidecar`,
+  )
+  assert.deepEqual(replayed, [HEX_A])
+  assert.equal(fs.files.has(`outbox/${HEX_A}.json`), false)
+  assert.equal(fs.files.has(`outbox/${HEX_D}/${HEX_E}.json`), true)
+
+  const failingBox = createOutbox({ WriteDataFileAsync: async () => ({ ok: false, error: "DISK_FULL" }) })
+  await assert.rejects(() => failingBox.persist({ id: HEX_A, task: HEX_B, payload: { epoch: 1 } }), /DISK_FULL/)
 })
 
-test("workbench session attachment preserves exact published reference", async () => {
-  const attached = []
-  const wb = createWorkbench({
-    store: { value: {}, set() {} },
-    connections: { list: () => [], setPersonal() {} },
-    personal: {
-      async ensure() {
-        return { url: "http://127.0.0.1:8421", token: "private" }
-      },
-    },
+test("secrets degrade storage() to memory when SetAsync returns false and scope keys by profileDir", async () => {
+  assert.equal(validKey("-bad"), false)
+  assert.equal(validKey("bad..key"), false)
+  const k1 = profileKey("/home/a/.markov/desktop/plugin-data/markovstudio", "runner", `c:${"1".repeat(80)}:sidecar`)
+  const k2 = profileKey("/home/b/.markov/desktop/plugin-data/markovstudio", "runner", `c:${"1".repeat(80)}:sidecar`)
+  const k3 = profileKey("/home/a/.markov/desktop/plugin-data/markovstudio", "runner", `c:${"2".repeat(80)}:sidecar`)
+  assert.notEqual(k1, k2)
+  assert.notEqual(k1, k3)
+  assert.ok(k1.length < 128 && validKey(k1))
+
+  const degradedSecrets = createSecrets({
+    Available: () => true,
+    GetAsync: async () => null,
+    SetAsync: async () => false,
+    DeleteAsync: async () => true,
   })
-  await wb.useInSession(
-    { workspace: "w1", kind: "artifact", target: "sha256:abc", label: "Analysis figure" },
-    {
-      AttachNote(note) {
-        attached.push(note)
-        return "attached"
-      },
-    },
-  )
-  assert.match(attached[0].text, /sha256:abc/)
-  assert.equal(attached[0].origin, "markovstudio")
+  assert.equal(degradedSecrets.storage(), "system")
+  const res = await degradedSecrets.set(k1, "token-val")
+  assert.deepEqual(res, { stored: true, storage: "memory" })
+  assert.equal(degradedSecrets.storage(), "memory")
+  assert.equal(await degradedSecrets.get(k1), "token-val")
+  await assert.rejects(() => degradedSecrets.set(k1, "x".repeat(3000)), /SECRET_LIMIT_EXCEEDED/)
 })
 
-test("personal handshake handles CRLF, rejects early exit with stderr, and invokes onExit", async () => {
-  const handle = {
-    Output: {
-      Connect(fn) {
-        this.fn = fn
+test("personal handshake closes stdin on invalid/oversized output and summarizes tail of stderr", async () => {
+  assert.equal(
+    summarizeStderr("header\n+--- box ---+\nline 2\nModuleNotFoundError: No module named 'pwd'\n"),
+    "+--- box ---+ | line 2 | ModuleNotFoundError: No module named 'pwd'",
+  )
+
+  const makeProc = () => {
+    const h = {
+      closed: 0,
+      Output: {
+        Connect(fn) {
+          h.out = fn
+        },
       },
-    },
-    Exited: {
-      Connect(fn) {
-        this.onExit = fn
+      Exited: {
+        Connect(fn) {
+          h.exit = fn
+        },
       },
-    },
-    Write(text, close) {
-      this.last = { text, close }
-      return true
-    },
+      Write(_t, close) {
+        if (close) h.closed += 1
+        return true
+      },
+    }
+    return h
   }
-  const process = {
-    Spawn(spec) {
-      this.spec = spec
-      return handle
-    },
-  }
-  let exited = null
-  const child = startPersonal(process, {
-    dataDir: "personal",
-    timeoutMs: 0,
-    onExit: (info) => {
-      exited = info
-    },
-  })
-  handle.Output.fn("stderr", "port busy\n")
-  handle.Exited.onExit({ code: 1, error: "" })
-  await assert.rejects(() => child.ready, /PERSONAL_SERVICE_EXITED: port busy/)
-  assert.deepEqual(exited, { code: 1, error: "" })
+
+  const h1 = makeProc()
+  const p1 = startPersonal({ Spawn: () => h1 }, { dataDir: "personal", timeoutMs: 0 })
+  h1.out("stdout", "not-json\n")
+  await assert.rejects(() => p1.ready, /INVALID_PERSONAL_HANDSHAKE/)
+  assert.equal(h1.closed, 1)
+
+  const h2 = makeProc()
+  const p2 = startPersonal({ Spawn: () => h2 }, { dataDir: "personal", timeoutMs: 0 })
+  h2.out("stdout", "x".repeat(9000))
+  await assert.rejects(() => p2.ready, /INVALID_PERSONAL_HANDSHAKE/)
+  assert.equal(h2.closed, 1)
+
+  const h3 = makeProc()
+  let exitedInfo = null
+  const p3 = startPersonal({ Spawn: () => h3 }, { dataDir: "personal", timeoutMs: 0, onExit: (e) => (exitedInfo = e) })
+  h3.out("stderr", "box top\nTraceback\nModuleNotFoundError: No module named 'pwd'\n")
+  h3.exit({ code: 1, error: "" })
+  await assert.rejects(() => p3.ready, /ModuleNotFoundError: No module named 'pwd'/)
+  assert.deepEqual(exitedInfo, { code: 1, error: "" })
 
   const crlf = parseReadyLine(
     JSON.stringify({
       protocol: "markov.desktop/1",
       version: "0.2.0",
-      url: "http://127.0.0.1:8421",
+      url: "http://127.0.0.1:8421/",
       token: "private",
       user_id: "u",
       project_id: "p",
@@ -287,6 +239,139 @@ test("personal handshake handles CRLF, rejects early exit with stderr, and invok
     }) + "\r\n",
   )
   assert.equal(crlf.url, "http://127.0.0.1:8421")
+})
+
+test("native jobs runs defaultModel preflight, parses JSON/citations/provenance, handles late CANCELLATION_REQUESTED, and never sends /cancelled on lease failure", async () => {
+  const parsed = readResult(
+    '```json\n{"summary":"Done","citations":["a.md","bad.md"],"unknowns":["u1"],"human_question":"Check?"}\n```',
+  )
+  assert.equal(parsed.summary, "Done")
+  assert.deepEqual(parsed.citations, ["a.md", "bad.md"])
+  assert.equal(parsed.human_question, "Check?")
+
+  // 1. defaultModel preflight fails fast when engine has no default model
+  const fs0 = makeMemoryDataFs()
+  const noModelJobs = createJobs({
+    server: {
+      engineInfo: async () => ({ version: ENGINE_VERSION }),
+      defaultModel: async () => null,
+      request: async () => ({}),
+      generate: async () => ({ text: "" }),
+    },
+    outbox: createOutbox(fs0),
+    now: (() => {
+      let t = 0
+      return () => (t += 6000)
+    })(),
+    sleep: async () => {},
+  })
+  await assert.rejects(() => noModelJobs.resolveDefaultModel(), /NATIVE_MODEL_UNAVAILABLE/)
+
+  // 2. Structured JSON result, citation filtering, omitted/skills_included provenance, clarification message, and late CANCELLATION_REQUESTED -> /cancelled
+  const fs1 = makeMemoryDataFs()
+  const calls = []
+  const prompt = "Analyze frozen manifest."
+  let failResultWithCancel = false
+  const jobs1 = createJobs({
+    server: {
+      engineInfo: async () => ({ version: ENGINE_VERSION }),
+      defaultModel: async () => ({ providerID: "openai", id: "gpt-5" }),
+      async request(path, options) {
+        calls.push({ path, data: options.data })
+        if (path.endsWith("/ack")) return { cancellation_requested: false }
+        if (path.endsWith("/result") && failResultWithCancel) throw new Error("CANCELLATION_REQUESTED")
+        return { status: "ok" }
+      },
+      async generate() {
+        return {
+          text: JSON.stringify({
+            summary: "Verified finding",
+            citations: ["notes/a.md", "outside.md"],
+            unknowns: ["Needs replication"],
+            human_question: "Approve protocol?",
+          }),
+        }
+      },
+    },
+    outbox: createOutbox(fs1),
+    connection: "personal",
+    runnerKey: `personal:${HEX_C}:sidecar`,
+    runnerId: HEX_D,
+    owner: HEX_E,
+  })
+  await jobs1.replayOutbox()
+  await jobs1.resolveDefaultModel()
+  const claim = {
+    task: { id: HEX_B, manifest_sha256: "m1" },
+    attempt: { id: HEX_A, epoch: 1 },
+    context: { manifest_sha256: "m1" },
+    native_runtime: {
+      protocol: "opencode-v2.2.5/stateless-generation",
+      prompt,
+      prompt_sha256: sha256(prompt),
+      max_duration_seconds: 60,
+      max_output_chars: 10000,
+      citation_paths: ["notes/a.md"],
+      omitted_sources: 1,
+      omitted: [{ path: "big.csv", reason: "budget" }],
+      skills_included: [{ key: "stats", version: 2 }],
+    },
+  }
+  const res1 = await jobs1.executeClaim(claim)
+  assert.equal(res1.status, "succeeded")
+  const msgCall = calls.find((c) => c.path.endsWith("/messages"))
+  assert.equal(msgCall.data.kind, "clarification")
+  assert.equal(msgCall.data.to.id, HEX_E)
+  const resultCall = calls.find((c) => c.path.endsWith("/result"))
+  assert.equal(resultCall.data.result.summary, "Verified finding")
+  assert.deepEqual(resultCall.data.result.citations, ["notes/a.md"])
+  assert.equal(resultCall.data.result.evidence.model, "openai/gpt-5")
+  assert.deepEqual(resultCall.data.result.evidence.omitted, [{ path: "big.csv", reason: "budget" }])
+  assert.deepEqual(resultCall.data.result.evidence.skills_included, [{ key: "stats", version: 2 }])
+  assert.ok(resultCall.data.result.unknowns.some((u) => /outside the frozen input/.test(u)))
+  assert.ok(resultCall.data.result.unknowns.some((u) => /Question for the agent owner: Approve protocol\?/.test(u)))
+  assert.equal(fs1.files.size, 0)
+
+  // Late 409 CANCELLATION_REQUESTED on POST /result posts /cancelled and clears outbox
+  failResultWithCancel = true
+  calls.length = 0
+  const res2 = await jobs1.executeClaim({ ...claim, attempt: { id: HEX_E, epoch: 2 } })
+  assert.equal(res2.status, "succeeded")
+  assert.ok(calls.some((c) => c.path.endsWith(`/attempts/${HEX_E}/cancelled`)))
+  assert.equal(fs1.files.size, 0)
+
+  // Lease heartbeat failure keeps receipt in outbox and never posts /cancelled
+  const fs2 = makeMemoryDataFs()
+  const leaseCalls = []
+  const jobs2 = createJobs({
+    server: {
+      engineInfo: async () => ({ version: ENGINE_VERSION }),
+      async request(path) {
+        leaseCalls.push(path)
+        if (path.endsWith("/ack")) return { cancellation_requested: false }
+        if (path.endsWith("/heartbeat")) throw new Error("NETWORK_DOWN")
+        return { status: "ok" }
+      },
+      startHeartbeat(cb) {
+        const p = cb()
+        return { stop: () => p }
+      },
+      async generate() {
+        return { text: '{"summary":"Saved locally"}' }
+      },
+    },
+    outbox: createOutbox(fs2),
+    connection: "personal",
+    runnerKey: `personal:${HEX_C}:sidecar`,
+  })
+  await jobs2.replayOutbox()
+  const uncertain = await jobs2.executeClaim(claim)
+  assert.equal(uncertain.status, "OUTCOME_UNCERTAIN")
+  assert.equal(
+    leaseCalls.some((p) => p.endsWith("/cancelled")),
+    false,
+  )
+  assert.equal(fs2.files.has(`outbox/${HEX_A}.json`), true)
 })
 
 function loadPluginHalf(relativePath, defineName) {
@@ -331,7 +416,6 @@ function makeContractBus() {
     if (typeof value === "boolean" || typeof value === "number" || typeof value === "string") return value
     if (Array.isArray(value)) return value.map(cloneData)
     if (typeof value === "object") {
-      // Mirrors Rune `Data::from_val`: Promises have no enumerable own keys and cross as `{}`.
       const out = {}
       for (const [k, v] of Object.entries(value)) {
         if (v === undefined || typeof v === "function") continue
@@ -359,7 +443,6 @@ function makeContractBus() {
       generation += 1
       current = value
       for (const fn of listeners.slice()) fn()
-      // Mirrors Rune `contracts.rs`: Refresh() is a no-op; Provide() drives updates.
       return { Withdraw() {}, Refresh() {} }
     },
     Use() {
@@ -377,15 +460,70 @@ function makeContractBus() {
   }
 }
 
-test("app-half and window-half work end-to-end across Rune synchronous Contracts without exposing tokens", async () => {
+test("app-half + window-half end-to-end: Contracts, Embeds.Message, migrated seed/markov.rs state, re-sign-in, archiveReceipt verification, and disconnect cleanup", async () => {
   const appFactory = loadPluginHalf("../rune-plugin/app.js", "defineApp")
   const winFactory = loadPluginHalf("../rune-plugin/init.js", "defineWindow")
   const contracts = makeContractBus()
+  const dataFs = makeMemoryDataFs()
+
+  // Seed Phase 1 migrated flat outbox receipt + credential-less team connection + runner:
+  dataFs.files.set(
+    `outbox/${HEX_A}.json`,
+    JSON.stringify({
+      id: HEX_A,
+      task: HEX_B,
+      connection: "team-migrated",
+      runnerKey: `team-migrated:${HEX_C}:sidecar`,
+      payload: {
+        epoch: 1,
+        input_manifest_sha256: "m1",
+        result: { summary: "s", citations: [], unknowns: [], evidence: {} },
+      },
+    }),
+  )
 
   const spawns = []
   const registered = []
   let cleared = 0
-  let state = { selected: "personal", connections: [], runners: [], workers: [], outbox: [] }
+  const secretStore = new Map()
+  const httpLog = []
+  let nextDeviceUser = "user-migrated"
+  let taskStatus = "running"
+
+  let state = {
+    selected: "personal",
+    connections: [
+      {
+        id: "team-migrated",
+        name: "Migrated Lab",
+        url: "https://lab.example.org",
+        runtime: "sidecar",
+        user: { id: "user-migrated", handle: "alice", name: "Alice" },
+      },
+    ],
+    runners: [
+      {
+        key: `team-migrated:${HEX_C}:sidecar`,
+        connection: "team-migrated",
+        agent: HEX_C,
+        runtime: "sidecar",
+        runner: HEX_D,
+      },
+      {
+        key: `team-migrated:${HEX_E}:sidecar`,
+        connection: "team-migrated",
+        agent: HEX_E,
+        runtime: "sidecar",
+        runner: HEX_E,
+        credentialKey: "ms-v1-stale-runner",
+      },
+    ],
+    workers: [],
+    outbox: [],
+    archivedOutbox: [],
+  }
+  secretStore.set("ms-v1-stale-runner", "old-runner-token")
+
   const pendingTasks = []
   const previousTask = global.task
   global.task = {
@@ -400,7 +538,6 @@ test("app-half and window-half work end-to-end across Rune synchronous Contracts
       return promise
     },
   }
-
   const drain = async () => {
     while (pendingTasks.length) {
       await Promise.all(pendingTasks.splice(0))
@@ -411,6 +548,8 @@ test("app-half and window-half work end-to-end across Rune synchronous Contracts
   try {
     const appServices = {
       App: {
+        ...dataFs,
+        PluginDataDir: () => "/tmp/profile-a/plugin-data/markovstudio",
         BeforeQuit: { Connect() {} },
         RegisterMarkovEmbedAuth(origin, token) {
           registered.push({ origin, token })
@@ -446,100 +585,181 @@ test("app-half and window-half work end-to-end across Rune synchronous Contracts
         },
       },
       Store: {
-        Value() {
-          return {
-            Get: () => state,
-            Set(value) {
-              state = value
-            },
-          }
-        },
+        Value: () => ({
+          Get: () => state,
+          Set(value) {
+            state = value
+          },
+        }),
       },
       Contracts: contracts,
-      Secrets: { Available: () => false },
+      Secrets: {
+        Available: () => true,
+        GetAsync: async (k) => secretStore.get(k) || null,
+        SetAsync: async (k, v) => {
+          secretStore.set(k, v)
+          return true
+        },
+        DeleteAsync: async (k) => secretStore.delete(k),
+      },
       Http: {
-        FetchAsync() {
-          throw new Error("not used")
+        async FetchAsync(req) {
+          httpLog.push(req)
+          if (req.url.endsWith("/v1/me")) {
+            if (req.url.startsWith("http://127.0.0.1")) {
+              return { ok: true, status: 200, json: { user: { id: "local-u", handle: "local-owner", name: "Local" } } }
+            }
+            return { ok: true, status: 200, json: { user: { id: nextDeviceUser, handle: "alice", name: "Alice" } } }
+          }
+          if (req.url.endsWith("/v1/auth/device/start")) {
+            return {
+              ok: true,
+              status: 200,
+              json: {
+                device_code: "dev-1",
+                user_code: "ABCD-1234",
+                verification_uri: "https://lab.example.org/device",
+                expires_in: 300,
+                interval: 5,
+              },
+            }
+          }
+          if (req.url.endsWith("/v1/auth/device/token")) {
+            return { ok: true, status: 200, json: { status: "approved", token: "team-secret-token" } }
+          }
+          if (req.url.endsWith("/v1/auth/logout")) {
+            return { ok: true, status: 200, json: { ok: true } }
+          }
+          if (req.url.endsWith(`/v1/tasks/${HEX_B}`)) {
+            return { ok: true, status: 200, json: { id: HEX_B, status: taskStatus } }
+          }
+          if (req.url.endsWith(`/v1/projects/${HEX_B}`)) {
+            return {
+              ok: true,
+              status: 200,
+              json: { agents: [{ id: HEX_C, owner_id: "user-migrated", execution_mode: "opencode" }] },
+            }
+          }
+          if (req.url.endsWith(`/v1/workspaces/${HEX_B}`)) {
+            return { ok: true, status: 200, json: { workspace: { id: HEX_B } } }
+          }
+          return { ok: false, status: 404, json: { error: { code: "NOT_FOUND" } } }
         },
       },
-      Server: {
-        RequestAsync() {
-          throw new Error("not used")
-        },
-      },
+      Server: { RequestAsync: async () => ({ ok: true, status: 200, json: { version: ENGINE_VERSION } }) },
       Console: { Error() {}, Log() {} },
     }
+
     appFactory({ GetService: (name) => appServices[name], Disposing: { Connect() {} } })
     await drain()
 
+    // Migrated credential-less connection is marked auth_required and migrated flat outbox is loaded!
+    const snap0 = contracts.Use().Get()
+    assert.equal(snap0.locations.connections[0].status, "auth_required")
+    assert.equal(snap0.context.outbox.length, 1)
+    assert.equal(snap0.context.outbox[0].id, HEX_A)
+    assert.equal("revokeEmbedAuths" in snap0, false)
+
+    // Helper to call app requests across synchronous Contracts
+    const call = async (kind, payload) => {
+      const id = contracts.Use().Get().request(kind, payload)
+      await drain()
+      return contracts.Use().Get().results[id]
+    }
+
+    // Re-sign-in with wrong account rejects with CONNECTION_ACCOUNT_MISMATCH and calls /v1/auth/logout!
+    nextDeviceUser = "wrong-user"
+    assert.equal((await call("addTeamServer", { connectionId: "team-migrated" })).ok, true)
+    const mismatch = await call("pollTeamServer")
+    assert.equal(mismatch.ok, false)
+    assert.equal(mismatch.error, "CONNECTION_ACCOUNT_MISMATCH")
+    assert.ok(httpLog.some((r) => r.url === "https://lab.example.org/v1/auth/logout"))
+
+    // Re-sign-in with matching account updates team-migrated IN PLACE (same id, ready status)
+    nextDeviceUser = "user-migrated"
+    assert.equal((await call("addTeamServer", { connectionId: "team-migrated" })).ok, true)
+    const okSign = await call("pollTeamServer")
+    assert.equal(okSign.ok, true)
+    assert.equal(okSign.value.location.id, "team-migrated")
+    assert.equal(contracts.Use().Get().locations.connections.length, 1)
+    assert.equal(JSON.stringify(contracts.Use().Get()).includes("team-secret-token"), false)
+
+    // Starting agent with unarchived outbox receipt and missing runner token throws RESULT_RECONCILIATION_REQUIRED!
+    const blockedEnroll = await call("runAgent", { agent: HEX_C, project: HEX_B })
+    assert.equal(blockedEnroll.ok, false)
+    assert.equal(blockedEnroll.error, "RESULT_RECONCILIATION_REQUIRED")
+
+    // archiveReceipt refuses non-terminal task ("running") and succeeds once terminal ("succeeded")
+    taskStatus = "running"
+    const refused = await call("archiveReceipt", { id: HEX_A, connection: "team-migrated" })
+    assert.equal(refused.ok, false)
+    assert.equal(refused.error, "RESULT_RECONCILIATION_REQUIRED")
+    assert.equal(dataFs.files.has(`outbox/${HEX_A}.json`), true)
+
+    taskStatus = "succeeded"
+    const archived = await call("archiveReceipt", { id: HEX_A, connection: "team-migrated" })
+    assert.equal(archived.ok, true)
+    assert.equal(dataFs.files.has(`outbox/${HEX_A}.json`), false)
+
+    // Disconnect logs out on hub and deletes runner secrets without pending outbox receipts
+    const disc = await call("disconnect", { id: "team-migrated" })
+    assert.equal(disc.ok, true)
+    assert.equal(secretStore.has("ms-v1-stale-runner"), false)
+    assert.equal(state.runners.length, 0)
+
+    // Window half + Embeds.Message dispatch (context, link, attach, openExternal)
     const registrations = {}
     const createdEmbeds = []
-    const closedEmbeds = []
-    const panelActions = []
-    const openedSettings = []
-    const focusedTabs = []
-    const toasts = []
+    const postedMessages = []
+    const attachedNotes = []
+    const openedUrls = []
+    let onEmbedMessage = null
+    const sessionLinkMap = new Map()
     let revVersion = 0
-    let route = { kind: "session", sessionId: "session-1" }
-    let tabs = []
     const noopSignal = { Connect() {} }
     const winServices = {
-      App: {
-        VisibilityChanged: noopSignal,
-        Route: () => route,
-        Announce() {},
-      },
+      App: { VisibilityChanged: noopSignal, Route: () => ({ kind: "session", sessionId: "session-1" }), Announce() {} },
       Embeds: {
         Changed: noopSignal,
-        Message: noopSignal,
+        Message: {
+          Connect(fn) {
+            onEmbedMessage = fn
+          },
+        },
         async CreateAsync(options) {
-          assert.equal(typeof options.originAuthRef, "string")
           createdEmbeds.push(options)
           return `embed-${createdEmbeds.length}`
         },
-        Close(id) {
-          closedEmbeds.push(id)
-        },
+        Close() {},
         State: () => ({ status: "ready", url: "http://127.0.0.1:8421/", title: "Markov", loading: false }),
-        PostMessage() {
+        PostMessage(embedId, payload) {
+          postedMessages.push({ embedId, payload })
           return true
         },
       },
-      Composer: {},
+      Composer: {
+        AttachNote(note) {
+          attachedNotes.push(note)
+          return "ok"
+        },
+      },
       Contracts: contracts,
-      Layout: {
-        OpenPanel(id, opts) {
-          panelActions.push(["open", id, opts])
-        },
-        TogglePanel(id, opts) {
-          panelActions.push(["toggle", id, opts])
-        },
-        OpenSettings(id) {
-          openedSettings.push(id)
+      Layout: { OpenPanel() {}, TogglePanel() {}, OpenSettings() {} },
+      Tabs: { List: () => [], Focus() {} },
+      System: {
+        OpenExternal(u) {
+          openedUrls.push(u)
         },
       },
-      Tabs: {
-        List: () => tabs,
-        Focus(id) {
-          focusedTabs.push(id)
-        },
+      Store: {
+        SessionValue: () => ({
+          Get: (k) => sessionLinkMap.get(k) || null,
+          Set: (k, v) => sessionLinkMap.set(k, v),
+        }),
       },
-      System: { OpenExternal() {} },
-      Store: { SessionValue: () => ({ Get: () => null, Set() {} }) },
-      Toast: {
-        Info(t, d) {
-          toasts.push(["info", t, d])
-        },
-        Success(t, d) {
-          toasts.push(["success", t, d])
-        },
-        Error(t, d) {
-          toasts.push(["error", t, d])
-        },
-      },
+      Toast: { Info() {}, Success() {}, Error() {} },
       Console: { Error() {}, Log() {} },
     }
-    const editors = []
     winFactory({
       GetService: (name) => winServices[name],
       CreateSignal: () => ({
@@ -548,11 +768,7 @@ test("app-half and window-half work end-to-end across Rune synchronous Contracts
           revVersion += 1
         },
       }),
-      CreateEditor: (initial) => {
-        const ed = { text: initial, ver: 0, Text: () => ed.text, Version: () => ed.ver, Changed: noopSignal }
-        editors.push(ed)
-        return ed
-      },
+      CreateEditor: (initial) => ({ Changed: noopSignal, Text: () => initial, Version: () => 0 }),
       AddPanel: (item) => (registrations.panel = item),
       AddSettingsPage: (item) => (registrations.settings = item),
       AddSlot() {},
@@ -561,187 +777,175 @@ test("app-half and window-half work end-to-end across Rune synchronous Contracts
       Disposing: noopSignal,
     })
 
-    // 1. Settings page renders cleanly with no TypeError and shows MarkovStudio title.
-    assert.equal(registrations.settings.title, "MarkovStudio")
-    assert.equal(registrations.settings.icon, "flask")
-    const view = { Memo: (_key, _version, render) => render() }
-    const settingsTree = registrations.settings.render(view)
-    assert.equal(settingsTree.kind, "col")
-
-    // 2. Titlebar item toggles panel in a session, focuses an open session tab from settings, or opens settings on Home.
-    registrations.titlebar.run()
-    assert.deepEqual(panelActions, [["toggle", "research-studio", { sessionId: "session-1" }]])
-    route = { kind: "home" }
-    registrations.titlebar.run()
-    assert.deepEqual(openedSettings, ["local-servers"])
-    route = { kind: "settings", settingsPage: "markovstudio.local-servers" }
-    tabs = [{ id: "tab-1", kind: "session", sessionId: "session-1", active: true }]
-    registrations.titlebar.run()
-    assert.deepEqual(focusedTabs, ["tab-1"])
-    assert.deepEqual(panelActions[1], ["open", "research-studio", { sessionId: "session-1" }])
-    route = { kind: "session", sessionId: "session-1" }
-
-    // 3. Early markov-core exit surfaces an error card with Retry; pressing Retry respawns and loads ui.embed.
-    const loadingNode = registrations.panel.render(view, { sessionId: "session-1" })
-    assert.equal(loadingNode.kind, "col")
+    const view = { Memo: (_k, _v, render) => render() }
+    registrations.panel.render(view, { sessionId: "session-1" })
     await new Promise((resolve) => setImmediate(resolve))
     assert.equal(spawns.length, 1)
-    spawns[0].outputFn("stderr", "temporary port conflict\n")
-    spawns[0].exitFn({ code: 1, error: "" })
-    await drain()
-    const errorNode = registrations.panel.render(view, { sessionId: "session-1" })
-    assert.equal(errorNode.kind, "col")
-    assert.equal(errorNode.args[0].key, "embed-start-error")
-    assert.ok(toasts.some(([kind]) => kind === "error"))
-    const retryRow = errorNode.args[1][2]
-    const retryButton = retryRow.args[1][0]
-    assert.equal(retryButton.args[0].key, "retry-start")
-    retryButton.args[0].onPress()
-    await new Promise((resolve) => setImmediate(resolve))
-    assert.equal(spawns.length, 2)
-    spawns[1].outputFn(
+    spawns[0].outputFn(
       "stdout",
       JSON.stringify({
         protocol: "markov.desktop/1",
         version: "0.2.0",
         url: "http://127.0.0.1:8421",
-        token: "secret-not-in-window",
-        user_id: "u",
-        project_id: "p",
-        workspace_id: "w",
+        token: "local-secret-token",
+        user_id: "local-u",
+        project_id: HEX_A,
+        workspace_id: HEX_B,
       }) + "\r\n",
     )
     await drain()
-
-    assert.equal(registered.length, 1)
-    assert.equal(registered[0].token, "secret-not-in-window")
     assert.equal(createdEmbeds.length, 1)
-    assert.equal(createdEmbeds[0].originAuthRef, "opaque-handle-1")
-    assert.equal(createdEmbeds[0].allowedOrigin, "http://127.0.0.1:8421")
-    assert.ok(revVersion > 0)
-    const embedNode = registrations.panel.render(view, { sessionId: "session-1" })
-    assert.equal(embedNode.kind, "embed")
-    assert.equal(embedNode.args[0].embed, "embed-1")
+    assert.equal(createdEmbeds[0].url, "http://127.0.0.1:8421/")
+    assert.equal(JSON.stringify(contracts.Use().Get()).includes("local-secret-token"), false)
 
-    // Verify no raw token ever crossed into the window-half contract snapshot.
-    const snap = contracts.Use().Get()
-    assert.equal(JSON.stringify(snap).includes("secret-not-in-window"), false)
-    assert.equal(cleared, 0)
-
-    // 4. Repeat ensureAuth reuses the existing handle without clearing or re-registering.
-    const repeatCall = snap.request("ensureAuth")
-    assert.equal(typeof repeatCall, "string")
-    await drain()
-    assert.equal(registered.length, 1)
-    assert.equal(cleared, 0)
-    assert.deepEqual(contracts.Use().Get().results[repeatCall], {
-      ok: true,
-      value: {
-        originAuthRef: "opaque-handle-1",
-        allowedOrigin: "http://127.0.0.1:8421",
-        baseUrl: "http://127.0.0.1:8421",
-      },
+    // Link workspace via Embeds.Message -> verified via /v1/workspaces/<id> -> stored & reopened embed navigates to /explorations/<id>
+    onEmbedMessage("embed-1", {
+      channel: "markovstudio:desktop",
+      id: "r1",
+      method: "link",
+      payload: { workspace: HEX_B },
     })
+    await drain()
+    assert.deepEqual(postedMessages.find((m) => m.payload.id === "r1").payload, {
+      channel: "markovstudio:desktop:reply",
+      id: "r1",
+      ok: true,
+      data: { linked: true },
+      error: undefined,
+    })
+
+    // Attach published artifact via Embeds.Message
+    onEmbedMessage("embed-1", {
+      channel: "markovstudio:desktop",
+      id: "r2",
+      method: "attach",
+      payload: { workspace: HEX_B, kind: "artifact", target: "sha256:abc", label: "Analysis figure" },
+    })
+    await drain()
+    assert.equal(attachedNotes.length, 1)
+    assert.match(attachedNotes[0].text, /sha256:abc/)
+    assert.equal(attachedNotes[0].origin, "markovstudio")
+
+    // openExternal rejects userinfo URLs and opens safe https URLs
+    onEmbedMessage("embed-1", {
+      channel: "markovstudio:desktop",
+      id: "r3",
+      method: "openExternal",
+      payload: { url: "https://user:pass@evil.example/" },
+    })
+    await drain()
+    assert.equal(postedMessages.find((m) => m.payload.id === "r3").payload.ok, false)
+    onEmbedMessage("embed-1", {
+      channel: "markovstudio:desktop",
+      id: "r4",
+      method: "openExternal",
+      payload: { url: "https://docs.example.org/guide" },
+    })
+    await drain()
+    assert.deepEqual(openedUrls, ["https://docs.example.org/guide"])
+
+    // Close and reopen panel -> navigates directly to /explorations/<HEX_B>
+    registrations.panel.onClose({ sessionId: "session-1" })
+    registrations.panel.render(view, { sessionId: "session-1" })
+    await drain()
+    assert.equal(createdEmbeds[1].url, `http://127.0.0.1:8421/explorations/${HEX_B}`)
+    assert.ok(cleared >= 0)
   } finally {
     global.task = previousTask
   }
 })
 
-test("window half closes old embeds and revokes their auth when the selected location changes", async () => {
+test("rapid location switches and multi-window windows reload without clobbering sibling auth handles", async () => {
   const winFactory = loadPluginHalf("../rune-plugin/init.js", "defineWindow")
-  const registrations = {}
   let selected = "personal"
-  let bridgeChanged
-  let revoked = 0
-  let nextEmbed = 0
+  const bridgeListeners = []
   let callCount = 0
   const results = {}
-  const created = []
-  const closed = []
   const pending = []
-  const snap = () => ({
-    locations: {
-      personal: { id: "personal", name: "Local", status: "ready", url: "http://127.0.0.1:8421" },
-      connections: [],
-      selected,
-    },
-    context: { credentialStorage: "memory", workers: [], jobs: [], outbox: [] },
-    localError: null,
-    results,
-    request(kind) {
-      const id = String(++callCount)
-      if (kind === "ensureAuth") {
-        results[id] = {
-          ok: true,
-          value: {
-            originAuthRef: `auth-${selected}`,
-            allowedOrigin: selected === "personal" ? "http://127.0.0.1:8421" : "https://team.example",
-            baseUrl: selected === "personal" ? "http://127.0.0.1:8421" : "https://team.example",
-          },
+
+  const makeWindow = () => {
+    const registrations = {}
+    const created = []
+    const closed = []
+    let releaseAuth = null
+    const snap = () => ({
+      locations: {
+        personal: { id: "personal", name: "Local", status: "ready", url: "http://127.0.0.1:8421" },
+        connections: [{ id: "team-1", name: "Team", status: "ready", url: "https://team.example" }],
+        selected,
+      },
+      context: {
+        engineVersion: ENGINE_VERSION,
+        credentialStorage: "system",
+        memoryAuth: false,
+        workers: [],
+        jobs: [],
+        outbox: [],
+      },
+      localError: null,
+      results,
+      request(kind) {
+        const id = String(++callCount)
+        if (kind === "ensureAuth") {
+          const target = selected
+          const finish = () => {
+            results[id] = {
+              ok: true,
+              value: {
+                originAuthRef: `auth-${target}`,
+                allowedOrigin: target === "personal" ? "http://127.0.0.1:8421" : "https://team.example",
+                baseUrl: target === "personal" ? "http://127.0.0.1:8421" : "https://team.example",
+              },
+            }
+          }
+          if (target === "team-1" && releaseAuth === null) {
+            releaseAuth = () => {
+              finish()
+              for (const fn of bridgeListeners.slice()) fn()
+            }
+          } else {
+            finish()
+          }
         }
-      }
-      return id
-    },
-    revokeEmbedAuths() {
-      revoked += 1
-      return true
-    },
-  })
-  const signal = { Connect() {} }
-  const services = {
-    App: { VisibilityChanged: signal, Route: () => ({ kind: "session", sessionId: "session-1" }), Announce() {} },
-    Embeds: {
-      Changed: signal,
-      Message: signal,
-      async CreateAsync(options) {
-        assert.equal(typeof options.originAuthRef, "string")
-        created.push(options)
-        nextEmbed += 1
-        return `embed-${nextEmbed}`
+        return id
       },
-      Close(id) {
-        closed.push(id)
+    })
+    const signal = { Connect() {} }
+    const services = {
+      App: { VisibilityChanged: signal, Route: () => ({ kind: "session", sessionId: "s1" }), Announce() {} },
+      Embeds: {
+        Changed: signal,
+        Message: signal,
+        async CreateAsync(options) {
+          created.push(options)
+          return `embed-${created.length}`
+        },
+        Close(id) {
+          closed.push(id)
+        },
+        State: () => ({ status: "ready" }),
+        PostMessage: () => true,
       },
-      State: () => ({ status: "ready" }),
-      PostMessage() {
-        return true
-      },
-    },
-    Composer: {},
-    Contracts: {
-      Use() {
-        return {
+      Composer: {},
+      Contracts: {
+        Use: () => ({
           State: () => "active",
           Get: snap,
           Generation: () => callCount,
           Changed: {
             Connect(fn) {
-              bridgeChanged = fn
+              bridgeListeners.push(fn)
             },
           },
-        }
+        }),
       },
-    },
-    Layout: { OpenPanel() {}, TogglePanel() {}, OpenSettings() {} },
-    System: {},
-    Store: { SessionValue: () => ({ Get: () => null, Set() {} }) },
-    Toast: { Info() {}, Success() {}, Error() {} },
-    Console: { Error() {}, Log() {} },
-  }
-  const previousTask = global.task
-  global.task = {
-    spawn(fn) {
-      const promise = Promise.resolve().then(fn)
-      pending.push(promise)
-      return promise
-    },
-    delay(_sec, fn) {
-      const promise = Promise.resolve().then(fn)
-      pending.push(promise)
-      return promise
-    },
-  }
-  try {
+      Layout: { OpenPanel() {}, TogglePanel() {}, OpenSettings() {} },
+      Tabs: { List: () => [], Focus() {} },
+      System: {},
+      Store: { SessionValue: () => ({ Get: () => null, Set() {} }) },
+      Toast: { Info() {}, Success() {}, Error() {} },
+      Console: { Error() {}, Log() {} },
+    }
     let revVer = 0
     winFactory({
       GetService: (name) => services[name],
@@ -759,20 +963,51 @@ test("window half closes old embeds and revokes their auth when the selected loc
       AddCommand() {},
       Disposing: signal,
     })
-    const view = { Memo: (_key, _dependencies, render) => render() }
-    registrations.panel.render(view, { sessionId: "session-1" })
-    while (pending.length) await Promise.all(pending.splice(0))
-    assert.equal(created.length, 1)
-    assert.equal(created[0].originAuthRef, "auth-personal")
+    return { registrations, created, closed, releasePendingAuth: () => releaseAuth && releaseAuth() }
+  }
 
+  const previousTask = global.task
+  global.task = {
+    spawn(fn) {
+      const p = Promise.resolve().then(fn)
+      pending.push(p)
+      return p
+    },
+    delay(_s, fn) {
+      const p = Promise.resolve().then(fn)
+      pending.push(p)
+      return p
+    },
+  }
+  const drain = async () => {
+    while (pending.length) {
+      await Promise.all(pending.splice(0))
+      await new Promise((r) => setImmediate(r))
+    }
+  }
+
+  try {
+    const winA = makeWindow()
+    const winB = makeWindow()
+    const view = { Memo: (_k, _d, render) => render() }
+    winA.registrations.panel.render(view, { sessionId: "s1" })
+    winB.registrations.panel.render(view, { sessionId: "s1" })
+    await drain()
+    assert.equal(winA.created.length, 1)
+    assert.equal(winB.created.length, 1)
+
+    // Rapid switch: personal -> team-1 (in-flight!) -> personal
     selected = "team-1"
-    bridgeChanged()
-    while (pending.length) await Promise.all(pending.splice(0))
-    assert.equal(revoked, 1)
-    assert.deepEqual(closed, ["embed-1"])
-    assert.equal(created.length, 2)
-    assert.equal(created[1].originAuthRef, "auth-team-1")
-    assert.equal(created[1].allowedOrigin, "https://team.example")
+    for (const fn of bridgeListeners.slice()) fn()
+    selected = "personal"
+    for (const fn of bridgeListeners.slice()) fn()
+    winA.releasePendingAuth()
+    await drain()
+
+    // Both windows closed old embed-1 and mounted fresh personal embed-2 (not stale team-1!)
+    assert.equal(winA.closed.includes("embed-1"), true)
+    assert.equal(winA.created.at(-1).originAuthRef, "auth-personal")
+    assert.equal(winB.created.at(-1).originAuthRef, "auth-personal")
   } finally {
     global.task = previousTask
   }

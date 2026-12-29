@@ -52,7 +52,7 @@ import {
 import { useAction } from '../hooks'
 import { useApp } from '../context'
 import { AgentRuntime } from '../DesktopActions'
-import { desktopAvailable } from '../desktop'
+import { useDesktopBridge } from '../desktop'
 import {
   DEFAULT_AGENT_BOUNDARIES,
   boundaryPills,
@@ -1172,9 +1172,16 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
   const [tagline, setTagline] = useState(existing?.tagline ?? '')
   const [capabilityText, setCapabilityText] = useState((existing?.capabilities ?? []).join(', '))
   const [instructions, setInstructions] = useState(existing?.instructions ?? '')
+  const desktopBridge = useDesktopBridge()
+  const [modeTouched, setModeTouched] = useState(false)
   const [mode, setMode] = useState(
-    existing?.execution_mode ?? (desktopAvailable() ? 'opencode' : 'hosted'),
+    existing?.execution_mode ?? (desktopBridge ? 'opencode' : 'hosted'),
   )
+  useEffect(() => {
+    if (!existing && desktopBridge && !modeTouched) {
+      setMode('opencode')
+    }
+  }, [existing, desktopBridge, modeTouched])
   const [modelProfile, setModelProfile] = useState(existing?.model_profile ?? '')
   const [policy, setPolicy] = useState<AgentPolicy>(existing?.policy ?? 'auto')
   const [allowedOps, setAllowedOps] = useState<AgentOperation[]>(
@@ -1349,6 +1356,7 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
               value={mode}
               onChange={(e) => {
                 const next = e.target.value as 'hosted' | 'connector' | 'opencode' | 'acp'
+                setModeTouched(true)
                 setMode(next)
                 if (next !== 'hosted') setModelProfile('')
                 if (next === 'acp') setPolicy('manual')
@@ -1357,7 +1365,7 @@ function AgentModal({ existing, onClose }: { existing?: Agent; onClose: () => vo
               <option value="hosted">Markov hosted · shared-context analysis</option>
               <option value="connector">My own environment · enroll a connector</option>
               <option value="opencode">
-                {desktopAvailable()
+                {desktopBridge
                   ? "MarkovStudio · my own engine, on this location's runtime"
                   : 'Live OpenCode session · connect via markov session connect'}
               </option>

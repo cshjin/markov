@@ -1,7 +1,10 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
+const { safeId } = require("./lib/outbox.js")
+const { parseHttpUrl } = require("./lib/url.js")
 
 const CALL_TIMEOUT_MS = 35000
+const ATTACHMENT_KINDS = new Set(["exploration", "checkpoint", "artifact", "task", "publication"])
 
 module.exports = plugin.defineWindow((ctx) => {
   const App = ctx.GetService("App")
@@ -52,7 +55,6 @@ module.exports = plugin.defineWindow((ctx) => {
       ? initialSnap.locations.selected
       : undefined
   let locationEpoch = 0
-  let switchingEmbeds = false
   let disposed = false
 
   function logError(message) {
@@ -153,14 +155,10 @@ module.exports = plugin.defineWindow((ctx) => {
     wakeBridgeWaiters(snap)
     collectResults(snap)
     const selected = snap && snap.locations && snap.locations.selected
-    if (
-      typeof selected === "string" &&
-      selectedLocation !== undefined &&
-      selected !== selectedLocation &&
-      !switchingEmbeds
-    ) {
+    if (typeof selected === "string" && selectedLocation !== undefined && selected !== selectedLocation) {
+      selectedLocation = selected
       locationEpoch += 1
-      switchingEmbeds = true
+      const epoch = locationEpoch
       const sessions = new Set([...embedBySession.keys(), ...embedding.keys()])
       for (const [sessionId, embedId] of Array.from(embedBySession.entries())) {
         Embeds.Close(embedId)
@@ -170,22 +168,27 @@ module.exports = plugin.defineWindow((ctx) => {
         embedErrors.delete(sessionId)
       }
       embedding.clear()
-      if (snap && typeof snap.revokeEmbedAuths === "function") snap.revokeEmbedAuths()
-      task.spawn(async () => {
-        try {
-          for (const sessionId of sessions) await ensureEmbed(sessionId)
-        } catch (error) {
-          const msg = (error && error.message) || String(error)
-          logError(`location reload failed: ${msg}`)
-          showToast("error", "Could not reload Research Studio", msg)
-          App.Announce(`Markov location changed but the embedded workspace could not reload: ${msg}`)
-        } finally {
-          switchingEmbeds = false
-          markChanged()
-        }
-      })
+      if (sessions.size > 0) {
+        task.spawn(async () => {
+          try {
+            for (const sessionId of sessions) {
+              if (disposed || epoch !== locationEpoch) return
+              await ensureEmbed(sessionId)
+            }
+          } catch (error) {
+            if (disposed || epoch !== locationEpoch) return
+            const msg = (error && error.message) || String(error)
+            logError(`location reload failed: ${msg}`)
+            showToast("error", "Could not reload Research Studio", msg)
+            App.Announce(`Markov location changed but the embedded workspace could not reload: ${msg}`)
+          } finally {
+            markChanged()
+          }
+        })
+      }
+    } else if (typeof selected === "string") {
+      selectedLocation = selected
     }
-    if (typeof selected === "string") selectedLocation = selected
     markChanged()
   }
 
@@ -202,6 +205,14 @@ module.exports = plugin.defineWindow((ctx) => {
     markChanged()
   })
 
+  function linkedWorkspaceFor(sid, locationId) {
+    const linked = sid ? sessionLinks.Get(sid) : null
+    if (linked && typeof linked === "object" && linked.location === locationId && safeId(linked.workspace)) {
+      return linked.workspace
+    }
+    return null
+  }
+
   async function ensureEmbed(sessionId) {
     const sid = sessionId || "default"
     if (embedBySession.has(sid)) return embedBySession.get(sid)
@@ -217,9 +228,13 @@ module.exports = plugin.defineWindow((ctx) => {
         if (!auth || typeof auth.originAuthRef !== "string" || typeof auth.allowedOrigin !== "string") {
           throw new Error("PERSONAL_SERVICE_UNAVAILABLE")
         }
-        const origin = new URL(auth.allowedOrigin).origin
+        const origin = parseHttpUrl(auth.allowedOrigin).origin
+        const snap = snapshot()
+        const currentLocationId = (snap && snap.locations && snap.locations.selected) || selectedLocation || "personal"
+        const linkedWorkspace = linkedWorkspaceFor(sid, currentLocationId)
+        const initialUrl = linkedWorkspace ? `${origin}/explorations/${linkedWorkspace}` : `${origin}/`
         const id = await Embeds.CreateAsync({
-          url: `${origin}/`,
+          url: initialUrl,
           title: "Markov Research Studio",
           width: 1100,
           height: 760,
@@ -318,32 +333,45 @@ module.exports = plugin.defineWindow((ctx) => {
           case "context": {
             const base = await callApp("context")
             const sessionId = sessionByEmbed.get(embedId)
-            const linkedWorkspace = sessionId ? sessionLinks.Get(sessionId) : null
+            const locationId = (base && base.location && base.location.id) || "personal"
+            const workspace = linkedWorkspaceFor(sessionId, locationId)
             data = {
               ...base,
               jobs: Array.isArray(base && base.jobs) ? base.jobs : [],
-              session: {
-                title: `OpenCode session ${sessionId || ""}`.trim(),
-                workspace: (linkedWorkspace && linkedWorkspace.workspace) || null,
-              },
+              session: sessionId
+                ? {
+                    title: `OpenCode session ${sessionId}`.trim(),
+                    workspace,
+                  }
+                : null,
             }
             break
           }
           case "link": {
             const sessionId = sessionByEmbed.get(embedId)
             const workspace = payload.payload && payload.payload.workspace
-            if (!sessionId || typeof workspace !== "string" || !workspace) throw new Error("NATIVE_SESSION_REQUIRED")
-            const context = await callApp("context")
+            if (!sessionId) throw new Error("NATIVE_SESSION_REQUIRED")
+            if (!safeId(workspace)) throw new Error("INVALID_WORKSPACE_ID")
+            const verified = await callApp("verifyWorkspace", { workspace })
             sessionLinks.Set(sessionId, {
               workspace,
-              location: (context && context.location && context.location.id) || "personal",
+              location: (verified && verified.location) || "personal",
             })
+            notifyEmbeds()
             data = { linked: true }
             break
           }
           case "openExternal": {
-            const target = new URL(payload.payload && payload.payload.url)
-            if (!["https:", "http:"].includes(target.protocol)) throw new Error("UNSAFE_EXTERNAL_URL")
+            const rawUrl = payload.payload && payload.payload.url
+            let target
+            try {
+              target = parseHttpUrl(rawUrl)
+            } catch {
+              throw new Error("UNSAFE_EXTERNAL_URL")
+            }
+            if (target.hasUserinfo || !["https:", "http:"].includes(target.protocol)) {
+              throw new Error("UNSAFE_EXTERNAL_URL")
+            }
             System.OpenExternal(target.href)
             data = null
             break
@@ -361,17 +389,25 @@ module.exports = plugin.defineWindow((ctx) => {
             const item = payload.payload
             if (
               !item ||
-              typeof item.workspace !== "string" ||
+              !safeId(item.workspace) ||
+              !ATTACHMENT_KINDS.has(item.kind) ||
               typeof item.target !== "string" ||
-              typeof item.label !== "string"
-            )
+              !item.target.trim() ||
+              item.target.length > 256 ||
+              typeof item.label !== "string" ||
+              !item.label.trim() ||
+              item.label.length > 240
+            ) {
               throw new Error("INVALID_ATTACHMENT")
-            const attached = Composer.AttachNote({
-              title: item.label,
-              text: `Markov ${item.kind}: ${item.label}\nExploration: ${item.workspace}\nReference: ${item.target}`,
-              href: item.href,
+            }
+            await callApp("verifyWorkspace", { workspace: item.workspace })
+            const note = {
+              title: item.label.trim(),
+              text: `Markov ${item.kind}: ${item.label.trim()}\nExploration: ${item.workspace}\nReference: ${item.target.trim()}`,
               origin: "markovstudio",
-            })
+              ...(typeof item.href === "string" && item.href ? { href: item.href } : {}),
+            }
+            const attached = Composer.AttachNote(note)
             if (!attached) throw new Error("SESSION_NOT_AVAILABLE")
             data = { attached: true }
             break
@@ -525,51 +561,105 @@ module.exports = plugin.defineWindow((ctx) => {
         () => {
           const snap = snapshot()
           const locations = (snap && snap.locations) || {
-            personal: { id: "personal", kind: "personal", name: "Local", status: "stopped", url: null },
+            personal: {
+              id: "personal",
+              kind: "personal",
+              name: "Local",
+              status: "stopped",
+              url: null,
+              persistentAuth: true,
+            },
             connections: [],
             selected: "personal",
           }
           const context = (snap && snap.context) || {
+            engineVersion: "2.6.7",
             credentialStorage: "unavailable",
+            memoryAuth: true,
             workers: [],
             jobs: [],
             outbox: [],
+            pendingDevice: null,
           }
-          const local = locations.personal || { id: "personal", name: "Local", status: "stopped", url: null }
+          const local = locations.personal || {
+            id: "personal",
+            name: "Local",
+            status: "stopped",
+            url: null,
+            persistentAuth: true,
+          }
           const localError = snap && snap.localError
           const storage = context.credentialStorage || "unavailable"
+          const memoryAuth = context.memoryAuth === true || storage !== "system"
           const connections = Array.isArray(locations.connections) ? locations.connections : []
           const workers = Array.isArray(context.workers) ? context.workers : []
-          const outbox = Array.isArray(context.outbox) ? context.outbox : []
+          const outboxItems = Array.isArray(context.outbox) ? context.outbox : []
+          const activeDevice =
+            deviceInfo ||
+            (context.pendingDevice
+              ? {
+                  connection_id: context.pendingDevice.connectionId,
+                  user_code: context.pendingDevice.userCode,
+                  verification_uri: context.pendingDevice.verificationUri,
+                }
+              : null)
 
-          const locationRows = [local, ...connections].map((location) =>
-            ui.settingsRow(
+          const locationRows = [local, ...connections].map((location) => {
+            const needsAuth = location.id !== "personal" && location.status === "auth_required"
+            const memNote =
+              location.id !== "personal" && location.status === "ready" && location.persistentAuth === false
+                ? " · memory-only auth"
+                : ""
+            return ui.settingsRow(
               {
+                key: `row-location-${location.id}`,
                 id: location.id === "personal" ? "local-status" : `team-${location.id}`,
                 title: location.name || location.id,
                 description:
                   location.id === "personal"
                     ? `Local sidecar · ${local.status}${local.url ? ` (${local.url})` : ""}`
-                    : `${location.url || ""} · ${location.status || "ready"}`,
+                    : `${location.url || ""} · ${needsAuth ? "sign-in required" : location.status || "ready"}${memNote}`,
               },
-              ui.row({ gap: 8 }, [
-                ui.button({
-                  key: `location-${location.id}`,
-                  text: locations.selected === location.id ? "Current" : "Use",
-                  disabled: !snap || locations.selected === location.id,
-                  onPress: () =>
-                    task.spawn(async () => {
-                      try {
-                        await callApp("selectLocation", { id: location.id })
-                        showToast("success", "Markov location updated", `Active location: ${location.name}`)
-                      } catch (e) {
-                        const msg = (e && e.message) || String(e)
-                        logError(`selectLocation failed: ${msg}`)
-                        showToast("error", "Location switch failed", msg)
-                        App.Announce(`Location switch failed: ${msg}`)
-                      }
+              ui.row({ key: `actions-location-${location.id}`, gap: 8 }, [
+                needsAuth
+                  ? ui.button({
+                      key: `resignin-${location.id}`,
+                      text: "Sign in again",
+                      disabled: !snap,
+                      onPress: () =>
+                        task.spawn(async () => {
+                          try {
+                            deviceInfo = await callApp("addTeamServer", {
+                              connectionId: location.id,
+                              url: location.url,
+                              name: location.name,
+                            })
+                            System.OpenExternal(deviceInfo.verification_uri)
+                            rev.Fire()
+                          } catch (e) {
+                            const msg = (e && e.message) || String(e)
+                            logError(`re-sign-in failed: ${msg}`)
+                            showToast("error", "Team sign-in failed", msg)
+                          }
+                        }),
+                    })
+                  : ui.button({
+                      key: `location-${location.id}`,
+                      text: locations.selected === location.id ? "Current" : "Use",
+                      disabled: !snap || locations.selected === location.id,
+                      onPress: () =>
+                        task.spawn(async () => {
+                          try {
+                            await callApp("selectLocation", { id: location.id })
+                            showToast("success", "Markov location updated", `Active location: ${location.name}`)
+                          } catch (e) {
+                            const msg = (e && e.message) || String(e)
+                            logError(`selectLocation failed: ${msg}`)
+                            showToast("error", "Location switch failed", msg)
+                            App.Announce(`Location switch failed: ${msg}`)
+                          }
+                        }),
                     }),
-                }),
                 location.id !== "personal"
                   ? ui.button({
                       key: `disconnect-${location.id}`,
@@ -589,43 +679,114 @@ module.exports = plugin.defineWindow((ctx) => {
                     })
                   : null,
               ]),
-            ),
-          )
+            )
+          })
 
           const summaryRows = [
             ui.settingsRow(
               {
+                key: "row-credential-storage",
                 id: "credential-storage",
                 title: "Credential storage",
-                description:
-                  storage === "system"
-                    ? "Encrypted OS keychain active."
-                    : "Memory-only fallback (credentials are not persisted across restarts).",
+                description: !memoryAuth
+                  ? "Encrypted OS keychain active."
+                  : "Memory-only fallback active (credentials are not saved across restarts).",
               },
-              ui.text(storage === "system" ? "OS keychain" : storage, {
-                color: storage === "system" ? "status-success" : "status-warning",
+              ui.text(!memoryAuth ? "OS keychain" : "Memory only", {
+                color: !memoryAuth ? "status-success" : "status-warning",
               }),
             ),
             ui.settingsRow(
               {
+                key: "row-native-workers",
                 id: "native-workers",
                 title: "Agent work on this computer",
                 description: "Stateless native generation workers bound to this computer.",
               },
               ui.text(`${workers.length} active`, { color: "text-muted" }),
             ),
+            ...workers.map((worker) =>
+              ui.settingsRow(
+                {
+                  key: `row-worker-${worker.location}-${worker.agent}`,
+                  id: `worker-${worker.location}-${worker.agent}`,
+                  title: `Agent ${String(worker.agent || "").slice(0, 8)}`,
+                  description: `${worker.location || "personal"} · ${worker.status || "running"}${worker.error ? ` (${worker.error})` : ""}`,
+                },
+                ui.button({
+                  key: `stop-worker-${worker.location}-${worker.agent}`,
+                  text: "Stop",
+                  variant: "ghost",
+                  size: "small",
+                  disabled: !snap,
+                  onPress: () =>
+                    task.spawn(async () => {
+                      try {
+                        await callApp("stopAgent", { agent: worker.agent, location: worker.location })
+                        showToast("info", "Stopped native worker")
+                      } catch (e) {
+                        showToast("error", "Could not stop worker", (e && e.message) || String(e))
+                      }
+                    }),
+                }),
+              ),
+            ),
             ui.settingsRow(
               {
+                key: "row-saved-results",
                 id: "saved-results",
                 title: "Saved result deliveries",
-                description: "Atomic outbox receipts awaiting reconciliation with the server.",
+                description: "Atomic outbox receipts awaiting server confirmation or reconciliation.",
               },
-              ui.text(`${outbox.length} pending`, { color: "text-muted" }),
+              ui.text(`${outboxItems.length} pending`, { color: "text-muted" }),
+            ),
+            ...outboxItems.map((item) =>
+              ui.settingsRow(
+                {
+                  key: `row-outbox-${item.id}`,
+                  id: `outbox-${item.id}`,
+                  title: `Task ${String(item.task || item.taskId || "").slice(0, 8)} · Attempt ${String(item.id || "").slice(0, 8)}`,
+                  description: `${item.connection || "personal"} · ${item.error || item.status || "pending"}`,
+                },
+                ui.row({ key: `actions-outbox-${item.id}`, gap: 6 }, [
+                  ui.button({
+                    key: `retry-outbox-${item.id}`,
+                    text: "Retry",
+                    size: "small",
+                    disabled: !snap,
+                    onPress: () =>
+                      task.spawn(async () => {
+                        try {
+                          await callApp("retryOutbox", { connection: item.connection, id: item.id })
+                          showToast("success", "Delivered saved result")
+                        } catch (e) {
+                          showToast("error", "Retry failed", (e && e.message) || String(e))
+                        }
+                      }),
+                  }),
+                  ui.button({
+                    key: `archive-outbox-${item.id}`,
+                    text: "Archive",
+                    variant: "ghost",
+                    size: "small",
+                    disabled: !snap,
+                    onPress: () =>
+                      task.spawn(async () => {
+                        try {
+                          await callApp("archiveReceipt", { connection: item.connection, id: item.id })
+                          showToast("info", "Archived reconciled receipt")
+                        } catch (e) {
+                          showToast("error", "Archive refused", (e && e.message) || String(e))
+                        }
+                      }),
+                  }),
+                ]),
+              ),
             ),
           ]
 
           const children = [
-            ui.text("MarkovStudio · Local & team servers (OpenCode Rune 2.6.7)", {
+            ui.text(`MarkovStudio · Local & team servers (OpenCode Rune ${context.engineVersion || "2.6.7"})`, {
               key: "settings-heading",
               size: 16,
               weight: "semibold",
@@ -698,13 +859,15 @@ module.exports = plugin.defineWindow((ctx) => {
             ui.row({ key: "settings-team-actions", gap: 8 }, [
               ui.button({
                 key: "start-team-signin",
-                text: deviceInfo ? `Device code: ${deviceInfo.user_code} · Open sign-in page` : "Start team sign-in",
-                disabled: !snap || !serverUrlEditor.Text().trim(),
+                text: activeDevice
+                  ? `Device code: ${activeDevice.user_code} · Open sign-in page`
+                  : "Start team sign-in",
+                disabled: !snap || (!activeDevice && !serverUrlEditor.Text().trim()),
                 onPress: () =>
                   task.spawn(async () => {
                     try {
-                      if (deviceInfo) {
-                        System.OpenExternal(deviceInfo.verification_uri)
+                      if (activeDevice) {
+                        System.OpenExternal(activeDevice.verification_uri)
                       } else {
                         deviceInfo = await callApp("addTeamServer", {
                           url: serverUrlEditor.Text().trim(),
@@ -721,7 +884,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     }
                   }),
               }),
-              deviceInfo
+              activeDevice
                 ? ui.button({
                     key: "poll-team-signin",
                     text: "I approved the code · Check sign-in",
@@ -732,16 +895,36 @@ module.exports = plugin.defineWindow((ctx) => {
                           if (result && result.status === "ready") {
                             deviceInfo = null
                             showToast("success", "Connected to Markov team server")
+                          } else if (result && (result.status === "expired" || result.status === "denied")) {
+                            deviceInfo = null
+                            showToast("error", "Team sign-in ended", result.status)
                           } else {
                             showToast("info", "Team sign-in status", (result && result.status) || "pending")
                           }
                           rev.Fire()
                         } catch (e) {
                           const msg = (e && e.message) || String(e)
+                          if (msg === "CONNECTION_ACCOUNT_MISMATCH") deviceInfo = null
                           logError(`pollTeamServer failed: ${msg}`)
                           showToast("error", "Team sign-in failed", msg)
                           App.Announce(`Team sign-in failed: ${msg}`)
+                          rev.Fire()
                         }
+                      }),
+                  })
+                : null,
+              activeDevice
+                ? ui.button({
+                    key: "cancel-team-signin",
+                    text: "Cancel",
+                    variant: "ghost",
+                    onPress: () =>
+                      task.spawn(async () => {
+                        deviceInfo = null
+                        try {
+                          await callApp("cancelTeamServer")
+                        } catch {}
+                        rev.Fire()
                       }),
                   })
                 : null,

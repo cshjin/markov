@@ -14,6 +14,7 @@ interface MarkovLocationInfo {
   name: string
   status: string
   url: string | null
+  persistentAuth?: boolean
   runtime?: string
   runtimeName?: string | null
   user?: { id: string; handle?: string; name?: string } | null
@@ -25,6 +26,14 @@ interface MarkovCallResult {
   error?: string
 }
 
+interface MarkovPendingDeviceInfo {
+  connectionId: string | null
+  name: string
+  userCode: string
+  verificationUri: string
+  expiresAt: number
+}
+
 interface MarkovBridgeContract {
   locations: {
     personal: MarkovLocationInfo
@@ -32,6 +41,7 @@ interface MarkovBridgeContract {
     selected: string
   }
   context: {
+    engineVersion: string
     location: MarkovLocationInfo
     workspaceUrl: string | null
     runtime: string
@@ -42,11 +52,12 @@ interface MarkovBridgeContract {
     workers: any[]
     outbox: any[]
     credentialStorage: string
+    memoryAuth: boolean
+    pendingDevice: MarkovPendingDeviceInfo | null
   }
   localError: string | null
   results: Record<string, MarkovCallResult>
   request(kind: string, payload?: any): string
-  revokeEmbedAuths(): boolean
 }
 
 interface ContractsService {

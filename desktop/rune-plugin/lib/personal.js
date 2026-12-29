@@ -1,3 +1,5 @@
+const { parseHttpUrl } = require("./url.js")
+
 const MAX_HANDSHAKE = 8192
 const MAX_STDERR = 4096
 const DEFAULT_START_TIMEOUT_MS = 25000
@@ -29,17 +31,19 @@ function parseReadyLine(text) {
     typeof ready.user_id !== "string" ||
     typeof ready.project_id !== "string" ||
     typeof ready.workspace_id !== "string"
-  )
+  ) {
     throw new Error("INVALID_PERSONAL_HANDSHAKE")
+  }
   let url
   try {
-    url = new URL(ready.url)
+    url = parseHttpUrl(ready.url)
   } catch {
     throw new Error("INVALID_PERSONAL_HANDSHAKE")
   }
-  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password)
+  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.hasUserinfo) {
     throw new Error("INVALID_PERSONAL_HANDSHAKE")
-  return ready
+  }
+  return { ...ready, url: url.origin }
 }
 
 function startPersonal(Process, options = {}) {
@@ -61,6 +65,16 @@ function startPersonal(Process, options = {}) {
     rejectReady = reject
   })
 
+  const stop = () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    try {
+      handle.Write("", true)
+    } catch {}
+  }
+
   function finish(ok, value) {
     if (settled) return
     settled = true
@@ -77,10 +91,8 @@ function startPersonal(Process, options = {}) {
   if (typeof setTimeout === "function" && options.timeoutMs !== 0) {
     timer = setTimeout(() => {
       const detail = summarizeStderr(stderr)
+      stop()
       finish(false, new Error(detail ? `PERSONAL_SERVICE_TIMEOUT: ${detail}` : "PERSONAL_SERVICE_TIMEOUT"))
-      try {
-        handle.Write("", true)
-      } catch {}
     }, timeoutMs)
   }
 
@@ -93,6 +105,7 @@ function startPersonal(Process, options = {}) {
     if (stream !== "stdout" || settled) return
     buffer += text
     if (buffer.length > MAX_HANDSHAKE) {
+      stop()
       finish(false, new Error("INVALID_PERSONAL_HANDSHAKE"))
       return
     }
@@ -100,6 +113,7 @@ function startPersonal(Process, options = {}) {
     try {
       finish(true, parseReadyLine(buffer))
     } catch (error) {
+      stop()
       finish(false, error)
     }
   }
@@ -122,16 +136,7 @@ function startPersonal(Process, options = {}) {
     })
   }
 
-  const stop = () => {
-    if (timer !== null) {
-      clearTimeout(timer)
-      timer = null
-    }
-    try {
-      handle.Write("", true)
-    } catch {}
-  }
   return { handle, ready, stop }
 }
 
-module.exports = { parseReadyLine, startPersonal, MAX_HANDSHAKE, DEFAULT_START_TIMEOUT_MS }
+module.exports = { parseReadyLine, startPersonal, summarizeStderr, MAX_HANDSHAKE, DEFAULT_START_TIMEOUT_MS }

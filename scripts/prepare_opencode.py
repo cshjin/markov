@@ -344,9 +344,13 @@ def plan(upstream: Upstream, *, pin_path: Path | None = None) -> dict[str, bytes
                     continue
                 relative_source = path.relative_to(plugin_dir).as_posix()
                 # Rune resolves its SDK declarations from the shared plugins/opencode.d.ts.
-                # Do not stage the local typecheck copies or tsconfig into the runtime plugin:
-                # duplicate ambient declarations break the upstream all-plugin TypeScript check.
-                if relative_source.startswith("types/") or relative_source in {
+                # Keep types/markov.d.ts so downstream host augmentations type-check cleanly
+                # under upstream plugins/tsconfig.json, while excluding local SDK copies and
+                # dev metadata that would duplicate ambient declarations.
+                if relative_source in {
+                    "types/opencode.d.ts",
+                    "types/plugin.d.ts",
+                    "types/ui.d.ts",
                     "tsconfig.json",
                     "dormant-record.json",
                 }:
@@ -355,7 +359,11 @@ def plan(upstream: Upstream, *, pin_path: Path | None = None) -> dict[str, bytes
                 planned[relative] = path.read_bytes()
             record_path = plugin_dir / "dormant-record.json"
             prebaked_path = "packages/desktop/apps/desktop/src/plugin_host/runtime/prebaked_en.json"
-            prebaked_bytes = upstream.read(prebaked_path)
+            prebaked_bytes = (
+                planned[prebaked_path]
+                if prebaked_path in planned
+                else upstream.read(prebaked_path)
+            )
             if record_path.is_file() and prebaked_bytes is not None:
                 record = json.loads(record_path.read_text(encoding="utf-8"))
                 if not isinstance(record, dict) or set(record) != {

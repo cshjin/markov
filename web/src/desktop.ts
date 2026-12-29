@@ -52,22 +52,75 @@ const runeChannel = 'markovstudio:desktop'
 const runeReplyChannel = 'markovstudio:desktop:reply'
 const runeChangedChannel = 'markovstudio:desktop:changed'
 const runeReadyEvent = 'markov:ready'
+const RUNE_RPC_TIMEOUT_MS = 45_000
+const BRIDGE_POLL_INTERVAL_MS = 25
+const BRIDGE_POLL_MAX_ATTEMPTS = 40
+
 const runePending = new Map<
   string,
   { resolve(value: unknown): void; reject(error: Error): void; timer: number }
 >()
 const runeListeners = new Set<() => void>()
+const readyListeners = new Set<() => void>()
 let runeSequence = 0
 let runeReady = false
 let runeEventInstalled = false
+let bridgePollTimer: number | null = null
+let bridgePollAttempts = 0
+
+function notifyReadyListeners() {
+  readyListeners.forEach((listener) => listener())
+}
+
+function hasRuneHost(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean((window as WindowWithDesktop).opencode?.postMessage)
+  )
+}
+
+function stopBridgePoll() {
+  if (bridgePollTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(bridgePollTimer)
+    bridgePollTimer = null
+  }
+}
+
+function startBridgePoll() {
+  if (typeof window === 'undefined' || hasRuneHost() || bridgePollTimer !== null) return
+  bridgePollAttempts = 0
+  bridgePollTimer = window.setInterval(() => {
+    bridgePollAttempts += 1
+    if (hasRuneHost()) {
+      runeReady = true
+      stopBridgePoll()
+      notifyReadyListeners()
+      runeListeners.forEach((listener) => listener())
+    } else if (bridgePollAttempts >= BRIDGE_POLL_MAX_ATTEMPTS) {
+      stopBridgePoll()
+    }
+  }, BRIDGE_POLL_INTERVAL_MS)
+}
 
 function dispatchRune(message: RuneEnvelope) {
   if (message.channel === runeReadyEvent || message.method === 'ready') {
     runeReady = true
-    runeListeners.forEach((listener) => listener())
+    if (hasRuneHost()) {
+      stopBridgePoll()
+      notifyReadyListeners()
+      runeListeners.forEach((listener) => listener())
+    } else {
+      // Rune's CDP BRIDGE_INSTALL_JS may run shortly after the initial markov:ready event.
+      startBridgePoll()
+      notifyReadyListeners()
+    }
     return
   }
   if (message.channel === runeChangedChannel || message.method === 'changed') {
+    if (hasRuneHost()) {
+      runeReady = true
+      notifyReadyListeners()
+    }
     runeListeners.forEach((listener) => listener())
     return
   }
@@ -87,13 +140,25 @@ function installRuneListener() {
     const detail = (event as CustomEvent<unknown>).detail
     if (detail && typeof detail === 'object') dispatchRune(detail as RuneEnvelope)
   })
-  window.addEventListener('message', (event) => {
-    if (event.source === window && event.data && typeof event.data === 'object') {
-      dispatchRune(event.data as RuneEnvelope)
+  const onReadySignal = () => {
+    runeReady = true
+    if (hasRuneHost()) {
+      stopBridgePoll()
+      notifyReadyListeners()
+      runeListeners.forEach((listener) => listener())
+    } else {
+      startBridgePoll()
+      notifyReadyListeners()
     }
-  })
-  if ((window as WindowWithDesktop).__markovDesktopReady === true) runeReady = true
+  }
+  window.addEventListener(runeReadyEvent, onReadySignal)
+  window.addEventListener('opencode:ready', onReadySignal)
+  if ((window as WindowWithDesktop).__markovDesktopReady === true || hasRuneHost()) {
+    runeReady = true
+  }
 }
+
+installRuneListener()
 
 function runeCall<T>(method: string, payload?: unknown): Promise<T> {
   installRuneListener()
@@ -106,7 +171,7 @@ function runeCall<T>(method: string, payload?: unknown): Promise<T> {
     const timer = window.setTimeout(() => {
       runePending.delete(id)
       reject(new Error('MarkovStudio request timed out.'))
-    }, 15_000)
+    }, RUNE_RPC_TIMEOUT_MS)
     runePending.set(id, { resolve: (value) => resolve(value as T), reject, timer })
     try {
       host.postMessage!({ channel: runeChannel, id, method, payload })
@@ -136,15 +201,18 @@ function makeRuneBridge(): Bridge {
 }
 
 /** Synchronous Electron compatibility; Rune availability is asynchronous and exposed via hooks. */
-export const desktop: Bridge | undefined = (window as WindowWithDesktop).markovDesktop
+export const desktop: Bridge | undefined =
+  typeof window !== 'undefined' ? (window as WindowWithDesktop).markovDesktop : undefined
 const runeBridge = makeRuneBridge()
 
 export function desktopAvailable(): boolean {
-  return Boolean(desktop || runeReady || (window as WindowWithDesktop).opencode?.postMessage)
+  return Boolean(desktop || hasRuneHost() || runeReady)
 }
 
 export function useDesktopBridge(): Bridge | undefined {
-  const [bridge, setBridge] = useState<Bridge | undefined>(() => desktop)
+  const [bridge, setBridge] = useState<Bridge | undefined>(() =>
+    desktop ? desktop : hasRuneHost() ? runeBridge : undefined,
+  )
   useEffect(() => {
     if (desktop) {
       setBridge(desktop)
@@ -152,24 +220,18 @@ export function useDesktopBridge(): Bridge | undefined {
     }
     installRuneListener()
     const refresh = () => {
-      const available = Boolean((window as WindowWithDesktop).opencode?.postMessage)
-      if (available) {
+      if (hasRuneHost()) {
         runeReady = true
+        stopBridgePoll()
         setBridge(runeBridge)
+      } else if (runeReady) {
+        startBridgePoll()
       }
     }
-    runeListeners.add(refresh)
-    window.addEventListener(runeReadyEvent, refresh)
-    window.addEventListener('opencode:ready', refresh)
-    window.addEventListener('message', refresh)
-    window.addEventListener('opencode:message', refresh)
+    readyListeners.add(refresh)
     refresh()
     return () => {
-      runeListeners.delete(refresh)
-      window.removeEventListener(runeReadyEvent, refresh)
-      window.removeEventListener('opencode:ready', refresh)
-      window.removeEventListener('message', refresh)
-      window.removeEventListener('opencode:message', refresh)
+      readyListeners.delete(refresh)
     }
   }, [])
   return bridge

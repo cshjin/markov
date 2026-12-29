@@ -67,5 +67,5 @@
   },
   "app": {},
   "events": [],
-  "signals": ["App.VisibilityChanged", "Contracts.markovstudio.bridge.Changed", "Embeds.Changed"]
+  "signals": ["App.VisibilityChanged", "Contracts.markovstudio.bridge.Changed", "Embeds.Changed", "Embeds.Message"]
 }

@@ -1,17 +1,19 @@
-const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"])
+const { isLoopbackHost, parseHttpUrl } = require("./url.js")
 
 function originOf(value) {
   if (typeof value !== "string" || value.length > 2000) throw new Error("INVALID_HUB_ADDRESS")
   let u
   try {
-    u = new URL(value)
+    u = parseHttpUrl(value)
   } catch {
     throw new Error("INVALID_HUB_ADDRESS")
   }
-  if (u.username || u.password || u.search || u.hash || !["", "/"].includes(u.pathname))
+  if (u.hasUserinfo || u.search || u.hash || (u.pathname !== "" && u.pathname !== "/")) {
     throw new Error("INVALID_HUB_ADDRESS")
-  if (u.protocol !== "https:" && !(u.protocol === "http:" && LOOPBACK.has(u.hostname)))
+  }
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && isLoopbackHost(u.hostname))) {
     throw new Error("HTTPS_OR_LOOPBACK_REQUIRED")
+  }
   return u.origin
 }
 
@@ -22,19 +24,36 @@ function errorCode(response) {
     : (response && response.error) || `HTTP_${(response && response.status) || 0}`
 }
 
+function validateApiPath(path) {
+  if (
+    typeof path !== "string" ||
+    !path.startsWith("/v1/") ||
+    path.startsWith("//") ||
+    path.includes("\\") ||
+    /[\u0000-\u0020\u007f]/.test(path)
+  ) {
+    throw new Error("INVALID_HUB_PATH")
+  }
+  const [pathname] = path.split(/[?#]/, 1)
+  const segments = pathname.split("/")
+  if (segments.some((seg) => seg === ".." || seg === "." || /%2e/i.test(seg))) {
+    throw new Error("INVALID_HUB_PATH")
+  }
+}
+
 function createHubClient(baseUrl, token, fetchAsync) {
   const origin = originOf(baseUrl)
   if (typeof fetchAsync !== "function") throw new Error("HTTP_UNAVAILABLE")
   async function request(path, options = {}) {
-    if (typeof path !== "string" || !path.startsWith("/v1/") || path.startsWith("//"))
-      throw new Error("INVALID_HUB_PATH")
-    const url = new URL(path, origin)
-    if (url.origin !== origin || !url.pathname.startsWith("/v1/")) throw new Error("INVALID_HUB_PATH")
+    validateApiPath(path)
+    const fullUrl = `${origin}${path}`
+    const parsed = parseHttpUrl(fullUrl)
+    if (parsed.origin !== origin || !parsed.pathname.startsWith("/v1/")) throw new Error("INVALID_HUB_PATH")
     const headers = { "X-Markov-Client": "markovstudio", "Content-Type": "application/json" }
     if (token) headers.Authorization = `Bearer ${token}`
     if (options.idempotencyKey) headers["Idempotency-Key"] = options.idempotencyKey
     const response = await fetchAsync({
-      url: url.href,
+      url: parsed.href,
       method: options.method || "GET",
       headers,
       json: options.data,
@@ -48,18 +67,35 @@ function createHubClient(baseUrl, token, fetchAsync) {
   return { origin, request }
 }
 
-function validateDeviceCode(value) {
+function validateDeviceCode(value, expectedOrigin) {
   if (
     !value ||
     typeof value.device_code !== "string" ||
+    !value.device_code ||
     typeof value.verification_uri !== "string" ||
-    typeof value.expires_in !== "number"
-  )
+    typeof value.expires_in !== "number" ||
+    !Number.isFinite(value.expires_in) ||
+    value.expires_in <= 0
+  ) {
     throw new Error("INVALID_DEVICE_CODE")
-  const url = new URL(value.verification_uri)
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && LOOPBACK.has(url.hostname)))
+  }
+  let url
+  try {
+    url = parseHttpUrl(value.verification_uri)
+  } catch {
     throw new Error("INVALID_DEVICE_CODE_URL")
-  return value
+  }
+  if (url.hasUserinfo) throw new Error("INVALID_VERIFICATION_ADDRESS")
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHost(url.hostname))) {
+    throw new Error("INVALID_DEVICE_CODE_URL")
+  }
+  if (expectedOrigin && url.origin !== expectedOrigin) {
+    throw new Error("INVALID_VERIFICATION_ADDRESS")
+  }
+  return {
+    ...value,
+    verification_uri: url.href,
+  }
 }
 
 module.exports = { createHubClient, originOf, validateDeviceCode }
