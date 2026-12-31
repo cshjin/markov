@@ -27,11 +27,11 @@ Verified on Linux (Perlmutter) and in live maintainer web/desktop testing:
 
 ## 1. Onboarding & Remote Access ([#51](https://github.com/cshjin/markov/issues/51))
 
-The hidden setup card follow-up (persisting across desktop restarts) was resolved in PR #88 (`#81`, migration `0019`), both `docs/tutorial.md` and `docs/tutorial.zh-CN.md` were refreshed and command-verified in PR #97 (`#94`), and default typography, org strip, threaded/compact discussions, Git/GitHub links, agent boundaries, and scientific Mermaid + KaTeX rendering were refined from live Perlmutter compute-node web testing (PRs #104–#115).
+The hidden setup card follow-up (persisting across desktop restarts) was resolved in PR #88 (`#81`, migration `0019`), `docs/tutorial.md` was refreshed and command-verified in PR #97 (`#94`), and default typography, org strip, threaded/compact discussions, Git/GitHub links, agent boundaries, and scientific Mermaid + KaTeX rendering were refined from live web testing (PRs #104–#115).
 
-- [x] **Laptop `ssh -J` tunnel:** Verified live from laptop through `ssh -J` into a Perlmutter compute node serving `uv run markov up --demo` with local OpenAI-compatible models.
+- [x] **Laptop `ssh -J` tunnel:** Verified live from laptop through `ssh -J` into a remote compute node serving `uv run markov up --demo`.
 - [x] **Live web UX & visual identity review:** Verified comfortable typography, navigation, discussion threading/folding/pagination, expired-approval handling, and Mermaid + LaTeX rendering in the browser.
-- [ ] **First-time tutorial walk-through (optional final pass):** Read through [`docs/tutorial.zh-CN.md`](tutorial.zh-CN.md) / [`docs/tutorial.md`](tutorial.md) from a fresh user's perspective before closing `#51`.
+- [ ] **First-time tutorial walk-through (optional final pass):** Read through [`docs/tutorial.md`](tutorial.md) from a fresh user's perspective.
 
 ---
 
@@ -39,7 +39,7 @@ The hidden setup card follow-up (persisting across desktop restarts) was resolve
 
 All engineering follow-ups (including studio gap tests in PR #69, commit-time `event_seq` / ADR 0005–0007 reconciliation in PR #70, and research references in input drift in PR #97) are merged on `main`.
 
-Run the reproducible preview from `main` following [`docs/studio.md`](studio.md) / [`docs/studio.zh-CN.md`](studio.zh-CN.md):
+Run the reproducible preview from `main` following [`docs/studio.md`](studio.md):
 
 - [ ] **#26 / #27 (Boundaries & pairings):** Confirm terminology, permission matrix, working-copy pairing pause/resume/revoke, and stale-version messages.
 - [ ] **#28 / #29 (Publications & runs):** Confirm publishing/versioning problems, contracts, candidates, metrics, specs, and the run/attempt/parse/validity/human-review separation.

@@ -56,8 +56,7 @@ stores are never imported (opting into **Import OpenCode configuration** copies
 
 ## Build and verification
 
-Use the maintained [desktop guide](../docs/opencode-desktop.md#build-and-open) or
-[中文指南](../docs/opencode-desktop.zh-CN.md). Source builds target **Linux x64**,
+Use the maintained [desktop guide](../docs/opencode-desktop.md#build-and-open). Source builds target **Linux x64**,
 **Windows x64**, and **macOS x64** with zero monolithic `.zip` packages, requiring
 **Rust 1.99.1**, **Bun 1.4.4**, Node 24+, Python 3.12+ (`uv`), CMake, Ninja, and `zstd`:
 

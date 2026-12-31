@@ -772,8 +772,7 @@ When a decision trigger fires, execute the port across five bounded pull request
   private-context boundary.
 - [ADR 0010](0010-acp-coding-agents.md): ACP coding-agent adapter (unaffected by the
   desktop shell).
-- [MarkovStudio desktop guide](../opencode-desktop.md) and
-  [中文使用与验收](../opencode-desktop.zh-CN.md): Rust/Rune `v2.6.7` architecture,
+- [MarkovStudio desktop guide](../opencode-desktop.md): Rust/Rune `v2.6.7` architecture,
   `~/.markov` layout, zero-ZIP x64 installers, and release policy.
 
 ## Deferred follow-ups (not decided in #116)

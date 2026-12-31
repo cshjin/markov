@@ -72,7 +72,6 @@ def test_setting_a_version_records_it_everywhere(tree):
     assert "Markov 0.3.0rc1 is serving" in (tree / "docs/tutorial.md").read_text()
     assert "MarkovStudio-0.3.0-rc.1-linux-x64.tar.zst" in (tree / versions.GUIDES[0]).read_text()
     assert "install.sh --version v0.3.0rc1" in (tree / versions.GUIDES[0]).read_text()
-    assert "install.sh --version v0.3.0rc1" in (tree / versions.GUIDES[1]).read_text()
     assert 'version = "0.3.0-rc.1"' in (tree / "desktop/rune-plugin/plugin.toml").read_text()
     # Nothing else in a lock file changes.
     original = json.loads((versions.ROOT / "web/package-lock.json").read_text())

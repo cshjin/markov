@@ -28,7 +28,7 @@ ENGINE = "desktop/rune-plugin/lib/jobs.js"
 ENGINE_INPUTS = "desktop/upstream/packages/desktop/scripts/guardrails/engine-inputs.txt"
 # Guides for building from the pinned source. Release notes and trial pages describe a
 # published build and keep the OpenCode version that build shipped.
-GUIDES = ("docs/opencode-desktop.md", "docs/opencode-desktop.zh-CN.md", "desktop/README.md")
+GUIDES = ("docs/opencode-desktop.md", "desktop/README.md")
 GUIDE_PATTERNS = (
     ("opencode", r"OpenCode\s+[*`]{0,3}v?(\d+\.\d+\.\d+)"),
     ("opencode_env", r"OPENCODE_VERSION=(\d+\.\d+\.\d+)"),
@@ -42,7 +42,6 @@ GUIDE_REQUIRED = {
     "docs/opencode-desktop.md": frozenset(
         {"opencode", "opencode_env", "commit", "bun", "rust", "cef", "engine_rev"}
     ),
-    "docs/opencode-desktop.zh-CN.md": frozenset({"opencode", "commit", "bun", "rust"}),
     "desktop/README.md": frozenset({"opencode", "bun", "rust"}),
 }
 # Other maintained text that names the engine release the desktop bundles. Whitespace

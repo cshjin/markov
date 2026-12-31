@@ -40,7 +40,6 @@ plugins:
   - search:
       lang:
         - en
-        - zh
   - gen-files:
       scripts:
         - scripts/generate_docs.py
@@ -69,15 +68,10 @@ nav:
   - Home: index.md
   - Get started:
       - Tutorial (20 minutes): tutorial.md
-      - 教程（20 分钟）: tutorial.zh-CN.md
       - Quick start: quickstart.md
-      - 中文上手指南: quickstart.zh-CN.md
   - Guides:
       - MarkovStudio research: studio.md
-      - MarkovStudio 中文验收: studio.zh-CN.md
       - MarkovStudio desktop: opencode-desktop.md
-      - MarkovStudio 桌面端: opencode-desktop.zh-CN.md
-      - Windows 客户端试用: windows-client.zh-CN.md
       - CLI, MCP, and runners: connectors.md
       - Slack app: slack.md
       - Start local, share with your group: local-to-group.md

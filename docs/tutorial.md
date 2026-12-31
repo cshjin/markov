@@ -6,8 +6,6 @@ ask an agent about its figure, and share your own files. Every command was teste
 against a fresh server. Words in capitals, such as `PROJECT_ID`, are values you copy
 from an earlier step.
 
-Chinese version: [教程（中文）](tutorial.zh-CN.md).
-
 ## What runs where
 
 Markov has one **server** per team. Everyone else connects to it.

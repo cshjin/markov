@@ -32,7 +32,7 @@ credential sharing across researchers is not provided by this preview.
 | macOS Slurm execution endpoint | Experimental only with an actual supported site installation |
 | Arbitrary private-session resumption | Unsupported |
 | Linux x64 MarkovStudio desktop (OpenCode V2 Rust/Rune) | Pinned source, Rune plugin contracts, personal service, zero-ZIP `.tar.zst`/`.AppImage`/`.deb` packaging and `install.sh` verified on Linux x64; [build and verification](../opencode-desktop.md) |
-| Windows x64 MarkovStudio desktop (OpenCode V2 Rust/Rune) | Live Windows x64 Rune build verified (Research Studio CEF embed, Settings, personal service); native `setup.exe` + `install.ps1` zero-ZIP workflow in `.github/workflows/desktop-rune.yml` ([#116](https://github.com/cshjin/markov/issues/116)); historical alpha.5 Electron preview notes in [trial guide](../windows-client.zh-CN.md) |
+| Windows x64 MarkovStudio desktop (OpenCode V2 Rust/Rune) | Live Windows x64 Rune build verified (Research Studio CEF embed, Settings, personal service); native `setup.exe` + `install.ps1` zero-ZIP workflow in `.github/workflows/desktop-rune.yml` ([#116](https://github.com/cshjin/markov/issues/116)) |
 | macOS x64 MarkovStudio desktop (OpenCode V2 Rust/Rune) | Native `.dmg`/`.tar.zst` packaging, inside-out CEF signing, and `install.sh` wired in `.github/workflows/desktop-rune.yml`; Apple Developer ID notarization and live macOS human acceptance pending |
 | OS/container-enforced isolated runner | Not shipped; owner-managed mode only |
 

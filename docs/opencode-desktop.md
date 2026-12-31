@@ -13,8 +13,6 @@ migration: [#116](https://github.com/cshjin/markov/issues/116)
 CEF **158.1.0**, `ENGINE_REVISION = 78`). The GUI extension API is explicitly
 experimental and version-pinned.
 
-[中文使用与验收](opencode-desktop.zh-CN.md) ·
-[Windows 试用](windows-client.zh-CN.md) ·
 [Release notes](releases/v0.2.0a5.md)
 
 ## Local and servers

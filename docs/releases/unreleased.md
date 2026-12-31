@@ -185,7 +185,7 @@ without changing the frozen-input, human-acceptance model.
     parameter lists. `TaskDrawer`'s `DriftPanel` renders both codes with direct links into
     the Research inspector, and **Re-run** preserves research publication references
     (upgrading superseded families to their current version) and `source_annotation_id`.
-  - Refreshed and command-verified both `docs/tutorial.md` and `docs/tutorial.zh-CN.md`
+  - Refreshed and command-verified `docs/tutorial.md`
     against current `main` (exploration **Brief**, collaboration patterns and objection
     ledger, project skills, standing requests, grouped inbox digest, ACP runners, hosted
     model profiles, OpenCode `v2.5.1`, and `markov --version` `0.2.0a5`).

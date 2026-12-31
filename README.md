@@ -8,7 +8,6 @@
     <a href="#quick-start">Quick start</a> ·
     <a href="https://cshjin.github.io/markov/">Docs &amp; Live Demo</a> ·
     <a href="docs/tutorial.md">Tutorial</a> ·
-    <a href="docs/tutorial.zh-CN.md">教程</a> ·
     <a href="docs/architecture.md">Architecture</a> ·
     <a href="docs/connectors.md">Connect your tools</a> ·
     <a href="LICENSE">MIT License</a>
@@ -33,14 +32,11 @@ Rust/Rune engine (`v2.6.7`). Work in **Local** (this computer, no account) or on
 **Server**: the same Markov workspace opens beside your private agent sessions in an
 isolated CEF embed with host-only per-origin auth. MarkovStudio keeps its own data in
 `~/.markov` and imports projects and configuration from OpenCode, Claude Code or
-Antigravity only when asked.
-[Desktop guide](docs/opencode-desktop.md) ·
-[桌面端使用与验收](docs/opencode-desktop.zh-CN.md).
+Antigravity only when asked. [Desktop guide](docs/opencode-desktop.md).
 
 **MarkovStudio v0.2 preview** adds versioned experiments, explicit local/remote
 pairing, finite compute plans, traceable figures and scientific decisions.
 [Research guide](docs/studio.md) · [Preview release](docs/releases/v0.2.0a1.md).
-[中文验收指南](docs/studio.zh-CN.md).
 
 After installing dependencies and building the web app, run
 `uv run python scripts/studio_preview.py` for an isolated, seeded preview on
@@ -154,7 +150,7 @@ The second demo entrance lets you join as **Jane Doe** in another browser sessio
 experience the other side of a handoff. **Get started** in the app is a live checklist of
 the next steps.
 
-New to Markov? The [20-minute tutorial](docs/tutorial.md) ([中文](docs/tutorial.zh-CN.md))
+New to Markov? The [20-minute tutorial](docs/tutorial.md)
 walks through the server, the browser, your terminal and an optional runner, including
 remote/HPC access and troubleshooting.
 

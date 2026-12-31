@@ -63,7 +63,7 @@ in one command:
   irm https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.ps1 | iex
   ```
 
-See the [MarkovStudio desktop guide](opencode-desktop.md) ([中文](opencode-desktop.zh-CN.md))
+See the [MarkovStudio desktop guide](opencode-desktop.md)
 for source builds, `~/.markov` data isolation, and security boundaries.
 
 ## Visual tour
@@ -92,9 +92,9 @@ for source builds, `~/.markov` data isolation, and security boundaries.
 
 | Goal | Guide |
 | --- | --- |
-| **New here? Server, browser and terminal in 20 minutes** | [Tutorial](tutorial.md) · [教程](tutorial.zh-CN.md) |
-| Use the native desktop client | [MarkovStudio desktop](opencode-desktop.md) · [桌面端指南](opencode-desktop.zh-CN.md) |
-| Run your first workspace | [Quick start](quickstart.md) · [中文上手指南](quickstart.zh-CN.md) |
+| **New here? Server, browser and terminal in 20 minutes** | [Tutorial](tutorial.md) |
+| Use the native desktop client | [MarkovStudio desktop](opencode-desktop.md) |
+| Run your first workspace | [Quick start](quickstart.md) |
 | Share selected files or connect an agent | [CLI, MCP, and independent runners](connectors.md) |
 | Connect Slack commands & approval buttons | [Slack app](slack.md) |
 | Start local, then promote to a team hub | [Local-to-group promotion](local-to-group.md) |

@@ -1,10 +1,9 @@
 # Quick start
 
 Run a local Markov workspace, try a handoff, and connect your own tools.
-For the Chinese walkthrough, see [中文上手指南](quickstart.zh-CN.md).
 
 !!! tip "First time?"
-    The [20-minute tutorial](tutorial.md) ([中文](tutorial.zh-CN.md)) explains what runs
+    The [20-minute tutorial](tutorial.md) explains what runs
     where and walks through a remote server, your terminal, a small numerical study and an
     optional runner, with troubleshooting.
 
