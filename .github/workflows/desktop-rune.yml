@@ -208,8 +208,9 @@ jobs:
             echo "out=$RUNNER_TEMP/markov-rune-out" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Cache Cargo registry and desktop target
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo registry and desktop target cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -221,16 +222,16 @@ jobs:
             rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-${{ inputs.profile || 'release-thin' }}-
             rune-cargo-${{ matrix.platform }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.commit }}-
 
-      - name: Cache CEF browser engine bundle
+      - name: Restore CEF browser engine bundle cache
         id: cef-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.paths.outputs.cef_cache }}
           key: rune-cef-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.cef_version }}-rev${{ steps.pin.outputs.cef_engine_revision }}-${{ hashFiles('scripts/build_rune_desktop.py', 'desktop/overlay.json', 'desktop/upstream/packages/desktop/apps/browser-engine/**', 'desktop/upstream/packages/desktop/crates/browser-policy/**', 'desktop/upstream/packages/desktop/scripts/guardrails/engine-inputs.txt') }}
 
-      - name: Cache patched OpenCode CLI binary
+      - name: Restore patched OpenCode CLI cache
         id: cli-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.paths.outputs.cli_cache }}
           key: rune-cli-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.bun_version }}-${{ steps.pin.outputs.sdk_version }}-${{ hashFiles('scripts/build_rune_desktop.py', 'desktop/overlay.json', 'desktop/upstream/packages/util/**', 'desktop/upstream/packages/cli/**') }}
@@ -297,6 +298,22 @@ jobs:
           shutil.copy2(built, dest)
           PY
           fi
+
+      - name: Save CEF browser engine bundle cache immediately
+        if: steps.cef-cache.outputs.cache-hit != 'true' && steps.cef-cache.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.paths.outputs.cef_cache }}
+          key: ${{ steps.cef-cache.outputs.cache-primary-key }}
+
+      - name: Save patched OpenCode CLI cache immediately
+        if: steps.cli-cache.outputs.cache-hit != 'true' && steps.cli-cache.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.paths.outputs.cli_cache }}
+          key: ${{ steps.cli-cache.outputs.cache-primary-key }}
 
       - name: Build zero-ZIP native x64 installers
         shell: bash
@@ -366,6 +383,18 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $reported -ne $expected) {
             throw "Installed Windows app reported '$reported' (exit $LASTEXITCODE); expected '$expected'"
           }
+
+      - name: Save Cargo registry and desktop target cache
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true' && steps.cargo-cache.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ steps.paths.outputs.target }}
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -265,6 +265,12 @@ def build_markov_core(work: Path, web_dist: Path, target_platform: str) -> Path:
         str(ROOT / "src"),
         "--collect-submodules",
         "markov",
+        "--exclude-module",
+        "mypy",
+        "--exclude-module",
+        "pytest",
+        "--exclude-module",
+        "ruff",
         "--copy-metadata",
         "markov-collab",
         "--copy-metadata",
@@ -1335,23 +1341,43 @@ def package_macos(
         shutil.copytree(app_bundle, dmg_stage / "MarkovStudio.app", symlinks=True)
         os.symlink("/Applications", dmg_stage / "Applications")
         dmg_path = output / f"{stem}.dmg"
-        if dmg_path.exists():
-            dmg_path.unlink()
-        run(
-            [
-                "hdiutil",
-                "create",
-                "-volname",
-                "MarkovStudio",
-                "-srcfolder",
-                str(dmg_stage),
-                "-ov",
-                "-format",
-                "UDZO",
-                str(dmg_path),
-            ],
-            work,
-        )
+        # Retry `hdiutil create` because macOS Spotlight (`mds` / `diskimages-help`) on hosted
+        # runners intermittently returns "Resource busy" when detaching the temporary volume.
+        last_err: Exception | None = None
+        for attempt in range(1, 6):
+            dmg_path.unlink(missing_ok=True)
+            subprocess.run(
+                ["hdiutil", "detach", "/Volumes/MarkovStudio", "-force"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            try:
+                run(
+                    [
+                        "hdiutil",
+                        "create",
+                        "-volname",
+                        "MarkovStudio",
+                        "-srcfolder",
+                        str(dmg_stage),
+                        "-ov",
+                        "-fs",
+                        "HFS+",
+                        "-format",
+                        "UDZO",
+                        str(dmg_path),
+                    ],
+                    work,
+                )
+                last_err = None
+                break
+            except subprocess.CalledProcessError as err:
+                last_err = err
+                if attempt < 5:
+                    time.sleep(attempt * 3)
+        if last_err is not None:
+            raise last_err
         emitted.append(dmg_path)
 
     return emitted, stage_manifest
