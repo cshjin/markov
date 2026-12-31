@@ -165,7 +165,10 @@ jobs:
       - name: Install macOS native build tools
         if: matrix.platform == 'macos-x64'
         shell: bash
-        run: brew install zstd cmake ninja jq
+        run: |
+          brew install zstd cmake ninja jq
+          # Prevent Spotlight from locking temporary disk images during `hdiutil create`.
+          sudo mdutil -a -i off || true
 
       - name: Verify Windows CEF build tools
         if: matrix.platform == 'windows-x64'
@@ -227,14 +230,18 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.paths.outputs.cef_cache }}
-          key: rune-cef-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.cef_version }}-rev${{ steps.pin.outputs.cef_engine_revision }}-${{ hashFiles('scripts/build_rune_desktop.py', 'desktop/overlay.json', 'desktop/upstream/packages/desktop/apps/browser-engine/**', 'desktop/upstream/packages/desktop/crates/browser-policy/**', 'desktop/upstream/packages/desktop/scripts/guardrails/engine-inputs.txt') }}
+          key: rune-cef-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.cef_version }}-rev${{ steps.pin.outputs.cef_engine_revision }}-${{ hashFiles('desktop/overlay.json', 'desktop/upstream/packages/desktop/apps/browser-engine/**', 'desktop/upstream/packages/desktop/crates/browser-policy/**', 'desktop/upstream/packages/desktop/scripts/guardrails/engine-inputs.txt') }}
+          restore-keys: |
+            rune-cef-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.rust_version }}-${{ steps.pin.outputs.cef_version }}-rev${{ steps.pin.outputs.cef_engine_revision }}-
 
       - name: Restore patched OpenCode CLI cache
         id: cli-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.paths.outputs.cli_cache }}
-          key: rune-cli-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.bun_version }}-${{ steps.pin.outputs.sdk_version }}-${{ hashFiles('scripts/build_rune_desktop.py', 'desktop/overlay.json', 'desktop/upstream/packages/util/**', 'desktop/upstream/packages/cli/**') }}
+          key: rune-cli-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.bun_version }}-${{ steps.pin.outputs.sdk_version }}-${{ hashFiles('desktop/overlay.json', 'desktop/upstream/packages/util/**', 'desktop/upstream/packages/cli/**') }}
+          restore-keys: |
+            rune-cli-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ steps.pin.outputs.bun_version }}-${{ steps.pin.outputs.sdk_version }}-
 
       - name: Install Python build environment
         run: uv sync --frozen --all-extras --all-groups --python 3.12
