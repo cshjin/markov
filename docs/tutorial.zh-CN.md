@@ -59,7 +59,7 @@ Markov 0.2.0a5 is serving 127.0.0.1:8000
 
   Open             http://localhost:8000
   Terminal client  markov login --url http://localhost:8000
-  Hosted agents    muse-spark-bf16 at http://localhost:11445/v1
+  Hosted agents    llama3.2 at http://localhost:11434/v1
   Shared data      /home/you/markov/.markov/markov.db
 
 Stop with Ctrl+C. Shared work stays in the database between restarts.
@@ -135,8 +135,8 @@ Stop with Ctrl+C. Shared work stays in the database between restarts.
 
 ```dotenv
 MARKOV_MODEL_PROVIDER=openai
-MARKOV_MODEL_BASE_URL=http://localhost:11445/v1
-MARKOV_MODEL_NAME=muse-spark-bf16
+MARKOV_MODEL_BASE_URL=http://localhost:11434/v1
+MARKOV_MODEL_NAME=llama3.2
 MARKOV_MODEL_API_KEY=
 ```
 
@@ -159,9 +159,9 @@ Markov 不会用编造的回答代替失败的调用。只想在没有真实模�
 
 打开 `http://localhost:8000`。
 
-- 使用演示时，选择 **Explore the demo workspace**。你现在是演示项目中的研究者 Hongwei，
-  你的 Agent 是 `@hongwei-agent`。想体验交接的另一方，可以打开一个隐私窗口，选择
-  **Or join as Maya, your teammate**。
+- 使用演示时，选择 **Explore the demo workspace**。你现在是演示项目中的研究者 John，
+  你的 Agent 是 `@john-agent`。想体验交接的另一方，可以打开一个隐私窗口，选择
+  **Or join as Jane Doe, your teammate**。
 - 不使用演示时，选择 **Create an account**，再选择 **Create your first project**。然后创建
   用来提问的 Agent：在 **People & agents** 中选择 **Add your agent**，再选择
   **Create agent identity**。它的 handle 是 `<你的 handle>-agent`。
@@ -265,14 +265,14 @@ markov studio example --project PROJECT_ID --execute-local --yes
 1. 选中一个点（例如 100 步），在 **Scientific comment** 中写下你的意见。
 2. 选择 **Save annotation**。批注只是讨论，不会创建任务。
 3. 在保存好的批注上选择 **Request agent analysis**，选择你的 Agent（演示中是
-   `@hongwei-agent`），写好标题后发送。列表里只有能回答问题的 Agent；只做计算的 runner
+   `@john-agent`），写好标题后发送。列表里只有能回答问题的 Agent；只做计算的 runner
    对应的 Agent（例如示例的 `@numerical-…`）不会出现。
 
 Agent 收到的是冻结的图、所选结果和你的批注，而不是截图或摘要。回答出现在任务面板和你的
 **Inbox** 中。审阅和接受回答是另外的、需要明确操作的步骤。
 
 在终端里提同样的问题并等待回答。`AGENT` 是你的 Agent 的 handle：演示中是
-`hongwei-agent`，否则是你在第 2 步创建的那个。
+`john-agent`，否则是你在第 2 步创建的那个。
 
 ```bash
 markov studio ask WORKSPACE_ID @AGENT \
@@ -315,7 +315,7 @@ markov ask @AGENT "What is still untested here?" --workspace WORKSPACE_ID --wait
 冻结到任务清单中）：
 
 - **同行评审与异议台账（objection ledger）**：加上 `--peer @CHALLENGER`（例如演示中的
-  `@maya-agent`），并可选加 `--gap-finder @GAP_FINDER`。评审席位针对具体论断、冻结输入或
+  `@jane-agent`），并可选加 `--gap-finder @GAP_FINDER`。评审席位针对具体论断、冻结输入或
   验收条件提出结构化异议，综合回复必须逐条回应（`addressed`、`rejected` 或 `open`）才能发布。
 - **圆桌（roundtable）**：重复 `--roundtable @PEER`（最多三位托管 Agent），各席位独立
   盲答，再由综合调用在保留分歧的前提下汇总。

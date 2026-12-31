@@ -28,6 +28,14 @@ on:
           - beta
           - dev
           - local
+      publish_release:
+        description: Publish built x64 installers to GitHub Releases
+        type: boolean
+        default: false
+      release_tag:
+        description: GitHub Release tag (defaults to v<pyproject.toml version> when publish_release=true)
+        type: string
+        default: ''
   push:
     tags:
       - 'v*'
@@ -339,3 +347,109 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  publish-release:
+    name: Publish GitHub Release (macOS / Windows / Linux x64)
+    needs: package
+    runs-on: ubuntu-latest
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download built x64 platform artifacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: MarkovStudio-Rune-*
+          path: release-raw
+
+      - name: Stage macOS, Windows, and Linux x64 release assets
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="v$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          fi
+          python3 scripts/versions.py --tag "$TAG"
+          ENGINE_TAG="$(python3 -c 'import json; print(json.load(open("desktop/upstream.json"))["tag"])')"
+          ENGINE_COMMIT="$(python3 -c 'import json; print(json.load(open("desktop/upstream.json"))["commit"][:12])')"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "engine_tag=$ENGINE_TAG" >> "$GITHUB_OUTPUT"
+          echo "engine_commit=$ENGINE_COMMIT" >> "$GITHUB_OUTPUT"
+
+          mkdir -p release-assets
+          for dir in release-raw/MarkovStudio-Rune-*; do
+            [ -d "$dir" ] || continue
+            plat="${dir##*MarkovStudio-Rune-}"
+            for f in "$dir"/*; do
+              [ -f "$f" ] || continue
+              base="$(basename "$f")"
+              if [ "$base" = "build.json" ]; then
+                cp "$f" "release-assets/build-${plat}.json"
+              else
+                cp "$f" "release-assets/$base"
+              fi
+            done
+          done
+
+          (
+            cd release-assets
+            find . -maxdepth 1 -type f ! -name '*.sha256' ! -name 'SHA256SUMS.txt' -printf '%f\n' \
+              | LC_ALL=C sort \
+              | xargs -r sha256sum > SHA256SUMS.txt
+          )
+          ls -lh release-assets
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.stage.outputs.tag }}
+          ENGINE_TAG: ${{ steps.stage.outputs.engine_tag }}
+          ENGINE_COMMIT: ${{ steps.stage.outputs.engine_commit }}
+        run: |
+          set -euo pipefail
+          cat <<EOF > release-notes.md
+          ## MarkovStudio Desktop ($TAG) — macOS / Windows / Linux x64
+
+          Native Rust/Rune desktop installers built on OpenCode **$ENGINE_TAG** (\`$ENGINE_COMMIT\`), with zero manual \`.zip\` extraction required.
+
+          ### One-line install
+          - **macOS x64 & Linux x64**:
+            \`\`\`bash
+            curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/scripts/install.sh | sh -s -- --version $TAG
+            \`\`\`
+            *(Linux single-file AppImage: append \`--method appimage\`)*
+          - **Windows x64 (PowerShell)**:
+            \`\`\`powershell
+            irm https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/scripts/install.ps1 | iex
+            \`\`\`
+
+          ### Direct downloads (zero-ZIP x64)
+          - **macOS x64**: \`MarkovStudio-*-macos-x64.dmg\` · \`MarkovStudio-*-macos-x64.tar.zst\`
+          - **Windows x64**: \`MarkovStudio-*-windows-x64-setup.exe\` · \`MarkovStudio-*-windows-x64.tar.zst\`
+          - **Linux x64**: \`MarkovStudio-*-linux-x64.AppImage\` · \`MarkovStudio-*-linux-x64.deb\` · \`MarkovStudio-*-linux-x64.tar.zst\`
+
+          Verify downloads against \`SHA256SUMS.txt\` or each artifact's \`.sha256\` sidecar.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            PRE_FLAG=()
+            case "$TAG" in
+              *a*|*b*|*rc*|*-*) PRE_FLAG=(--prerelease) ;;
+            esac
+            gh release create "$TAG" release-assets/* \
+              --title "MarkovStudio $TAG (macOS / Windows / Linux x64)" \
+              --notes-file release-notes.md \
+              --target "$GITHUB_SHA" \
+              "${PRE_FLAG[@]}"
+          fi

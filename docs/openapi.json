@@ -11398,11 +11398,11 @@
           "persona": {
             "type": "string",
             "enum": [
-              "jin",
-              "maya"
+              "john",
+              "jane"
             ],
             "title": "Persona",
-            "default": "jin"
+            "default": "john"
           }
         },
         "additionalProperties": false,

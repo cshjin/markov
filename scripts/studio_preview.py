@@ -140,7 +140,7 @@ def main() -> None:
                 headers={"X-Markov-Client": "web", "Origin": url},
                 trust_env=False,
             ) as http:
-                http.post("/v1/auth/demo", json={"persona": "jin"}).raise_for_status()
+                http.post("/v1/auth/demo", json={"persona": "john"}).raise_for_status()
                 token = http.post("/v1/auth/tokens", json={"name": "Preview setup", "days": 1})
                 token.raise_for_status()
                 credential = token.json()["token"]
@@ -209,7 +209,7 @@ def main() -> None:
             if not args.verify_only:
                 print_access(settings, "127.0.0.1", port)
                 print(
-                    f"Sign in through the Jin or Maya demo entrance. PID {os.getpid()}; preview data stays in {root}.",
+                    f"Sign in through the John Doe or Jane Doe demo entrance. PID {os.getpid()}; preview data stays in {root}.",
                     flush=True,
                 )
                 thread.join()

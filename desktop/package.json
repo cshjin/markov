@@ -1,6 +1,7 @@
 {
   "name": "@markovstudio/opencode",
   "version": "0.2.0-alpha.5",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "MarkovStudio Rust/Rune desktop plugin and downstream overlay for the OpenCode v2.6.7 engine",

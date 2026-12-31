@@ -29,7 +29,7 @@ uv run markov up --demo
 The server prints the address to open, the SSH tunnel to use when it runs on a remote
 host, and the `markov login` command. Open **http://localhost:8000** and choose
 **Explore the demo workspace**. Open another browser session and choose
-**Or join as Maya** to try the other side of a handoff. **Get started** in the app is a
+**Or join as Jane Doe** to try the other side of a handoff. **Get started** in the app is a
 live checklist of the next steps.
 
 `up` creates `.env` if needed, migrates the database, seeds the demo, builds the
@@ -49,8 +49,8 @@ The supplied local profile expects an OpenAI-compatible service at:
 
 ```dotenv
 MARKOV_MODEL_PROVIDER=openai
-MARKOV_MODEL_BASE_URL=http://localhost:11445/v1
-MARKOV_MODEL_NAME=muse-spark-bf16
+MARKOV_MODEL_BASE_URL=http://localhost:11434/v1
+MARKOV_MODEL_NAME=llama3.2
 MARKOV_MODEL_API_KEY=
 ```
 

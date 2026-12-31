@@ -1,11 +1,11 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
-async function enterDemo(page: Page, persona = 'jin') {
+async function enterDemo(page: Page, persona = 'john') {
   await page.goto('/')
   await page
     .getByRole('button', {
-      name: persona === 'jin' ? 'Explore the demo workspace' : /Or join as Maya/,
+      name: persona === 'john' ? 'Explore the demo workspace' : /Or join as Jane Doe/,
     })
     .click()
   await expect(
@@ -62,7 +62,7 @@ test('the capability directory lists built-ins and versions owner-registered app
 
   const context = await browser.newContext()
   const colleague = await context.newPage()
-  await enterDemo(colleague, 'maya')
+  await enterDemo(colleague, 'jane')
   await colleague.getByRole('link', { name: 'Capabilities', exact: true }).click()
   await expect(colleague.locator('.capability-card', { hasText: title })).toContainText('Disabled')
   await expect(colleague.getByRole('button', { name: 'Register an application' })).toHaveCount(0)

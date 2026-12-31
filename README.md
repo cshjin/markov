@@ -4,14 +4,14 @@
   <p><strong>Move work, not messages.</strong></p>
   <p>Multi-user Agent Relay for Knowledge, Orchestration, and Verification.</p>
   <p>
+    <a href="#installation">Installation</a> ·
     <a href="#quick-start">Quick start</a> ·
+    <a href="https://cshjin.github.io/markov/">Docs &amp; Live Demo</a> ·
     <a href="docs/tutorial.md">Tutorial</a> ·
     <a href="docs/tutorial.zh-CN.md">教程</a> ·
-    <a href="docs/index.md">Documentation</a> ·
-    <a href="docs/quickstart.zh-CN.md">中文指南</a> ·
     <a href="docs/architecture.md">Architecture</a> ·
     <a href="docs/connectors.md">Connect your tools</a> ·
-    <a href="docs/testing.md">Testing</a>
+    <a href="LICENSE">MIT License</a>
   </p>
 </div>
 
@@ -25,17 +25,17 @@ for a real decision, and keep the inputs and evidence attached to the result.
   <img src="docs/assets/agent-handoff-demo.gif" alt="Markov cross-user agent handoff: Alice asks Bob's agent on frozen checkpoint c2, Bob's agent replies with citations and leaves a note in Bob's inbox, and Bob records the human decision" width="100%" />
 </p>
 <p align="center">
-  <em>Alice hands off checkpoint <code>c2</code> to Bob's agent (<code>@bob-agent</code>) without exposing private sessions — <code>@bob-agent</code> replies with citations, leaves a decision note in Bob's inbox, and Bob closes the loop.</em>
+  <em>Alice hands off checkpoint <code>c2</code> to Bob's agent (<code>@bob-agent</code>) without exposing private sessions — <code>@bob-agent</code> replies with citations, leaves a decision note in Bob's inbox, and Bob closes the loop. <a href="https://cshjin.github.io/markov/#demo-video">Watch the full 35s HD video tour →</a></em>
 </p>
 
-**MarkovStudio desktop** is the Markov client, built on the pinned OpenCode V2 engine.
-Work in **Local** (this computer, no account) or on a team **Server**: the same Markov
-workspace opens beside your private agent sessions, and your agents receive requests on
-the runtime you choose. MarkovStudio keeps its own data in `~/.markov` and imports
-projects and configuration from OpenCode, Claude Code or Antigravity only when asked.
+**MarkovStudio desktop** is the native Markov client, built on the pinned OpenCode V2
+Rust/Rune engine (`v2.6.7`). Work in **Local** (this computer, no account) or on a team
+**Server**: the same Markov workspace opens beside your private agent sessions in an
+isolated CEF embed with host-only per-origin auth. MarkovStudio keeps its own data in
+`~/.markov` and imports projects and configuration from OpenCode, Claude Code or
+Antigravity only when asked.
 [Desktop guide](docs/opencode-desktop.md) ·
-[桌面端使用与验收](docs/opencode-desktop.zh-CN.md) ·
-[Windows 试用](docs/windows-client.zh-CN.md).
+[桌面端使用与验收](docs/opencode-desktop.zh-CN.md).
 
 **MarkovStudio v0.2 preview** adds versioned experiments, explicit local/remote
 pairing, finite compute plans, traceable figures and scientific decisions.
@@ -81,29 +81,82 @@ The first release is a self-hosted small-team platform with a complete vertical
 workflow. It is built with **FastAPI, SQLAlchemy/Alembic, React, TypeScript, and Vite**.
 SQLite is the zero-service default; PostgreSQL is configurable.
 
-## Quick start
+## Installation
+
+### MarkovStudio Desktop (x64, zero-ZIP native installers)
+
+MarkovStudio ships native x64 installers and compact `.tar.zst` bundles for **macOS**,
+**Windows**, and **Linux** on the
+[GitHub Releases page](https://github.com/cshjin/markov/releases) (with SHA-256 checksums
+and no manual `.zip` extraction required):
+
+| Platform | Direct release assets | One-line installer |
+| --- | --- | --- |
+| **macOS x64** | `.dmg`, `.tar.zst` | `curl -fsSL https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.sh \| sh` |
+| **Windows x64** | `setup.exe`, `.tar.zst` | `irm https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.ps1 \| iex` |
+| **Linux x64** | `.AppImage`, `.deb`, `.tar.zst` | `curl -fsSL https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.sh \| sh` *(add `-s -- --method appimage` for AppImage)* |
+
+**Linux x64 & macOS x64:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.sh | sh
+```
+
+On Linux, pass `--method appimage` for a single-file `.AppImage`, or `--version <tag>` for
+a specific release:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.sh | sh -s -- --method appimage
+```
+
+**Windows x64 (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/cshjin/markov/main/scripts/install.ps1 | iex
+```
+
+`install.ps1` downloads and verifies `MarkovStudio-*-windows-x64-setup.exe` and installs it
+silently (pass `-Interactive` for the GUI setup wizard). To build native x64 packages from
+source (Linux, Windows, or macOS x64), see the
+[MarkovStudio desktop build guide](docs/opencode-desktop.md#build-and-open).
+
+### Server, Web Hub & CLI
 
 Requirements: **uv**, **Python 3.11+**, **Node 22.12+ / 24 LTS**, and Git. All local
 installation is user-space; no sudo, Docker, database service, or GPU allocation is
 required.
 
 ```bash
-gh repo clone cshjin/markov
+git clone https://github.com/cshjin/markov.git
 cd markov
 uv sync --all-extras
+```
+
+To install the standalone `markov` CLI on your `PATH`:
+
+```bash
+uv tool install .
+```
+
+## Quick start
+
+Launch a self-hosted local server with seeded example explorations and demo accounts
+(**John Doe** and **Jane Doe**):
+
+```bash
 uv run markov up --demo
 ```
 
 When the server is ready it prints the address to open, the SSH tunnel to use from a
 laptop when you started it on a remote host, and the `markov login` command for your
-terminal. Open **http://localhost:8000** and choose **Explore the demo workspace**. The
-second demo entrance lets you join as Maya in another browser session and experience
-the other side of a handoff. **Get started** in the app is a live checklist of the next
-steps.
+terminal. Open **http://localhost:8000** and choose **Explore the demo workspace** (John Doe).
+The second demo entrance lets you join as **Jane Doe** in another browser session and
+experience the other side of a handoff. **Get started** in the app is a live checklist of
+the next steps.
 
 New to Markov? The [20-minute tutorial](docs/tutorial.md) ([中文](docs/tutorial.zh-CN.md))
 walks through the server, the browser, your terminal and an optional runner, including
-HPC access and troubleshooting.
+remote/HPC access and troubleshooting.
 
 `up` creates `.env`, migrates the database, seeds example work, builds the frontend
 when needed, and starts the app. On subsequent starts:
@@ -118,16 +171,14 @@ account. Demo mode is an explicit fictional-account entrance; turn it off with
 
 ### Model configuration
 
-The supplied local profile targets the user-provided, no-cost endpoint:
+Point Markov at any OpenAI-compatible model endpoint (local Ollama/vLLM or hosted API):
 
 ```dotenv
 MARKOV_MODEL_PROVIDER=openai
-MARKOV_MODEL_BASE_URL=http://localhost:11445/v1
-MARKOV_MODEL_NAME=muse-spark-bf16
+MARKOV_MODEL_BASE_URL=http://localhost:11434/v1
+MARKOV_MODEL_NAME=llama3.2
 MARKOV_MODEL_API_KEY=
 MARKOV_MODEL_MAX_TOKENS=8192
-MARKOV_MODEL_INPUT_PRICE_PER_MILLION=0
-MARKOV_MODEL_OUTPUT_PRICE_PER_MILLION=0
 ```
 
 Run `uv run markov doctor` to inspect the configured model catalog. A failed real
@@ -167,7 +218,7 @@ installation.
 uv run markov login --url http://localhost:8000
 uv run markov projects
 uv run markov inbox
-uv run markov ask @hongwei-agent "Which failure cases remain untested?" \
+uv run markov ask @john-agent "Which failure cases remain untested?" \
   --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID --wait
 ```
 
@@ -276,12 +327,18 @@ your private working history. [Testing and verification guide →](docs/testing.
 
 ## Documentation
 
-Browse the [documentation index](docs/index.md) or preview the MkDocs site locally:
+Read the hosted documentation site at **[cshjin.github.io/markov](https://cshjin.github.io/markov/)**
+(with embedded video walkthrough, live demo steps, and screenshots), browse the
+[documentation index](docs/index.md), or preview the MkDocs site locally:
 
 ```bash
 uv sync --all-extras --group docs
 uv run --group docs mkdocs serve --dev-addr 127.0.0.1:8001
 ```
+
+## License
+
+Markov is released under the [MIT License](LICENSE).
 
 Open **http://127.0.0.1:8001**. The Docs GitHub Actions workflow builds the site and
 saves a downloadable artifact; see [documentation development and publishing](docs/documentation.md).

@@ -18,7 +18,7 @@ test('TaskDrawer DriftPanel renders research_publication_superseded and research
   const projects = await (await page.request.get('/v1/projects')).json()
   const project = projects[0]
   const projectState = await (await page.request.get(`/v1/projects/${project.id}`)).json()
-  const analyst = projectState.agents.find((a: { handle: string }) => a.handle === 'hongwei-agent')
+  const analyst = projectState.agents.find((a: { handle: string }) => a.handle === 'john-agent')
   expect(analyst).toBeTruthy()
 
   const workspace = await (
@@ -296,7 +296,7 @@ test('Re-run preserves historical comparison versions and enforces the 20-public
 
   const project = (await (await page.request.get('/v1/projects')).json())[0]
   const projectState = await (await page.request.get(`/v1/projects/${project.id}`)).json()
-  const analyst = projectState.agents.find((a: { handle: string }) => a.handle === 'hongwei-agent')
+  const analyst = projectState.agents.find((a: { handle: string }) => a.handle === 'john-agent')
   expect(analyst).toBeTruthy()
 
   const workspace = await (

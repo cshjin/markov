@@ -9,13 +9,13 @@ import uvicorn
 
 FIXTURE_PROFILES: dict[str, dict[str, Any]] = {
     "gemma": {
-        "label": "Gemma 4 31B (ALCF)",
+        "label": "Gemma 4 31B (Hosted)",
         "model_name": "google/gemma-4-31B-it",
         "provider": "mock",
         "max_tokens": 16384,
     },
     "qwen": {
-        "label": "Qwen3 235B (ALCF)",
+        "label": "Qwen3 235B (Hosted)",
         "model_name": "Qwen/Qwen3-235B-A22B",
         "provider": "mock",
         "max_tokens": 12288,

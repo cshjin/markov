@@ -162,17 +162,17 @@ test('two users discuss a traceable figure and hand a direct question to an agen
   const colleague = await browser.newContext()
   const bob = await colleague.newPage()
   await bob.goto('/')
-  await bob.getByRole('button', { name: /Or join as Maya/ }).click()
+  await bob.getByRole('button', { name: /Or join as Jane Doe/ }).click()
   await expect(bob.getByRole('heading', { name: /Good (morning|afternoon|evening)/ })).toBeVisible()
   // An agent whose only runner computes cannot answer questions, so it is not offered.
   const project = (await (await bob.request.get('/v1/projects')).json())[0]
-  const computeHandle = `maya-compute-${Date.now().toString(36)}`
+  const computeHandle = `jane-compute-${Date.now().toString(36)}`
   const compute = await (
     await bob.request.post('/v1/agents', {
       headers,
       data: {
         project_id: project.id,
-        name: 'Maya compute',
+        name: 'Jane compute',
         handle: computeHandle,
         execution_mode: 'connector',
       },
@@ -185,7 +185,7 @@ test('two users discuss a traceable figure and hand a direct question to an agen
     headers,
     data: {
       enrollment_token: enrollment.enrollment_token,
-      name: 'Maya numerical runner',
+      name: 'Jane numerical runner',
       platform: 'Linux test',
       adapter: 'science',
     },

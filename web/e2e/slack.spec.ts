@@ -23,7 +23,7 @@ test('Slack app UI: readiness, link code, manifest copy & mode switch, error ret
     })
   })
 
-  // Sign in as Jin (demo owner).
+  // Sign in as John (demo owner).
   await page.goto('/')
   await page.getByRole('button', { name: 'Explore the demo workspace' }).click()
   await expect(

@@ -22,7 +22,7 @@ uv run markov up --demo
 
 服务器启动后会打印要打开的地址、在远程机器上运行时所需的 SSH 隧道命令，以及
 `markov login` 命令。打开 **http://localhost:8000**，选择 **Explore the demo workspace**。
-也可以在另一个浏览器会话中选择 **Or join as Maya**，体验同事一侧的协作。界面左下角的
+也可以在另一个浏览器会话中选择 **Or join as Jane Doe**，体验同事一侧的协作。界面左下角的
 **Get started** 是后续步骤的实时清单。
 
 后续启动只需：
@@ -32,7 +32,7 @@ uv run markov serve
 ```
 
 配置在 `.env`；完整参数说明在 [`.env.example`](https://github.com/cshjin/markov/blob/main/.env.example)。
-默认真实模型接口是 `http://localhost:11445/v1`，模型为 `muse-spark-bf16`。
+默认真实模型接口是 `http://localhost:11434/v1`，模型为 `llama3.2`。
 可用 `uv run markov doctor` 检查。确定性测试模式使用 `MARKOV_MODEL_PROVIDER=mock`，
 界面会明确标记 mock 结果。
 
@@ -95,7 +95,7 @@ ssh -J USER@perlmutter.nersc.gov -N \
   -L 8000:127.0.0.1:8000 USER@EXACT_NODE_HOSTNAME
 ```
 
-`localhost:11445` 也是相对于 API/runner 所在机器。另一台机器不会自动拥有这个监听端口。
+`localhost:11434` 也是相对于 API/runner 所在机器。另一台机器不会自动拥有这个监听端口。
 服务进程会受到当前节点/作业生命周期影响；长期数据应放在持久存储并备份，
 不要只依赖 scratch。详见 [部署与恢复](operations.md)。
 

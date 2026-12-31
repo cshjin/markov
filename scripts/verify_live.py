@@ -137,8 +137,8 @@ def main() -> None:
             raise RuntimeError(
                 "Live acceptance requires the real OpenAI-compatible adapter, not mock."
             )
-        call(owner, "POST", "/auth/demo", {"persona": "jin"})
-        call(colleague, "POST", "/auth/demo", {"persona": "maya"})
+        call(owner, "POST", "/auth/demo", {"persona": "john"})
+        call(colleague, "POST", "/auth/demo", {"persona": "jane"})
         # Cookies are human-session credentials; use the required browser header
         # for their explicit setup operations. CLI/MCP tokens are separate.
         owner.headers["X-Markov-Client"] = "web"

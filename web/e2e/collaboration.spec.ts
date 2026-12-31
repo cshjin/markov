@@ -1,11 +1,11 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
-async function enterDemo(page: Page, persona = 'jin') {
+async function enterDemo(page: Page, persona = 'john') {
   await page.goto('/')
   await page
     .getByRole('button', {
-      name: persona === 'jin' ? 'Explore the demo workspace' : /Or join as Maya/,
+      name: persona === 'john' ? 'Explore the demo workspace' : /Or join as Jane Doe/,
     })
     .click()
   await expect(
@@ -24,14 +24,14 @@ test('two people can access shared work from their own accounts', async ({ page,
   await page.getByRole('tab', { name: 'Discussion' }).click()
   await page
     .getByRole('textbox', { name: 'Write a message or request' })
-    .fill('@maya Could you check the current recovery proposal?')
+    .fill('@jane Could you check the current recovery proposal?')
   await page.getByRole('button', { name: 'Send message', exact: true }).click()
   await expect(
-    page.getByText('@maya Could you check the current recovery proposal?', { exact: true }),
+    page.getByText('@jane Could you check the current recovery proposal?', { exact: true }),
   ).toBeVisible()
   const context = await browser.newContext()
   const colleague = await context.newPage()
-  await enterDemo(colleague, 'maya')
+  await enterDemo(colleague, 'jane')
   await colleague.getByRole('link', { name: /^Inbox/ }).click()
   await colleague.getByRole('button', { name: /^All updates/ }).click()
   await expect(

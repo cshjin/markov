@@ -59,7 +59,7 @@ def test_personal_service_survives_restart_and_requires_no_remote_account(tmp_pa
         assert user["id"] == ready["user_id"]
         assert http.get("/v1/config").json()["demo_enabled"] is False
         assert http.get("/v1/config").json()["version"] == ready["version"]
-        assert http.post("/v1/auth/demo", json={"persona": "jin"}).status_code == 404
+        assert http.post("/v1/auth/demo", json={"persona": "john"}).status_code == 404
         assert http.get("/v1/projects", headers={"Authorization": ""}).status_code == 401
         space = http.get(f"/v1/workspaces/{ready['workspace_id']}").json()["workspace"]
         changed = http.patch(
@@ -140,8 +140,8 @@ def test_local_owner_name_survives_missing_pwd_on_windows_allowlisted_env(monkey
         "getuser",
         lambda: (_ for _ in ()).throw(ModuleNotFoundError("No module named 'pwd'")),
     )
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "jinh"))
-    assert local_owner_name() == "jinh"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path / "researcher"))
+    assert local_owner_name() == "researcher"
 
     monkeypatch.setattr(
         Path, "home", classmethod(lambda cls: (_ for _ in ()).throw(RuntimeError("no home")))

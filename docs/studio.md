@@ -16,7 +16,7 @@ npm --prefix web run build
 uv run python scripts/studio_preview.py
 ```
 
-Open **http://localhost:8012**, sign in through the Jin or Maya demo entrance, open
+Open **http://localhost:8012**, sign in through the John Doe or Jane Doe demo entrance, open
 **Numerical convergence · MarkovStudio example** under **Explorations**, and choose its
 **Research** tab. The script creates an isolated database under
 `.markov/studio-preview/` and preserves it on subsequent starts. Its three numerical
@@ -41,9 +41,9 @@ Try this acceptance journey:
    review separately. Actual CPU time is recorded in its own unit.
 3. In **Figures & discussion**, select a point, inspect its original output/config,
    change a personal filter, then save an annotation. Filters do not compute.
-4. Open another browser profile as Maya. Annotate the same figure and choose
+4. Open another browser profile as Jane. Annotate the same figure and choose
    **Request agent analysis**. Select a hosted analysis identity such as
-   `@hongwei-agent`; the numerical runner identity is for computations. The question
+   `@john-agent`; the numerical runner identity is for computations. The question
    and frozen evidence reach the addressed agent directly.
 5. Record a research decision and preview a new research checkpoint. Inspect the
    saved manifest and export the complete exploration.

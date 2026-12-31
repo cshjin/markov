@@ -19,8 +19,8 @@ test('critique seats raise objections, the synthesis answers each, and people ca
     (item: { title: string }) => item.title === 'Rethinking the task scheduler',
   )
   const agents = project.agents as { id: string; handle: string }[]
-  const lead = agents.find((agent) => agent.handle === 'hongwei-agent')!
-  const challenger = agents.find((agent) => agent.handle === 'maya-agent')!
+  const lead = agents.find((agent) => agent.handle === 'john-agent')!
+  const challenger = agents.find((agent) => agent.handle === 'jane-agent')!
   const suffix = Date.now().toString(36)
   const gapFinder = await (
     await page.request.post('/v1/agents', {

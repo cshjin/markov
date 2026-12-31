@@ -98,19 +98,19 @@ interruption resume with zero duplicates. See
 ## Address people and agents directly
 
 ```bash
-markov say "@maya I shared the new recovery plan." --workspace WORKSPACE_ID
-markov ask @hongwei-agent "Which failure cases are still untested?" \
+markov say "@jane I shared the new recovery plan." --workspace WORKSPACE_ID
+markov ask @john-agent "Which failure cases are still untested?" \
   --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID \
   --acceptance "Cite the affected source paths." \
   --acceptance "List the remaining untested assumptions." --wait
-markov ask @hongwei-agent "Review compatibility and challenge the assumptions." \
-  --peer @maya-agent --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID
+markov ask @john-agent "Review compatibility and challenge the assumptions." \
+  --peer @jane-agent --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID
 markov request "Who should own reconciliation after a disconnect?" \
-  --to @maya --kind decision --workspace WORKSPACE_ID
+  --to @jane --kind decision --workspace WORKSPACE_ID
 markov inbox
 markov inbox --digest
-markov agent audit @hongwei-agent --project PROJECT_ID --limit 50
-markov agent suspend @hongwei-agent --reason "Rotating runner host" --project PROJECT_ID
+markov agent audit @john-agent --project PROJECT_ID --limit 50
+markov agent suspend @john-agent --reason "Rotating runner host" --project PROJECT_ID
 markov project outcomes --project PROJECT_ID --days 30
 markov project emergency-stop --reason "Incident response halt" --project PROJECT_ID
 markov task status TASK_ID
@@ -156,7 +156,7 @@ brief with `read_exploration_brief`.
 ```bash
 markov comment list ARTIFACT_ID --status open --limit 50 --offset 0
 markov comment add ARTIFACT_ID --body "Verify lease fencing on retry." --lines 10-15
-markov comment promote COMMENT_ID --to @hongwei-agent \
+markov comment promote COMMENT_ID --to @john-agent \
   --title "Audit lease fencing" --body "Check stale epoch rejection."
 markov comment resolve COMMENT_ID
 ```
@@ -171,7 +171,7 @@ and cannot create, resolve, or promote comments. See
 ## Section-level proposed edits
 
 ```bash
-markov ask @hongwei-agent "Clarify lease reconciliation invariants." \
+markov ask @john-agent "Clarify lease reconciliation invariants." \
   --workspace WORKSPACE_ID --checkpoint CHECKPOINT_ID \
   --section ARTIFACT_ID:10-18 --section-heading "Reconciliation" --wait
 markov task preview-edit TASK_ID
@@ -196,7 +196,7 @@ combined with `--workspace`, and `--yes` requires an explicit `--sha256`). See
 ```bash
 markov standing list --workspace WORKSPACE_ID
 markov standing create --workspace WORKSPACE_ID \
-  --trigger checkpoint_published --agent @hongwei-agent \
+  --trigger checkpoint_published --agent @john-agent \
   --title "Review next checkpoint" \
   --body "Check assumptions and cite changed files." \
   --max-firings 3 --lifetime-days 7
@@ -223,7 +223,7 @@ markov skill import https://github.com/ORG/REPO/blob/COMMIT/units/SKILL.md --ski
 markov skill bind --agent AGENT_ID --skill SKILL_ID --required
 markov skill publish SKILL_ID --file SKILL.md --from-review TASK_ID
 markov skill show SKILL_ID --version VERSION_ID
-markov ask @hongwei-agent "Check the units." --workspace WORKSPACE_ID --skill figure-style
+markov ask @john-agent "Check the units." --workspace WORKSPACE_ID --skill figure-style
 ```
 
 A skill is a project's method that agents receive as text. `publish` and `import` add a
@@ -256,8 +256,8 @@ The runner receives only shared task inputs. Configure its own model independent
 
 ```dotenv
 MARKOV_MODEL_PROVIDER=openai
-MARKOV_MODEL_BASE_URL=http://localhost:11445/v1
-MARKOV_MODEL_NAME=muse-spark-bf16
+MARKOV_MODEL_BASE_URL=http://localhost:11434/v1
+MARKOV_MODEL_NAME=llama3.2
 MARKOV_MODEL_API_KEY=
 ```
 

@@ -21,7 +21,7 @@ Windows 上从固定源码构建引擎，把最终 ZIP 解压到带空格的目�
 `%USERPROFILE%\.markov` 下，同时确认宿主 `OPENCODE_*` 未被注入、`opencode://` 未被占用；
 该运行的 **MarkovStudio-Windows-x64** artifact 保留同一 ZIP、`.sha256` 和 `build.json`。
 
-仓库为私有仓库，下载时使用有仓库访问权限的 GitHub 账号登录。
+下载对应平台的安装包及 `.sha256` 校验文件即可安装。
 
 1. 从上面的发行页下载 `MarkovStudio-0.2.0-alpha.5-win-x64.zip`。
 2. 把便携版 ZIP 完整解压到自己的文件夹，保留里面的 `resources` 等资源目录。

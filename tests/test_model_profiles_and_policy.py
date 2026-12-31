@@ -184,7 +184,7 @@ def test_model_profile_env_parsing_and_field_inheritance(monkeypatch, tmp_path):
         json.dumps(
             {
                 "gemma": {
-                    "label": "Gemma 4 31B (ALCF)",
+                    "label": "Gemma 4 31B (Hosted)",
                     "model_name": "google/gemma-4-31B-it",
                     "max_tokens": 16384,
                 },
@@ -203,9 +203,9 @@ def test_model_profile_env_parsing_and_field_inheritance(monkeypatch, tmp_path):
         _env_file=None,
         data_dir=tmp_path,
         model_provider="openai",
-        model_base_url="http://localhost:11445/v1",
-        model_name="muse-spark-bf16",
-        model_api_key="shared-alcf-secret",
+        model_base_url="http://localhost:11434/v1",
+        model_name="llama3.2",
+        model_api_key="shared-hosted-secret",
         model_max_tokens=8192,
         model_timeout_seconds=180,
         model_input_price_per_million=0.0,
@@ -217,8 +217,8 @@ def test_model_profile_env_parsing_and_field_inheritance(monkeypatch, tmp_path):
     # Omitted fields inherit from instance default cleanly.
     gemma = settings.resolve_model_profile("gemma")
     assert gemma.model_name == "google/gemma-4-31B-it"
-    assert gemma.model_base_url == "http://localhost:11445/v1"
-    assert gemma.model_api_key == "shared-alcf-secret"
+    assert gemma.model_base_url == "http://localhost:11434/v1"
+    assert gemma.model_api_key == "shared-hosted-secret"
     assert gemma.model_max_tokens == 16384
     assert gemma.model_timeout_seconds == 180
     assert gemma.model_provider == "openai"
@@ -259,12 +259,12 @@ def test_invalid_model_profile_base_url_and_extra_fields_rejected():
 def test_public_config_never_leaks_api_keys_or_base_urls(tmp_path):
     secret_default = "default-key-" + secrets.token_hex(12)
     secret_profile = "profile-key-" + secrets.token_hex(12)
-    internal_url = "http://10.99.88.77:11445/internal-v1"
+    internal_url = "http://10.99.88.77:11434/internal-v1"
     settings = _profile_settings(
         tmp_path,
         {
             "gemma": {
-                "label": "Gemma 4 31B (ALCF)",
+                "label": "Gemma 4 31B (Hosted)",
                 "model_name": "google/gemma-4-31B-it",
                 "base_url": internal_url,
                 "api_key": secret_profile,
@@ -272,7 +272,7 @@ def test_public_config_never_leaks_api_keys_or_base_urls(tmp_path):
             }
         },
         model_api_key=secret_default,
-        model_base_url="http://10.1.2.3:11445/v1",
+        model_base_url="http://10.1.2.3:11434/v1",
     )
     db = Database(settings.database_url)
     try:
@@ -283,7 +283,7 @@ def test_public_config_never_leaks_api_keys_or_base_urls(tmp_path):
             assert body["model_profiles"] == [
                 {
                     "key": "gemma",
-                    "label": "Gemma 4 31B (ALCF)",
+                    "label": "Gemma 4 31B (Hosted)",
                     "model_name": "google/gemma-4-31B-it",
                     "provider": "mock",
                     "max_tokens": 16384,
@@ -1494,9 +1494,9 @@ def test_cli_agent_create_update_and_doctor_profiles(tmp_path, monkeypatch):
         tmp_path,
         {
             "gemma": {
-                "label": "Gemma 4 31B (ALCF)",
+                "label": "Gemma 4 31B (Hosted)",
                 "model_name": "google/gemma-4-31B-it",
-                "base_url": "http://localhost:11445/v1",
+                "base_url": "http://localhost:11434/v1",
                 "api_key": secret,
                 "max_tokens": 16384,
             }
@@ -2051,13 +2051,13 @@ def test_m2_e2e_fixture_profiles_isolated_from_operator_env(monkeypatch, tmp_pat
     )
     fixture_profiles = {
         "gemma": {
-            "label": "Gemma 4 31B (ALCF)",
+            "label": "Gemma 4 31B (Hosted)",
             "model_name": "google/gemma-4-31B-it",
             "provider": "mock",
             "max_tokens": 16384,
         },
         "qwen": {
-            "label": "Qwen3 235B (ALCF)",
+            "label": "Qwen3 235B (Hosted)",
             "model_name": "Qwen/Qwen3-235B-A22B",
             "provider": "mock",
             "max_tokens": 12288,
@@ -2271,7 +2271,7 @@ def test_m8_studio_preview_configured_model_parses_model_profiles_json(monkeypat
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("MARKOV_MODEL_PROVIDER", "openai")
-    monkeypatch.setenv("MARKOV_MODEL_NAME", "muse-spark-bf16")
+    monkeypatch.setenv("MARKOV_MODEL_NAME", "llama3.2")
     monkeypatch.setenv(
         "MARKOV_MODEL_PROFILES",
         json.dumps({"gemma": {"model_name": "google/gemma-4-31B-it", "max_tokens": 16384}}),
@@ -2295,7 +2295,7 @@ def test_l1_doctor_probes_openai_profile_even_when_default_is_mock(tmp_path, mon
                 "label": "Real Profile",
                 "model_name": "google/gemma-4-31B-it",
                 "provider": "openai",
-                "base_url": "http://real-alcf.invalid/v1",
+                "base_url": "http://real-hosted.invalid/v1",
             },
             "mock_prof": {
                 "model_name": "fixture/model",
@@ -2318,7 +2318,7 @@ def test_l1_doctor_probes_openai_profile_even_when_default_is_mock(tmp_path, mon
     monkeypatch.setattr("markov.cli.httpx.get", fake_get)
     result = CliRunner().invoke(cli_app, ["doctor"])
     assert result.exit_code == 0, result.output
-    assert probed_urls == ["http://real-alcf.invalid/v1/models"]
+    assert probed_urls == ["http://real-hosted.invalid/v1/models"]
     assert "Profile 'real_prof' (google/gemma-4-31B-it) is available." in result.output
     assert "Profile 'mock_prof' (fixture/model): deterministic mock adapter." in result.output
 
@@ -2604,11 +2604,11 @@ def test_m3_re_mixed_provider_disclosure_in_config_and_cli_banner(tmp_path, monk
     settings = _profile_settings(
         tmp_path,
         {
-            "alcf_gemma": {
+            "hosted_gemma": {
                 "label": "Gemma 4 31B",
                 "model_name": "google/gemma-4-31B-it",
                 "provider": "openai",
-                "base_url": "http://localhost:11445/v1",
+                "base_url": "http://localhost:11434/v1",
                 "api_key": "secret-not-exposed",
             }
         },
@@ -2617,7 +2617,7 @@ def test_m3_re_mixed_provider_disclosure_in_config_and_cli_banner(tmp_path, monk
     public = settings.public_model_profiles()
     assert public == [
         {
-            "key": "alcf_gemma",
+            "key": "hosted_gemma",
             "label": "Gemma 4 31B",
             "model_name": "google/gemma-4-31B-it",
             "provider": "openai",
@@ -2632,7 +2632,7 @@ def test_m3_re_mixed_provider_disclosure_in_config_and_cli_banner(tmp_path, monk
     cli_mod.print_access(settings, "127.0.0.1", 8000)
     rendered = buf.getvalue()
     assert "no model is called" not in rendered
-    assert "alcf_gemma" in rendered
+    assert "hosted_gemma" in rendered
     assert "real model endpoint" in rendered
     assert "use the configured model through their own agents" in rendered
     assert "secret-not-exposed" not in rendered

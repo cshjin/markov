@@ -48,7 +48,7 @@ test('every HTML5 pattern attribute in web/src compiles under RegExp /v and /u',
 
   // Sanity-check handle patterns match valid inputs and reject invalid ones under /v.
   const handle = new RegExp(`^(?:${patterns.HANDLE_PATTERN})$`, 'v')
-  expect(handle.test('hongwei-agent_1')).toBe(true)
+  expect(handle.test('john-agent_1')).toBe(true)
   expect(handle.test('Bad Handle!')).toBe(false)
 
   const skill = new RegExp(`^(?:${patterns.SKILL_HANDLE_PATTERN})$`, 'v')

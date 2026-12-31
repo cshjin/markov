@@ -12,11 +12,11 @@ async function expectNoSeriousA11yViolations(page: Page, scope?: string) {
   expect(serious).toEqual([])
 }
 
-async function enterDemo(page: Page, persona: 'jin' | 'maya' = 'jin') {
+async function enterDemo(page: Page, persona: 'john' | 'jane' = 'john') {
   await page.goto('/')
   await page
     .getByRole('button', {
-      name: persona === 'jin' ? 'Explore the demo workspace' : /Or join as Maya/,
+      name: persona === 'john' ? 'Explore the demo workspace' : /Or join as Jane Doe/,
     })
     .click()
   await expect(
@@ -368,21 +368,21 @@ test('ordinary collaborator sees Suspend only on own agent and never sees Emerge
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
 
-  await enterDemo(page, 'maya')
+  await enterDemo(page, 'jane')
   await page.getByRole('link', { name: 'People & agents', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'People & agents', exact: true })).toBeVisible()
 
-  // Maya is a non-owner collaborator -> Emergency stop header button MUST NOT be shown
+  // Jane is a non-owner collaborator -> Emergency stop header button MUST NOT be shown
   await expect(page.getByRole('button', { name: 'Emergency stop', exact: true })).toBeHidden()
 
-  // Maya sees Suspend on her own agent, NOT on Hongwei's agent
-  const mayaCard = page
+  // Jane sees Suspend on her own agent, NOT on John's agent
+  const janeCard = page
     .locator('article.agent-card')
-    .filter({ has: page.getByRole('heading', { name: "Maya's agent" }) })
+    .filter({ has: page.getByRole('heading', { name: "Jane's agent" }) })
   const jinCard = page
     .locator('article.agent-card')
-    .filter({ has: page.getByRole('heading', { name: "Hongwei's agent" }) })
-  await expect(mayaCard.getByRole('button', { name: 'Suspend', exact: true })).toBeVisible()
+    .filter({ has: page.getByRole('heading', { name: "John's agent" }) })
+  await expect(janeCard.getByRole('button', { name: 'Suspend', exact: true })).toBeVisible()
   await expect(jinCard.getByRole('button', { name: 'Suspend', exact: true })).toBeHidden()
 
   await expectNoSeriousA11yViolations(page, '.team-page')

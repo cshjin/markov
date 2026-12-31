@@ -19,7 +19,7 @@ npm --prefix web run build
 uv run python scripts/studio_preview.py
 ```
 
-浏览器打开 **http://localhost:8012**，选择 Jin 的演示入口，在 **Explorations** 中打开
+浏览器打开 **http://localhost:8012**，选择 John 的演示入口，在 **Explorations** 中打开
 **Numerical convergence · MarkovStudio example**，再切到 **Research** 标签。默认数据保存在
 当前检出目录的 `.markov/studio-preview/`，下次启动会保留。使用不同 `--data-dir`
 可以创建另一套独立验收数据。启动时终端会打印浏览器地址和远程访问需要的 SSH 隧道命令。
@@ -34,7 +34,7 @@ ssh -N -L 8012:127.0.0.1:8012 USER@EXACT_SERVER
 
 预览包含三次**实际执行的本地数值积分**和两张图。Agent 对话默认使用带标签的
 deterministic fixture；加上 `--model configured` 则使用环境变量或 `./.env` 中
-`MARKOV_MODEL_*` 指定的真实模型服务（默认 `http://localhost:11445/v1` 上的 `muse-spark-bf16`）。示例是无量纲 `y'=-y` 的显式 Euler 积分，用解析解
+`MARKOV_MODEL_*` 指定的真实模型服务（默认 `http://localhost:11434/v1` 上的 `llama3.2`）。示例是无量纲 `y'=-y` 的显式 Euler 积分，用解析解
 `exp(-1)` 核对误差；它不是你的真实 Hamiltonian / encoding 方法。
 
 ## 建议按这个顺序验收
@@ -48,13 +48,13 @@ deterministic fixture；加上 `--model configured` 则使用环境变量或 `./
 | 改变 Personal filter | 只改变自己的视图，不增加 run，不提交计算 |
 | 点击图中的点，再点 Result / Config | 能追到原始输出、配置与具体版本 |
 | 保存点或区域注释 | 绑定 result ID 或数据坐标，不是屏幕像素 |
-| 另开浏览器 profile，以 Maya 登录 | 看到同一张已发表图及讨论 |
-| Maya 点击 Request agent analysis | 问题直接到目标 Agent，包含冻结的图与结果引用 |
+| 另开浏览器 profile，以 Jane 登录 | 看到同一张已发表图及讨论 |
+| Jane 点击 Request agent analysis | 问题直接到目标 Agent，包含冻结的图与结果引用 |
 | 记录 Research decision | 选择、理由和证据保留为不可变版本 |
 | 发布 Research checkpoint | 可以预览当前研究状态、待办、预算和精确引用 |
 | 断网后尝试发表 | 立即显示失败；联网后需自己明确重试 |
 
-请求分析时可选择现有的 hosted 分析身份，例如 `@hongwei-agent`。数值示例新建的
+请求分析时可选择现有的 hosted 分析身份，例如 `@john-agent`。数值示例新建的
 runner 身份用于计算；它没有因此自动变成一个可回答任意问题的模型。
 
 ## 接入你自己的研究

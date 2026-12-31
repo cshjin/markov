@@ -169,7 +169,7 @@ def initialize(demo: bool | None) -> None:
         content = (
             example.read_text(encoding="utf-8")
             if example.exists()
-            else "MARKOV_DATABASE_URL=sqlite:///.markov/markov.db\nMARKOV_MODEL_BASE_URL=http://localhost:11445/v1\nMARKOV_MODEL_NAME=muse-spark-bf16\nMARKOV_DEMO_ENABLED=false\n"
+            else "MARKOV_DATABASE_URL=sqlite:///.markov/markov.db\nMARKOV_MODEL_BASE_URL=http://localhost:11434/v1\nMARKOV_MODEL_NAME=llama3.2\nMARKOV_DEMO_ENABLED=false\n"
         )
         env.write_text(content, encoding="utf-8")
     os.chmod(env, 0o600)

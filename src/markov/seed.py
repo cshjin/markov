@@ -90,36 +90,36 @@ def seed_demo(database: Database, settings: Settings) -> dict[str, str]:
     if not settings.demo_enabled:
         raise ValueError("Set MARKOV_DEMO_ENABLED=true before creating example users.")
     with database.session(write=True) as db:
-        existing = db.scalar(select(User).where(User.email == "jin@demo.markov.local"))
+        existing = db.scalar(select(User).where(User.email == "john@demo.markov.local"))
         if existing:
             project = db.scalar(select(Project).where(Project.owner_id == existing.id))
             return {"project_id": project.id if project else "", "status": "already_seeded"}
-        jin = persist(
+        john = persist(
             db,
             User(
-                email="jin@demo.markov.local",
-                handle="hongwei",
-                name="Hongwei Jin",
+                email="john@demo.markov.local",
+                handle="john",
+                name="John Doe",
                 password_hash=password_hash(secrets.token_urlsafe(32)),
             ),
         )
-        maya = persist(
+        jane = persist(
             db,
             User(
-                email="maya@demo.markov.local",
-                handle="maya",
-                name="Maya Chen",
+                email="jane@demo.markov.local",
+                handle="jane",
+                name="Jane Doe",
                 password_hash=password_hash(secrets.token_urlsafe(32)),
             ),
         )
-        team = persist(db, Team(name="Markov Lab", owner_id=jin.id))
-        for person in [jin, maya]:
+        team = persist(db, Team(name="Markov Lab", owner_id=john.id))
+        for person in [john, jane]:
             persist(
                 db,
                 Membership(
                     tenant_id=team.id,
                     user_id=person.id,
-                    role="owner" if person == jin else "member",
+                    role="owner" if person == john else "member",
                 ),
             )
         project = persist(
@@ -129,39 +129,39 @@ def seed_demo(database: Database, settings: Settings) -> dict[str, str]:
                 name="Workflow engine",
                 description="A more thoughtful way to hand off work. Explore durable execution, shared context, and human–agent collaboration.",
                 repository="https://github.com/cshjin/markov",
-                owner_id=jin.id,
+                owner_id=john.id,
             ),
         )
-        for person in [jin, maya]:
+        for person in [john, jane]:
             persist(
                 db,
                 ProjectMember(
                     tenant_id=team.id,
                     project_id=project.id,
                     user_id=person.id,
-                    role="owner" if person == jin else "member",
+                    role="owner" if person == john else "member",
                 ),
             )
-        jin_agent = persist(
+        john_agent = persist(
             db,
             Agent(
                 tenant_id=team.id,
                 project_id=project.id,
-                owner_id=jin.id,
-                name="Hongwei's agent",
-                handle="hongwei-agent",
+                owner_id=john.id,
+                name="John's agent",
+                handle="john-agent",
                 description="Architecture, distributed systems, and careful technical exploration.",
                 instructions="Favor explicit state transitions, small interfaces, and evidence-backed claims. Clearly state which ideas are still proposals.",
             ),
         )
-        maya_agent = persist(
+        jane_agent = persist(
             db,
             Agent(
                 tenant_id=team.id,
                 project_id=project.id,
-                owner_id=maya.id,
-                name="Maya's agent",
-                handle="maya-agent",
+                owner_id=jane.id,
+                name="Jane's agent",
+                handle="jane-agent",
                 description="Interfaces, integration, and the edge cases worth asking about.",
                 instructions="Review compatibility, failure modes, and user experience. Challenge unsupported claims and suggest specific validation steps.",
             ),
@@ -171,7 +171,7 @@ def seed_demo(database: Database, settings: Settings) -> dict[str, str]:
             Workspace(
                 tenant_id=team.id,
                 project_id=project.id,
-                owner_id=jin.id,
+                owner_id=john.id,
                 title="Rethinking the task scheduler",
                 goal="Explore a lease-based scheduler that survives worker failures without silently repeating work. Keep the current enqueue API compatible, and make every execution outcome traceable.",
                 tags=["Architecture", "Reliability"],
@@ -182,7 +182,7 @@ def seed_demo(database: Database, settings: Settings) -> dict[str, str]:
             workspace,
             "workspace.created",
             "Started exploration: Rethinking the task scheduler",
-            jin.id,
+            john.id,
         )
         files = [
             SnapshotFile(path="design/scheduler-proposal.md", content=PROPOSAL),
@@ -199,14 +199,14 @@ def seed_demo(database: Database, settings: Settings) -> dict[str, str]:
             risks=["A lost connection does not tell us whether a side effect happened."],
             repository=project.repository,
         )
-        draft, _ = create_draft(db, jin.id, workspace.id, first, settings)
-        cp1 = publish_draft(db, jin.id, draft.id, draft.manifest_sha256, False, settings)
+        draft, _ = create_draft(db, john.id, workspace.id, first, settings)
+        cp1 = publish_draft(db, john.id, draft.id, draft.manifest_sha256, False, settings)
         send_message(
             db,
-            maya.id,
+            jane.id,
             workspace.id,
             MessageCreate(
-                body="@hongwei This is a promising direction. What happens if a worker finishes the operation but disappears before reporting the result?",
+                body="@john This is a promising direction. What happens if a worker finishes the operation but disappears before reporting the result?",
                 checkpoint_id=cp1.id,
             ),
             "demo-message-one",
@@ -228,14 +228,14 @@ def seed_demo(database: Database, settings: Settings) -> dict[str, str]:
                 ],
             }
         )
-        draft, _ = create_draft(db, jin.id, workspace.id, second, settings)
-        cp2 = publish_draft(db, jin.id, draft.id, draft.manifest_sha256, False, settings)
+        draft, _ = create_draft(db, john.id, workspace.id, second, settings)
+        cp2 = publish_draft(db, john.id, draft.id, draft.manifest_sha256, False, settings)
         send_message(
             db,
-            jin.id,
+            john.id,
             workspace.id,
             MessageCreate(
-                body="@maya I added an explicit reconciliation state and a failure-recovery plan in c2. You can ask either agent directly; the proposal and selected sources are now shared here.",
+                body="@jane I added an explicit reconciliation state and a failure-recovery plan in c2. You can ask either agent directly; the proposal and selected sources are now shared here.",
                 checkpoint_id=cp2.id,
             ),
             "demo-message-two",
@@ -245,7 +245,7 @@ def seed_demo(database: Database, settings: Settings) -> dict[str, str]:
             Decision(
                 **scope_fields(workspace),
                 checkpoint_id=cp2.id,
-                author_id=jin.id,
+                author_id=john.id,
                 title="Preserve the public enqueue interface",
                 rationale="Evaluate the new execution model behind the existing API. A larger client migration would obscure whether the scheduling changes actually help.",
             ),
@@ -255,50 +255,50 @@ def seed_demo(database: Database, settings: Settings) -> dict[str, str]:
             workspace,
             "decision.recorded",
             "Decision: Preserve the public enqueue interface",
-            jin.id,
+            john.id,
             refs={"decision_id": decision.id, "checkpoint_id": cp2.id},
         )
         submit_request(
             db,
-            maya.id,
+            jane.id,
             workspace.id,
             RequestCreate(
                 title="Review the worker-failure proposal",
                 body="Review this scheduler proposal for worker-disconnect and duplicate-execution risks. Ask the peer reviewer to challenge your draft, then provide a concise assessment with source references and the next three experiments we should run. Do not claim any tests have already been executed.",
                 checkpoint_id=cp2.id,
                 target_kind="agent",
-                target_id=jin_agent.id,
-                peer_agent_id=maya_agent.id,
+                target_id=john_agent.id,
+                peer_agent_id=jane_agent.id,
             ),
             "demo-live-review",
             settings,
         )
-        jin_agent.policy = "manual"
+        john_agent.policy = "manual"
         submit_request(
             db,
-            maya.id,
+            jane.id,
             workspace.id,
             RequestCreate(
                 title="Compare lease-expiry policies",
                 body="Compare manual reconciliation with automatic retries for read-only tasks, using only c2. State which trade-offs need a human decision.",
                 checkpoint_id=cp2.id,
                 target_kind="agent",
-                target_id=jin_agent.id,
+                target_id=john_agent.id,
             ),
             "demo-approval-review",
             settings,
         )
-        jin_agent.policy = "auto"
+        john_agent.policy = "auto"
         submit_request(
             db,
-            maya.id,
+            jane.id,
             workspace.id,
             RequestCreate(
                 title="Who owns reconciliation?",
                 body="Should a lost execution be reconciled by the task requester or the agent owner? Please choose an accountable owner for the first implementation and explain the boundary.",
                 checkpoint_id=cp2.id,
                 target_kind="human",
-                target_id=jin.id,
+                target_id=john.id,
                 kind="decision",
             ),
             "demo-human-decision",
@@ -309,7 +309,7 @@ def seed_demo(database: Database, settings: Settings) -> dict[str, str]:
             Workspace(
                 tenant_id=team.id,
                 project_id=project.id,
-                owner_id=maya.id,
+                owner_id=jane.id,
                 title="Less context, better handoffs",
                 goal="Define the smallest useful context package for a new agent joining an exploration, while keeping private runtime history independent.",
                 tags=["Context design"],
@@ -320,7 +320,7 @@ def seed_demo(database: Database, settings: Settings) -> dict[str, str]:
             context_ws,
             "workspace.created",
             "Started exploration: Less context, better handoffs",
-            maya.id,
+            jane.id,
         )
         context_snapshot = Snapshot(
             title="A task-sized view of shared work",
@@ -338,6 +338,6 @@ def seed_demo(database: Database, settings: Settings) -> dict[str, str]:
             ],
             risks=["A summary alone can omit constraints."],
         )
-        draft, _ = create_draft(db, maya.id, context_ws.id, context_snapshot, settings)
-        publish_draft(db, maya.id, draft.id, draft.manifest_sha256, False, settings)
+        draft, _ = create_draft(db, jane.id, context_ws.id, context_snapshot, settings)
+        publish_draft(db, jane.id, draft.id, draft.manifest_sha256, False, settings)
         return {"project_id": project.id, "workspace_id": workspace.id, "status": "seeded"}

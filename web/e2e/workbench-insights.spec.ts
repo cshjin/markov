@@ -12,11 +12,11 @@ async function expectNoSeriousA11yViolations(page: Page, scope?: string) {
   expect(serious).toEqual([])
 }
 
-async function enterDemo(page: Page, persona: 'jin' | 'maya' = 'jin') {
+async function enterDemo(page: Page, persona: 'john' | 'jane' = 'john') {
   await page.goto('/')
   await page
     .getByRole('button', {
-      name: persona === 'jin' ? 'Explore the demo workspace' : /Or join as Maya/,
+      name: persona === 'john' ? 'Explore the demo workspace' : /Or join as Jane Doe/,
     })
     .click()
   await expect(
@@ -30,7 +30,7 @@ test('onboarding hide persists across reload without localStorage and can be res
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
 
-  await enterDemo(page, 'jin')
+  await enterDemo(page, 'john')
   const projects = await (await page.request.get('/v1/projects')).json()
   const projectId = projects[0].id as string
 
@@ -94,7 +94,7 @@ test('grouped Today inbox digest, Agent Audit drawer, and Project Outcomes pass 
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
 
-  await enterDemo(page, 'jin')
+  await enterDemo(page, 'john')
 
   // Create isolated test fixtures inside this spec so we never collide with collaboration.spec.ts
   // (which resolves the seeded "Compare lease-expiry policies" approval in the shared E2E DB).
@@ -106,7 +106,7 @@ test('grouped Today inbox digest, Agent Audit drawer, and Project Outcomes pass 
   const ws = project.workspaces[0]
   const wsDetail = await (await page.request.get(`/v1/workspaces/${ws.id}`)).json()
   const cpId = wsDetail.workspace.current_checkpoint_id as string
-  const seededAgent = project.agents.find((a: { handle: string }) => a.handle === 'hongwei-agent')
+  const seededAgent = project.agents.find((a: { handle: string }) => a.handle === 'john-agent')
 
   // 1) Fresh manual-policy agent + approval request -> guaranteed needs_approval item
   const manualAgentRes = await page.request.post('/v1/agents', {
@@ -135,7 +135,7 @@ test('grouped Today inbox digest, Agent Audit drawer, and Project Outcomes pass 
   })
   expect(approvalReq.ok(), await approvalReq.text()).toBeTruthy()
 
-  // 2) Fresh human decision request addressed to Hongwei -> guaranteed needs_decision item
+  // 2) Fresh human decision request addressed to John -> guaranteed needs_decision item
   const decisionTitle = `E2E decision check ${suffix}`
   const decisionReq = await page.request.post(`/v1/workspaces/${ws.id}/requests`, {
     headers: { 'X-Markov-Client': 'web', 'Idempotency-Key': `e2e-decision-${suffix}` },

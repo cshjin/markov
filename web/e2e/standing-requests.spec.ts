@@ -4,11 +4,11 @@ import AxeBuilder from '@axe-core/playwright'
 
 const headers = { 'X-Markov-Client': 'web' }
 
-async function enterDemo(page: Page, persona = 'jin') {
+async function enterDemo(page: Page, persona = 'john') {
   await page.goto('/')
   await page
     .getByRole('button', {
-      name: persona === 'jin' ? 'Explore the demo workspace' : /Or join as Maya/,
+      name: persona === 'john' ? 'Explore the demo workspace' : /Or join as Jane Doe/,
     })
     .click()
   await expect(

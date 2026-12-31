@@ -21,7 +21,7 @@ and database backups outside Git tracking.
 
 ## Perlmutter / remote access
 
-The model endpoint is `http://localhost:11445/v1` **on the machine running the API
+The model endpoint is `http://localhost:11434/v1` **on the machine running the API
 or connector**. A different node or laptop does not inherit that listener.
 
 Keep the API on loopback and forward it over SSH. You rarely need to work the tunnel

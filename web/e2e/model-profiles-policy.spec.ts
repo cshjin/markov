@@ -22,7 +22,7 @@ test('per-agent hosted model profiles, owner_only teammate approval gate, proven
   }
   expect(config.model_profiles.map((p) => p.key)).toEqual(expect.arrayContaining(['gemma', 'qwen']))
 
-  // Sign in as Jin (demo owner) and create a clean project + invite Maya.
+  // Sign in as John (demo owner) and create a clean project + invite Jane.
   await page.getByRole('button', { name: 'Explore the demo workspace' }).click()
   await expect(
     page.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }),
@@ -40,24 +40,24 @@ test('per-agent hosted model profiles, owner_only teammate approval gate, proven
     await page.request.post(`/v1/projects/${project.id}/invitations`, { headers, data: {} })
   ).json()
 
-  // Maya signs into a separate browser context and accepts the invitation.
-  const mayaContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
-  const mayaPage = await mayaContext.newPage()
-  mayaPage.on('pageerror', (error) => errors.push(`maya: ${error.message}`))
+  // Jane signs into a separate browser context and accepts the invitation.
+  const janeContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
+  const janePage = await janeContext.newPage()
+  janePage.on('pageerror', (error) => errors.push(`jane: ${error.message}`))
   try {
-    await mayaPage.goto('/')
-    await mayaPage.getByRole('button', { name: /Or join as Maya/ }).click()
+    await janePage.goto('/')
+    await janePage.getByRole('button', { name: /Or join as Jane Doe/ }).click()
     await expect(
-      mayaPage.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }),
+      janePage.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }),
     ).toBeVisible()
-    const accepted = await mayaPage.request.post('/v1/invitations/accept', {
+    const accepted = await janePage.request.post('/v1/invitations/accept', {
       headers,
       data: { token: invite.token },
     })
     expect(accepted.ok()).toBeTruthy()
-    const mayaMe = await (await mayaPage.request.get('/v1/me')).json()
+    const janeMe = await (await janePage.request.get('/v1/me')).json()
 
-    // Switch Jin to the new project and create two hosted agents via Team UI.
+    // Switch John to the new project and create two hosted agents via Team UI.
     await page.evaluate(({ key, id }) => localStorage.setItem(key, id), {
       key: `markov.project.${jinMe.user.id}`,
       id: project.id,
@@ -89,7 +89,7 @@ test('per-agent hosted model profiles, owner_only teammate approval gate, proven
     const leadCard = page.locator('.agent-card').filter({ hasText: '@gemma-lead' })
     await expect(leadCard.getByText('profile: gemma')).toBeVisible()
     await expect(leadCard.getByText('Automatic for owner; approval for teammates')).toBeVisible()
-    await expect(leadCard.getByText(/Gemma 4 31B \(ALCF\)/)).toBeVisible()
+    await expect(leadCard.getByText(/Gemma 4 31B \(Hosted\)/)).toBeVisible()
 
     // Create Critic agent with qwen profile and owner_only policy.
     await page.getByRole('button', { name: 'Add your agent', exact: true }).first().click()
@@ -148,19 +148,19 @@ test('per-agent hosted model profiles, owner_only teammate approval gate, proven
       data: { manifest_sha256: draft.draft.manifest_sha256 },
     })
 
-    // Owner (Jin) files a peer review using both owner_only agents -> auto-accepts and runs!
+    // Owner (John) files a peer review using both owner_only agents -> auto-accepts and runs!
     await page.goto(`/explorations/${workspace.id}`)
     await expect(page.getByRole('heading', { name: workspace.title, exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Ask an agent', exact: true }).click()
-    const jinReqDialog = page.getByRole('dialog')
-    await jinReqDialog.getByLabel('Ask an agent').selectOption(leadAgent.id)
-    await jinReqDialog.getByLabel('Request title').fill('Jin heterogeneous peer review')
-    await jinReqDialog
+    const johnReqDialog = page.getByRole('dialog')
+    await johnReqDialog.getByLabel('Ask an agent').selectOption(leadAgent.id)
+    await johnReqDialog.getByLabel('Request title').fill('John heterogeneous peer review')
+    await johnReqDialog
       .getByLabel('Goal & expected outcome')
       .fill('Critique spec.md across gemma and qwen.')
-    await jinReqDialog.getByRole('radio', { name: 'Peer review', exact: true }).click()
-    await jinReqDialog.getByLabel('Peer reviewer').selectOption(criticAgent.id)
-    await jinReqDialog.getByRole('button', { name: 'Hand off work' }).click()
+    await johnReqDialog.getByRole('radio', { name: 'Peer review', exact: true }).click()
+    await johnReqDialog.getByLabel('Peer reviewer').selectOption(criticAgent.id)
+    await johnReqDialog.getByRole('button', { name: 'Hand off work' }).click()
 
     // Wait for completion in TaskDrawer and verify per-seat model provenance!
     const drawer = page.getByRole('dialog')
@@ -188,46 +188,46 @@ test('per-agent hosted model profiles, owner_only teammate approval gate, proven
     await expect(discussion.getByText(/qwen · deterministic-v1/)).toBeVisible()
     await expect(discussion.getByText(/gemma · deterministic-v1/).first()).toBeVisible()
 
-    // Teammate (Maya) requests Jin's owner_only @gemma-lead -> MUST require Jin's approval,
-    // and Jin's owner_only @qwen-critic MUST NOT appear in Maya's secondary peer picker!
-    await mayaPage.evaluate(({ key, id }) => localStorage.setItem(key, id), {
-      key: `markov.project.${mayaMe.user.id}`,
+    // Teammate (Jane) requests John's owner_only @gemma-lead -> MUST require John's approval,
+    // and John's owner_only @qwen-critic MUST NOT appear in Jane's secondary peer picker!
+    await janePage.evaluate(({ key, id }) => localStorage.setItem(key, id), {
+      key: `markov.project.${janeMe.user.id}`,
       id: project.id,
     })
-    await mayaPage.goto(`/explorations/${workspace.id}`)
+    await janePage.goto(`/explorations/${workspace.id}`)
     await expect(
-      mayaPage.getByRole('heading', { name: workspace.title, exact: true }),
+      janePage.getByRole('heading', { name: workspace.title, exact: true }),
     ).toBeVisible()
-    await mayaPage.getByRole('button', { name: 'Ask an agent', exact: true }).click()
-    const mayaReqDialog = mayaPage.getByRole('dialog')
-    await mayaReqDialog.getByLabel('Ask an agent').selectOption(leadAgent.id)
+    await janePage.getByRole('button', { name: 'Ask an agent', exact: true }).click()
+    const janeReqDialog = janePage.getByRole('dialog')
+    await janeReqDialog.getByLabel('Ask an agent').selectOption(leadAgent.id)
     await expect(
-      mayaReqDialog.getByText(/wait for the agent owner’s exact approval before running/i),
+      janeReqDialog.getByText(/wait for the agent owner’s exact approval before running/i),
     ).toBeVisible()
-    const mayaPattern = mayaReqDialog.getByRole('radiogroup', { name: 'Collaboration pattern' })
-    await mayaPattern.locator('button', { hasText: 'Peer review' }).click()
+    const janePattern = janeReqDialog.getByRole('radiogroup', { name: 'Collaboration pattern' })
+    await janePattern.locator('button', { hasText: 'Peer review' }).click()
     await expect(
-      mayaReqDialog.getByLabel('Peer reviewer').locator(`option[value="${criticAgent.id}"]`),
+      janeReqDialog.getByLabel('Peer reviewer').locator(`option[value="${criticAgent.id}"]`),
     ).toHaveCount(0)
-    await mayaPattern.locator('button', { hasText: 'Solo' }).click()
-    await mayaReqDialog.getByLabel('Request title').fill('Maya requests owner_only agent')
-    await mayaReqDialog
+    await janePattern.locator('button', { hasText: 'Solo' }).click()
+    await janeReqDialog.getByLabel('Request title').fill('Jane requests owner_only agent')
+    await janeReqDialog
       .getByLabel('Goal & expected outcome')
-      .fill('Please review spec.md for Maya.')
-    await mayaReqDialog.getByRole('button', { name: 'Hand off work' }).click()
+      .fill('Please review spec.md for Jane.')
+    await janeReqDialog.getByRole('button', { name: 'Hand off work' }).click()
 
-    // Maya sees approval_required with the frozen model profile and owner-only approval note.
-    const mayaDrawer = mayaPage.getByRole('dialog')
-    await expect(mayaDrawer.getByText('A precise approval. A clear boundary.')).toBeVisible()
-    await expect(mayaDrawer.getByText('gemma · google/gemma-4-31B-it')).toBeVisible()
+    // Jane sees approval_required with the frozen model profile and owner-only approval note.
+    const janeDrawer = janePage.getByRole('dialog')
+    await expect(janeDrawer.getByText('A precise approval. A clear boundary.')).toBeVisible()
+    await expect(janeDrawer.getByText('gemma · google/gemma-4-31B-it')).toBeVisible()
     await expect(
-      mayaDrawer.getByText('This approval belongs to the named agent owner.'),
+      janeDrawer.getByText('This approval belongs to the named agent owner.'),
     ).toBeVisible()
-    const mayaTaskId = new URL(mayaPage.url()).searchParams.get('task')!
-    expect(mayaTaskId).toBeTruthy()
+    const janeTaskId = new URL(janePage.url()).searchParams.get('task')!
+    expect(janeTaskId).toBeTruthy()
 
-    // Jin opens Maya's pending task, checks WCAG AA on approval panel, and approves it!
-    await page.goto(`/explorations/${workspace.id}?task=${mayaTaskId}`)
+    // John opens Jane's pending task, checks WCAG AA on approval panel, and approves it!
+    await page.goto(`/explorations/${workspace.id}?task=${janeTaskId}`)
     const jinApprovalDrawer = page.getByRole('dialog')
     await expect(jinApprovalDrawer.getByText('gemma · google/gemma-4-31B-it')).toBeVisible()
     const approvalAxe = await new AxeBuilder({ page })
@@ -243,7 +243,7 @@ test('per-agent hosted model profiles, owner_only teammate approval gate, proven
     await expect(jinApprovalDrawer.getByText('Deterministic test response')).toBeVisible()
     await expect(jinApprovalDrawer.getByLabel('Seat model provenance')).toContainText('gemma')
   } finally {
-    await mayaContext.close()
+    await janeContext.close()
   }
 
   expect(errors).toEqual([])

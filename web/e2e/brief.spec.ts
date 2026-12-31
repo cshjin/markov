@@ -4,11 +4,11 @@ import AxeBuilder from '@axe-core/playwright'
 
 const headers = { 'X-Markov-Client': 'web' }
 
-async function enterDemo(page: Page, persona = 'jin') {
+async function enterDemo(page: Page, persona = 'john') {
   await page.goto('/')
   await page
     .getByRole('button', {
-      name: persona === 'jin' ? 'Explore the demo workspace' : /Or join as Maya/,
+      name: persona === 'john' ? 'Explore the demo workspace' : /Or join as Jane Doe/,
     })
     .click()
   await expect(
@@ -24,7 +24,7 @@ test('the brief shows what is settled and open, what changed, and a cited summar
   page.on('pageerror', (error) => errors.push(error.message))
   await enterDemo(page)
   await page.getByRole('link', { name: /Rethinking the task scheduler/ }).click()
-  // Staying on the brief for a moment records that Jin has looked.
+  // Staying on the brief for a moment records that John has looked.
   const marked = page.waitForResponse(
     (response) => response.url().endsWith('/viewed') && response.ok(),
   )
@@ -73,10 +73,10 @@ test('the brief shows what is settled and open, what changed, and a cited summar
     'true',
   )
 
-  // Opening the brief recorded Jin's marker, so a colleague's message is news next time.
+  // Opening the brief recorded John's marker, so a colleague's message is news next time.
   const context = await browser.newContext()
   const colleague = await context.newPage()
-  await enterDemo(colleague, 'maya')
+  await enterDemo(colleague, 'jane')
   const posted = await colleague.request.post(`/v1/workspaces/${workspaceId}/messages`, {
     headers: { ...headers, 'Idempotency-Key': `brief-${Date.now().toString(36)}` },
     data: { body: 'I re-read c2; the lease section still needs an owner.' },

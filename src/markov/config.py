@@ -189,8 +189,8 @@ class Settings(BaseSettings):
     demo_enabled: bool = False
     session_hours: int = Field(default=168, ge=1, le=720)
     model_provider: Literal["openai", "mock"] = "openai"
-    model_base_url: str = "http://localhost:11445/v1"
-    model_name: str = "muse-spark-bf16"
+    model_base_url: str = "http://localhost:11434/v1"
+    model_name: str = "llama3.2"
     model_api_key: str = Field(default="", repr=False)
     model_timeout_seconds: int = Field(default=180, ge=5, le=1800)
     model_max_tokens: int = Field(default=8192, ge=256, le=32768)

@@ -420,11 +420,14 @@ def test_desktop_rune_workflow_is_valid_zero_zip_three_platform_x64_and_sha_pinn
     assert "npm --prefix desktop run typecheck" in ci_raw
     assert "npm --prefix desktop test" in ci_raw
 
-    for step in parsed["jobs"]["package"]["steps"]:
-        uses = step.get("uses")
-        if uses:
-            _, ref = uses.split("@", 1)
-            assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref), (
-                f"Workflow action must be SHA-pinned: {uses}"
-            )
+    for job_name, job in parsed["jobs"].items():
+        for step in job["steps"]:
+            uses = step.get("uses")
+            if uses:
+                _, ref = uses.split("@", 1)
+                assert len(ref) == 40 and all(c in "0123456789abcdef" for c in ref), (
+                    f"Workflow action in {job_name} must be SHA-pinned: {uses}"
+                )
+    assert "publish-release" in parsed["jobs"]
+    assert parsed["jobs"]["publish-release"]["permissions"]["contents"] == "write"
     assert os.access(ROOT / "scripts/install.sh", os.X_OK)

@@ -68,7 +68,7 @@ class Login(Input):
 
 
 class DemoLogin(Input):
-    persona: Literal["jin", "maya"] = "jin"
+    persona: Literal["john", "jane"] = "john"
 
 
 class TokenCreate(Input):

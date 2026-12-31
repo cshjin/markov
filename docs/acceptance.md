@@ -2,7 +2,7 @@
 
 This page consolidates the remaining maintainer-acceptance and external-environment gates
 across the open issues on `main` (Alembic head `0025`, OpenCode `v2.6.7` Rust/Rune desktop).
-Automated verification and live ALCF (`localhost:11445/v1`) sandbox checks cannot substitute
+Automated verification and live local OpenAI-compatible (`localhost:11434/v1`) sandbox checks cannot substitute
 for human judgment, native Windows/macOS execution, real HPC Slurm allocations, or paired
 team trials.
 
@@ -20,8 +20,8 @@ Verified on Linux (Perlmutter) and in live maintainer web/desktop testing:
 | `scripts/versions.py` & `--upstream` | Consistent (`0.2.0a5`, pinned Rust/Rune engine `v2.6.7`) |
 | `markov export-api` vs `docs/openapi.json` | Exact match (0 diff) |
 | `uv run --group docs mkdocs build --strict` | Clean |
-| `scripts/verify_live.py --demo` (ALCF `muse-spark-bf16`) | 4/4 passed (CLI capture → MCP handoff → 3-round peer review with objection ledger → approved named recipe) |
-| Live Chromium + ALCF (`localhost:11445/v1`) walkthroughs | Verified skills, standing requests auto-firing, brief cited summaries, draft handoffs, heterogeneous 3-model ALCF peer review (`gemma-4-31B-it` + `gpt-oss-120b` + `muse-spark-bf16`), `owner_only` teammate approval gate, artifact comment promotion, persistent onboarding hide, grouped Today inbox, Agent Audit drawer, `/outcomes` ledger, cross-DB `markov share`, ALCF section-targeted `proposed_edit` → diff-first draft → checkpoint publish, research-reference input drift, signed Slack `/markov` commands, instant audited agent suspension, comfortable `16px` typography + Exploration Team/Agent org strip & `@mention` assist (`#100`), Reddit-style threaded discussions (`#101`) + sort/fold/clamping/pagination (`#111`), Git/GitHub repo binding & line links (`#102`), agent boundaries & owner-approved live OpenCode session bridge (`#103`), expired-approval & portaled dialog-toast UX (`#109`), and live ALCF Mermaid SVG diagrams + offline bundled KaTeX math (`#113` + PR #115) (`0` CSP/page/CDN errors) |
+| `scripts/verify_live.py --demo` (local OpenAI-compatible `llama3.2`) | 4/4 passed (CLI capture → MCP handoff → 3-round peer review with objection ledger → approved named recipe) |
+| Live Chromium + local OpenAI-compatible (`localhost:11434/v1`) walkthroughs | Verified skills, standing requests auto-firing, brief cited summaries, draft handoffs, heterogeneous 3-model local OpenAI-compatible peer review (`gemma-4-31B-it` + `gpt-oss-120b` + `llama3.2`), `owner_only` teammate approval gate, artifact comment promotion, persistent onboarding hide, grouped Today inbox, Agent Audit drawer, `/outcomes` ledger, cross-DB `markov share`, local OpenAI-compatible section-targeted `proposed_edit` → diff-first draft → checkpoint publish, research-reference input drift, signed Slack `/markov` commands, instant audited agent suspension, comfortable `16px` typography + Exploration Team/Agent org strip & `@mention` assist (`#100`), Reddit-style threaded discussions (`#101`) + sort/fold/clamping/pagination (`#111`), Git/GitHub repo binding & line links (`#102`), agent boundaries & owner-approved live OpenCode session bridge (`#103`), expired-approval & portaled dialog-toast UX (`#109`), and live local OpenAI-compatible Mermaid SVG diagrams + offline bundled KaTeX math (`#113` + PR #115) (`0` CSP/page/CDN errors) |
 
 ---
 
@@ -29,7 +29,7 @@ Verified on Linux (Perlmutter) and in live maintainer web/desktop testing:
 
 The hidden setup card follow-up (persisting across desktop restarts) was resolved in PR #88 (`#81`, migration `0019`), both `docs/tutorial.md` and `docs/tutorial.zh-CN.md` were refreshed and command-verified in PR #97 (`#94`), and default typography, org strip, threaded/compact discussions, Git/GitHub links, agent boundaries, and scientific Mermaid + KaTeX rendering were refined from live Perlmutter compute-node web testing (PRs #104–#115).
 
-- [x] **Laptop `ssh -J` tunnel:** Verified live from laptop through `ssh -J` into a Perlmutter compute node serving `uv run markov up --demo` with ALCF models.
+- [x] **Laptop `ssh -J` tunnel:** Verified live from laptop through `ssh -J` into a Perlmutter compute node serving `uv run markov up --demo` with local OpenAI-compatible models.
 - [x] **Live web UX & visual identity review:** Verified comfortable typography, navigation, discussion threading/folding/pagination, expired-approval handling, and Mermaid + LaTeX rendering in the browser.
 - [ ] **First-time tutorial walk-through (optional final pass):** Read through [`docs/tutorial.zh-CN.md`](tutorial.zh-CN.md) / [`docs/tutorial.md`](tutorial.md) from a fresh user's perspective before closing `#51`.
 

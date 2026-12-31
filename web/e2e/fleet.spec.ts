@@ -4,11 +4,11 @@ import type { Page } from '@playwright/test'
 
 const headers = { 'X-Markov-Client': 'web' }
 
-async function enter(page: Page, persona: 'jin' | 'maya' = 'jin') {
+async function enter(page: Page, persona: 'john' | 'jane' = 'john') {
   await page.goto('/')
   await page
     .getByRole('button', {
-      name: persona === 'jin' ? 'Explore the demo workspace' : /Or join as Maya/,
+      name: persona === 'john' ? 'Explore the demo workspace' : /Or join as Jane Doe/,
     })
     .click()
   await expect(
@@ -260,7 +260,7 @@ test('fleet readers cannot manage or retain newly restricted exploration content
   ).json()
   const context = await browser.newContext()
   const colleague = await context.newPage()
-  await enter(colleague, 'maya')
+  await enter(colleague, 'jane')
   expect(
     (
       await colleague.request.post('/v1/invitations/accept', {
@@ -400,7 +400,7 @@ test('agent-to-agent tasks show their actual actor and parent handoff', async ({
   await page.goto(`/explorations/${workspace.id}?task=${child.task.id}`)
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByText('Delegated by Research agent', { exact: true })).toBeVisible()
-  await expect(dialog.getByText('On behalf of Hongwei Jin', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('On behalf of John Doe', { exact: true })).toBeVisible()
   await expect(
     dialog.getByRole('link', { name: `parent task ${parent.id.slice(0, 8)}` }),
   ).toHaveAttribute('href', `/explorations/${workspace.id}?task=${parent.id}`)

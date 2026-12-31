@@ -111,7 +111,7 @@ def test_deployed_origins_are_never_widened(tmp_path):
 
 def test_another_port_accepts_its_own_browser_origin(tmp_path, monkeypatch):
     origin = "http://localhost:8017"
-    request = {"json": {"persona": "jin"}, "headers": {"Origin": origin, "X-Markov-Client": "web"}}
+    request = {"json": {"persona": "john"}, "headers": {"Origin": origin, "X-Markov-Client": "web"}}
     database = Database(f"sqlite:///{tmp_path / 'access.db'}")
     try:
         upgrade_database(database.engine)
@@ -351,7 +351,7 @@ def test_serve_on_another_port_signs_in_through_that_origin(tmp_path, chosen):
         origin = f"http://localhost:{port}"
         headers = {"Origin": origin, "X-Markov-Client": "web"}
         with httpx.Client(base_url=origin, headers=headers, trust_env=False) as browser:
-            assert browser.post("/v1/auth/demo", json={"persona": "jin"}).status_code == 200
+            assert browser.post("/v1/auth/demo", json={"persona": "john"}).status_code == 200
             started = browser.post("/v1/auth/device/start", json={"name": "CLI"}).json()
             assert started["verification_uri"] == f"{origin}/connect"
     finally:

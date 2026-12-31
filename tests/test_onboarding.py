@@ -260,7 +260,7 @@ def test_demo_seed_completes_no_step(tmp_path):
         with TestClient(
             create_app(settings, database, migrate=False), headers={"X-Markov-Client": "web"}
         ) as http:
-            for persona in ("jin", "maya"):
+            for persona in ("john", "jane"):
                 assert http.post("/v1/auth/demo", json={"persona": persona}).is_success
                 state = http.get(f"/v1/projects/{seeded['project_id']}/onboarding").json()
                 assert state["done"] == 0, (persona, state)

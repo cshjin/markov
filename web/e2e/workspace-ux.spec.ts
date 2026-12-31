@@ -4,11 +4,11 @@ import type { Page } from '@playwright/test'
 
 const headers = { 'X-Markov-Client': 'web' }
 
-async function enterDemo(page: Page, persona: 'jin' | 'maya' = 'jin') {
+async function enterDemo(page: Page, persona: 'john' | 'jane' = 'john') {
   await page.goto('/')
   await page
     .getByRole('button', {
-      name: persona === 'jin' ? 'Explore the demo workspace' : /Or join as Maya/,
+      name: persona === 'john' ? 'Explore the demo workspace' : /Or join as Jane Doe/,
     })
     .click()
   await expect(
@@ -238,80 +238,80 @@ test('exploration Team & agents org strip lifecycle (hover, pin, Close, Escape, 
   const orgStrip = page.getByRole('region', { name: 'Team and agents in this exploration' })
   await expect(orgStrip).toBeVisible()
 
-  // You (@hongwei) first, Maya (@maya) second
+  // You (@john) first, Jane (@jane) second
   const groups = orgStrip.locator('.org-person-group')
   await expect(groups).toHaveCount(2)
-  await expect(groups.nth(0)).toContainText('Hongwei Jin')
+  await expect(groups.nth(0)).toContainText('John Doe')
   await expect(groups.nth(0)).toContainText('You')
-  await expect(groups.nth(0)).toContainText('@hongwei-agent')
-  await expect(groups.nth(1)).toContainText('Maya Chen')
-  await expect(groups.nth(1)).toContainText('@maya-agent')
+  await expect(groups.nth(0)).toContainText('@john-agent')
+  await expect(groups.nth(1)).toContainText('Jane Doe')
+  await expect(groups.nth(1)).toContainText('@jane-agent')
 
   // Visible across tabs
   await page.getByRole('tab', { name: 'Discussion' }).click()
   await expect(orgStrip).toBeVisible()
   await page.getByRole('tab', { name: 'Overview' }).click()
 
-  const mayaChip = orgStrip.getByRole('button', { name: /^@maya-agent/ })
-  const hongweiChip = orgStrip.getByRole('button', { name: /^@hongwei-agent/ })
-  const mayaCard = page.getByRole('region', { name: "Maya's agent details" })
+  const janeChip = orgStrip.getByRole('button', { name: /^@jane-agent/ })
+  const johnChip = orgStrip.getByRole('button', { name: /^@john-agent/ })
+  const janeCard = page.getByRole('region', { name: "Jane's agent details" })
 
   // Hover opens card; moving pointer into card and back to chip keeps it open past 180ms
-  await mayaChip.hover()
-  await expect(mayaCard).toBeVisible()
-  await expect(mayaChip).toHaveAttribute('aria-expanded', 'true')
-  await expect(mayaCard).toContainText('Hosted')
-  await expect(mayaCard).toContainText('Automatic')
+  await janeChip.hover()
+  await expect(janeCard).toBeVisible()
+  await expect(janeChip).toHaveAttribute('aria-expanded', 'true')
+  await expect(janeCard).toContainText('Hosted')
+  await expect(janeCard).toContainText('Automatic')
   // Task counters strictly scoped to this fresh exploration (0 succeeded · 0 accepted in this exploration)
-  await expect(mayaCard).toContainText('0 succeeded · 0 accepted in this exploration')
-  await mayaCard.hover()
-  await mayaChip.hover()
+  await expect(janeCard).toContainText('0 succeeded · 0 accepted in this exploration')
+  await janeCard.hover()
+  await janeChip.hover()
   await page.waitForTimeout(260)
-  await expect(mayaCard).toBeVisible()
+  await expect(janeCard).toBeVisible()
 
   // Click Close (×) closes cleanly and does NOT immediately reopen on restored focus!
-  await mayaCard.getByRole('button', { name: "Close Maya's agent details" }).click()
-  await expect(mayaCard).not.toBeVisible()
-  await expect(mayaChip).toHaveAttribute('aria-expanded', 'false')
-  await expect(mayaChip).toBeFocused()
+  await janeCard.getByRole('button', { name: "Close Jane's agent details" }).click()
+  await expect(janeCard).not.toBeVisible()
+  await expect(janeChip).toHaveAttribute('aria-expanded', 'false')
+  await expect(janeChip).toBeFocused()
 
-  // Click pins Maya's card; hovering another chip does NOT silently override the pinned card
-  await mayaChip.click()
-  await expect(mayaCard).toBeVisible()
-  await hongweiChip.hover()
+  // Click pins Jane's card; hovering another chip does NOT silently override the pinned card
+  await janeChip.click()
+  await expect(janeCard).toBeVisible()
+  await johnChip.hover()
   await page.waitForTimeout(120)
-  await expect(mayaCard).toBeVisible()
+  await expect(janeCard).toBeVisible()
 
   // Moving pointer away while focus is inside the card does NOT drop focus to BODY
-  const askMayaBtn = mayaCard.getByRole('button', { name: 'Ask @maya-agent' })
-  await askMayaBtn.focus()
+  const askJaneBtn = janeCard.getByRole('button', { name: 'Ask @jane-agent' })
+  await askJaneBtn.focus()
   await page.mouse.move(10, 10)
   await page.waitForTimeout(260)
-  await expect(mayaCard).toBeVisible()
-  await expect(askMayaBtn).toBeFocused()
+  await expect(janeCard).toBeVisible()
+  await expect(askJaneBtn).toBeFocused()
 
   // Single Escape from inside the card closes cleanly, restores focus to chip, and does NOT reopen
   await page.keyboard.press('Escape')
-  await expect(mayaCard).not.toBeVisible()
-  await expect(mayaChip).toHaveAttribute('aria-expanded', 'false')
-  await expect(mayaChip).toBeFocused()
+  await expect(janeCard).not.toBeVisible()
+  await expect(janeChip).toHaveAttribute('aria-expanded', 'false')
+  await expect(janeChip).toBeFocused()
 
-  // Quick "Ask @maya-agent" opens NewRequestModal pre-selected, and closing restores focus to @maya-agent chip without reopening popover
-  await mayaChip.click()
-  await expect(mayaCard).toBeVisible()
-  await mayaCard.getByRole('button', { name: 'Ask @maya-agent' }).click()
+  // Quick "Ask @jane-agent" opens NewRequestModal pre-selected, and closing restores focus to @jane-agent chip without reopening popover
+  await janeChip.click()
+  await expect(janeCard).toBeVisible()
+  await janeCard.getByRole('button', { name: 'Ask @jane-agent' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toBeVisible()
   const selectedAgentLabel = await dialog
     .getByLabel('Ask an agent')
     .evaluate((el: HTMLSelectElement) => el.options[el.selectedIndex]?.text ?? '')
-  expect(selectedAgentLabel).toContain('@maya-agent')
+  expect(selectedAgentLabel).toContain('@jane-agent')
   await page.keyboard.press('Escape')
   await expect(dialog).not.toBeVisible()
-  await expect(mayaChip).toBeFocused()
-  await expect(mayaCard).not.toBeVisible()
+  await expect(janeChip).toBeFocused()
+  await expect(janeCard).not.toBeVisible()
 
-  // Restricted exploration excludes Maya and @maya-agent
+  // Restricted exploration excludes Jane and @jane-agent
   const restricted = await createIsolatedExploration(page, demo.project.id, {
     title: `Restricted org ${suffix}`,
     goal: 'Restricted audience must exclude teammates outside member_ids.',
@@ -322,10 +322,10 @@ test('exploration Team & agents org strip lifecycle (hover, pin, Close, Escape, 
   await page.goto(`/explorations/${restricted.id}`)
   const restrictedOrg = page.getByRole('region', { name: 'Team and agents in this exploration' })
   await expect(restrictedOrg.locator('.org-person-group')).toHaveCount(1)
-  await expect(restrictedOrg).toContainText('Hongwei Jin')
-  await expect(restrictedOrg).toContainText('@hongwei-agent')
-  await expect(restrictedOrg).not.toContainText('Maya Chen')
-  await expect(restrictedOrg).not.toContainText('@maya-agent')
+  await expect(restrictedOrg).toContainText('John Doe')
+  await expect(restrictedOrg).toContainText('@john-agent')
+  await expect(restrictedOrg).not.toContainText('Jane Doe')
+  await expect(restrictedOrg).not.toContainText('@jane-agent')
 })
 
 test('@agent mention assist enforces case-sensitivity, never redirects invalidated targets, warns on staged attachments, and promotes explicitly', async ({
@@ -533,23 +533,23 @@ test('switching explorations via Ctrl+K and Browser Back never leaks drafts/moda
   ).toBeVisible()
   await expect(page.getByRole('textbox', { name: 'Write a message or request' })).toHaveValue('')
 
-  // Real live access revocation: Maya opens Exploration B with NewRequestModal open,
-  // then Hongwei restricts Exploration B to exclude Maya -> Maya's stale content, org strip, and dialog clear immediately!
-  const mayaCtx = await browser.newContext()
-  const mayaPage = await mayaCtx.newPage()
-  await enterDemo(mayaPage, 'maya')
-  await mayaPage.goto(`/explorations/${wsB.id}`)
+  // Real live access revocation: Jane opens Exploration B with NewRequestModal open,
+  // then John restricts Exploration B to exclude Jane -> Jane's stale content, org strip, and dialog clear immediately!
+  const janeCtx = await browser.newContext()
+  const janePage = await janeCtx.newPage()
+  await enterDemo(janePage, 'jane')
+  await janePage.goto(`/explorations/${wsB.id}`)
   await expect(
-    mayaPage.getByRole('heading', { name: `Shared B ${tokenB}`, exact: true }),
+    janePage.getByRole('heading', { name: `Shared B ${tokenB}`, exact: true }),
   ).toBeVisible()
-  await expect(mayaPage.locator('.workspace-org')).toBeVisible()
-  await mayaPage
+  await expect(janePage.locator('.workspace-org')).toBeVisible()
+  await janePage
     .locator('.workspace-heading-actions')
     .getByRole('button', { name: 'Ask an agent', exact: true })
     .click()
-  await expect(mayaPage.getByRole('dialog')).toBeVisible()
+  await expect(janePage.getByRole('dialog')).toBeVisible()
 
-  // Hongwei restricts Exploration B (excluding Maya)
+  // John restricts Exploration B (excluding Jane)
   const wsBState = (await (await page.request.get(`/v1/workspaces/${wsB.id}`)).json()) as {
     workspace: { version: number }
   }
@@ -559,11 +559,11 @@ test('switching explorations via Ctrl+K and Browser Back never leaks drafts/moda
   })
   expect(patchRes.ok(), await patchRes.text()).toBe(true)
 
-  // Maya's live wait wakes -> 404 -> stale content, WorkspaceOrg, and open dialog immediately clear!
-  await expect(mayaPage.locator('.workspace-org')).toHaveCount(0)
-  await expect(mayaPage.getByRole('dialog')).toHaveCount(0)
-  await expect(mayaPage.getByRole('alert')).toBeVisible()
-  await mayaCtx.close()
+  // Jane's live wait wakes -> 404 -> stale content, WorkspaceOrg, and open dialog immediately clear!
+  await expect(janePage.locator('.workspace-org')).toHaveCount(0)
+  await expect(janePage.getByRole('dialog')).toHaveCount(0)
+  await expect(janePage.getByRole('alert')).toBeVisible()
+  await janeCtx.close()
 })
 
 test('WCAG 2.1 AA contrast passes with file attachments, populated agent capabilities, popover card, and mention assist', async ({

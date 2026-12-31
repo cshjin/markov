@@ -64,7 +64,7 @@ Markov 0.2.0a5 is serving 127.0.0.1:8000
 
   Open             http://localhost:8000
   Terminal client  markov login --url http://localhost:8000
-  Hosted agents    muse-spark-bf16 at http://localhost:11445/v1
+  Hosted agents    llama3.2 at http://localhost:11434/v1
   Shared data      /home/you/markov/.markov/markov.db
 
 Stop with Ctrl+C. Shared work stays in the database between restarts.
@@ -152,8 +152,8 @@ Hosted agents call the model configured in `.env`:
 
 ```dotenv
 MARKOV_MODEL_PROVIDER=openai
-MARKOV_MODEL_BASE_URL=http://localhost:11445/v1
-MARKOV_MODEL_NAME=muse-spark-bf16
+MARKOV_MODEL_BASE_URL=http://localhost:11434/v1
+MARKOV_MODEL_NAME=llama3.2
 MARKOV_MODEL_API_KEY=
 ```
 
@@ -178,9 +178,9 @@ deterministic test responses. Restart the server after editing `.env`.
 
 Open `http://localhost:8000`.
 
-- With the demo, choose **Explore the demo workspace**. You are Hongwei, a researcher in a
-  demo project, and your agent is `@hongwei-agent`. To see the other side of a handoff,
-  open a private window and choose **Or join as Maya, your teammate**.
+- With the demo, choose **Explore the demo workspace**. You are John, a researcher in a
+  demo project, and your agent is `@john-agent`. To see the other side of a handoff,
+  open a private window and choose **Or join as Jane Doe, your teammate**.
 - Without the demo, choose **Create an account**, then **Create your first project**. Then
   create the agent you will ask questions: under **People & agents**, choose
   **Add your agent** and **Create agent identity**. Its handle is `<your handle>-agent`.
@@ -300,7 +300,7 @@ In the browser, under **Figures & discussion**:
 1. Select a point (for example, 100 steps) and write a **Scientific comment**.
 2. Choose **Save annotation**. Annotations are discussion; they create no work.
 3. On the saved comment, choose **Request agent analysis**, pick your agent
-   (`@hongwei-agent` in the demo), give the request a title and send it. Only agents that
+   (`@john-agent` in the demo), give the request a title and send it. Only agents that
    can answer questions are listed; an agent whose runner only computes, such as the
    example's `@numerical-…`, is not.
 
@@ -309,7 +309,7 @@ screenshot or a summary. The answer arrives in the task panel and in your **Inbo
 Reviewing and accepting it are separate, explicit steps.
 
 The same question from the terminal, waiting for the answer. `AGENT` is your agent's
-handle: `hongwei-agent` in the demo, otherwise the one you created in Step 2.
+handle: `john-agent` in the demo, otherwise the one you created in Step 2.
 
 ```bash
 markov studio ask WORKSPACE_ID @AGENT \
@@ -353,7 +353,7 @@ markov ask @AGENT "What is still untested here?" --workspace WORKSPACE_ID --wait
 When a question needs pushback or shared methods, `markov ask` also supports multi-seat
 patterns and reusable project skills — all frozen into the task manifest:
 
-- **Peer review & objection ledger**: add `--peer @CHALLENGER` (for example `@maya-agent`
+- **Peer review & objection ledger**: add `--peer @CHALLENGER` (for example `@jane-agent`
   in the demo) and optionally `--gap-finder @GAP_FINDER`. Critique seats raise structured
   objections against claims, inputs, or acceptance criteria, and the synthesis must answer
   every objection (`addressed`, `rejected`, or `open`) before the result publishes.

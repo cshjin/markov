@@ -4,11 +4,11 @@ import AxeBuilder from '@axe-core/playwright'
 
 const headers = { 'X-Markov-Client': 'web' }
 
-async function enterDemo(page: Page, persona = 'jin') {
+async function enterDemo(page: Page, persona = 'john') {
   await page.goto('/')
   await page
     .getByRole('button', {
-      name: persona === 'jin' ? 'Explore the demo workspace' : /Or join as Maya/,
+      name: persona === 'john' ? 'Explore the demo workspace' : /Or join as Jane Doe/,
     })
     .click()
   await expect(
@@ -72,7 +72,7 @@ test('skills are versioned, bound by an agent owner, and frozen into a task', as
 
   // Only the agent's owner binds; each task freezes the version it is given.
   await page.getByRole('link', { name: 'People & agents', exact: true }).click()
-  const agentCard = page.locator('.agent-card', { hasText: '@hongwei-agent' })
+  const agentCard = page.locator('.agent-card', { hasText: '@john-agent' })
   await agentCard.getByRole('button', { name: 'Skills', exact: true }).click()
   dialog = page.getByRole('dialog')
   await dialog.getByRole('checkbox', { name: new RegExp(handle) }).check()
@@ -84,7 +84,7 @@ test('skills are versioned, bound by an agent owner, and frozen into a task', as
   const workspace = project.workspaces.find(
     (item: { title: string }) => item.title === 'Rethinking the task scheduler',
   )
-  const agent = project.agents.find((item: { handle: string }) => item.handle === 'hongwei-agent')
+  const agent = project.agents.find((item: { handle: string }) => item.handle === 'john-agent')
   const created = await page.request.post(`/v1/workspaces/${workspace.id}/requests`, {
     headers: { ...headers, 'Idempotency-Key': `skills-${handle}` },
     data: {
@@ -141,7 +141,7 @@ test('skills are versioned, bound by an agent owner, and frozen into a task', as
   // A colleague reads the skill but cannot publish a version of it.
   const context = await browser.newContext()
   const colleague = await context.newPage()
-  await enterDemo(colleague, 'maya')
+  await enterDemo(colleague, 'jane')
   await colleague.getByRole('link', { name: 'Skills', exact: true }).click()
   await colleague
     .locator('.skill-card', { hasText: handle })

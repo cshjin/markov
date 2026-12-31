@@ -50,12 +50,12 @@ test('line-anchored artifact comment never starts work until explicitly promoted
   await expect(dialog.getByRole('region', { name: 'Artifact comments' })).toBeVisible()
   await expectAccessible(page, 'dialog[open]')
 
-  // Post a line-anchored comment mentioning @hongwei-agent.
+  // Post a line-anchored comment mentioning @john-agent.
   await dialog.getByLabel('Start line (optional)').fill('1')
   await dialog.getByLabel('End line (optional)').fill('4')
   await dialog
     .getByLabel('Add a comment')
-    .fill('@hongwei-agent check lease expiry comparison on lines 1 to 4.')
+    .fill('@john-agent check lease expiry comparison on lines 1 to 4.')
   await dialog.getByRole('button', { name: 'Post comment' }).click()
 
   // Verify the comment appears with its L1–L4 line badge and auto-captured quote.

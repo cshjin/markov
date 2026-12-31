@@ -177,22 +177,22 @@ test('the plan owner approves, pauses, resumes and stops a campaign, then pauses
 
   // A teammate sees the plan and the pairing, but none of their controls.
   const colleague = await browser.newContext()
-  const maya = await colleague.newPage()
-  await maya.goto('/')
-  await maya.getByRole('button', { name: /Or join as Maya/ }).click()
+  const jane = await colleague.newPage()
+  await jane.goto('/')
+  await jane.getByRole('button', { name: /Or join as Jane Doe/ }).click()
   await expect(
-    maya.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }),
+    jane.getByRole('heading', { name: /Good (morning|afternoon|evening)/ }),
   ).toBeVisible()
-  await maya.goto(`/explorations/${workspace.id}?tab=research&studio=runs`)
-  const theirPlan = maya.locator('.research-campaign', { hasText: 'Finite comparison' })
+  await jane.goto(`/explorations/${workspace.id}?tab=research&studio=runs`)
+  const theirPlan = jane.locator('.research-campaign', { hasText: 'Finite comparison' })
   await expect(theirPlan.locator('.research-card-heading .badge')).toHaveText('active')
   await expect(
     theirPlan.getByRole('button', {
       name: /^(Review & approve plan|Pause new runs|Resume plan|Stop new runs|Stop plan)$/,
     }),
   ).toHaveCount(0)
-  await maya.getByRole('tab', { name: /Compute & facilities/ }).click()
-  const theirPairing = maya.locator('.research-pairing', { hasText: 'Research copy' })
+  await jane.getByRole('tab', { name: /Compute & facilities/ }).click()
+  const theirPairing = jane.locator('.research-pairing', { hasText: 'Research copy' })
   await expect(theirPairing).toContainText('active')
   await expect(theirPairing.getByRole('button', { name: /pairing/ })).toHaveCount(0)
   await colleague.close()

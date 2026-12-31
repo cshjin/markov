@@ -8,8 +8,8 @@ version = "0.2.0a5"
 description = "Shared state. Independent agents. A human–agent collaboration workspace."
 readme = "README.md"
 requires-python = ">=3.11"
-license = {text = "Proprietary"}
-authors = [{name = "Hongwei Jin"}]
+license = {text = "MIT"}
+authors = [{name = "Markov Contributors"}]
 dependencies = [
   "fastapi>=0.121,<1",
   "uvicorn>=0.34,<1",

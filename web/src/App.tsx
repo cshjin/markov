@@ -128,7 +128,7 @@ function AuthScreen() {
     if (location.pathname === '/login') navigate('/')
   }
   const signIn = useAction(
-    (demo?: 'jin' | 'maya') =>
+    (demo?: 'john' | 'jane') =>
       demo
         ? post('/auth/demo', { persona: demo })
         : post(
@@ -224,7 +224,7 @@ function AuthScreen() {
                   <input
                     required
                     autoComplete="name"
-                    placeholder="Hongwei Jin"
+                    placeholder="John Doe"
                     maxLength={100}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -237,7 +237,7 @@ function AuthScreen() {
                       required
                       pattern={HANDLE_PATTERN}
                       autoComplete="username"
-                      placeholder="hongwei"
+                      placeholder="john"
                       value={handle}
                       onChange={(e) => setHandle(e.target.value.toLowerCase())}
                     />
@@ -290,23 +290,25 @@ function AuthScreen() {
               <button
                 className="demo-entry"
                 disabled={signIn.isPending}
-                onClick={() => signIn.mutate('jin')}
+                onClick={() => signIn.mutate('john')}
               >
                 <span className="demo-icon">
                   <Sparkles size={20} />
                 </span>
                 <span>
                   <strong>Explore the demo workspace</strong>
-                  <small>Two researchers, their agents, and example studies.</small>
+                  <small>
+                    Two researchers (John Doe &amp; Jane Doe), their agents, and example studies.
+                  </small>
                 </span>
                 <ArrowRight size={18} />
               </button>
               <button
                 className="demo-switch"
                 disabled={signIn.isPending}
-                onClick={() => signIn.mutate('maya')}
+                onClick={() => signIn.mutate('jane')}
               >
-                Or join as Maya, your teammate <ArrowRight size={12} />
+                Or join as Jane Doe, your teammate <ArrowRight size={12} />
               </button>
             </>
           )}
