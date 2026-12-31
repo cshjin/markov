@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -419,20 +420,29 @@ def prepare(source: Path, *, download_cli: bool = False, pin_path: Path | None =
     pin = load_pin(pin_path)
     if not source.exists():
         source.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [
-                "git",
-                "clone",
-                "--depth",
-                "1",
-                "--branch",
-                pin["tag"],
-                "--single-branch",
-                pin["repository"],
-                str(source),
-            ],
-            check=True,
-        )
+        for attempt in range(1, 5):
+            if source.exists():
+                shutil.rmtree(source, ignore_errors=True)
+            try:
+                subprocess.run(
+                    [
+                        "git",
+                        "clone",
+                        "--depth",
+                        "1",
+                        "--branch",
+                        pin["tag"],
+                        "--single-branch",
+                        pin["repository"],
+                        str(source),
+                    ],
+                    check=True,
+                )
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 4:
+                    raise
+                time.sleep(attempt * 5)
     if git(source, "rev-parse", "HEAD") != pin["commit"]:
         raise RuntimeError(
             "The checkout is not the pinned OpenCode revision; use a new checkout directory."

@@ -166,7 +166,13 @@ jobs:
         if: matrix.platform == 'macos-x64'
         shell: bash
         run: |
-          brew install zstd cmake ninja jq
+          missing=()
+          for tool in zstd cmake ninja jq; do
+            command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install "${missing[@]}"
+          fi
           # Prevent Spotlight from locking temporary disk images during `hdiutil create`.
           sudo mdutil -a -i off || true
 
