@@ -13,6 +13,7 @@ compiling CEF (~30 min) and the patched CLI when those pins have not changed.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -387,6 +388,7 @@ def verify_packaged_smoke(
     with tempfile.TemporaryDirectory(
         prefix="markov-rune-smoke-",
         dir="/tmp/opencode" if Path("/tmp/opencode").is_dir() else None,
+        ignore_cleanup_errors=True,
     ) as tmp:
         smoke_root = Path(tmp)
         personal_dir = smoke_root / "personal"
@@ -497,7 +499,7 @@ def verify_packaged_smoke(
         db_path = personal_dir / "personal.sqlite3"
         if not db_path.is_file():
             raise RuntimeError("Bundled markov-core did not create personal.sqlite3.")
-        with sqlite3.connect(db_path) as conn:
+        with contextlib.closing(sqlite3.connect(db_path)) as conn:
             rows = conn.execute("SELECT revoked_at FROM credentials").fetchall()
         if not rows or any(row[0] is None for row in rows):
             raise RuntimeError(
