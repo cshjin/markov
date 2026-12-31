@@ -125,5 +125,5 @@ endpoint, and independent runners can use their own model or an owner-approved n
 recipe.
 
 See the [security boundaries](security.md), [execution profiles](architecture.md#execution-profiles-and-evidence),
-[unreleased notes](releases/unreleased.md), and [comparison](comparison.md) with Pachat,
-SharedNet, Octo, Multica, and Bloome.
+[GitHub Releases](https://github.com/cshjin/markov/releases), and [comparison](comparison.md)
+with Pachat, SharedNet, Octo, Multica, and Bloome.

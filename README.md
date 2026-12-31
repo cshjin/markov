@@ -36,7 +36,7 @@ Antigravity only when asked. [Desktop guide](docs/opencode-desktop.md).
 
 **MarkovStudio v0.2 preview** adds versioned experiments, explicit local/remote
 pairing, finite compute plans, traceable figures and scientific decisions.
-[Research guide](docs/studio.md) · [Preview release](docs/releases/v0.2.0a1.md).
+[Research guide](docs/studio.md).
 
 After installing dependencies and building the web app, run
 `uv run python scripts/studio_preview.py` for an isolated, seeded preview on

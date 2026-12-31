@@ -10,10 +10,9 @@ migration: [#116](https://github.com/cshjin/markov/issues/116)
 ([ADR 0012](adr/0012-opencode-rune-migration.md)); Windows trial feedback:
 [#48](https://github.com/cshjin/markov/issues/48). Upstream: OpenCode **v2.6.7**, commit
 `e78283a2217c8c7501c5b45a4687ab1781f8e8c2` (Rust/Rune desktop, plugin contract `1.23`,
-CEF **158.1.0**, `ENGINE_REVISION = 78`). The GUI extension API is explicitly
-experimental and version-pinned.
-
-[Release notes](releases/v0.2.0a5.md)
+CEF **158.1.0**, `ENGINE_REVISION = 78`). The GUI extension API is explicitly experimental and
+version-pinned. See [GitHub Releases](https://github.com/cshjin/markov/releases) for
+prebuilt x64 downloads.
 
 ## Local and servers
 
