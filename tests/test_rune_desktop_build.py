@@ -394,16 +394,29 @@ def test_desktop_rune_workflow_is_valid_zero_zip_three_platform_x64_and_sha_pinn
     assert "pull_request" not in triggers
     assert triggers["push"]["tags"] == ["v*"]
 
-    matrix = parsed["jobs"]["package"]["strategy"]["matrix"]["include"]
-    platforms = {item["platform"]: item for item in matrix}
-    assert set(platforms) == {"linux-x64", "windows-x64", "macos-x64"}
-    assert platforms["linux-x64"]["runner"] == "ubuntu-22.04"
-    for item in matrix:
-        assert "--target zip" not in item["targets"]
-        assert "arm64" not in item["platform"]
-    assert "--target setup.exe" in platforms["windows-x64"]["targets"]
-    assert "--target AppImage" in platforms["linux-x64"]["targets"]
-    assert "--target dmg" in platforms["macos-x64"]["targets"]
+    assert "plan" in parsed["jobs"]
+    plan_run = parsed["jobs"]["plan"]["steps"][0]["run"]
+    assert '"platform": "linux-x64"' in plan_run
+    assert '"runner": "ubuntu-22.04"' in plan_run
+    assert '"platform": "windows-x64"' in plan_run
+    assert '"platform": "macos-x64"' in plan_run
+    assert "--target zip" not in plan_run
+    assert "arm64" not in plan_run
+    assert "--target setup.exe" in plan_run
+    assert "--target AppImage" in plan_run
+    assert "--target dmg" in plan_run
+    assert (
+        parsed["jobs"]["package"]["strategy"]["matrix"]
+        == "${{ fromJSON(needs.plan.outputs.matrix) }}"
+    )
+
+    for wf in (ROOT / ".github/workflows").glob("*.yml"):
+        wf_parsed = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        for job_name, job in (wf_parsed.get("jobs") or {}).items():
+            job_if = str(job.get("if") or "")
+            assert "matrix." not in job_if, (
+                f"{wf.name} job {job_name!r} uses matrix.* in job-level if: (invalid in GitHub Actions)"
+            )
 
     assert "~/.cargo/bin" not in raw
     assert "scripts/versions.py --tag" in raw

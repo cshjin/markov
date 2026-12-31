@@ -48,33 +48,59 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    name: Plan x64 matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - name: Select x64 platform matrix
+        id: select
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQ_PLATFORM: ${{ inputs.platform || 'all' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+
+          all_targets = [
+              {
+                  "platform": "linux-x64",
+                  "runner": "ubuntu-22.04",
+                  "targets": "--target tar.zst --target AppImage --target deb",
+                  "engine_bundle": "OpenCode Browser Engine",
+                  "cli_name": "opencode",
+              },
+              {
+                  "platform": "windows-x64",
+                  "runner": "windows-2025",
+                  "targets": "--target setup.exe --target tar.zst",
+                  "engine_bundle": "OpenCode Browser Engine",
+                  "cli_name": "opencode.exe",
+              },
+              {
+                  "platform": "macos-x64",
+                  "runner": "macos-15-intel",
+                  "targets": "--target dmg --target tar.zst",
+                  "engine_bundle": "OpenCode Browser Engine.app",
+                  "cli_name": "opencode",
+              },
+          ]
+          req = os.environ.get("REQ_PLATFORM", "all") if os.environ.get("EVENT_NAME") == "workflow_dispatch" else "all"
+          selected = all_targets if req == "all" else [t for t in all_targets if t["platform"] == req]
+          assert selected, f"Unsupported platform selection: {req!r}"
+          print(f"matrix={json.dumps({'include': selected}, separators=(',', ':'))}")
+          PY
+
   package:
     name: Rune / ${{ matrix.platform }}
+    needs: plan
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 150
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.platform == 'all' ||
-      inputs.platform == matrix.platform
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: linux-x64
-            runner: ubuntu-22.04
-            targets: '--target tar.zst --target AppImage --target deb'
-            engine_bundle: 'OpenCode Browser Engine'
-            cli_name: 'opencode'
-          - platform: windows-x64
-            runner: windows-2025
-            targets: '--target setup.exe --target tar.zst'
-            engine_bundle: 'OpenCode Browser Engine'
-            cli_name: 'opencode.exe'
-          - platform: macos-x64
-            runner: macos-15-intel
-            targets: '--target dmg --target tar.zst'
-            engine_bundle: 'OpenCode Browser Engine.app'
-            cli_name: 'opencode'
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       PYTHONUTF8: '1'
       PYTHON_DOTENV_DISABLED: '1'
@@ -218,6 +244,7 @@ jobs:
         run: uv run --no-sync python scripts/versions.py --tag "${GITHUB_REF_NAME}"
 
       - name: Test desktop Rune plugin, build, and installer contracts
+        shell: bash
         run: |
           npm --prefix desktop ci --no-audit --no-fund
           npm --prefix desktop run typecheck
